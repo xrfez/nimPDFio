@@ -1,6 +1,6 @@
 ## Finds the pages of a file and reads their boxes, rotation, unit and resources.
 
-import std/[math, options, sequtils, tables]
+import std/[math, options, sequtils, sets, tables]
 import ../[limits, objects, reader]
 import ./catalog
 
@@ -29,11 +29,13 @@ type
 
   PageNode = object ## A node of the tree, kept for what the pages below inherit.
     id: PdfRef
+    num: int32 ## For notes: its own number, or that of the object that holds it.
     parent: int ## Index of the node above, or -1.
     attributes: PdfDict
 
   PageLeaf = object
     id: PdfRef
+    num: int32 ## For notes: its own number, or that of the object that holds it.
     parent: int ## Index of the node above, or -1.
     dict: PdfDict ## Only for a page that is no object of its own.
 
@@ -64,10 +66,15 @@ type
     pages: PdfPages
     met: Table[PdfRef, Visit]
     open: seq[OpenNode] ## From the root down to the current node.
+    usedKids: HashSet[PdfRef] ## Arrays that a node has taken as its `/Kids`.
 
 const Letter = PdfBox(left: 0, bottom: 0, right: 612, top: 792)
 
-proc treeKind(r: var PdfReader, value: PdfObject, id: PdfRef): TreeKind =
+proc hasKids(r: var PdfReader, dict: PdfDict): bool =
+  let kids = r.lookUp(dict.getOrDefault("Kids")).value
+  result = kids.kind == pkArray and kids.arrayVal.len > 0
+
+proc treeKind(r: var PdfReader, value: PdfObject, num: int32): TreeKind =
   ## Tells pages from nodes by their keys, as `/Type` can be missing or wrong.
   result = tkNeither
   if value.kind == pkDict:
@@ -82,12 +89,16 @@ proc treeKind(r: var PdfReader, value: PdfObject, id: PdfRef): TreeKind =
         ""
     # No single sign is trusted. A node shows at least two of these three.
     let signs = ord(name == "Pages") + ord(has("Kids")) + ord(not has("Contents"))
-    if signs >= 2:
+    if name == "Page":
+      # It says it is a page, so only kids that are there outweigh that.
+      result = if not has("Contents") and r.hasKids(value.dictVal): tkNode else: tkPage
+    elif signs >= 2 or r.hasKids(value.dictVal):
+      # Contents beside kids must not hide the pages below.
       result = tkNode
-    elif name == "Page" or PageKeys.anyIt(has(it)):
+    elif PageKeys.anyIt(has(it)):
       result = tkPage
     if result != tkNeither and name != (if result == tkNode: "Pages" else: "Page"):
-      r.addNote(nkPageType, id.num)
+      r.addNote(nkPageType, num)
 
 func current(walk: Walk): int =
   ## Index of the node whose kids are being visited, or -1 above the root.
@@ -97,34 +108,38 @@ func current(walk: Walk): int =
   else:
     -1
 
-proc addLeaf(walk: var Walk, id: PdfRef, dict: sink PdfDict, limits: PdfLimits) =
+proc addLeaf(
+    walk: var Walk, id: PdfRef, num: int32, dict: sink PdfDict, limits: PdfLimits
+) =
   if walk.pages.leaves.len >= limits.maxPages:
     raise limitError("maxPages")
-  walk.pages.leaves.add PageLeaf(id: id, parent: walk.current, dict: dict)
+  walk.pages.leaves.add PageLeaf(id: id, num: num, parent: walk.current, dict: dict)
 
 proc takeKids(
-    walk: var Walk, r: var PdfReader, id: PdfRef, dict: PdfDict
+    walk: var Walk, r: var PdfReader, num: int32, dict: PdfDict
 ): seq[PdfObject] =
   ## Returns the kids of a node, or none when an earlier node had the same array.
   result = @[]
   var kids = r.lookUp(dict.getOrDefault("Kids"))
   if kids.value.kind != pkArray:
-    r.addNote(nkPageKids, id.num)
-  elif kids.id.num != 0 and walk.met.hasKeyOrPut(kids.id, vDone):
+    r.addNote(nkPageKids, num)
+  elif kids.id.num != 0 and walk.usedKids.containsOrIncl(kids.id):
     r.addNote(nkPageRepeated, kids.id.num)
   else:
     result = move(kids.value.arrayVal)
 
-proc openNode(walk: var Walk, r: var PdfReader, id: PdfRef, dict: PdfDict) =
+proc openNode(walk: var Walk, r: var PdfReader, id: PdfRef, num: int32, dict: PdfDict) =
   if walk.open.len >= r.limits.maxPageTreeDepth:
     raise limitError("maxPageTreeDepth")
-  var node = PageNode(id: id, parent: walk.current)
+  if dict.getOrDefault("Contents").kind != pkNull:
+    r.addNote(nkNodeContents, num)
+  var node = PageNode(id: id, num: num, parent: walk.current)
   for key in InheritedKeys:
     if key in dict:
       node.attributes[key] = dict.getOrDefault(key)
   walk.open.add OpenNode(
     index: walk.pages.nodes.len,
-    kids: walk.takeKids(r, id, dict),
+    kids: walk.takeKids(r, num, dict),
     pagesBefore: walk.pages.leaves.len,
     count: dict.getOrDefault("Count"),
   )
@@ -133,9 +148,10 @@ proc openNode(walk: var Walk, r: var PdfReader, id: PdfRef, dict: PdfDict) =
 proc closeNode(walk: var Walk, r: var PdfReader) =
   let node = walk.open.pop()
   let id = walk.pages.nodes[node.index].id
+  let num = walk.pages.nodes[node.index].num
   let count = r.lookUp(node.count).value
   if count.kind != pkInt or count.intVal != walk.pages.leaves.len - node.pagesBefore:
-    r.addNote(nkPageCount, id.num)
+    r.addNote(nkPageCount, num)
   if id.num != 0:
     walk.met[id] = vDone
 
@@ -149,12 +165,12 @@ proc meetAgain(walk: var Walk, r: var PdfReader, id: PdfRef) =
     r.addNote(nkPageRepeated, id.num)
   of vPage:
     r.addNote(nkPageRepeated, id.num)
-    walk.addLeaf(id, PdfDict(), r.limits)
+    walk.addLeaf(id, id.num, PdfDict(), r.limits)
   of vUnusable:
     discard
 
-proc meet(walk: var Walk, r: var PdfReader, kid: sink PdfObject, holder: PdfRef) =
-  ## Adds the page or opens the node that `kid`, an entry of `holder`, leads to.
+proc meet(walk: var Walk, r: var PdfReader, kid: sink PdfObject, holder: int32) =
+  ## Adds the page or opens the node that `kid`, an entry of object `holder`, leads to.
   let named =
     if kid.kind == pkRef:
       kid.refVal
@@ -168,38 +184,40 @@ proc meet(walk: var Walk, r: var PdfReader, kid: sink PdfObject, holder: PdfRef)
     if found.id in walk.met:
       walk.meetAgain(r, found.id)
     else:
-      let kind = r.treeKind(found.value, found.id)
+      let num = if found.id.num != 0: found.id.num else: holder
+      let kind = r.treeKind(found.value, num)
       if found.id.num != 0:
         walk.met[found.id] = [vUnusable, vPage, vOpen][ord(kind)]
       case kind
       of tkNeither:
-        r.addNote(nkPageNode, if found.id.num != 0: found.id.num else: holder.num)
+        r.addNote(nkPageNode, num)
       of tkNode:
-        walk.openNode(r, found.id, found.value.dictVal)
+        walk.openNode(r, found.id, num, found.value.dictVal)
       of tkPage:
         let own =
           if found.id.num == 0:
             move(found.value.dictVal)
           else:
             PdfDict()
-        walk.addLeaf(found.id, own, r.limits)
+        walk.addLeaf(found.id, num, own, r.limits)
 
 proc readPages*(r: var PdfReader): PdfPages =
   ## Walks the page tree once and returns its pages in order. Reads each page's
   ## dictionary, but neither its resources nor its contents.
-  ## `/Count` is not relied on. Whatever is no page or node, and a node met a second
+  ## `/Count` is not relied on. A dictionary with `/Type /Page` is a page unless it has
+  ## kids and no contents, and the `/Contents` of a node are left out with a note. Whatever is no page or node, and a node met a second
   ## time, is left out with a note, so a file without a usable tree has no pages.
   ## Raises `PdfSyntaxError` when the file has no catalog, and `PdfLimitError` beyond
   ## `maxPages` pages, `maxPageTreeDepth` levels of nodes or another limit.
   var walk = Walk()
   let catalog = r.catalog
-  walk.meet(r, catalog.dict.getOrDefault("Pages"), catalog.id)
+  walk.meet(r, catalog.dict.getOrDefault("Pages"), catalog.id.num)
   while walk.open.len > 0:
     let top = walk.open.high
     let next = walk.open[top].next
     if next < walk.open[top].kids.len:
       inc walk.open[top].next
-      let holder = walk.pages.nodes[walk.open[top].index].id
+      let holder = walk.pages.nodes[walk.open[top].index].num
       walk.meet(r, move(walk.open[top].kids[next]), holder)
     else:
       walk.closeNode(r)
@@ -288,41 +306,41 @@ const
 func box(key: string): Entry[PdfBox] =
   Entry[PdfBox](key: key, read: readBox, fault: nkBoxWrong)
 
-proc own[T](r: var PdfReader, dict: PdfDict, id: PdfRef, entry: Entry[T]): Option[T] =
+proc own[T](r: var PdfReader, dict: PdfDict, num: int32, entry: Entry[T]): Option[T] =
   ## Reads an entry of `dict`. One that cannot be used is noted and counts as absent.
   result = none(T)
   let value = r.lookUp(dict.getOrDefault(entry.key)).value
   if value.kind != pkNull:
     result = entry.read(r, value)
     if result.isNone:
-      r.addNote(entry.fault, id.num)
+      r.addNote(entry.fault, num)
 
 proc inherited[T](
-    r: var PdfReader, pages: PdfPages, page: PdfPage, parent: int, entry: Entry[T]
+    r: var PdfReader, pages: PdfPages, page: PdfPage, leaf: int, entry: Entry[T]
 ): Option[T] =
   ## Reads an entry of the page, or else of the nearest node above that has it.
-  result = r.own(page.dict, page.id, entry)
-  var above = parent
+  result = r.own(page.dict, pages.leaves[leaf].num, entry)
+  var above = pages.leaves[leaf].parent
   while result.isNone and above >= 0:
-    result = r.own(pages.nodes[above].attributes, pages.nodes[above].id, entry)
+    result = r.own(pages.nodes[above].attributes, pages.nodes[above].num, entry)
     above = pages.nodes[above].parent
 
 proc within(
-    r: var PdfReader, page: PdfPage, box: Option[PdfBox], default: PdfBox
+    r: var PdfReader, num: int32, box: Option[PdfBox], media, default: PdfBox
 ): PdfBox =
   ## Cuts a box to the media box. Returns `default` for one that is absent or outside.
   result = default
   if box.isSome:
-    let cut = box.get.cutTo(page.mediaBox)
+    let cut = box.get.cutTo(media)
     if cut.isEmpty:
-      r.addNote(nkBoxWrong, page.id.num)
+      r.addNote(nkBoxWrong, num)
     else:
       result = cut
 
-proc readContents(r: var PdfReader, page: PdfPage): seq[PdfRef] =
+proc readContents(r: var PdfReader, dict: PdfDict, num: int32): seq[PdfRef] =
   ## Returns the page's content streams, which stay in the file.
   result = @[]
-  let contents = r.lookUp(page.dict.getOrDefault("Contents"))
+  let contents = r.lookUp(dict.getOrDefault("Contents"))
   case contents.value.kind
   of pkStream:
     result.add contents.id
@@ -346,10 +364,10 @@ proc readContents(r: var PdfReader, page: PdfPage): seq[PdfRef] =
       if stream.num != 0:
         result.add stream
       else:
-        r.addNote(nkContentsWrong, page.id.num)
+        r.addNote(nkContentsWrong, num)
   else:
     if contents.id.num != 0 or contents.value.kind != pkNull:
-      r.addNote(nkContentsWrong, page.id.num)
+      r.addNote(nkContentsWrong, num)
 
 proc page*(r: var PdfReader, pages: PdfPages, i: int): PdfPage =
   ## Returns page `i`, counted from 0. `pages` must come from the same reader.
@@ -370,20 +388,21 @@ proc page*(r: var PdfReader, pages: PdfPages, i: int): PdfPage =
     if found.value.kind == pkDict:
       result.dict = move(found.value.dictVal)
 
-  let media = r.inherited(pages, result, leaf.parent, box("MediaBox"))
+  let num = leaf.num
+  let media = r.inherited(pages, result, i, box("MediaBox"))
   if media.isNone:
-    r.addNote(nkMediaBoxMissing, leaf.id.num)
+    r.addNote(nkMediaBoxMissing, num)
   result.mediaBox = media.get(Letter)
-  let crop = r.inherited(pages, result, leaf.parent, box("CropBox"))
-  result.cropBox = r.within(result, crop, result.mediaBox)
-  let bleed = r.own(result.dict, leaf.id, box("BleedBox"))
-  result.bleedBox = r.within(result, bleed, result.cropBox)
-  let trim = r.own(result.dict, leaf.id, box("TrimBox"))
-  result.trimBox = r.within(result, trim, result.cropBox)
-  let art = r.own(result.dict, leaf.id, box("ArtBox"))
-  result.artBox = r.within(result, art, result.cropBox)
+  let crop = r.inherited(pages, result, i, box("CropBox"))
+  result.cropBox = r.within(num, crop, result.mediaBox, result.mediaBox)
+  let bleed = r.own(result.dict, num, box("BleedBox"))
+  result.bleedBox = r.within(num, bleed, result.mediaBox, result.cropBox)
+  let trim = r.own(result.dict, num, box("TrimBox"))
+  result.trimBox = r.within(num, trim, result.mediaBox, result.cropBox)
+  let art = r.own(result.dict, num, box("ArtBox"))
+  result.artBox = r.within(num, art, result.mediaBox, result.cropBox)
 
-  result.rotation = r.inherited(pages, result, leaf.parent, Rotate).get(0)
-  result.userUnit = r.own(result.dict, leaf.id, UserUnit).get(1.0)
-  result.resources = r.inherited(pages, result, leaf.parent, Resources).get(PdfDict())
-  result.contents = r.readContents(result)
+  result.rotation = r.inherited(pages, result, i, Rotate).get(0)
+  result.userUnit = r.own(result.dict, num, UserUnit).get(1.0)
+  result.resources = r.inherited(pages, result, i, Resources).get(PdfDict())
+  result.contents = r.readContents(result.dict, num)

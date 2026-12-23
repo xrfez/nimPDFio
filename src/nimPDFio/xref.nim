@@ -48,6 +48,7 @@ type
     nkPageKids = "the page tree node has no usable /Kids"
     nkPageCount =
       "the page tree node's /Count is not the number of pages found below it"
+    nkNodeContents = "the page tree node has /Contents, which only a page can show"
     nkPageLoop = "the page tree node is its own ancestor"
     nkPageRepeated = "the page tree holds the object more than once"
     nkBoxWrong =

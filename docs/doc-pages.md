@@ -57,7 +57,8 @@ that `readPages` raises `PdfLimitError`. An index without a page raises `PdfErro
 
 ## Faults that are worked around
 
-These are added to the reader's `notes`, each once.
+These are added to the reader's `notes`, each once per object. A fault in a page or node that is written
+inside the tree has the number of the object that holds it.
 
 | Note | What is done |
 |---|---|
@@ -65,7 +66,8 @@ These are added to the reader's `notes`, each once.
 | `nkRootWrong` | The catalog was found by its `/Type`. The note has its number. |
 | `nkCatalogType` | The dictionary at `/Root` is used, as it has pages, although its `/Type` is not `/Catalog`. |
 | `nkPageNode` | An entry of the tree that is neither page nor node is left out. The note has its number, or that of the node which holds it. When it is the catalog's number, `/Pages` is missing. |
-| `nkPageType` | A page or node is told by its keys. |
+| `nkPageType` | A page or node is told by its keys. With `/Type /Page` it is a page, unless it has a `/Kids` array with entries and no `/Contents`. Otherwise such an array makes a node, even beside `/Contents`. |
+| `nkNodeContents` | The `/Contents` of a node is not shown. |
 | `nkPageKids` | A node without an array of kids has no pages. |
 | `nkPageCount` | The pages found count, not `/Count`. |
 | `nkPageLoop` | A node met below itself is left out there. |

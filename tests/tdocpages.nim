@@ -1,5 +1,23 @@
-## Before the modules existed, importing them failed. Each guard was removed alone, and the
-## case named for it failed.
+## Before the modules existed, importing them failed. Each guard of `pages` was removed
+## alone, and the case named beside it failed.
+##
+## - contents or empty /Kids beside /Type /Page: kidsBesideContents, typedPageWithoutKids
+## - an empty /Kids is no kids, and kids outweigh /Contents: kidsBesideContents
+## - the notes on a mended /Type and on a node's /Contents: kindsWithoutType
+## - the holder's number for what is written in the tree: unusableKids
+## - that number passed on to the kids: mendsInsideTheTree
+## - /Kids remembered apart from other objects: kidsArrayFirstMetAsKid
+## - a /Kids array used once, and a page listed twice: objectsMetTwice
+## - /Kids must be an array: kidsMissing
+## - maxPages and maxPageTreeDepth: treeLimits
+## - /Count checked: countIsOnlyAHint
+## - a loop noted, and an object met through a second reference: nodeAboveItself
+## - an object met before is not loaded again: largeObjectListedOften
+## - no page at that index: noSuchPage
+## - a box of four numbers around an area: mediaBoxMissing
+## - a box off the media box: boxesCutToMediaBox
+## - quarter turns and a positive /UserUnit: mendsInsideTheTree
+## - contents must be streams: contents
 
 import std/[assertions, importutils, sequtils, strutils, tables, times]
 import nimPDFio/[document, limits, objects, reader]
@@ -324,10 +342,13 @@ block largeObjectListedOften:
 
 block unusableKids:
   let page = "<<" & Sized & ">>"
-  for kid in ["null", "7", "(a)", "<<>>", "<</Type/Font>>", ")", "4 0 R", "9 0 R"]:
+  const Cut = "<<>>stream\nno end"
+  for kid in ["null", "7", "(a)", "<<>>", "<</Type/Font>>", ")", "4 0 R", "9 0 R", Cut]:
     var notes = @[note(nkPageNode, 4)]
     if kid in [")", "4 0 R"]:
       notes.add note(nkObjectUnreadable, 4)
+    if kid == Cut:
+      notes.add [note(nkLengthMissing, 4), note(nkStreamCut, 4)]
     if kid == "9 0 R":
       notes = @[note(nkPageNode, 9)]
     let pdf = tree("<</Type/Pages/Kids[4 0 R 4 0 R 3 0 R]/Count 1>>", page, kid)
@@ -367,8 +388,77 @@ block kindsWithoutType:
     doAssert tree(typed, "<<" & keys & ">>").nums(notes) == @[3], keys
   # A page with nothing but its /Type is one.
   doAssert tree(typed, "<</Type/Page>>").nums == @[3]
-  # A node that also has contents is one.
-  doAssert tree("<</Type/Pages/Kids[3 0 R]/Count 1/Contents 3 0 R>>", page).nums == @[3]
+  # A node that also has contents is one, and says that they are not shown.
+  doAssert tree("<</Type/Pages/Kids[3 0 R]/Count 1/Contents 3 0 R>>", page).nums(
+    [note(nkNodeContents, 2)]
+  ) == @[3]
+
+block kidsBesideContents:
+  let page = "<<" & Sized & ">>"
+  for kind in ["", "/Type 5", "/Type/Font"]:
+    let root = "<<" & kind & "/Kids[3 0 R]/Count 1/Contents 9 0 R>>"
+    doAssert tree(root, page).nums([note(nkPageType, 2), note(nkNodeContents, 2)]) ==
+      @[3], kind
+  # Without kids that are there, or with /Type /Page, it is a page.
+  let below = "<</Type/Pages/Kids[3 0 R]/Count 1" & Media & ">>"
+  for kids in ["/Kids[]", "/Kids 9 0 R", "/Kids 7"]:
+    doAssert tree(below, "<<" & kids & "/Contents[]>>").nums([note(nkPageType, 3)]) ==
+      @[3], kids
+  doAssert tree(below, "<</Type/Page/Kids[2 0 R]/Contents[]>>").nums == @[3]
+
+block typedPageWithoutKids:
+  let below = "<</Type/Pages/Kids[3 0 R]/Count 1" & Media & ">>"
+  for kids in ["/Kids[]", "/Kids 9 0 R", "/Kids 7", "/Kids 4 0 R"]:
+    doAssert tree(below, "<</Type/Page" & kids & ">>", "[]").nums == @[3], kids
+  doAssert tree("<</Type/Page/Kids[]" & Media & ">>").nums == @[2]
+
+block kidsArrayFirstMetAsKid:
+  let pdf = tree(
+    "<</Type/Pages/Kids[3 0 R 4 0 R]/Count 1>>",
+    "[5 0 R]",
+    "<</Type/Pages/Kids 3 0 R/Count 1>>",
+    "<<" & Sized & ">>",
+  )
+  doAssert pdf.nums([note(nkPageNode, 3)]) == @[5]
+
+block mendsInsideTheTree:
+  # A page or node written in the tree is noted by the object that holds it.
+  let page = "<</Type/Page>>"
+  discard allPages(
+    tree(
+      "<</Type/Pages/Kids[" & page & " 3 0 R]/Count 2>>",
+      "<</Type/Pages/Kids[" & page & "]/Count 1>>",
+    ),
+    [note(nkMediaBoxMissing, 2), note(nkMediaBoxMissing, 3)],
+  )
+  let faulty =
+    "<</MediaBox[0 0 9 9]/CropBox[20 20 30 30]/TrimBox 7/Rotate 1/UserUnit 0" &
+    "/Resources 7/Contents 7>>"
+  let node = "<</Kids[" & faulty & "]/Count 5/Contents 7>>"
+  let found = allPages(
+    tree(
+      "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+      "<</Type/Pages/Kids[" & node & " null]/Count 1>>",
+    ),
+    [
+      note(nkPageType, 3),
+      note(nkNodeContents, 3),
+      note(nkPageCount, 3),
+      note(nkPageNode, 3),
+      note(nkBoxWrong, 3),
+      note(nkRotateWrong, 3),
+      note(nkUserUnitWrong, 3),
+      note(nkResourcesWrong, 3),
+      note(nkContentsWrong, 3),
+    ],
+  )
+  doAssert found.len == 1
+  # A node written inside another passes the number on.
+  let inner = "<</Type/Pages/Kids 7/Count 0>>"
+  discard allPages(
+    tree("<</Type/Pages/Kids[<</Type/Pages/Kids[" & inner & "]/Count 0>>]/Count 0>>"),
+    [note(nkPageKids, 2)],
+  )
 
 block treeLimits:
   let pdf = documentOf(33)
