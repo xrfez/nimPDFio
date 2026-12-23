@@ -23,14 +23,27 @@
 ## Status, both counts and every byte of the buffer (and of the guard behind it) must be
 ## equal. `-d:inflateDiffInputs=N` runs N inputs (the suite runs a few seconds' worth).
 ##
+## The growing form (`inflate`, `inflateRaw`): empty input and output, every limit below,
+## at and above the size, streams cut at every byte, damaged ones and a wrong Adler-32,
+## each with the bytes that came before; a stored block that claims more than is there;
+## and the fuzz target's checks (`fuzz/finflate`) on fixed seeds, memory held included.
+##
 ## Without nimPDFio/inflate the import fails before any fixture can run.
 ## Seen to fail: with the over-subscription test in `build` taken out, the
 ## three sets of ones were taken ("over-subscribed code lengths: isOk");
 ## with the end of `inflateCodes` allowing a match past `dst.len`, "the bomb
 ## wrote past the buffer"; with the distance check `d > o` dropped, "distance
-## before the start: ..." (and the fuzz run fell over an index).
+## before the start: ..." (and the fuzz run fell over an index). For the growing form:
+## without the limit in `grow`, "limit -1: isOk"; without the copy of a match's part
+## before the limit, "lost bytes before the limit"; with a stored block's length not
+## held to the input, "lost stored bytes", and with its status always the limit's,
+## "stored, limit ...: isTooLong"; with room made for 1 MB at once, "believed the
+## stored length"; with the size doubled from the bytes written and not from the
+## length, "holds too much memory"; without the last `setLen`, "limit 13: isTooShort";
+## with a negative limit let through, a RangeDefect.
 
-import std/[sequtils, times]
+import std/[assertions, sequtils, times]
+import fuzz/finflate
 import nimPDFio/inflate
 import utils/deflatewrite
 from utils/inflateref import nil
@@ -612,6 +625,136 @@ proc checkDamagedStreams() =
     when DiffInputs > 100_000:
       echo "differential: ", DiffInputs, " inputs, ", cpuTime() - t0, " s"
 
+proc growing(z: openArray[byte], limit: int, raw: bool): Inflated =
+  if raw:
+    inflateRaw(z, limit)
+  else:
+    inflate(z, limit)
+
+proc checkGrowingLimits() =
+  for raw in [true, false]:
+    let empty = growing([], 0, raw)
+    doAssert empty.status == isTruncated and empty.data.len == 0
+    for stream in [deflateStored([]), deflateFixed([]), deflateDynamic([])]:
+      let src =
+        if raw:
+          stream
+        else:
+          zlibWrap(stream, [])
+      let zero = growing(src, 0, raw)
+      doAssert zero.status == isOk and zero.data.len == 0 and zero.used == src.len
+    let data = bytesOf("abcabcabcabc")
+    for stream in [deflateFixed(data), deflateDynamic(data), deflateStored(data)]:
+      let src =
+        if raw:
+          stream
+        else:
+          zlibWrap(stream, data)
+      for limit in -1 ..< data.len:
+        let short = growing(src, limit, raw)
+        doAssert short.status == isTooLong, "limit " & $limit & ": " & $short.status
+        doAssert short.data == data[0 ..< max(0, limit)], "lost bytes before the limit"
+      for limit in [data.len, data.len + 1, high(int)]:
+        let full = growing(src, limit, raw)
+        doAssert full.status == isOk, "limit " & $limit & ": " & $full.status
+        doAssert full.data == data and full.used == src.len, "wrong length"
+      let padded = growing(src & @[0'u8], 100, raw)
+      doAssert padded.status == (if raw: isOk else: isTrailing)
+      doAssert padded.data == data and padded.used == src.len
+
+proc checkGrowingStored() =
+  ## A stored block that claims 65,535 bytes, of which 17 are there.
+  let data = patterned(70_000)
+  let stored = deflateStored(data)
+  for raw in [true, false]:
+    let src =
+      if raw:
+        stored
+      else:
+        zlibWrap(stored, data)
+    let cut = src[0 ..< (if raw: 5 else: 7) + 17]
+    for (limit, status) in {
+      high(int): isTruncated, 100: isTruncated, 17: isTruncated, 16: isTooLong
+    }:
+      let part = growing(cut, limit, raw)
+      doAssert part.status == status, "stored, limit " & $limit & ": " & $part.status
+      doAssert part.data == data[0 ..< min(17, limit)], "lost stored bytes"
+      doAssert part.data.capacity <= 1024, "believed the stored length"
+    let full = growing(src, high(int), raw)
+    doAssert full.status == isOk and full.data == data
+
+proc checkGrowingDamage() =
+  let data = patterned(3_000)
+  for stream in [deflateStored(data), deflateFixed(data), deflateDynamic(data)]:
+    for raw in [true, false]:
+      let src =
+        if raw:
+          stream
+        else:
+          zlibWrap(stream, data)
+      for size in 0 ..< src.len:
+        let part = growing(src[0 ..< size], high(int), raw)
+        doAssert part.status == isTruncated, "cut at " & $size & ": " & $part.status
+        doAssert part.data == data[0 ..< part.data.len], "cut at " & $size
+  var w = BitWriter()
+  w.putStored(data.toOpenArray(0, 9), false)
+  w.put(7, 3) # reserved block type
+  let bad = w.finish()
+  for damaged in [inflateRaw(bad, 100), inflate(zlibWrap(bad, []), 100)]:
+    doAssert damaged.status == isBadBlockType and damaged.data == data[0 ..< 10]
+  var z = zlibDynamic(data)
+  z[^1] = z[^1] xor 1
+  let wrong = inflate(z, high(int))
+  doAssert wrong.status == isBadAdler and wrong.data == data
+  let noSum = inflate(z.toOpenArray(0, z.high - 1), high(int))
+  doAssert noSum.status == isTruncated and noSum.data == data
+  doAssert inflate([0'u8, 0], 100).status == isBadHeader
+
+proc checkGrowingZeros() =
+  let data = newSeq[byte](1 shl 20)
+  # zlib.compress(bytes(1 << 20)), with header and checksum stripped.
+  let stream =
+    @[0xed'u8, 0xc1, 0x31, 1, 0, 0, 0, 0xc2, 0xa0, 0xf5, 0x4f, 0x6d, 8, 0x5f, 0xa0] &
+    repeat(0'u8, 1016) & @[0x3e'u8, 3]
+  for raw in [true, false]:
+    let src =
+      if raw:
+        stream
+      else:
+        zlibWrap(stream, data)
+    let full = growing(src, data.len, raw)
+    doAssert full.status == isOk and full.data == data
+    let short = growing(src, data.len - 1, raw)
+    doAssert short.status == isTooLong and short.data == data[0 .. ^2]
+    let half = growing(src[0 ..< src.len div 2], data.len, raw)
+    doAssert half.status == isTruncated
+    doAssert half.data.len in data.len div 3 ..< data.len
+    doAssert half.data == data[0 ..< half.data.len]
+    checkGrowing(src[0 ..< src.len div 2], data.len, raw)
+    # every size of a growing output, in steps of about 1 kB: what it holds beside it
+    for size in 16 .. 80:
+      checkGrowing(src[0 ..< size], 1 shl 17, raw)
+
+proc checkFuzzInputs() =
+  ## The fuzz target's checks on damaged and random streams of fixed seeds.
+  exercise([])
+  for seed in [13'u64, 712]:
+    var rng = Lcg(s: seed)
+    let data = randomBytes(1024, seed, 4)
+    let seeds = [
+      deflateStored(data),
+      deflateFixed(data),
+      deflateDynamic(data),
+      zlibStored(data),
+      zlibFixed(data),
+      zlibDynamic(data),
+    ]
+    for i in 0 ..< 600:
+      var src = seeds[i mod seeds.len]
+      src[rng.next() mod src.len] = byte(rng.next() and 255)
+      exercise(src)
+      exercise(randomBytes(i, uint64(rng.next())))
+
 proc main*() =
   checkExamples()
   checkBlockHeaders()
@@ -619,6 +762,11 @@ proc main*() =
   checkCodes()
   checkLengths()
   checkDamagedStreams()
+  checkGrowingLimits()
+  checkGrowingStored()
+  checkGrowingDamage()
+  checkGrowingZeros()
+  checkFuzzInputs()
   echo "tinflate: ok"
 
 when isMainModule:
