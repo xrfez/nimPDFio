@@ -72,6 +72,17 @@ type
       "the map is left out, as its /Neatline, or else the crop box, is no outline"
     nkMapRegistration = "the map's /Registration differs from its /CTM, which is used"
     nkMapParams = "some of the map's /Projection or /Display is left out"
+    nkLayerList = "/OCProperties or its /OCGs cannot be used"
+    nkLayerGroup = "a layer is no dictionary with an object number of its own"
+    nkLayerType = "the layer has a missing or wrong /Type"
+    nkLayerName = "a layer or configuration has a missing or partly unreadable /Name"
+    nkLayerConfig = "a configuration of the layers has an entry that cannot be used"
+    nkLayerOrder = "/Order holds something that is no listed layer, label or array"
+    nkLayerRepeated = "the lists of layers hold the object more than once"
+    nkLayerOnAndOff = "the layer is both in /ON and in /OFF"
+    nkLayerUnlisted = "pages use layers that /OCProperties does not list"
+    nkLayerAutomatic = "/Usage or /AS changes layers by itself, which is not applied"
+    nkLayerSearchCut = "the search for unlisted layers left something out at a limit"
 
   PdfNote* = object ## One fault that was worked around.
     what*: PdfNoteKind

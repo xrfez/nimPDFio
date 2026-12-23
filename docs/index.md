@@ -7,3 +7,4 @@
 - [Reading PDF data](reading.md)
 - [The catalog and pages of a file](doc-pages.md)
 - [Where a map on a page lies in the world](doc-map-position.md)
+- [List the layers of a file](doc-list-the-layers.md)

@@ -1,9 +1,9 @@
 ## A page in paint order. Each item carries its paint, bounds, clip and visibility.
 ## Only a group spans multiple items. Paths and glyph outlines share geometry pools.
-import ../geometry
+import ../[geometry, layerid]
+export layerid
 
 type
-  LayerId* = distinct int32 ## Index into a page's layers.
   VisId* = distinct int32 ## Index into a drawing list's visibility rules.
   ClipId* = distinct int32 ## Index of the innermost link in a clip chain.
   PathId* = distinct int32 ## Index into the shared path geometry.
@@ -148,13 +148,11 @@ type
     verbPool: seq[PathVerb]
     pointPool: seq[Point]
 
-func `==`*(a, b: LayerId): bool {.borrow.} ## Compare two layer IDs.
 func `==`*(a, b: VisId): bool {.borrow.} ## Compare two visibility rule IDs.
 func `==`*(a, b: ClipId): bool {.borrow.} ## Compare two clip IDs.
 func `==`*(a, b: PathId): bool {.borrow.} ## Compare two path IDs.
 
 const
-  NoLayer* = LayerId(-1) ## No layer is associated with the rule.
   Always* = VisId(0) ## The rule for unconditional visibility.
   WholePage* = ClipId(0) ## The root clip, covering the page.
 

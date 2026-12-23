@@ -24,6 +24,15 @@ type
     maxMapBytes*: int = 64 * 1024 * 1024
       ## Approximate memory of the objects looked up for the map positions of one page.
       ## An object counts each time it is looked up.
+    maxLayers*: int = 100_000
+    maxLayerDepth*: int = 64
+      ## Nesting of the layer panel and of form XObjects searched for layers. The search
+      ## leaves out what lies deeper and raises no error.
+    maxLayerTextBytes*: int = 16 * 1024 * 1024
+      ## The names and labels of all layers together, as stored in the file.
+    maxLayerSearch*: int = 10_000_000
+      ## Resources looked at in the search for unlisted layers. The search ends there and
+      ## raises no error.
     maxCachedBytes*: int = 64 * 1024 * 1024
       ## Approximate memory for parsed objects that a reader keeps. Exceeding it raises
       ## no error: the reader parses the objects again. 0 keeps none.
