@@ -36,6 +36,8 @@ let tablePdf = report.take()
 echo tablePdf[0..7]  # %PDF-1.7
 ```
 
+Guides: [docs/index.md](docs/index.md)
+
 ## Writing pages
 
 For page-by-page output, start with `initPdfDocument()`. Pass a `PageSize` in
