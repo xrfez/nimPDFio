@@ -3,15 +3,17 @@
 ## not refused), the Adobe mark ignored or /ColorTransform ignored ("samples differ"),
 ## the "no picture" refusal taken out (an empty picture came back), the row count taken
 ## as the full height ("decodedRows"), damage reported as a cut (the damaged case),
-## an Adobe mark after the frame header ignored (first pixel 19,213,116,27),
-## a segment length not checked (IndexDefect), a mark after the scan counted,
-## an APP14 that is not Adobe counted.
+## the headers read by a peek that stops at the frame header (a mark behind it is not
+## seen: first pixel 19,213,116,27), a marker walk of our own in place of the decoder's
+## (stray bytes hide the mark, and a mark behind a refused table is reported),
+## `colorTransform` always 0 or always 1 ("writer /ColorTransform"), a stream without
+## a frame header accepted ("nothing_to_show").
 ##
 ## JPEG pictures as PDF image samples (`nimPDFio/images/dct`): every stream of
 ## tests/data/jpeg against its stored samples, /ColorTransform against the Adobe
 ## mark, cut and damaged streams, and the pixel limit.
 
-import std/[options, os, strutils]
+import std/[assertions, options, os, strutils]
 import nimPDFio/[jpeg, objects]
 import nimPDFio/images/[dct, raw]
 
@@ -118,6 +120,8 @@ block every_fixture_matches_its_samples:
     # three components come out as RGB; grey and four components as stored (YCCK as CMYK)
     let ext = if comps == 3: ".rgb" else: ".stored"
     doAssert image.samples == expected(name, ext), name & ": samples differ"
+    doAssert info.colorTransform == ord(f[4] in ["ycbcr", "ycck"]),
+      name & ": writer /ColorTransform was " & $info.colorTransform
     seen.incl byte(comps)
   doAssert seen == {1'u8, 3, 4}
 
@@ -125,7 +129,8 @@ block adobe_mark_is_reported:
   doAssert jpegInfo(fixture("cmyk_32x24_q90")).adobeTransform == some(0)
   doAssert jpegInfo(fixture("ycck_32x24_q90")).adobeTransform == some(2)
   doAssert jpegInfo(fixture("rgb_33x17_q90")).adobeTransform == some(0)
-  doAssert jpegInfo(fixture("grey_7x5_q75")).adobeTransform.isNone
+  doAssert jpegInfo(fixture("grey_7x5_q75")).adobeTransform.isNone,
+    "grey without an Adobe mark"
   doAssert jpegInfo(fixture("enc_cmyk_jfif_24x16")).adobeTransform.isNone
 
 block color_transform_against_the_adobe_mark:
@@ -189,6 +194,64 @@ block adobe_after_the_frame_header:
       "first pixel " & $int(image.samples[0]) & "," & $int(image.samples[1]) & "," &
         $int(image.samples[2]) & "," & $int(image.samples[3]) & " choice " & $choice
 
+block decoder_reads_markers_through_the_first_scan:
+  let
+    src = fixture("ycck_32x24_q90")
+    late = adobeBehindFrame(src)
+    samples = expected("ycck_32x24_q90", ".stored")
+  var failures: seq[string] = @[]
+  for (data, at, placement) in [
+    (src, 2, "before frame"), (late, throughFrame(late).len, "after frame")
+  ]:
+    doAssert data[at ..< at + 2] == @[0xFF'u8, 0xEE]
+    for stray in ["\x00", "\xFF\x00", "xyz"]:
+      let
+        altered = data[0 ..< at] & bytes(stray) & data[at ..^ 1]
+        label = placement & " after " & escape(stray)
+        info = jpegInfo(altered)
+      if info.adobeTransform != some(2) or info.colorTransform != 1:
+        failures.add label & ": jpegInfo reports " & $info.adobeTransform &
+          " and /ColorTransform " & $info.colorTransform
+      for choice in [none(int), some(0), some(1)]:
+        let image = decode(altered, choice)
+        if image.samples != samples:
+          failures.add label & " with " & $choice & ": first pixel " &
+            $[
+              int(image.samples[0]),
+              int(image.samples[1]),
+              int(image.samples[2]),
+              int(image.samples[3]),
+            ]
+
+  let refused =
+    throughFrame(remarked(src)) & bytes("\xFF\xC4\x00\x03\x00") & src[2 ..< 18]
+  let mark = jpegInfo(refused).adobeTransform
+  if mark.isSome:
+    failures.add "jpegInfo reports a mark beyond a refused table: " & $mark
+  doAssertRaises PdfError:
+    discard decode(refused)
+  doAssert failures.len == 0, failures.join("\n")
+
+block last_adobe_mark_wins:
+  let
+    src = fixture("ycck_32x24_q90")
+    head = throughFrame(src)
+    mark = src[2 ..< 18]
+    plain = asStored(src)
+    converted = expected("ycck_32x24_q90", ".stored")
+  for last in [0, 2]:
+    var firstMark = head
+    firstMark[17] = byte(2 - last)
+    var lastMark = mark
+    lastMark[^1] = byte(last)
+    let data = firstMark & lastMark & src[head.len ..^ 1]
+    let info = jpegInfo(data)
+    doAssert info.adobeTransform == some(last), "last Adobe mark"
+    doAssert info.colorTransform == ord(last == 2), "last Adobe mark's /ColorTransform"
+    for choice in [none(int), some(0), some(1)]:
+      doAssert decode(data, choice).samples == (if last == 0: plain else: converted),
+        "last Adobe mark samples"
+
 block adobe_after_the_scan_does_not_count:
   let src = fixture("grey_7x5_q75")
   var p = 0
@@ -200,6 +263,28 @@ block adobe_after_the_scan_does_not_count:
   data.add byte(2)
   let info = jpegInfo(data)
   doAssert info.adobeTransform.isNone, "mark after the scan: " & $info.adobeTransform
+
+block adobe_between_progressive_scans_does_not_count:
+  let
+    name = "enc_prog_420_7x3"
+    src = remarked(fixture(name))
+  var data = newString(src.len)
+  for i, b in src:
+    data[i] = char(b)
+  let firstScan = data.find("\xFF\xDA")
+  doAssert firstScan >= 0
+  let secondScan = data.find("\xFF\xDA", firstScan + 2)
+  doAssert secondScan > firstScan
+  let late = bytes(
+    data[0 ..< secondScan] & "\xFF\xEE\x00\x0EAdobe\x00\x64\x00\x00\x00\x00\x00" &
+      data[secondScan ..^ 1]
+  )
+  let info = jpegInfo(late)
+  doAssert info.adobeTransform.isNone and info.colorTransform == 1, "mark between scans"
+  let image = decode(late)
+  doAssert image.status == rsWhole and image.samples == expected(name, ".rgb"),
+    "mark between scans changed samples"
+  doAssert decode(late, some(0)).samples == expected(name, ".stored")
 
 block app14_that_is_not_adobe:
   var data = throughFrame(fixture("grey_64x48_q75"))
@@ -227,6 +312,8 @@ block short_adobe_mark_is_not_a_defect:
 
 block component_letters_say_rgb_without_a_mark:
   let data = remarked(fixture("rgb_33x17_q90"))
+  let info = jpegInfo(data)
+  doAssert info.adobeTransform.isNone and info.colorTransform == 0, "unmarked RGB"
   doAssert decode(data).samples == expected("rgb_33x17_q90", ".rgb"), "samples differ"
   doAssert decode(data, some(1)).samples != expected("rgb_33x17_q90", ".rgb")
 
