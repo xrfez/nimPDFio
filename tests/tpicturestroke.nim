@@ -1,11 +1,14 @@
 ## With the optional picture module absent, the public import fails.
 ## Disabled stroke dispatch loses cap area. Removing the pick margin, pen
-## validation, mitre limit, dash validation or dash budget fails below. So does
+## validation, mitre limit or dash validation fails below. So does
 ## widening a thin pen to a pixel, drawing its round caps without their area, taking
 ## the inner side of a wide pen's short turns past the centre, a pick margin that
 ## follows the mitre limit, and work that grows faster than the length of the lines.
 ## Inflating a thin pen changes the smooth ring. Inflating a wide pen by two
 ## pixels pushes tight turns past the width bound.
+## Restoring the dash budget skips a 1024-pixel line and a finely digitised path.
+## Stepping a fine pattern lets its phase affect the pixels. Treating coincident
+## points as dash segments loses the round dot.
 import std/[assertions, math, random]
 import nimPDFio/[geometry, draw/list, draw/build, picture/picture]
 import nimPDFio/picture/[coverage, stroke]
@@ -14,33 +17,45 @@ const
   Page = Box(x0: -100, y0: -100, x1: 100, y1: 100)
   View = PictureView(toPixels: IdentityMatrix, width: 16, height: 16)
 
-proc stroke(b: var DrawBuilder, style: StrokeStyle, dashes: openArray[float32] = []) =
+proc stroke(
+    b: var DrawBuilder,
+    style: StrokeStyle,
+    dashes: openArray[float32] = [],
+    alpha = 1'f32,
+) =
   b.addItem(
     DrawItem(
       kind: dkStroke,
       data: b.endPath().int32,
       paint: b.addPaint(Paint(rgb: [255'u8, 255, 255])),
       style: b.addStyle(style, dashes),
+      alpha: alpha,
     )
   )
 
 proc chain(
-    points: openArray[Point], style: StrokeStyle, dashes: openArray[float32] = []
+    points: openArray[Point],
+    style: StrokeStyle,
+    dashes: openArray[float32] = [],
+    page = Page,
+    alpha = 1'f32,
 ): DrawList =
-  var b = initDrawBuilder(Page)
+  var b = initDrawBuilder(page)
   b.moveTo(points[0])
   for i in 1 ..< points.len:
     b.lineTo(points[i])
-  b.stroke(style, dashes)
+  b.stroke(style, dashes, alpha)
   result = b.finish()
 
 proc render(list: DrawList, view = View): seq[byte] =
   picture(list, list.shown([]), view, view.width * view.height).rgba
 
-proc alphaArea(list: DrawList): float64 =
-  let rgba = list.render()
+proc alphaArea(rgba: openArray[byte]): float64 =
   for i in 0 ..< rgba.len div 4:
     result += rgba[4 * i + 3].float64 / 255
+
+proc alphaArea(list: DrawList): float64 =
+  list.render().alphaArea
 
 const Line = [Point(x: 4, y: 8), Point(x: 10, y: 8)]
 
@@ -162,55 +177,103 @@ block invalidStyle:
   doAssert skipped(StrokeStyle(width: 1), [8'f32, -1]) == 1, "negative dash"
   doAssert skipped(StrokeStyle(width: 1), [0'f32, 0], [Line[0], Line[0]]) == 1,
     "empty dash period"
-  doAssert skipped(StrokeStyle(width: 1), [0'f32, 0.00001]) == 1, "dash step limit"
 
-block dashLimit:
-  # The second line needs too many dashes. Those of the first must not stay behind.
-  var b = initDrawBuilder(Page)
-  b.moveTo(Point(x: 4, y: 8))
-  b.lineTo(Point(x: 5, y: 8))
-  b.lineTo(Point(x: 5, y: 80))
-  b.stroke(StrokeStyle(width: 2), [1e-4'f32, 1e-5])
-  b.moveTo(Point(x: 9, y: 2))
-  b.lineTo(Point(x: 9, y: 3))
-  b.stroke(StrokeStyle(width: 1))
+block subpixelDashes:
+  const
+    WidePage = Box(x0: -1, y0: 0, x1: 1025, y1: 10)
+    Points = [Point(y: 4), Point(x: 1024, y: 4)]
+    Style = StrokeStyle(width: 2)
   let
-    list = b.finish()
-    view = PictureView(toPixels: IdentityMatrix, width: 16, height: 80)
-    img = picture(list, list.shown([]), view, 16 * 80)
-  var area = 0.0
-  for i in 0 ..< 16 * 80:
-    area += img.rgba[4 * i + 3].float64 / 255
-  doAssert img.skipped[dkStroke] == 1 and abs(area - 1) < 0.01,
-    "a refused stroke leaves nothing behind"
+    list = chain(Points, Style, [0.001'f32, 0.001], WidePage)
+    view = PictureView(toPixels: IdentityMatrix, width: 1024, height: 8)
+    img = picture(list, list.shown([]), view, 1024 * 8)
+    solid = chain(Points, Style, page = WidePage).render(view)
+    ratio = img.rgba.alphaArea / solid.alphaArea
+  doAssert img.skipped[dkStroke] == 0 and abs(ratio - 0.5) <= 0.02,
+    "fine dashes paint half of the solid stroke's ink"
+  for x in [0, 512]:
+    var tile = view
+    tile.width = 512
+    tile.toPixels[4] -= x.float64
+    let small = list.render(tile)
+    for row in 0 ..< view.height:
+      let
+        wholeAt = (row * view.width + x) * 4
+        tileAt = row * tile.width * 4
+        count = tile.width * 4
+      doAssert img.rgba[wholeAt ..< wholeAt + count] == small[tileAt ..< tileAt + count],
+        "fine dashes agree byte for byte in the whole view and both halves"
 
-  # No single line passes the limit here, but all of them together do.
-  var points = @[Point(x: 4, y: 8)]
-  for i in 1 .. 4:
-    points.add(Point(x: float32(4 + 6 * (i mod 2)), y: 8))
-  let many = chain(points, StrokeStyle(width: 1), [0'f32, 2e-5])
-  doAssert picture(many, many.shown([]), View, 256).skipped[dkStroke] == 1,
-    "the dash limit holds for the whole stroke"
-
-  # So many repetitions that adding one more no longer changes their count. The line
-  # passes the picture by, but its box does not.
-  let stalled = chain(
+  # A line whose box meets the picture, but whose outline passes by it.
+  let outside = chain(
     [Point(x: -50, y: 20), Point(x: 20, y: -50)],
     StrokeStyle(width: 1),
     [1e-30'f32, 1e-30],
   )
-  doAssert picture(stalled, stalled.shown([]), View, 256).skipped[dkStroke] == 1,
-    "an endless pattern is given up"
+  let blank = picture(outside, outside.shown([]), View, 256)
+  doAssert blank.rgba.alphaArea == 0 and blank.skipped[dkStroke] == 0,
+    "a fine stroke outside the picture paints nothing"
 
-  let one = chain(Line, StrokeStyle(width: 1), [1e-6'f32, 1e-6])
-  var
-    c = initCoverage(16, 16, IdentityMatrix)
-    s: Stroker
-    buffer: seq[Vec] = @[]
-  c.begin(one.items[0].box, Page)
-  doAssertRaises ValueError:
-    s.stroke(c, one, one.items[0], IdentityMatrix, 16, 16, buffer)
-  doAssert c.steps == 0, "a hopeless pattern is refused before it is drawn"
+block dashThreshold:
+  const
+    WidePage = Box(x0: 0, y0: 0, x1: 1000, y1: 10)
+    Points = [Point(y: 4), Point(x: 1000, y: 4)]
+    Style = StrokeStyle(width: 2)
+    Pattern = [3'f32, 2]
+  let
+    solid = chain(Points, Style, page = WidePage)
+    dashed = chain(Points, Style, Pattern, WidePage)
+    phased = chain(Points, StrokeStyle(width: 2, dashPhase: 2), Pattern, WidePage)
+  var ratios: array[2, float64]
+  for i, scale in [0.18, 0.22]:
+    let
+      view = PictureView(toPixels: [scale, 0, 0, scale, 0, 2], width: 240, height: 5)
+      pixels = dashed.render(view)
+    ratios[i] = pixels.alphaArea / solid.render(view).alphaArea
+    doAssert abs(ratios[i] - 0.6) <= 0.03,
+      "dash ink stays near 60 percent across the threshold"
+    doAssert (phased.render(view) == pixels) == (i == 0),
+      "only dashes below the threshold lose their phase"
+  doAssert abs(ratios[1] - ratios[0]) <= 0.03, "no ink jump at the dash threshold"
+
+block dashCapInk:
+  for cap, extra in [0.0, PI / 4, 1.0]:
+    let
+      style = StrokeStyle(width: 0.5, cap: cap.uint8)
+      solid = chain(Line, style).alphaArea
+      dashed = chain(Line, style, [0.2'f32, 0.7], alpha = 2).alphaArea
+      want = (0.2 + style.width * extra) / 0.9
+    doAssert abs(dashed / solid - want) <= 0.02,
+      "fine dash ink includes cap area and starts with clamped alpha"
+  let
+    round = StrokeStyle(width: 2, cap: 1)
+    solid = chain(Line, round, alpha = 0.4)
+    dashed = chain(Line, round, [0'f32, 0.7], alpha = 0.4)
+  doAssert dashed.render == solid.render,
+    "fine round dashes cover at most the solid stroke"
+
+block manyDashSegments:
+  const Segments = 1_100_000
+  var b = initDrawBuilder(Page)
+  b.moveTo(Line[0])
+  for i in 1 .. Segments:
+    b.lineTo(Point(x: Line[0].x + 6 * i.float64 / Segments.float64, y: Line[0].y))
+  b.stroke(StrokeStyle(width: 2), [3'f32, 2])
+  let list = b.finish()
+  for (x, width, ink) in [(0.0, 16, 8.0), (0.0, 8, 6.0), (8.0, 8, 2.0)]:
+    let
+      view = PictureView(toPixels: [1.0, 0, 0, 1, -x, 0], width: width, height: 16)
+      img = picture(list, list.shown([]), view, width * 16)
+    doAssert img.skipped[dkStroke] == 0 and abs(img.rgba.alphaArea - ink) <= 0.01,
+      "a path of 1,100,000 short dashed segments is drawn in every view"
+
+block coincidentDash:
+  let
+    points = [Line[0], Line[0]]
+    round = StrokeStyle(width: 2, cap: 1, dashPhase: 4)
+    dashed = chain(points, round, [3'f32, 2])
+  doAssert dashed.render == chain(points, round).render,
+    "coincident points in a dashed contour still draw a round dot"
 
 block turningPen:
   let list = chain(
@@ -402,7 +465,9 @@ block hairlineCorners:
 
 block work:
   # Counted, not timed: rows, pixels and groups visited.
-  proc steps(strokes: int, at = 0'f32, shape = 1'u8): int =
+  proc steps(
+      strokes: int, at = 0'f32, shape = 1'u8, dashes: openArray[float32] = []
+  ): int =
     var
       b = initDrawBuilder(Page)
       r = initRand(3)
@@ -417,7 +482,7 @@ block work:
     # One line on the left keeps the whole picture in the item's box.
     b.moveTo(Point(x: 1, y: 1))
     b.lineTo(Point(x: 1, y: 63))
-    b.stroke(StrokeStyle(width: 0.7, cap: shape, join: 2 - shape))
+    b.stroke(StrokeStyle(width: 0.7, cap: shape, join: 2 - shape), dashes)
     let list = b.finish()
     var
       c = initCoverage(64, 64, IdentityMatrix)
@@ -425,8 +490,8 @@ block work:
       points: seq[Vec] = @[]
       rgba = newSeq[byte](4 * 64 * 64)
     c.begin(list.items[0].box, Page)
-    s.stroke(c, list, list.items[0], IdentityMatrix, 64, 64, points)
-    c.paint(false, [0'u8, 0, 0], 1, rgba)
+    let ink = s.stroke(c, list, list.items[0], IdentityMatrix, 64, 64, points)
+    c.paint(false, [0'u8, 0, 0], ink, rgba)
     result = c.steps
 
   let (few, many) = (steps(2_000), steps(20_000))
@@ -435,6 +500,12 @@ block work:
   doAssert steps(2_000, 70) < 300, "what lies right of the picture costs nothing"
   doAssert few.float64 < 1.2 * steps(2_000, shape = 0).float64,
     "round caps and joins of a thin pen cost next to nothing"
+  for pattern in [[3'f32, 2], [0.001'f32, 0.001]]:
+    let
+      short = steps(2_000, dashes = pattern)
+      long = steps(20_000, dashes = pattern)
+    doAssert long > short and long < 11 * short,
+      "work for visible and fine dashes grows linearly"
 
 block longDashes:
   # A line of a million dashes, seen through tiles at its middle.

@@ -70,9 +70,13 @@ proc render(
         dec depth
     else:
       c.begin(item.box, list.clips[item.clip.int].box)
+      var alpha = item.alpha.float64
       if item.kind == dkStroke:
         try:
-          stroker.stroke(c, list, item, view.toPixels, view.width, view.height, points)
+          let ink = stroker.stroke(
+            c, list, item, view.toPixels, view.width, view.height, points
+          )
+          alpha = min(alpha, 1.0) * ink
         except ValueError:
           inc result.skipped[item.kind]
           c.clear()
@@ -82,7 +86,7 @@ proc render(
       c.paint(
         item.kind == dkFill and item.evenOdd,
         list.paints[item.paint].rgb,
-        item.alpha,
+        alpha,
         result.rgba,
       )
 
@@ -91,9 +95,12 @@ proc picture*(
 ): Picture =
   ## Draw colour fills and strokes with rectangular clips. Count unsupported operations,
   ## including all picked members of compositing groups, in `skipped`.
-  ## Invalid pens or patterns and strokes exceeding one million dash steps are
-  ## counted as skipped. Strokes under a pixel wide fade to preserve their ink,
-  ## and their caps and joins keep only their area.
+  ## Invalid pens or dash patterns are counted as skipped. Strokes under a pixel
+  ## wide fade to preserve their ink, and their caps and joins keep only their area.
+  ## When the transformed dash and gap lengths average under half a pixel in every
+  ## direction, the stroke is drawn solid with opacity scaled by its share of ink,
+  ## including the caps. This choice depends on the stroke and scale for the whole
+  ## picture and its tiles.
   ## Each item is smoothed by itself, so fills that share an edge can show a faint
   ## seam. Coverage is exact to a few bytes except where outlines cross or coincide
   ## within a pixel. A stroke that turns tighter than its pen is wide can gain up

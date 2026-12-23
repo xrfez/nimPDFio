@@ -1,14 +1,14 @@
 ## Construct a stroke as one nonzero-winding fill. Distances and angles
 ## belong to the pen's coordinate system, while centre lines are in pixels.
 ## A pen keeps its true width, however thin, so its coverage fades below a pixel.
-import std/[algorithm, math, options]
+import std/[algorithm, math, options, sequtils]
 import ../geometry, ../draw/list
 import ./coverage
 
 type
   Pen = object
     shape, metric, inverseShape: Matrix
-    radius, reach: float64
+    radius, reach, widest: float64
     style: StrokeStyle
     origin, extent: Vec
     thin: bool ## Under a pixel wide in every direction.
@@ -240,12 +240,12 @@ func initPen(style: StrokeStyle, m: Matrix, width, height: int): Pen =
     extent: Vec(x: width.float64, y: height.float64),
   )
   # The largest singular value bounds the pen's width in every direction.
-  let widest =
+  result.widest =
     0.5 * (
       Vec(x: shape[0] + shape[3], y: shape[1] - shape[2]).length +
       Vec(x: shape[0] - shape[3], y: shape[1] + shape[2]).length
     )
-  result.thin = widest * style.width < 1
+  result.thin = result.widest * style.width < 1
   if style.width == 0:
     # A hairline is a device pixel wide, but its dashes still use the page's units.
     result.shape = IdentityMatrix
@@ -256,7 +256,7 @@ func initPen(style: StrokeStyle, m: Matrix, width, height: int): Pen =
     if style.join == 0:
       result.style.join = 2
   else:
-    result.reach = widest * result.radius
+    result.reach = result.widest * result.radius
   if result.thin:
     result.gentle = 1.5 # Up to 60 degrees a mitre adds under 1/50 pixel of area.
   else:
@@ -278,6 +278,21 @@ proc dash(s: var Stroker, dashes: openArray[float32], phase: float64): Pattern =
       ValueError, "dash pattern needs nonnegative lengths and a positive period"
     )
   result.phase = floorMod(phase, result.period)
+
+func dashInk(s: Stroker, p: Pen, period: float64): float64 =
+  # Both caps together add the area of a disk or a square for each dash.
+  let capWidth =
+    case p.style.cap
+    of 1:
+      PI / 4
+    of 2:
+      1.0
+    else:
+      0.0
+  var drawn = s.ends[0]
+  for i in countup(2, s.ends.high, 2):
+    drawn += s.ends[i] - s.ends[i - 1]
+  min(1.0, (drawn + (s.ends.len div 2).float64 * p.style.width * capWidth) / period)
 
 func seek(s: Stroker, pattern: var Pattern, distance: float64) =
   # Start the next segment that far into the pattern.
@@ -341,7 +356,6 @@ proc dashLine(
     a, b: Vec,
     pattern: var Pattern,
     seam: var bool,
-    budget: var int,
 ) =
   # Step over whole dashes out of sight, never over the first or the last one: their
   # runs may turn a corner. What is drawn is then the same in every picture.
@@ -357,18 +371,8 @@ proc dashLine(
     else:
       a + delta * (distance / total)
 
-  template refuse() =
-    raise newException(ValueError, "too many dash segments in a stroke")
-
-  # Refuse a hopeless pattern before drawing its first million dashes.
-  let periods = (shown.last - shown.first) * total / pattern.period
-  if periods * s.ends.len.float64 > budget.float64:
-    refuse()
   var distance = 0.0
   while distance < total:
-    dec budget
-    if budget < 0:
-      refuse()
     let stop = s.stopOf(pattern)
     if pattern.index mod 2 == 0:
       if s.run.len == 0:
@@ -425,7 +429,6 @@ proc pieces(
     pts: openArray[Vec],
     closed: bool,
     pattern: Pattern,
-    budget: var int,
 ) =
   # Draw a contour that is dashed, or longer than its coordinates can bear.
   let dashed = s.ends.len > 0
@@ -447,7 +450,7 @@ proc pieces(
       if dashed:
         s.seek(pattern, before + p.metric.linear(start - a).length)
     if dashed:
-      s.dashLine(c, p, start, finish, pattern, seam, budget)
+      s.dashLine(c, p, start, finish, pattern, seam)
     else:
       if s.run.len == 0:
         s.run.add(start)
@@ -461,6 +464,8 @@ proc pieces(
     s.run.add(s.first)
   if s.run.len > 0:
     c.outline(p, s.run, seam)
+  elif dashed and pts.allIt(it == pts[0]):
+    c.outline(p, pts, closed)
 
 proc outlines(
     s: var Stroker,
@@ -473,13 +478,12 @@ proc outlines(
     points: var seq[Vec],
 ) =
   let dashed = s.ends.len > 0
-  var budget = 1_000_000
   for closed in contours(verbs, pts, m, points):
     var distant = false
     for pt in points:
       distant = distant or max(abs(pt.x), abs(pt.y)) > Edge
     if distant or (dashed and points.len > 1):
-      s.pieces(c, p, points, closed, pattern, budget)
+      s.pieces(c, p, points, closed, pattern)
     else:
       c.outline(p, points, closed)
 
@@ -491,18 +495,24 @@ proc stroke*(
     m: Matrix,
     width, height: int,
     points: var seq[Vec],
-) =
-  ## Add the outlines of a stroke in a picture of `width` by `height` pixels. Raise
-  ## ValueError for an invalid pen or pattern, or past a million dash steps.
+): float64 =
+  ## Add the outlines of a stroke in a picture of `width` by `height` pixels.
+  ## Multiply the clamped item alpha by the returned fraction before painting.
+  ## Raise ValueError for an invalid pen or dash pattern.
   let
     style = list.styles[item.style]
     p = initPen(style, m, width, height)
     first = style.dashFirst.int
     path = PathId(item.data)
   var pattern: Pattern
-  s.ends.setLen(0)
+  result = 1
   if style.dashCount > 0:
     pattern = s.dash(
       list.dashes.toOpenArray(first, first + style.dashCount.int - 1), style.dashPhase
     )
+    if p.widest * pattern.period / s.ends.len.float64 < 0.5:
+      result = s.dashInk(p, pattern.period)
+      s.ends.setLen(0)
+  else:
+    s.ends.setLen(0)
   s.outlines(c, p, list.verbs(path), list.points(path), m, pattern, points)
