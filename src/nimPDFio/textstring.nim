@@ -1,6 +1,6 @@
-## Converts PDF text string values between stored bytes and UTF-8.
-import std/[strutils, unicode]
-import ./objects
+## Converts PDF text strings and reads and writes PDF calendar dates.
+import std/[options, strutils, unicode]
+import ./[limits, objects]
 
 type DecodedText* = object
   ## UTF-8 text and whether decoding replaced damaged input with U+FFFD.
@@ -175,3 +175,92 @@ func encodeTextString*(text: string): string =
   if not fits or result.startsWith(BeMark) or result.startsWith(LeMark) or
       result.startsWith(Utf8Mark):
     result = encodeUtf16(text)
+
+type PdfDate* = object
+  ## Local calendar fields with an optional signed offset east of UTC in minutes.
+  ## Missing month and day default to one. Missing time fields default to zero.
+  year*: int
+  month*, day*: int = 1
+  hour*, minute*, second*: int
+  offsetMinutes*: Option[int]
+
+func valid(date: PdfDate): bool =
+  let leap = date.year mod 4 == 0 and (date.year mod 100 != 0 or date.year mod 400 == 0)
+  let days =
+    case date.month
+    of 2:
+      28 + int(leap)
+    of 4, 6, 9, 11:
+      30
+    else:
+      31
+  result =
+    date.year in 0 .. 9999 and date.month in 1 .. 12 and date.day in 1 .. days and
+    date.hour in 0 .. 23 and date.minute in 0 .. 59 and date.second in 0 .. 59 and
+    date.offsetMinutes.get(0) in -1439 .. 1439
+
+func digits(s: string, start, width: int): int =
+  result = 0
+  for i in start ..< start + width:
+    if i >= s.len or s[i] notin Digits:
+      raise newException(PdfSyntaxError, "expected a PDF date digit at byte " & $i)
+    result = result * 10 + ord(s[i]) - ord('0')
+
+func parseOffset(s: string, start: int): Option[int] =
+  case s.len - start
+  of 1:
+    if s[start] != 'Z':
+      raise newException(PdfSyntaxError, "expected Z or signed PDF date offset")
+    result = some(0)
+  of 6, 7:
+    let hours = digits(s, start + 1, 2)
+    let minutes = digits(s, start + 4, 2)
+    if s[start] notin {'+', '-'} or s[start + 3] != '\'' or
+        (s.len - start == 7 and s[^1] != '\'') or minutes > 59:
+      raise newException(PdfSyntaxError, "invalid signed PDF date offset")
+    let sign = if s[start] == '-': -1 else: 1
+    result = some(sign * (hours * 60 + minutes))
+  else:
+    raise newException(PdfSyntaxError, "invalid PDF date offset length")
+
+func parsePdfDate*(data: string): PdfDate =
+  ## Reads a four-digit year and successive two-digit fields through seconds.
+  ## Accepts an optional D: prefix and an optional Z or signed HH'mm' offset
+  ## after seconds. The final apostrophe may be omitted. Raises PdfSyntaxError
+  ## for malformed or impossible dates.
+  let start = if data.startsWith("D:"): 2 else: 0
+  result = PdfDate(year: digits(data, start, 4))
+  let size = data.len - start
+  if size > 4:
+    result.month = digits(data, start + 4, 2)
+  if size > 6:
+    result.day = digits(data, start + 6, 2)
+  if size > 8:
+    result.hour = digits(data, start + 8, 2)
+  if size > 10:
+    result.minute = digits(data, start + 10, 2)
+  if size > 12:
+    result.second = digits(data, start + 12, 2)
+  if size > 14:
+    result.offsetMinutes = parseOffset(data, start + 14)
+  if not result.valid:
+    raise newException(PdfSyntaxError, "PDF date field out of range")
+
+func formatPdfDate*(date: PdfDate): string =
+  ## Writes D: and all fields through seconds. A known offset is written as
+  ## Z for UTC or signed HH'mm' otherwise. Raises PdfValueError for invalid fields.
+  if not date.valid:
+    raise newException(PdfValueError, "cannot write PDF date with field out of range")
+  result = "D:" & align($date.year, 4, '0')
+  for n in [date.month, date.day, date.hour, date.minute, date.second]:
+    result.add align($n, 2, '0')
+  if date.offsetMinutes.isSome:
+    let minutes = date.offsetMinutes.get
+    if minutes == 0:
+      result.add 'Z'
+    else:
+      result.add(if minutes < 0: '-' else: '+')
+      result.add align($(abs(minutes) div 60), 2, '0')
+      result.add '\''
+      result.add align($(abs(minutes) mod 60), 2, '0')
+      result.add '\''

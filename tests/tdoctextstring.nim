@@ -1,7 +1,8 @@
 ## First failed with the text module missing. Removing individual byte bounds,
 ## scalar checks, mark disambiguation and escape handling breaks the cases below.
-import std/[assertions, random, unicode]
-import nimPDFio/[objects, textstring]
+## Dates first failed without PdfDate, then with digit, offset and range checks removed.
+import std/[assertions, options, random, unicode]
+import nimPDFio/[limits, objects, textstring]
 
 block annexD2:
   # ISO 32000-1, Annex D.2. Outside these rows the byte equals the scalar.
@@ -71,3 +72,57 @@ block roundTrips:
       if n notin 0xd800 .. 0xdfff:
         s.add Rune(n)
     doAssert decodeTextString(encodeTextString(s)) == DecodedText(text: s)
+
+block dateShapes:
+  let full = PdfDate(year: 2024, month: 2, day: 29, hour: 15, minute: 6, second: 7)
+  let local = "20240229150607"
+  for (value, expected) in [
+    ("2024", PdfDate(year: 2024)),
+    ("202402", PdfDate(year: 2024, month: 2)),
+    ("20240229", PdfDate(year: 2024, month: 2, day: 29)),
+    ("2024022915", PdfDate(year: 2024, month: 2, day: 29, hour: 15)),
+    ("202402291506", PdfDate(year: 2024, month: 2, day: 29, hour: 15, minute: 6)),
+    (local, full),
+  ]:
+    for prefix in ["", "D:"]:
+      let date = parsePdfDate(prefix & value)
+      doAssert date == expected
+      doAssert parsePdfDate(formatPdfDate(date)) == date
+  doAssert formatPdfDate(PdfDate(year: 9)) == "D:00090101000000"
+  doAssert parsePdfDate("20000229").day == 29
+  for (zone, minutes) in [
+    ("Z", 0), ("+05'30'", 330), ("-00'45'", -45), ("+23'59", 1439)
+  ]:
+    var expected = full
+    expected.offsetMinutes = some(minutes)
+    for prefix in ["", "D:"]:
+      doAssert parsePdfDate(prefix & local & zone) == expected
+    let canonical =
+      if zone == "+23'59":
+        zone & "'"
+      else:
+        zone
+    doAssert formatPdfDate(expected) == "D:" & local & canonical
+
+block invalidDates:
+  for value in [
+    "", "D:", "202", "2A24", "20240", "202400", "202413", "20240431", "19000229",
+    "20230229", "20240100", "2024010124", "202401012360", "20240101235960",
+    "20240101235959X", "20240101235959Z!", "20240101235959X01'00'",
+    "20240101235959+01:00'", "20240101235959+24'00'", "20240101235959-01'60'",
+    "20240101235959+01'0", "20240101235959+01'00X", "20240101235959+ab'00'",
+    "20240101235959+01'00''",
+  ]:
+    doAssertRaises PdfSyntaxError:
+      discard parsePdfDate(value)
+  for date in [
+    PdfDate(year: 10000),
+    PdfDate(year: -1),
+    PdfDate(year: 1, month: 13),
+    PdfDate(year: 2023, month: 2, day: 29),
+    PdfDate(year: 1, hour: -1),
+    PdfDate(year: 1, offsetMinutes: some(low(int))),
+    PdfDate(year: 1, offsetMinutes: some(1440)),
+  ]:
+    doAssertRaises PdfValueError:
+      discard formatPdfDate(date)
