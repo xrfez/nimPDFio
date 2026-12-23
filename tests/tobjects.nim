@@ -8,8 +8,10 @@
 ## every position breaks bulk construction.
 ## Restoring radix grouping breaks the long-key timing bound. Restoring the
 ## borrowed bulk constructor breaks the last value's storage check.
+## Copying a key in bulk construction, not moving it, breaks the key's storage check.
+## Without `==` or `$` for `PdfName` the name checks fail to compile.
 
-import std/[algorithm, assertions, monotimes, strutils, times]
+import std/[algorithm, assertions, importutils, monotimes, strutils, times]
 import nimPDFio
 
 proc checkMoves() =
@@ -101,13 +103,24 @@ proc pairedKeyTime(paddingLen: int): int64 =
   result = samples[1]
 
 proc checkBulkMoves() =
+  privateAccess PdfDict
   var entries: seq[tuple[key: string, value: PdfObject]] =
-    @[("B", toPdf(1)), ("A", toPdf(2)), ("B", toPdf(newString(16)))]
+    @[("", toPdf(1)), ("A", toPdf(2)), ("", toPdf(newString(16)))]
+  # Keys built at run time: copying a literal would share its bytes anyway.
+  entries[0].key = newString(16)
+  entries[2].key = newString(16)
+  let keyStorage = addr entries[0].key[0]
   entries[2].value.strVal[0] = 'A'
   let valueStorage = addr entries[2].value.strVal[0]
   let dict = initPdfDict(entries)
-  doAssert addr(dict["B"].strVal[0]) == valueStorage,
+  doAssert addr(dict.entries[0].key[0]) == keyStorage, "initPdfDict copied a key"
+  doAssert addr(dict.entries[0].value.strVal[0]) == valueStorage,
     "initPdfDict copied the last value of a repeated key"
+
+proc checkNames() =
+  doAssert PdfName("A") == PdfName("A"), "equal names must compare equal"
+  doAssert PdfName("A") != PdfName("a"), "names must compare byte for byte"
+  doAssert $PdfName("A /#\0") == "A /#\0", "`$` must give the raw bytes"
 
 proc main*() =
   checkMoves()
@@ -121,6 +134,7 @@ proc main*() =
   doAssert longKeys < 20 * shortKeys + 10_000_000,
     "long paired keys took too long: " & $shortKeys & " ns vs " & $longKeys & " ns"
   checkBulkMoves()
+  checkNames()
   block conversions:
     doAssert toPdf() == PdfObject(kind: pkNull)
     doAssert toPdf(true) == PdfObject(kind: pkBool, boolVal: true)

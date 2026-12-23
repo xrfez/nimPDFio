@@ -114,6 +114,7 @@ func describe*(s: InflateStatus): string =
   of isTrailing: "there are bytes after the end of the data"
 
 func ok*(r: InflateResult): bool {.inline.} =
+  ## True when `status` is `isOk`.
   r.status == isOk
 
 func adler32*(data: openArray[byte]): uint32 =
@@ -343,7 +344,8 @@ proc fastCodes(
     cnt += adv * 8
     var e = lit.wide[int(buf and Mask)]
     if (e and KindMask) == KindLiteral:
-      # up to three literals on one refill: 3 * 10 bits fit in the 56
+      # Up to three literals on one refill: 3 * 10 bits fit in the 56. A match needs
+      # up to 38 bits, so one that follows waits for the next refill.
       dp[op] = (e shr 16).byte
       inc op
       let l = int(e and 15)
@@ -363,28 +365,28 @@ proc fastCodes(
           let l = int(e and 15)
           buf = buf shr l
           cnt -= l
-      continue # a refill before the next symbol: a match needs up to 38 bits
-    if (e and KindMask) != KindLength:
+    elif (e and KindMask) != KindLength:
       break
-    var b = buf shr (e and 15)
-    var c = cnt - int(e and 15)
-    let le = int((e shr 4) and 15)
-    let n = int(e shr 16) + int(b and ((1'u64 shl le) - 1))
-    b = b shr le
-    c -= le
-    let de = dist.wide[int(b and Mask)]
-    if de == 0:
-      break
-    b = b shr (de and 15)
-    c -= int(de and 15)
-    let dx = int((de shr 4) and 15)
-    let d = int(de shr 16) + int(b and ((1'u64 shl dx) - 1))
-    if d > op:
-      break
-    buf = b shr dx
-    cnt = c - dx
-    copyMatch(dp, op, d, n)
-    op += n
+    else:
+      var b = buf shr (e and 15)
+      var c = cnt - int(e and 15)
+      let le = int((e shr 4) and 15)
+      let n = int(e shr 16) + int(b and ((1'u64 shl le) - 1))
+      b = b shr le
+      c -= le
+      let de = dist.wide[int(b and Mask)]
+      if de == 0:
+        break
+      b = b shr (de and 15)
+      c -= int(de and 15)
+      let dx = int((de shr 4) and 15)
+      let d = int(de shr 16) + int(b and ((1'u64 shl dx) - 1))
+      if d > op:
+        break
+      buf = b shr dx
+      cnt = c - dx
+      copyMatch(dp, op, d, n)
+      op += n
   # bits of `buf` above `cnt` are the next input bytes, as `refill` expects
   rd.buf = buf
   rd.cnt = cnt
@@ -653,13 +655,17 @@ proc decodeZlib(src: openArray[byte], dst: var auto, limit: int): InflateResult 
         if result.status == isOk and result.used < src.len:
           result.status = isTrailing
 
-proc inflateRawInto*(src: openArray[byte], dst: var openArray[byte]): InflateResult =
+proc inflateRawInto*(
+    src: openArray[byte], dst: var openArray[byte]
+): InflateResult {.raises: [].} =
   ## Decodes the raw deflate stream `src` (RFC 1951, no zlib header) into `dst`.
   ## `written` and `used` say how far it got; `isOk` means the final block ended
   ## with `dst` exactly full. Bytes after the final block are not looked at.
   decodeRaw(src, dst, dst.len)
 
-proc inflateInto*(src: openArray[byte], dst: var openArray[byte]): InflateResult =
+proc inflateInto*(
+    src: openArray[byte], dst: var openArray[byte]
+): InflateResult {.raises: [].} =
   ## Decodes the zlib stream `src` (RFC 1950) into `dst`, which the caller sizes to
   ## exactly what the stream must give. Never writes past `dst`; `isOk` only when
   ## the stream gives exactly `dst.len` bytes, its Adler-32 matches and nothing
