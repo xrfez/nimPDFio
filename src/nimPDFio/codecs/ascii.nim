@@ -1,12 +1,14 @@
 ## Decodes stream data written as text: ASCIIHexDecode and ASCII85Decode.
 ##
-## Both skip white space and ignore what follows the end mark. The end mark may be missing:
-## the data then ends where the input does.
+## Both skip PDF white space (NUL, TAB, LF, FF, CR and SP) and ignore what follows the end
+## mark. A vertical tab is not white space, so it is an invalid character. The end mark may
+## be missing: the data then ends where the input does.
 
 import ../limits
 
 const
-  White = {'\0', '\t', '\v', '\n', '\f', '\r', ' '}
+  White = {'\0', '\t', '\n', '\f', '\r', ' '}
+    ## PDF white space. A vertical tab is invalid.
   MaxGroup = int64(high(uint32)) ## Largest value five ASCII85 digits may stand for.
 
 func hexValue(c: char): int =
@@ -69,6 +71,16 @@ proc addShortGroup(output: var string, digits: int64, count, pos, maxOut: int) =
   # cut inside a group of large bytes, that value alone can be out of range.
   output.addGroup(min(highest, MaxGroup), count - 1, maxOut)
 
+func skipStartMark(src: openArray[byte]): int =
+  ## Skips leading white space and one `<~`, which some programs write before the digits.
+  var pos = 0
+  while pos < src.len and char(src[pos]) in White:
+    inc pos
+  if pos + 1 < src.len and char(src[pos]) == '<' and char(src[pos + 1]) == '~':
+    result = pos + 2
+  else:
+    result = pos
+
 proc checkEndMark(src: openArray[byte], start: int) =
   ## Accepts `~>`, also with white space inside or cut after the `~`.
   var pos = start + 1
@@ -80,7 +92,8 @@ proc checkEndMark(src: openArray[byte], start: int) =
 proc ascii85Decode*(src: openArray[byte], maxOut: Natural): string =
   ## Decodes groups of five base-85 digits up to `~>`. `z` stands for four zero bytes, and a
   ## last group of two to four digits for one byte fewer than it has digits. A single digit at
-  ## the end of input without an end mark is dropped, as it holds no whole byte.
+  ## the end of input without an end mark is dropped, as it holds no whole byte. A leading
+  ## `<~`, after white space, is skipped.
   ##
   ## Raises `PdfSyntaxError` at any other character, at a `z` inside a group, at a group whose
   ## value needs more than 32 bits and at a single digit before `~>`. Raises `PdfLimitError`
@@ -88,7 +101,7 @@ proc ascii85Decode*(src: openArray[byte], maxOut: Natural): string =
   result = ""
   var digits = 0'i64
   var count = 0
-  var pos = 0
+  var pos = skipStartMark(src)
   while pos < src.len:
     let c = char(src[pos])
     case c

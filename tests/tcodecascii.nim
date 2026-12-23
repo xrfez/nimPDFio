@@ -1,5 +1,8 @@
 ## Before the decoders existed, importing them failed. Removing the check of a hex digit, an
-## ASCII85 digit, group value, `z` or end mark, of a run's length, or of any cap breaks these cases.
+## ASCII85 digit, group value, `z` or end mark, or of any cap breaks these cases. A cut run used
+## to raise and keep nothing: dropping the copy of the bytes still there fails the cut-run cases.
+## A leading `<~` used to be read as digits: not skipping it fails the start-mark case. A vertical
+## tab used to be white space: putting it back into `White` fails the vertical-tab cases.
 
 import std/[assertions, random, strutils]
 import nimPDFio/limits
@@ -43,7 +46,9 @@ block asciiHex:
   proc hex(s: string): string =
     asciiHexDecode(s.bytes, Room)
 
-  doAssert hex("") == "" and hex(">") == "" and hex(" \0\t\v\n\f\r") == ""
+  doAssert hex("") == "" and hex(">") == "" and hex(" \0\t\n\f\r") == ""
+  syntaxAt(asciiHexDecode, "\v", 0)
+  syntaxAt(asciiHexDecode, "48\v65>", 2)
   doAssert hex("48656C6c6F>") == "Hello"
   doAssert hex("4 8\r\n65 6C6c 6F") == "Hello"
   doAssert hex("487>") == "Hp" and hex("487") == "Hp"
@@ -57,7 +62,12 @@ block ascii85:
   proc a85(s: string): string =
     ascii85Decode(s.bytes, Room)
 
-  doAssert a85("") == "" and a85("~>") == "" and a85(" \0\t\v\n\f\r") == ""
+  doAssert a85("") == "" and a85("~>") == "" and a85(" \0\t\n\f\r") == ""
+  doAssert a85("<~87cURDZ~>") == "Hello"
+  doAssert a85(" \t\n<~87cURDZ~>") == "Hello" and a85("<~") == "" and a85("<~>") == ""
+  syntaxAt(ascii85Decode, "\v", 0)
+  syntaxAt(ascii85Decode, "9jqo^\v", 5)
+  syntaxAt(ascii85Decode, "9jqo^~\v>", 5)
   doAssert a85("9jqo^~>") == "Man "
   doAssert a85("87cURD]i,\"Ebo80~>") == "Hello World!"
   doAssert a85("9 jq\r\no^ ~\n>") == "Man " and a85("9jqo^") == "Man "
@@ -93,10 +103,13 @@ block runLength:
   doAssert runs("\x00a\x80\x05") == "a", "data after the end mark is not read"
   doAssert runs("\x81x") == "x".repeat(128)
   doAssert runs("\x7f" & "y".repeat(128)) == "y".repeat(128)
-  syntaxAt(runLengthDecode, "\x00a\x02bc", 2)
-  syntaxAt(runLengthDecode, "\x00a\xfe", 2)
-  syntaxAt(runLengthDecode, "\x00", 0)
+  doAssert runs("\x05ab") == "ab", "a run cut short keeps the bytes that are there"
+  doAssert runs("\x00a\x02bc") == "abc"
+  doAssert runs("\xffb") == "bb", "the input ends after the repeat byte"
+  doAssert runs("\xffb\x02ab") == "bbab"
+  doAssert runs("\x00") == "" and runs("\xfe") == "" and runs("\x00a\xfe") == "a"
   limitAt(runLengthDecode, "\x02abc", 2)
+  limitAt(runLengthDecode, "\x05ab", 1)
   limitAt(runLengthDecode, "\x00a\xfed", 3)
 
 block randomRoundTrips:
@@ -121,7 +134,7 @@ block everyCut:
         doAssert output.len >= last and data.startsWith(output[0 ..< sure]), codec.name
         last = output.len
       except PdfSyntaxError:
-        doAssert codec.name == "RunLength", codec.name & ": " & getCurrentExceptionMsg()
+        doAssert false, codec.name & ": " & getCurrentExceptionMsg()
     doAssert last == data.len, codec.name
 
 block fuzzTwin:
