@@ -1,14 +1,18 @@
 ## Runs alone: the large dictionary test measures parser CPU time.
 ## Before the parser existed, importing it failed. Removing its nesting, pair count,
-## dictionary key, reference range, or unexpected token guards breaks these cases.
+## dictionary key, reference sign, or unexpected token guards breaks these cases.
+## So does inserting dictionary keys one at a time, capping their number below the caller's limit,
+## making a reference of a number that no object can have, or reading an integer outside int64 as
+## anything but a real.
+## Parsing a value inside the pair that already holds its key leaks the key on an error.
 
 import std/[assertions, strutils, times]
 import nimPDFio/[limits, objects, parser, serialize]
 import ./fuzz/fobject
 
-proc parse(s: string): PdfObject =
+proc parse(s: string, options = PdfLimits()): PdfObject =
   var pos = 0
-  result = parseObject(s.toOpenArrayByte(0, s.high), pos)
+  result = parseObject(s.toOpenArrayByte(0, s.high), pos, options)
   doAssert pos == s.len
 
 template syntaxAt(s: string, start, expected: int) =
@@ -46,14 +50,11 @@ block invalidObjects:
   syntaxAt("xx <4g>", 3, 5)
   syntaxAt("xx (unclosed", 3, 12)
   syntaxAt("prefix", 6, 6)
-  syntaxAt("[-9223372036854775809]", 0, 1)
-  syntaxAt("9223372036854775808", 0, 0)
-  syntaxAt("0 0 R", 0, 0)
   syntaxAt("-1 0 R", 0, 0)
-  syntaxAt("2147483648 0 R", 0, 0)
+  syntaxAt("-99999999999999999999 0 R", 0, 0)
   syntaxAt("1 -1 R", 0, 2)
-  syntaxAt("1 65536 R", 0, 2)
-  syntaxAt("1 9223372036854775808 R", 0, 2)
+  syntaxAt("1 -99999999999999999999 R", 0, 2)
+  syntaxAt("[99999999999999999999. 0 R]", 0, 25)
   for pos in [low(int), -1, high(int)]:
     syntaxAt("1", pos, pos)
 
@@ -103,7 +104,7 @@ block writerRealRepresentation:
     doAssert parse(encoded) == toPdf(value)
 
 block whitespaceAndValues:
-  let value = parse("[\0 +5\t.5\v5.\f--5 % ignored\r\n /a#z <61 a> 1 % gen\n2 R]")
+  let value = parse("[\0 +5\t.5\n5.\f--5 % ignored\r\n /a#z <61 a> 1 % gen\n2 R]")
   let expected = toPdf(
     @[
       toPdf(5),
@@ -125,6 +126,38 @@ block whitespaceAndValues:
   expectedDict["Ignored"] = toPdf(@[toPdf(0)])
   doAssert parse("<< /K 1 /Ignored [0] /#4b 2 >>") == toPdf(expectedDict)
 
+block referencesToNoObject:
+  # ISO 32000-1, 7.3.10: a reference to an undefined object is the null object.
+  for s in [
+    "0 0 R", "0 65535 R", "2147483648 0 R", "9223372036854775807 0 R",
+    "99999999999999999999 0 R", "1 65536 R", "1 99999999999999999999 R",
+    "99999999999999999999 99999999999999999999 R",
+  ]:
+    doAssert parse(s) == toPdf(), s
+    let input = "prefix " & s & " 7"
+    var pos = 7
+    doAssert parseObject(input.toOpenArrayByte(0, input.high), pos) == toPdf(), s
+    doAssert pos == 7 + s.len, s
+    doAssert parse("[" & s & " 7]") == toPdf(@[toPdf(), toPdf(7)]), s
+    let dict = parse("<</Prev " & s & "/Count 3>>").dictVal
+    doAssert dict.len == 2 and dict["Prev"] == toPdf() and dict["Count"] == toPdf(3), s
+
+block integersOutsideInt64:
+  doAssert parse("9223372036854775808") == toPdf(9223372036854775808.0)
+  doAssert parse("[-9223372036854775809 0]") ==
+    toPdf(@[toPdf(-9223372036854775809.0), toPdf(0)])
+  doAssert parse("<</Size 99999999999999999999>>").dictVal["Size"] == toPdf(1e20)
+  let input = "99999999999999999999 0 obj"
+  var pos = 0
+  doAssert parseObject(input.toOpenArrayByte(0, input.high), pos) == toPdf(1e20)
+  doAssert pos == 20
+
+block verticalTab:
+  doAssert parse("/a\vb") == toPdf(PdfName("a\vb"))
+  doAssert parse("<</a\vb 1>>").dictVal["a\vb"] == toPdf(1)
+  syntaxAt("[1\v2]", 0, 1)
+  syntaxAt("\v1", 0, 0)
+
 block oneObject:
   for suffix in [" 2 3", " 2 obj", " 2 Really", " -9223372036854775809 (", " <broken"]:
     let input = "1" & suffix
@@ -143,25 +176,41 @@ block customLimits:
   limitIs(deep, PdfLimits(maxDepth: high(int)), "maxDepth")
   limitIs("[<<>>]", PdfLimits(maxDepth: 1), "maxDepth")
   limitIs("<< /A 0 /A 1 >>", PdfLimits(maxDictEntries: 1), "maxDictEntries")
+  doAssert parse("<< /A 0 /A 1 >>", PdfLimits(maxDictEntries: 2)).dictVal["A"] ==
+    toPdf(1)
   limitIs("[/ab]", PdfLimits(maxNameBytes: 1), "maxNameBytes")
   limitIs("[(ab)]", PdfLimits(maxStringBytes: 1), "maxStringBytes")
   limitIs("[+99]", PdfLimits(maxNumberBytes: 2), "maxNumberBytes")
   limitIs("1 000 R", PdfLimits(maxNumberBytes: 2), "maxNumberBytes")
 
-block dictionaryBound:
-  var input = "<<"
-  for i in 0 ..< 1_000_000:
-    input.add "/K" & $i & " 0"
-  input.add ">>"
+proc numberedKeys(count: int): string =
+  result = "<<"
+  for i in 1 .. count:
+    result.add "/K" & $i & " " & $i
+  result.add ">>"
+
+block manyDictionaryKeys:
+  let ordinary = parse(numberedKeys(5_000)).dictVal
+  doAssert ordinary.len == 5_000 and ordinary["K5000"] == toPdf(5_000)
+
+  # Inserting these keys one at a time would take over a billion comparisons.
+  let many = numberedKeys(50_000)
   let started = cpuTime()
-  limitIs(input, PdfLimits(maxDictEntries: high(int)), "maxDictEntries")
-  doAssert cpuTime() - started < 10.0, "large dictionary took over ten CPU seconds"
+  doAssert parse(many).dictVal.len == 50_000
+  let elapsed = cpuTime() - started
+  doAssert elapsed < 5.0, "50,000 keys took " & $elapsed & " CPU seconds"
+
+  let input = numberedKeys(1_000_001)
+  limitIs(input, PdfLimits(), "maxDictEntries")
+  let large = parse(input, PdfLimits(maxDictEntries: high(int))).dictVal
+  doAssert large.len == 1_000_001 and large["K1000001"] == toPdf(1_000_001)
 
 block everyPrefix:
   let inputs = [
     "null", "false", "--42", "-.125", "/A#23#", r"(outer(nest)\1\12\123\))", "<0a 1>",
     "[1 /Name (s) 2 3 R]", "<< /Key [(a) <0> /B] /X 8 >>", "42 % comment\r\n0 R",
     "[(broken", "<< /Broken <g>>", "9223372036854775808",
+    "<</Prev 0 0 R/Size 99999999999999999999 0 R>>",
   ]
   for s in inputs:
     let input = "prefix" & s
@@ -174,6 +223,18 @@ block everyPrefix:
           doAssert pos > start and pos <= stop
         except PdfError:
           doAssert pos == start
+
+block failedParsesFreeMemory:
+  let input = "<</First 1/A#20key#20of#20some#20length [1 2 <</Inner broken>>]>>"
+  var occupied = 0
+  for round in 1 .. 200:
+    var pos = 0
+    doAssertRaises PdfSyntaxError:
+      discard parseObject(input.toOpenArrayByte(0, input.high), pos)
+    # The first rounds may still set up the allocator.
+    if round == 100:
+      occupied = getOccupiedMem()
+  doAssert getOccupiedMem() == occupied, "failed parses leave memory behind"
 
 block fuzzTwin:
   for seed in objectSeeds():

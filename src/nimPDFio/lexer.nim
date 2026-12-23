@@ -23,9 +23,11 @@ type
     text*: string ## Keyword spelling, decoded name, or decoded string bytes.
     intVal*: int64 ## Value of an integer token.
     realVal*: float64 ## Value of a real token.
+    beyondInt64*: bool ## True for a real token spelled as an integer outside int64.
 
 const
-  White = {'\0', '\t', '\v', '\n', '\f', '\r', ' '}
+  # The vertical tab is a regular character (ISO 32000-1, 7.2.2, table 1).
+  White = {'\0', '\t', '\n', '\f', '\r', ' '}
   Delimiters = {'(', ')', '<', '>', '[', ']', '{', '}', '/', '%'}
   Digits = {'0' .. '9'}
   NumberStart = Digits + {'+', '-', '.'}
@@ -209,19 +211,24 @@ proc readNumber(data: openArray[byte], start, stop: int, maxBytes: int): PdfToke
     raise syntaxError(start, "invalid PDF number")
   let text = copyWord(data, numberStart(data, start, stop), stop)
   result = PdfToken(kind: kind, offset: start)
-  try:
-    if kind == tkInteger:
+  if kind == tkInteger:
+    try:
       result.intVal = parseBiggestInt(text)
-    else:
+    except ValueError:
+      # The spelling is valid, so the value is outside int64. Viewers read a real.
+      result = PdfToken(kind: tkReal, offset: start, beyondInt64: true)
+  if result.kind == tkReal:
+    try:
       result.realVal = parseFloat(text)
-  except ValueError:
-    raise syntaxError(start, "PDF number out of range")
-  if kind == tkReal and abs(result.realVal) == Inf:
-    raise syntaxError(start, "PDF real out of range")
+    except ValueError:
+      raise syntaxError(start, "PDF number out of range")
+    if abs(result.realVal) == Inf:
+      raise syntaxError(start, "PDF real out of range")
 
 proc nextToken*(data: openArray[byte], pos: var int, limits = PdfLimits()): PdfToken =
   ## Reads a token at or after pos, skipping white space and comments.
   ## Advances pos past the token or to EOF. On syntax or limit errors pos stays unchanged.
+  ## An integer outside int64 is returned as tkReal with beyondInt64 set.
   checkOffset(data, pos)
   var cursor = pos
   skipTrivia(data, cursor)
@@ -266,7 +273,8 @@ proc nextToken*(data: openArray[byte], pos: var int, limits = PdfLimits()): PdfT
 proc referenceTail*(
     data: openArray[byte], pos: var int, limits = PdfLimits()
 ): PdfToken =
-  ## If an integer and the keyword R follow pos, consumes both and returns the integer.
+  ## If an integer and the keyword R follow pos, consumes both and returns the integer,
+  ## which is tkReal with beyondInt64 set when it is outside int64.
   ## Otherwise returns tkEof and leaves pos unchanged. A recognized integer can raise
   ## a syntax or limit error without advancing pos.
   checkOffset(data, pos)

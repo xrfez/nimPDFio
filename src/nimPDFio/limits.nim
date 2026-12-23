@@ -2,9 +2,7 @@
 
 import ./objects
 
-const
-  MaxPdfDepth* = 64 ## Maximum supported container nesting.
-  MaxPdfDictEntries* = 4096 ## Maximum input pairs in one dictionary.
+const MaxPdfDepth* = 64 ## Maximum supported container nesting.
 
 type
   PdfLimits* = object ## Bounds for reading PDF data. Sizes are in bytes.
@@ -12,7 +10,8 @@ type
     maxNameBytes*: int = 1024 ## Decoded bytes in one name.
     maxStringBytes*: int = 16 * 1024 * 1024 ## Decoded bytes in one string.
     maxNumberBytes*: int = 64 ## Bytes in one number token.
-    maxDictEntries*: int = MaxPdfDictEntries ## Input pairs, including repeated keys.
+    maxDictEntries*: int = 1_000_000
+      ## Input pairs in one dictionary, including repeated keys.
     maxObjects*: int = 8_388_607
     maxPrevHops*: int = 256
     maxReferenceHops*: int = 32

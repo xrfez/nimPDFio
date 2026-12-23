@@ -1,5 +1,7 @@
 ## Before the lexer existed, importing it failed. Removing its cursor, token length,
 ## numeric conversion, delimiter, string termination, or byte validation checks breaks these cases.
+## So does counting the vertical tab as white space, raising for an integer outside int64, or
+## leaving its token unmarked.
 
 import std/[assertions, strutils]
 import nimPDFio/[lexer, limits, objects]
@@ -32,7 +34,7 @@ template limitIs(s: string, options: PdfLimits, expected: string) =
       doAssert pos == 0
 
 block triviaAndOffsets:
-  let s = "x\0\t\v\f \r\n% ignored\r% ignored\n% ignored\r\n+5 obj% end"
+  let s = "x\0\t\f \r\n% ignored\r% ignored\n% ignored\r\n+5 obj% end"
   var pos = 1
   let number = nextToken(s.toOpenArrayByte(0, s.high), pos)
   doAssert number.kind == tkInteger and number.intVal == 5
@@ -48,10 +50,28 @@ block numbers:
   doAssert token("5.").realVal == 5.0
   doAssert token("-9223372036854775808").intVal == low(int64)
   doAssert token("9223372036854775807").intVal == high(int64)
-  for s in [
-    "9223372036854775808", "-9223372036854775809", "1e3", "1_2", ".", "++5", "--"
-  ]:
+  for s in ["1e3", "1_2", ".", "++5", "--"]:
     syntaxAt(s, 0)
+
+block integersOutsideInt64:
+  for (s, expected) in {
+    "9223372036854775808": 9223372036854775808.0,
+    "-9223372036854775809": -9223372036854775809.0,
+    "--99999999999999999999": -1e20,
+    "+99999999999999999999": 1e20,
+  }:
+    let number = token(s)
+    doAssert number.kind == tkReal and number.realVal == expected, s
+    doAssert number.beyondInt64, s
+  for s in ["99999999999999999999.", "9223372036854775807", "0.5"]:
+    doAssert not token(s).beyondInt64, s
+
+block verticalTab:
+  # ISO 32000-1, table 1, does not list it as white space.
+  doAssert token("/a\vb").text == "a\vb"
+  doAssert token("null\v").text == "null\v"
+  syntaxAt("1\v", 0)
+  syntaxAt("<4\v1>", 2)
 
 block stringsAndNames:
   doAssert token(r"(\n\r\t\b\f\(\)\\\q\1\12\123\400)").text == "\n\r\t\b\f()\\q\1\10S\0"
@@ -110,6 +130,10 @@ block referenceLookahead:
   doAssert generation.kind == tkInteger and generation.intVal == 2
   doAssert generation.offset == s.find("+2") and pos == s.high
   doAssert nextToken(s.toOpenArrayByte(0, s.high), pos).kind == tkArrayEnd
+  let wide = " 9223372036854775808 R"
+  pos = 0
+  let outside = referenceTail(wide.toOpenArrayByte(0, wide.high), pos)
+  doAssert outside.kind == tkReal and outside.beyondInt64 and pos == wide.len
   for text in [" 2", " 2 Real", " .2 R", " 9223372036854775808 obj", " (unclosed"]:
     pos = 0
     doAssert referenceTail(text.toOpenArrayByte(0, text.high), pos).kind == tkEof
