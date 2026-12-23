@@ -6,6 +6,8 @@
 - `src/nimPDFio/objects.nim` defines the shared object model and its errors.
 - `src/nimPDFio/serialize.nim` appends an object's PDF representation to a caller-owned string.
 - `src/nimPDFio/filewriter.nim` writes indirect objects and the classic cross-reference table.
+- `src/nimPDFio/stdfonts.nim` maps UTF-8 to WinAnsiEncoding for Courier and Courier-Bold.
+- `src/nimPDFio/content.nim` builds page operators and records the fonts they select.
 - `src/nimPDFio/document.nim` builds pages, their tree, the catalog and optional metadata.
 
 ## Layers and imports
@@ -42,6 +44,19 @@ to the caller and advances the base offset for the next chunk.
 and the catalog and optional information dictionary references are allocated. It raises
 `PdfValueError` on failure. On success it appends the table, trailer and end marker.
 Only `take` is valid thereafter. Concatenate all chunks in order, including this last one.
+
+## Page content
+
+`Content` owns the stream bytes and a set of standard fonts. Each `text` call
+builds a complete text object before appending it and recording the font.
+The font's PDF name doubles as its resource key. The literal string keeps
+WinAnsi bytes intact and escapes parentheses and backslashes. Numeric operands
+use the serializer's six-decimal precision and magnitude limit of 1e12.
+
+`firstUnencodable` returns a UTF-8 byte offset or -1. Both `text` and `textWidth`
+raise `PdfEncodingError` with the offending rune if it has no mapping. Each
+encoded character advances by 0.6 times the point size. Invalid UTF-8 and
+font sizes outside 0.000001 to 1e12 points raise `PdfValueError`.
 
 ## Page-by-page writing
 
