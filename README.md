@@ -1,8 +1,8 @@
 # nimPDFio
 
 A PDF library for Nim, in early development. Today it writes PDF files: pages with
-Courier text, lines and filled rectangles, which is enough for a ruled table of
-any length. It does not read PDF files yet, and its API may still change.
+Courier text, lines and filled rectangles, which is enough for a ruled table
+over many pages. It does not read PDF files yet, and its API may still change.
 
 The goal is a library that reads, writes, and edits PDF files, with support for
 layers, georeferenced maps, and page drawing.
@@ -42,8 +42,8 @@ Guides: [docs/index.md](docs/index.md)
 
 For page-by-page output, start with `initPdfDocument()`. Pass a `PageSize` in
 points and a `Content` to `addPage`. Each page lists only the fonts it uses,
-and pages share font objects. You can also supply raw PDF drawing commands
-and an optional resource dictionary. Call `take` after each page to collect
+and pages share font objects. You can also supply raw PDF drawing commands;
+that page has no resources. Call `take` after each page to collect
 the bytes so far. After at least one page, call `finish` and append one last
 `take` to complete the file.
 The document accepts a UTF-8 title and an optional caller-supplied PDF creation date.

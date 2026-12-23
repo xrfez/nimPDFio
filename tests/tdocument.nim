@@ -19,6 +19,7 @@
 ## unset DateTime. The year checks cover the UTC year across the date boundary.
 ## A default document wrote a file with no header. Without the early finish
 ## state check, a default document reports that it has no pages.
+## Restoring the raw addPage resources parameter accepts a missing font reference.
 
 import std/[assertions, importutils, macros, strutils, times]
 import nimPDFio
@@ -111,14 +112,22 @@ block pageTrees:
     doAssert page == count
     doAssert pdf.count("/Type/Page/") == count
 
+static:
+  var d: PdfDocument
+  var fonts, resources: PdfDict
+  fonts["F"] = toPdf(PdfRef(num: 77))
+  resources["Font"] = toPdf(fonts)
+  doAssert not compiles(d.addPage(Sheet, "BT /F 10 Tf ET", resources = resources)),
+    "raw addPage accepted a named resource dictionary"
+  doAssert not compiles(d.addPage(Sheet, "BT /F 10 Tf ET", resources)),
+    "raw addPage accepted a positional resource dictionary"
+
 proc onePage(d: sink PdfDocument): string =
   var d = d
-  var resources: PdfDict
-  resources["ProcSet"] = toPdf(@[toPdf(PdfName("PDF"))])
-  d.addPage(Sheet, "q\nQ", resources = resources)
+  d.addPage(Sheet, "q\nQ")
   d.finish()
   result = d.take()
-  doAssert "/Resources<</ProcSet[/PDF]>>" in result
+  doAssert "/Resources<<>>" in result
 
 block metadata:
   let plain = onePage(initPdfDocument("Plan (A)"))
@@ -215,15 +224,11 @@ block lifecycle:
   doAssertRaises PdfValueError:
     d.finish()
   doAssertRaises PdfValueError:
-    d.addPage(PageSize(width: 0, height: 10), "")
+    d.addPage(PageSize(width: 0, height: 10), "invalid")
   doAssertRaises PdfValueError:
     d.addPage(PageSize(width: 10, height: 0), "")
   doAssertRaises PdfValueError:
     d.addPage(PageSize(width: 10, height: NaN), "")
-  var bad: PdfDict
-  bad["bad\0key"] = toPdf()
-  doAssertRaises PdfValueError:
-    d.addPage(Sheet, "invalid", bad)
   d.addPage(Sheet, "")
   d.finish()
   let pdf = d.take()
@@ -232,7 +237,7 @@ block lifecycle:
   doAssertRaises AssertionDefect:
     d.addPage(Sheet, "")
   doAssertRaises AssertionDefect:
-    d.addPage(PageSize(width: 0, height: 0), "", bad)
+    d.addPage(PageSize(width: 0, height: 0), "")
   var drawing: Content
   drawing.saved:
     doAssertRaises AssertionDefect:

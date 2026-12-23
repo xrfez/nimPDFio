@@ -15,7 +15,7 @@
 ## Each of these passed until a point was added for it: invisible text (`3 Tr`),
 ## a clip without its non-zero `W`, a cap's number written for the join, a rule
 ## of twice its width, and `line` drawing in black whatever the stroke colour.
-## Not checked: `addPage` with a `resources` dictionary.
+## Raw pages have no resources. qpdf and the blue ticket check that page.
 import std/[assertions, os, osproc, strutils, tempfiles, times]
 import nimPDFio
 

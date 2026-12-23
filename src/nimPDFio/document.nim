@@ -147,7 +147,6 @@ proc writePage(
     d: var PdfDocument,
     size: PageSize,
     content: sink string,
-    resources: PdfDict,
     used: set[StandardFont],
     states: openArray[Opacity] = [],
 ) =
@@ -159,33 +158,24 @@ proc writePage(
   var page: PdfDict
   page["Type"] = toPdf(PdfName("Page"))
   page["MediaBox"] = toPdf(@[toPdf(0), toPdf(0), toPdf(size.width), toPdf(size.height)])
-  page["Resources"] = toPdf(resources)
-  # Validate caller values before writing even the first shared resource.
-  var check = ""
-  check.addPdf(toPdf(page))
-  if used != {} or states.len > 0:
-    page["Resources"] = toPdf(d.pageResources(used, states))
-
+  page["Resources"] = toPdf(d.pageResources(used, states))
   page["Contents"] = toPdf(d.writer.add(contentStream(content, d.compressionLevel)))
   let id = d.writer.reserve()
   page["Parent"] = toPdf(d.appendChild(0, id, 1))
   d.writer.put(id, toPdf(page))
 
-proc addPage*(
-    d: var PdfDocument, size: PageSize, content: sink string, resources = PdfDict()
-) =
+proc addPage*(d: var PdfDocument, size: PageSize, content: sink string) =
   ## Writes a page and its content immediately. `content` holds PDF content
   ## operators such as `0 0 m 72 72 l S`, not text to show, and is not checked.
   ## It is given unpacked: the document packs it at its compression level when
   ## that makes the file smaller.
-  ## `resources` can hold only direct objects. A document hands out no
-  ## references, so a `PdfRef` in it cannot work: it is written without an
-  ## error and names a missing or unrelated object.
-  ## The media box starts at (0, 0). Non-finite dimensions, dimensions outside
-  ## 0.000001 to 1e12 points and invalid resources raise
-  ## `PdfValueError`. Adding a page after `finish` is a programming error.
+  ## The page has no resources, so `content` can use only operators that need
+  ## none; text and opacity need a Content.
+  ## The media box starts at (0, 0). Non-finite dimensions or dimensions outside
+  ## 0.000001 to 1e12 points raise `PdfValueError`. Adding a page after
+  ## `finish` is a programming error.
   d.writer.requireOpen()
-  d.writePage(size, content, resources, {})
+  d.writePage(size, content, {})
 
 proc addPage*(d: var PdfDocument, size: PageSize, content: sink Content) =
   ## Writes a page immediately with exactly the fonts and opacity pairs used
@@ -198,7 +188,7 @@ proc addPage*(d: var PdfDocument, size: PageSize, content: sink Content) =
   d.writer.requireOpen()
   var page = content
   let bytes = page.takeBytes()
-  d.writePage(size, bytes, PdfDict(), page.fonts, page.opacities)
+  d.writePage(size, bytes, page.fonts, page.opacities)
 
 proc take*(d: var PdfDocument): string {.inline.} =
   ## Transfers pending file bytes. Store each chunk in order, including the
