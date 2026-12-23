@@ -5,9 +5,16 @@
 The catalog is the dictionary from which the pages, bookmarks and layers of a file
 hang. `catalog` in `nimPDFio/doc/catalog` returns it with its reference:
 
-```nim fragment
+```nim
+import std/syncio
+import nimPDFio
 import nimPDFio/[objects, reader]
 import nimPDFio/doc/catalog
+
+var report = initPdfDocument(title = "Report")
+report.addPage(PageSize(width: 612, height: 792), "")
+report.finish()
+writeFile("report.pdf", report.take())
 
 var r = openPdf(readFile("report.pdf"))
 let found = r.catalog
@@ -24,9 +31,16 @@ A file without any catalog raises `PdfSyntaxError`.
 `readPages` in `nimPDFio/doc/pages` walks the page tree once. `pageCount` is the number
 of pages it found, and `page` reads one of them, counted from 0:
 
-```nim fragment
+```nim
+import std/syncio
+import nimPDFio
 import nimPDFio/[objects, reader]
 import nimPDFio/doc/pages
+
+var report = initPdfDocument(title = "Report")
+report.addPage(PageSize(width: 612, height: 792), "")
+report.finish()
+writeFile("report.pdf", report.take())
 
 var r = openPdf(readFile("report.pdf"))
 let found = r.readPages
@@ -58,7 +72,8 @@ that `readPages` raises `PdfLimitError`. An index without a page raises `PdfErro
 ## Faults that are worked around
 
 These are added to the reader's `notes`, each once per object. A fault in a page or node that is written
-inside the tree has the number of the object that holds it.
+inside the tree has the number of the object that holds it. When that holder has no number, the note's
+number is negative and different for each fault, because 0 would fold them into one.
 
 | Note | What is done |
 |---|---|
@@ -67,6 +82,7 @@ inside the tree has the number of the object that holds it.
 | `nkCatalogType` | The dictionary at `/Root` is used, as it has pages, although its `/Type` is not `/Catalog`. |
 | `nkPageNode` | An entry of the tree that is neither page nor node is left out. The note has its number, or that of the node which holds it. When it is the catalog's number, `/Pages` is missing. |
 | `nkPageType` | A page or node is told by its keys. With `/Type /Page` it is a page, unless it has a `/Kids` array with entries and no `/Contents`. Otherwise such an array makes a node, even beside `/Contents`. |
+| `nkPageKidsLeft` | Kids of a page are not walked. The note says they were left out. |
 | `nkNodeContents` | The `/Contents` of a node is not shown. |
 | `nkPageKids` | A node without an array of kids has no pages. |
 | `nkPageCount` | The pages found count, not `/Count`. |

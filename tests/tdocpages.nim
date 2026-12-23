@@ -1,23 +1,30 @@
-## Before the modules existed, importing them failed. Each guard of `pages` was removed
-## alone, and the case named beside it failed.
+## Before the modules existed, importing them failed. Each line is one guard removed
+## alone. The named case is the first that failed, and the file was put back.
 ##
-## - contents or empty /Kids beside /Type /Page: kidsBesideContents, typedPageWithoutKids
-## - an empty /Kids is no kids, and kids outweigh /Contents: kidsBesideContents
-## - the notes on a mended /Type and on a node's /Contents: kindsWithoutType
-## - the holder's number for what is written in the tree: unusableKids
-## - that number passed on to the kids: mendsInsideTheTree
-## - /Kids remembered apart from other objects: kidsArrayFirstMetAsKid
-## - a /Kids array used once, and a page listed twice: objectsMetTwice
-## - /Kids must be an array: kidsMissing
-## - maxPages and maxPageTreeDepth: treeLimits
-## - /Count checked: countIsOnlyAHint
-## - a loop noted, and an object met through a second reference: nodeAboveItself
-## - an object met before is not loaded again: largeObjectListedOften
-## - no page at that index: noSuchPage
-## - a box of four numbers around an area: mediaBoxMissing
-## - a box off the media box: boxesCutToMediaBox
-## - quarter turns and a positive /UserUnit: mendsInsideTheTree
-## - contents must be streams: contents
+## removed nkPageKidsLeft (pages.nim:106): kidsBesideContents failed, missing note num 3
+## removed walk.apart (pages.nim:174): pagesUnderTrailerCatalog failed, noted as 0
+## removed nkPageType (pages.nim:108): kindsWithoutType failed, missing note num 2
+## removed nkNodeContents (pages.nim:142): kindsWithoutType failed, missing note num 2
+## removed nkPageKids (pages.nim:132): kidsMissing failed, missing note num 2
+## removed nkPageCount (pages.nim:161): countIsOnlyAHint failed, missing note num 2
+## removed nkPageLoop (pages.nim:182): nodeAboveItself failed, missing note num 2
+## removed maxPages (pages.nim:121): treeLimits failed with expected: maxPages
+## removed maxPageTreeDepth (pages.nim:139): treeLimits failed, expected maxPageTreeDepth
+## removed page index (pages.nim:403): noSuchPage failed with index -1 not in 0 .. 0
+## removed cutTo (pages.nim:266): boxesCutToMediaBox failed, crop not cut to media
+## removed quarter turns (pages.nim:298): mendsInsideTheTree failed, missing nkRotateWrong
+## removed UserUnit > 0 (pages.nim:304): mendsInsideTheTree failed, missing nkUserUnitWrong
+## removed nkContentsWrong (pages.nim:390): contents failed, missing note num 3
+## removed nkMediaBoxMissing (pages.nim:417): pagesUnderTrailerCatalog failed, no notes
+## removed usedKids (pages.nim:133): objectsMetTwice failed, missing note num 6
+## removed holder passed (pages.nim:243): unusableKids failed, note num 2 became negative
+## removed own number (pages.nim:169): countIsOnlyAHint failed, note num 2 became 1
+## removed empty Kids (pages.nim:78): kidsBesideContents failed, extra notes on /Kids[]
+## removed realKids as node (pages.nim:99): kidsBesideContents failed, missing nkNodeContents
+##
+## A page with /Type /Page, real /Kids and /Contents dropped those kids and added no note.
+## Two boxless pages under a catalog written in the trailer both noted number 0, so the
+## second nkMediaBoxMissing was dropped.
 
 import std/[assertions, importutils, sequtils, strutils, tables, times]
 import nimPDFio/[document, limits, objects, reader]
@@ -399,12 +406,43 @@ block kidsBesideContents:
     let root = "<<" & kind & "/Kids[3 0 R]/Count 1/Contents 9 0 R>>"
     doAssert tree(root, page).nums([note(nkPageType, 2), note(nkNodeContents, 2)]) ==
       @[3], kind
-  # Without kids that are there, or with /Type /Page, it is a page.
+  # Without kids that are there, or with /Type /Page, it is a page. Real kids are noted.
   let below = "<</Type/Pages/Kids[3 0 R]/Count 1" & Media & ">>"
   for kids in ["/Kids[]", "/Kids 9 0 R", "/Kids 7"]:
     doAssert tree(below, "<<" & kids & "/Contents[]>>").nums([note(nkPageType, 3)]) ==
       @[3], kids
-  doAssert tree(below, "<</Type/Page/Kids[2 0 R]/Contents[]>>").nums == @[3]
+  doAssert tree(below, "<</Type/Page/Kids[2 0 R]/Contents[]>>").nums(
+    [note(nkPageKidsLeft, 3)]
+  ) == @[3]
+
+block pageKidsLeftOut:
+  # Broke the note: a page with real /Kids and /Contents kept pageCount 1 and notes empty.
+  let child = "<<" & Sized & ">>"
+  var r = openPdf(tree("<</Type/Page/Kids[3 0 R]/Contents[]" & Media & ">>", child))
+  let found = r.readPages
+  doAssert found.pageCount == 1
+  let one = r.page(found, 0)
+  doAssert one.id.num == 2
+  doAssert one.mediaBox == box(0, 0, 100, 200)
+  doAssert r.notes == @[note(nkPageKidsLeft, 2)], $r.notes
+
+block pagesUnderTrailerCatalog:
+  # Broke the distinct numbers: both pages noted 0, and the second note was dropped.
+  let page = "<</Type/Page>>"
+  let node = "<</Type/Pages/Kids[" & page & " " & page & "]/Count 2>>"
+  let catalog = "<</Type/Catalog/Pages " & node & ">>"
+  var r = openPdf(fileOf([], "<</Root " & catalog & ">>"))
+  let found = r.readPages
+  doAssert found.pageCount == 2
+  doAssert r.page(found, 0).id.num == 0 and r.page(found, 1).id.num == 0
+  doAssert r.page(found, 0).mediaBox == Letter and r.page(found, 1).mediaBox == Letter
+  var missing: seq[int32] = @[]
+  for n in r.notes:
+    if n.what == nkMediaBoxMissing:
+      missing.add n.num
+      doAssert n.num < 0, "unnumbered holder noted as " & $n.num
+  doAssert missing.len == 2, $r.notes
+  doAssert missing[0] != missing[1], $missing
 
 block typedPageWithoutKids:
   let below = "<</Type/Pages/Kids[3 0 R]/Count 1" & Media & ">>"

@@ -29,13 +29,15 @@ type
 
   PageNode = object ## A node of the tree, kept for what the pages below inherit.
     id: PdfRef
-    num: int32 ## For notes: its own number, or that of the object that holds it.
+    num: int32
+      ## For notes: its number, the holder's, or negative when the holder has none.
     parent: int ## Index of the node above, or -1.
     attributes: PdfDict
 
   PageLeaf = object
     id: PdfRef
-    num: int32 ## For notes: its own number, or that of the object that holds it.
+    num: int32
+      ## For notes: its number, the holder's, or negative when the holder has none.
     parent: int ## Index of the node above, or -1.
     dict: PdfDict ## Only for a page that is no object of its own.
 
@@ -67,6 +69,7 @@ type
     met: Table[PdfRef, Visit]
     open: seq[OpenNode] ## From the root down to the current node.
     usedKids: HashSet[PdfRef] ## Arrays that a node has taken as its `/Kids`.
+    apart: int32 ## Next negative note number. 0 cannot tell two unnumbered faults apart.
 
 const Letter = PdfBox(left: 0, bottom: 0, right: 612, top: 792)
 
@@ -89,14 +92,18 @@ proc treeKind(r: var PdfReader, value: PdfObject, num: int32): TreeKind =
         ""
     # No single sign is trusted. A node shows at least two of these three.
     let signs = ord(name == "Pages") + ord(has("Kids")) + ord(not has("Contents"))
+    let realKids = r.hasKids(value.dictVal)
     if name == "Page":
       # It says it is a page, so only kids that are there outweigh that.
-      result = if not has("Contents") and r.hasKids(value.dictVal): tkNode else: tkPage
-    elif signs >= 2 or r.hasKids(value.dictVal):
+      result = if not has("Contents") and realKids: tkNode else: tkPage
+    elif signs >= 2 or realKids:
       # Contents beside kids must not hide the pages below.
       result = tkNode
     elif PageKeys.anyIt(has(it)):
       result = tkPage
+    if result == tkPage and realKids:
+      # Kids of a page are not walked. Without a note that loss is silent.
+      r.addNote(nkPageKidsLeft, num)
     if result != tkNeither and name != (if result == tkNode: "Pages" else: "Page"):
       r.addNote(nkPageType, num)
 
@@ -155,6 +162,18 @@ proc closeNode(walk: var Walk, r: var PdfReader) =
   if id.num != 0:
     walk.met[id] = vDone
 
+proc noteNum(walk: var Walk, own, holder: int32): int32 =
+  ## Names the object, or the numbered object that holds it. A holder with no
+  ## number cannot tell two faults apart, so each thing under it gets its own
+  ## negative number. 0 would drop the second.
+  if own != 0:
+    result = own
+  elif holder > 0:
+    result = holder
+  else:
+    dec walk.apart
+    result = walk.apart
+
 proc meetAgain(walk: var Walk, r: var PdfReader, id: PdfRef) =
   ## A page listed twice is shown twice. A node is not, as nodes that repeat each other
   ## could stand for any number of pages.
@@ -184,7 +203,7 @@ proc meet(walk: var Walk, r: var PdfReader, kid: sink PdfObject, holder: int32) 
     if found.id in walk.met:
       walk.meetAgain(r, found.id)
     else:
-      let num = if found.id.num != 0: found.id.num else: holder
+      let num = walk.noteNum(found.id.num, holder)
       let kind = r.treeKind(found.value, num)
       if found.id.num != 0:
         walk.met[found.id] = [vUnusable, vPage, vOpen][ord(kind)]
@@ -205,8 +224,12 @@ proc readPages*(r: var PdfReader): PdfPages =
   ## Walks the page tree once and returns its pages in order. Reads each page's
   ## dictionary, but neither its resources nor its contents.
   ## `/Count` is not relied on. A dictionary with `/Type /Page` is a page unless it has
-  ## kids and no contents, and the `/Contents` of a node are left out with a note. Whatever is no page or node, and a node met a second
-  ## time, is left out with a note, so a file without a usable tree has no pages.
+  ## kids and no contents. Kids of that page, and the `/Contents` of a node, are left
+  ## out with a note. Whatever is no page or node, and a node met a second time, is
+  ## left out with a note, so a file without a usable tree has no pages.
+  ## A page or node written inside the tree is noted by the number of the object that
+  ## holds it. When that holder has no number, the note's number is negative and
+  ## different for each, so the same fault is not folded into one. 0 is not used.
   ## Raises `PdfSyntaxError` when the file has no catalog, and `PdfLimitError` beyond
   ## `maxPages` pages, `maxPageTreeDepth` levels of nodes or another limit.
   var walk = Walk()

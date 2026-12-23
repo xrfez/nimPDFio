@@ -46,6 +46,7 @@ type
     nkPageNode = "the page tree holds something that is neither a page nor a node"
     nkPageType = "the page or page tree node has a missing or wrong /Type"
     nkPageKids = "the page tree node has no usable /Kids"
+    nkPageKidsLeft = "a page has /Kids, which only a node can show"
     nkPageCount =
       "the page tree node's /Count is not the number of pages found below it"
     nkNodeContents = "the page tree node has /Contents, which only a page can show"
@@ -63,7 +64,8 @@ type
     what*: PdfNoteKind
     num*: int32
       ## Number of the object, or 0 when the note is about the whole file or about a stream
-      ## that the reader did not load.
+      ## that the reader did not load. A negative number is not an object: it tells apart
+      ## faults written under a holder that itself has no number, which 0 cannot.
 
   XrefEntry* = object ## Where one object lies. The default value is a free entry.
     num*: int32
