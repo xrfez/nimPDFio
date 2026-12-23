@@ -1,4 +1,4 @@
-## Checks that every glyph name gives valid UTF-8, or says that a part was unknown.
+## Checks that every glyph name gives valid UTF-8, and that empty text is marked unknown.
 ##
 ## Build with Clang, --noMain:on, --panics:on, -d:noSignalHandler, -d:useMalloc,
 ## and -fsanitize=fuzzer,address,undefined in both --passC and --passL.

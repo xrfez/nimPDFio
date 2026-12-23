@@ -9,7 +9,8 @@ type
     text*: string ## UTF-8, without the parts that are unknown.
     unknown*: bool
       ## A part of the name, or all of it, gave no text. An empty part, as in
-      ## `A_` or `.notdef`, counts too.
+      ## `A_` or `.notdef`, counts too. Check it even when `text` is not empty:
+      ## `Alpha_nosuch_Beta` gives two letters of three.
 
   Entry = tuple[name, text: string]
   GlyphList = seq[Entry] ## Sorted by name, as the generated data is.
