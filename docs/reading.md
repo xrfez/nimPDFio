@@ -37,11 +37,14 @@ the same way. `/Size` is not consulted. Only entries that are in the file take
 memory, whatever number of them a table claims. An object number above `maxObjects`
 raises `PdfLimitError`.
 
-Up to 1,024 bytes may precede the header, and `startxref` must lie in the last
-2,048 bytes. Offsets count from the header, or from the first byte when that is
-where the tables and objects lie. A `startxref` within 16 bytes of exactly one
-table or object header is read from there. The `offset` of a `PdfSyntaxError`
-counts from the start of the bytes given to `openPdf`.
+Up to 1,024 bytes may precede the header, and offsets in the file count from the
+header. The `offset` of a `PdfSyntaxError` counts from the start of the bytes given
+to `openPdf`.
+
+Tables are read as written. The last `startxref` must lie in the last 2,048 bytes.
+It and each `/Prev` must lead to the keyword `xref`, with at most 16 bytes of white
+space or comments before it, and entries keep the numbers their table gives them. A
+table is never looked for in another place.
 
 ### Faults that are worked around
 
@@ -50,12 +53,9 @@ about objects appear when the object is loaded.
 
 | Note | What the reader does |
 |---|---|
-| `nkFileEnd` | Uses the last `startxref`, although `%%EOF` is missing or bytes follow it. A file cut after `startxref`, or whose last `startxref` leads nowhere, opens in its state before that update. |
+| `nkFileEnd` | Uses the last `startxref`, although `%%EOF` is missing or bytes follow it. A file cut before the `startxref` of an update opens in its state before that update. |
 | `nkPrevLoop` | Ends the chain at a table already read. |
 | `nkPrevZero` | Ends the chain when `/Prev` is the integer 0. |
-| `nkOffsetBase` | Counts offsets from the first byte, because that is where the tables and objects lie. |
-| `nkTableNear` | Reads the one table or object header within 16 bytes of `startxref`. |
-| `nkTableStart` | Lowers the numbers of a table that starts at 1 when a live object's header carries the number one lower and no header carries another. |
 | `nkRepeatedEntry` | Takes the first of two different entries in one table. |
 | `nkStreamStart` | Starts the data after a lone CR or directly after `stream`. Skips padding before the line end when `/Length` confirms the resulting start. |
 | `nkLengthMissing`, `nkLengthWrong` | Searches only up to the next indexed object or cross-reference table. Uses an `endstream` followed by `endobj` when present, or the last candidate. Leaves out the line end before the marker. |
@@ -63,14 +63,18 @@ about objects appear when the object is loaded.
 | `nkEndobjMissing` | Takes the object as it is. |
 | `nkEmptyObject` | Returns null when `endobj` appears where the object value should be. |
 
-Entries of 19 or 21 bytes instead of 20 are read without a note.
+Entries of 19 or 21 bytes instead of 20 are read without a note. The reader gives none
+of the notes `nkOffsetBase`, `nkTableNear` and `nkTableStart`: it does not work around
+those faults.
 
 ### Errors
 
-A damaged table raises `PdfSyntaxError` when the file is opened. An entry that leads to
-anything but the object asked for raises it when that object is loaded, and the
-other objects still load. A cross-reference stream, a hybrid file with
-`/XRefStm` and an encrypted file raise `PdfUnsupportedError`.
+A damaged or misplaced table raises `PdfSyntaxError` when the file is opened, also when
+offsets count from the first byte instead of the header. An entry that leads to
+anything but the object asked for raises it when that object is loaded, and the other
+objects still load. A table that numbers its first entry 1 instead of 0 does that to
+every object in use. A cross-reference stream, a hybrid file with `/XRefStm` and an
+encrypted file raise `PdfUnsupportedError`.
 
 ## Reading tokens
 

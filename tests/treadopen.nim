@@ -85,9 +85,11 @@ block entriesOfOddLength:
 
 block tableNumberedFromOne:
   let body = oneObject()
-  let shifted = closed(body, "1 2\n" & FreeHead & body.entry("1 0 obj"))
-  doAssert readXref(shifted).entryOf(1).offset == Head.len
-  doAssert notesOf(shifted) == @[PdfNote(what: nkTableStart)]
+  # The numbers are taken as written, whatever the entries look like.
+  let shifted = readXref(closed(body, "1 2\n" & FreeHead & body.entry("1 0 obj")))
+  doAssert not shifted.entryOf(1).inUse
+  doAssert shifted.entryOf(2).offset == Head.len
+  doAssert shifted.notes.len == 0
 
   # Tables that rightly start at 1, or free object 1 as an update does.
   let right = closed(body, "1 1\n" & body.entry("1 0 obj"))
@@ -572,6 +574,7 @@ block readerLimitsReachObjects:
     discard loadOnly(fileOf("(12345)"), 1, PdfLimits(maxStringBytes: 4))
 
 block cutAtEveryByte:
+  # Opens after a cut before the update's `startxref`, with a note, or not at all.
   let one = fileOf("(one)", "<</Length 3>>stream\nabc\nendstream", "[1 0 R 2 0 R]")
   let changed = "1 0 obj\n(new)\nendobj\n"
   let two = update(one, changed, "1 1\n" & (one & changed).entry("1 0 obj"))
@@ -582,7 +585,9 @@ block cutAtEveryByte:
     try:
       var r = openPdf(cut)
       inc opened
-      let expected = if size > two.rfind("startxref") + 9: "new" else: "one"
+      let mark = two.rfind("startxref")
+      doAssert size notin mark + 9 .. mark + 10, "opened without an offset"
+      let expected = if size > mark + 10: "new" else: "one"
       doAssert r.load(PdfRef(num: 1)) == toPdf(expected)
       doAssert r.load(PdfRef(num: 2)).streamData == "abc"
       # An update cut off is not passed over in silence.
