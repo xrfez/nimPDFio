@@ -68,7 +68,19 @@ for note in drawing.notes:
 
 `notes` says what a page holds that its list lacks, each kind once with a count.
 
-| Note | What is done |
-|---|---|
-| `dfDamage` | An operator with wrong operands, an unknown one or a `Q` without its `q` is left out. Of too many operands the last ones are used. A path with a coordinate too large for a `float32` is left out whole, and so is one that is never painted. |
-| `dfContent` | A stream of the page that cannot be unpacked is left out. When there is no other, its error is raised. |
+| Note | Counted | What is done |
+|---|---|---|
+| `dfText` | Each piece of text shown | Left out. |
+| `dfImage`, `dfForm` | Each one placed | Left out. |
+| `dfShading` | Each one painted | Left out. |
+| `dfPattern` | Each path painted with one | The area or line with the pattern is left out. |
+| `dfClip` | Each path set as a clip | What follows is drawn whole. |
+| `dfLayer` | Each part that belongs to a layer | Drawn as if its layer were on. |
+| `dfBlendMode`, `dfSoftMask` | Each time one is set | What follows is drawn without it. |
+| `dfColourSpace` | Each time one is set that is no device space | One component is read as grey, three as RGB and four as CMYK. Any other number gives black. A tint of 1 is therefore white. |
+| `dfDamage` | Each operator | An operator with wrong operands, an unknown one or a `Q` without its `q` is left out. Of too many operands the last ones are used. A path with a coordinate too large for a `float32` is left out whole, and so is one that is never painted. |
+| `dfContent` | Each stream | A stream of the page that cannot be unpacked is left out. When there is no other, its error is raised. |
+
+Passed over without a note are entries that only guide a device or a printer, such as `ri`,
+`i`, overprint and halftones, and the spaces `/DefaultGray`, `/DefaultRGB` and `/DefaultCMYK`
+that can stand in for the device's.

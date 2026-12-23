@@ -8,11 +8,22 @@ import ./[build, list, resources, scan]
 
 const
   Unset = -1'i32
+  SolidLine = 0'i32 ## Index in `Interpreter.dashes` of the pattern without lengths.
   MaxEdge = 3.4e38 ## A page box may be larger than a float32 can say.
 
 type
   DrawFeature* = enum
     ## What a page can hold that its drawing lacks. `$` gives the name.
+    dfText = "text"
+    dfImage = "images"
+    dfForm = "forms"
+    dfClip = "clips"
+    dfShading = "shadings"
+    dfPattern = "patterns"
+    dfBlendMode = "blend modes"
+    dfSoftMask = "soft masks"
+    dfColourSpace = "colour spaces"
+    dfLayer = "layers"
     dfDamage = "damaged operators"
     dfContent = "unreadable content streams"
 
@@ -36,7 +47,7 @@ type
     dashPhase: float32
     pen: array[4, float32] = [1'f32, 0, 0, 1]
     cap, join: uint8
-    dash: int32 ## Index in `Interpreter.dashes`. The first is the solid line.
+    dash: int32 ## Index in `Interpreter.dashes`.
 
   GraphicsState = object
     matrix: Matrix = IdentityMatrix
@@ -60,6 +71,8 @@ type
     subpath: Subpath
     start, current: Point
     hasSegments: bool ## The builder holds a part of the path.
+    clips: bool ## `W` or `W*` asks to clip with the path once it is painted.
+    inImage: bool ## `BI` came, and the data after `ID` is still to come.
     dashes: seq[seq[float32]]
     dashIds: Table[seq[float32], int32]
     styles: Table[LineStyle, int32]
@@ -221,6 +234,8 @@ proc selectSpace(
   if result:
     let space = res.colourSpace(r, p.name)
     colour.setSpace(space)
+    if space == csOther:
+      p.tell(dfColourSpace)
     result = space != csUnknown
 
 proc setColour(p: var Interpreter, s: ContentScanner, colour: var Colour): bool =
@@ -289,37 +304,63 @@ proc setShape(p: var Interpreter, shape: var uint8, code: float64): bool =
     shape = uint8(code)
     p.state.style = Unset
 
-proc setDash(
-    p: var Interpreter, lengths: seq[float32], phase: float64, limits: PdfLimits
-): bool =
-  ## Stores equal patterns once. Lengths that are all zero would never advance, so the
-  ## line becomes solid, and the result is false.
+proc dashIndex(p: var Interpreter, lengths: seq[float32], limits: PdfLimits): int32 =
+  ## Where `lengths` are kept, with equal ones kept once. `Unset` for a negative length.
+  ## Lengths that are all zero would never advance, so they give the solid line.
   var total = 0'f32
   for length in lengths:
     if not (length >= 0):
-      return false
+      return Unset
     total += length
-  result = total > 0 or lengths.len == 0
-  p.state.line.dash = 0
-  p.state.line.dashPhase = 0
-  p.state.style = Unset
-  if lengths.len > 0 and result:
-    var id = p.dashIds.getOrDefault(lengths, Unset)
-    if id == Unset:
+  result = SolidLine
+  if total > 0:
+    result = p.dashIds.getOrDefault(lengths, Unset)
+    if result == Unset:
       if p.dashes.len >= limits.maxPoolLen:
         raise limitError("maxPoolLen")
-      id = int32(p.dashes.len)
+      result = int32(p.dashes.len)
       p.dashes.add lengths
-      p.dashIds[lengths] = id
-    p.state.line.dash = id
-    p.state.line.dashPhase = float32(phase)
+      p.dashIds[lengths] = result
+
+proc useDash(p: var Interpreter, index: int32, phase: float64) =
+  p.state.line.dash = index
+  p.state.line.dashPhase =
+    if index == SolidLine:
+      0'f32
+    else:
+      float32(phase)
+  p.state.style = Unset
+
+proc setDash(p: var Interpreter, phase: float64, limits: PdfLimits): bool =
+  ## Carries out `d` for `p.lengths`.
+  let index = p.dashIndex(p.lengths, limits)
+  if index != Unset:
+    p.useDash(index, phase)
+  result = index > SolidLine or p.lengths.len == 0
+
+proc setDash(p: var Interpreter, change: var StateChange, limits: PdfLimits) =
+  ## Looks at the lengths only the first time, however often `gs` names the dictionary.
+  if change.dashIndex == Unset:
+    change.dashIndex = p.dashIndex(change.dashes.get, limits)
+    if change.dashIndex <= SolidLine and change.dashes.get.len > 0:
+      change.faulty = true
+    if change.dashIndex == Unset:
+      change.dashes = none(seq[float32])
+  if change.dashes.isSome:
+    p.useDash(change.dashIndex, change.dashPhase.get)
 
 proc setAlpha(alpha: var float32, value: float64) =
   alpha = float32(clamp(value, 0.0, 1.0))
 
-proc apply(p: var Interpreter, change: StateChange, limits: PdfLimits): bool =
+proc apply(p: var Interpreter, change: var StateChange, limits: PdfLimits): bool =
   ## Sets what a dictionary of `/ExtGState` holds. False when a part of it is unusable.
+  if change.dashes.isSome:
+    p.setDash(change, limits)
   result = not change.faulty
+  if change.blends:
+    p.tell(dfBlendMode)
+  if change.masks:
+    p.tell(dfSoftMask)
   if change.width.isSome:
     result = p.setWidth(change.width.get) and result
   if change.cap.isSome:
@@ -328,8 +369,6 @@ proc apply(p: var Interpreter, change: StateChange, limits: PdfLimits): bool =
     result = p.setShape(p.state.line.join, change.join.get) and result
   if change.miterLimit.isSome:
     result = p.setMiterLimit(change.miterLimit.get) and result
-  if change.dashes.isSome:
-    result = p.setDash(change.dashes.get, change.dashPhase.get, limits) and result
   if change.fillAlpha.isSome:
     p.state.fillAlpha.setAlpha(change.fillAlpha.get)
   if change.strokeAlpha.isSome:
@@ -387,6 +426,8 @@ proc addItems(p: var Interpreter, how: Painting) =
   let
     fills = how.fill and not p.state.fill.patterned
     strokes = how.stroke and not p.state.stroke.patterned
+  if fills != how.fill or strokes != how.stroke:
+    p.tell(dfPattern)
   if not (fills or strokes):
     p.builder.dropPath()
   else:
@@ -426,11 +467,34 @@ proc paintPath(p: var Interpreter, how: Painting): bool =
       discard p.close()
     if p.hasSegments:
       p.addItems(how)
+    if p.clips:
+      p.tell(dfClip) # The clip holds from here on, not for what the path painted.
   except PdfValueError:
     p.builder.dropPath()
     result = false
   p.hasSegments = false
+  p.clips = false
   p.subpath = spNone
+
+proc placeObject(p: var Interpreter, r: var PdfReader, res: var Resources): bool =
+  ## Carries out `Do` for the name in `p.name`.
+  let kind = res.objectKind(r, p.name)
+  result = kind != xkUnknown
+  case kind
+  of xkImage:
+    p.tell(dfImage)
+  of xkForm:
+    p.tell(dfForm) # Its content is one more `run`, with resources of its own.
+  of xkUnknown:
+    discard
+
+proc skipImage(p: var Interpreter, s: var ContentScanner): bool =
+  ## Carries out `ID`, which only has a meaning after `BI`.
+  result = p.inImage
+  if p.inImage:
+    p.inImage = false
+    p.tell(dfImage)
+    result = s.skipImageData()
 
 # The operators
 
@@ -498,8 +562,9 @@ proc perform(
     result = p.setMiterLimit(n(0))
   of op"d":
     result =
-      s.numbers >= 1 and s.readNumbers(2, p.lengths) and
-      p.setDash(p.lengths, s.number(1), r.limits)
+      s.numbers >= 1 and s.readNumbers(2, p.lengths) and p.setDash(
+        s.number(1), r.limits
+      )
   of op"gs":
     result = s.readName(1, p.name) and p.apply(res.stateChange(r, p.name), r.limits)
   of op"ri", op"i":
@@ -510,7 +575,7 @@ proc perform(
   of op"S", op"s", op"f", op"F", op"f*", op"B", op"B*", op"b", op"b*", op"n":
     result = p.paintPath(painting(operator))
   of op"W", op"W*":
-    discard
+    p.clips = true
   # Colours
   of op"g":
     p.state.fill.setDevice(csGrey, s, needed)
@@ -533,13 +598,19 @@ proc perform(
   of op"SC", op"SCN":
     result = p.setColour(s, p.state.stroke)
   # Shadings, images and forms
-  of op"sh", op"Do", op"BI":
-    discard
+  of op"sh":
+    result = s.readName(1, p.name)
+    if result:
+      p.tell(dfShading)
+  of op"Do":
+    result = s.readName(1, p.name) and p.placeObject(r, res)
+  of op"BI":
+    p.inImage = true
   of op"ID":
-    result = s.skipImageData()
+    result = p.skipImage(s)
   # Text
   of op"Tj", op"TJ", op"'", op("\""):
-    discard
+    p.tell(dfText)
   of op"BT",
       op"ET",
       op"Tc",
@@ -557,7 +628,10 @@ proc perform(
       op"d1":
     discard
   # Marked content and compatibility
-  of op"MP", op"DP", op"BMC", op"BDC", op"EMC":
+  of op"BDC":
+    if s.readName(2, p.name) and p.name == "OC":
+      p.tell(dfLayer) # What follows up to `EMC` is drawn as if its layer were on.
+  of op"MP", op"DP", op"BMC", op"EMC":
     discard
   of op"BX":
     inc p.compatible

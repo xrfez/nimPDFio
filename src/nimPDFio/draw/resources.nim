@@ -18,11 +18,20 @@ type
     csOther ## Read by the number of operands, like the device space with that many.
     csUnknown ## The name leads to no colour space.
 
+  ObjectKind* = enum ## What `Do` places on the page.
+    xkUnknown ## The name leads to nothing that can be drawn.
+    xkImage
+    xkForm
+
   StateChange* = object ## What a dictionary of `/ExtGState` sets.
     width*, miterLimit*, dashPhase*: Option[float64]
     cap*, join*: Option[float64]
     dashes*: Option[seq[float32]] ## Set together with `dashPhase`.
+    dashIndex*: int32 = -1
+      ## Where the caller keeps `dashes`, once it has looked at them.
     fillAlpha*, strokeAlpha*: Option[float64]
+    blends*: bool ## A blend mode other than the normal one.
+    masks*: bool ## A soft mask.
     faulty*: bool ## The dictionary, or a value in it, is missing or of the wrong kind.
 
   Resources* = object
@@ -32,6 +41,7 @@ type
       ## Each dictionary by name, so that looking up many names stays fast.
     states: Table[string, StateChange]
     spaces: Table[string, ColourSpace]
+    objects: Table[string, ObjectKind]
     valuesRead: int
 
 func initResources*(dict: sink PdfDict): Resources =
@@ -107,14 +117,43 @@ proc readDash(
         change.dashPhase = phase
         change.faulty = false
 
+proc readBlendMode(
+    res: var Resources, r: var PdfReader, value: PdfObject, change: var StateChange
+) =
+  ## Reads a name, or an array of which the first known name counts. An unknown one is
+  ## the normal mode.
+  const
+    Normal = ["Normal", "Compatible"]
+    Others = [
+      "Multiply", "Screen", "Overlay", "Darken", "Lighten", "ColorDodge", "ColorBurn",
+      "HardLight", "SoftLight", "Difference", "Exclusion", "Hue", "Saturation", "Color",
+      "Luminosity",
+    ]
+  let names =
+    if value.kind == pkArray:
+      value.arrayVal
+    else:
+      @[value]
+  for element in names:
+    let mode = res.follow(r, element)
+    if mode.kind != pkName:
+      change.faulty = true
+    elif string(mode.nameVal) in Normal:
+      break
+    elif string(mode.nameVal) in Others:
+      change.blends = true
+      break
+
 proc readState(res: var Resources, r: var PdfReader, dict: PdfDict): StateChange =
-  ## Reads the entries that change how paths are drawn. The others are passed over.
+  ## Reads the entries that change how paths are drawn, and passes over the others. A null
+  ## entry counts as absent.
   var
     change = StateChange()
     faulty = false
   template take(key: string, target: untyped) =
-    if key in dict:
-      target = res.follow(r, dict[key]).number
+    let value = res.follow(r, dict.getOrDefault(key))
+    if value.kind != pkNull:
+      target = value.number
       faulty = faulty or target.isNone
 
   take("LW", change.width)
@@ -123,14 +162,20 @@ proc readState(res: var Resources, r: var PdfReader, dict: PdfDict): StateChange
   take("ML", change.miterLimit)
   take("ca", change.fillAlpha)
   take("CA", change.strokeAlpha)
-  if "D" in dict:
-    res.readDash(r, res.follow(r, dict["D"]), change)
+  let dash = res.follow(r, dict.getOrDefault("D"))
+  if dash.kind != pkNull:
+    res.readDash(r, dash, change)
+  let mode = res.follow(r, dict.getOrDefault("BM"))
+  if mode.kind != pkNull:
+    res.readBlendMode(r, mode, change)
+  let mask = res.follow(r, dict.getOrDefault("SMask"))
+  change.masks = mask.kind == pkDict
+  if mask.kind notin {pkNull, pkName, pkDict}:
+    faulty = true
   change.faulty = change.faulty or faulty
   result = change
 
-proc stateChange*(
-    res: var Resources, r: var PdfReader, name: string
-): lent StateChange =
+proc stateChange*(res: var Resources, r: var PdfReader, name: string): var StateChange =
   ## What the operator `gs` sets with this name. Reads a dictionary once.
   if name notin res.states:
     let value = res.entry(r, rkState, name)
@@ -167,3 +212,24 @@ proc colourSpace*(res: var Resources, r: var PdfReader, name: string): ColourSpa
     if name notin res.spaces:
       res.spaces[name] = res.readSpace(r, res.entry(r, rkColourSpace, name))
     result = res.spaces[name]
+
+proc readObjectKind(
+    res: var Resources, r: var PdfReader, value: PdfObject
+): ObjectKind =
+  result = xkUnknown
+  if value.kind == pkStream:
+    let subtype = res.follow(r, value.streamDict.getOrDefault("Subtype"))
+    if subtype.kind == pkName:
+      case string(subtype.nameVal)
+      of "Image":
+        result = xkImage
+      of "Form":
+        result = xkForm
+      else:
+        discard
+
+proc objectKind*(res: var Resources, r: var PdfReader, name: string): ObjectKind =
+  ## What the operator `Do` places with this name.
+  if name notin res.objects:
+    res.objects[name] = res.readObjectKind(r, res.entry(r, rkObject, name))
+  result = res.objects[name]

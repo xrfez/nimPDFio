@@ -12,6 +12,8 @@
 ## limits: each limit, once for each place that checks it
 ## unreadableStreams: a passed limit, and the error when no stream can be read
 ## colours, opacity, patternsPaintNothing, hugePageBox: the ranges named there
+## toldOnce: each feature's count, `ID` without `BI`, wrong blend modes and masks, null
+## entries, objects that are neither image nor form
 ## numbersLikeTheLexer: a double minus, a missing digit, a sign or point too many
 
 import std/[assertions, random, sequtils, strformat, strutils]
@@ -252,6 +254,41 @@ block passedOver:
   ]:
     check(content & Line, ["stroke 0,0,0:" & Line[0 .. ^3]])
 
+proc missing(content: string): string =
+  ## The notes of a page with this content, as a program would show them.
+  drawn([content]).notes.mapIt($it.count & " " & $it.feature).join(", ")
+
+block toldOnce:
+  const Line = " 0 G 1 2 m 3 4 l S "
+  for (content, notes) in [
+    ("BT (a) Tj [(b) 5] TJ (c) ' 1 2 (d) \" 5 5 Td ET", "4 text"),
+    ("/Picture Do /Picture Do BI ID x EI", "3 images"),
+    ("/Drawing Do", "1 forms"),
+    ("0 0 5 5 re W n 0 0 5 5 re W* f", "2 clips"),
+    ("/S0 sh /S0 sh", "2 shadings"),
+    (
+      "/Pattern cs /P0 scn 0 0 m 1 1 l f /Pattern CS /P0 SCN 0 0 m 1 1 l B",
+      "2 patterns",
+    ),
+    ("/Blend gs /Blend gs /Plain gs /Listed gs", "3 blend modes"),
+    ("/Mask gs /Plain gs", "1 soft masks"),
+    ("/Ink cs /Profile CS", "2 colour spaces"),
+    ("/OC /L0 BDC EMC /Span /P BDC EMC /OC BMC EMC", "1 layers"),
+    ("/DeviceRGB cs /Same cs /Boxed CS /Pattern cs 0 g", ""),
+    ("/Pen gs /Null gs /New gs", ""),
+    ("0 0 5 5 re W n 0 0 5 5 re f", "1 clips"),
+    ("ID", "1 damaged operators"),
+    ("sh Do", "2 damaged operators"),
+    ("/Neither Do /None Do", "2 damaged operators"),
+    ("/Wrong gs /WrongMask gs", "2 damaged operators"),
+    ("BI ID \x01", "1 images, 1 damaged operators"),
+    ("(a) Tj 0 0 5 5 re W n (b) Tj Q", "2 text, 1 clips, 1 damaged operators"),
+  ]:
+    doAssert missing(content) == notes, content & " gave " & missing(content)
+    # The rest of the page is drawn all the same.
+    if "\x01" notin content:
+      doAssert drawn([content & Line]).text[^1].endsWith(": 1 2 m 3 4 l"), content
+
 block damagedOperators:
   const
     Line = " 1 2 m 3 4 l S"
@@ -261,7 +298,7 @@ block damagedOperators:
     "[1 (x)] 0 d", "[-1 2] 0 d", "[0 0] 0 d", "[1 2] d", "1 0 d", "/None gs", "gs",
     "/None cs", "/Empty cs", "1 cs", "sc", "1 0 rg", "/Pattern cs 1 scn 0 g",
     "1 0 0 1 5 cm", "]", "9 9 l", "h", "1 1 2 2 v", "true false S", "1-2 g", "1 . g",
-    "/Away gs", "EI",
+    "/Away gs", "EI", "ID",
   ]:
     let d = drawn([content & Line])
     doAssert d.text[^1] == Drawn and d.damage > 0,
@@ -273,6 +310,8 @@ block damagedOperators:
     "/Clear ".repeat(64) & "gs 0 0 m gs" & Line, ["stroke 0,0,0 at 0.5: 1 2 m 3 4 l"], 1
   )
   check("/Bad gs" & Line, [Drawn], 1)
+  for entry in ["Zero", "Less"]:
+    check(&"[] 0 d /{entry} gs /{entry} gs" & Line, [Drawn], 2)
   doAssert drawn(["/Bad gs" & Line]).style == "1 0 0 10 [] 0 1 0 0 1"
   # Words that are values are operands, not two unknown operators.
   check("true null Q" & Line, [Drawn], 1)
@@ -379,6 +418,8 @@ block longInputInOneReading:
   ]:
     discard drawn([content.repeat(Count)])
   discard drawn(["1".repeat(4_000_000) & " w"])
+  let dashes = "<</ExtGState<</L<</D[[" & "1 ".repeat(20_000) & "]0]>>>>>>"
+  discard drawn(["/L gs ".repeat(Count)], resources = dashes)
 
 func scanned(data: string): string =
   ## The numbers before the first operator, and what is wrong with them.

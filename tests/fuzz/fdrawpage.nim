@@ -14,7 +14,9 @@ import ./fdocpages
 
 const DrawResources* = """<</ExtGState<<
 /Pen<</LW 3/LC 1/LJ 2/ML 4/D[[2 1] 0.5]>>/Clear<</ca 0.25/CA 0.5>>/Odd<</LW/Wide/CA 0.5>>/Much<</ca 7/CA -1>>/Bad<</D[[2/x]0]>>
-/Blend<</BM/Multiply>>/Plain<</BM[/Normal]/SMask/None>>/Mask<</SMask<</S/Alpha>>>>/Away 9 0 R
+/Blend<</BM/Multiply>>/Plain<</BM[/Normal/Multiply]/SMask/None>>/New<</BM/New>>/Zero<</D[[0]0]>>/Less<</D[[-1]0]>>/Mask<</SMask<</S/Alpha>>>>
+/Listed<</BM[/New/Screen/Normal]>>/Null<</LW null/D null/BM null>>/Wrong<</BM 1>>/WrongMask<</SMask 1>>
+/Away 9 0 R
 >>/ColorSpace<<
 /Ink[/Separation/Spot/DeviceCMYK<<>>]/Profile[/ICCBased 1 0 R]/Same/DeviceRGB/Boxed[/DeviceCMYK]
 /Hatch[/Pattern/DeviceRGB]/Empty[]
