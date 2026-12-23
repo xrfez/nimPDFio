@@ -27,9 +27,21 @@ let pdf = doc.take()
 ```
 
 Use `initPdfDocument` to start a PDF 1.7 file before adding pages.
-Pass a UTF-8 `title` and a `creationDate` such as `PdfDate(year: 2026)`
-to `initPdfDocument` to add metadata. The date is optional and comes from
-the caller. Set `compressionLevel = 0` to keep raw page content unpacked.
+A title, a creation date and a compression level are optional:
+
+```nim
+import std/times
+import nimPDFio
+
+var doc = initPdfDocument(title = "Plot", creationDate = now(), compressionLevel = 6)
+```
+
+The title is UTF-8 text. The date is a `DateTime` of std/times and is written
+with its offset from UTC. Without one the file has no date, so the same
+drawing gives the same bytes each time. `compressionLevel` sets how hard page
+content is packed, from 0 (as given) through 1 (fastest, the default) to 9
+(slowest, usually the smallest file).
+
 When passing a raw stream to `addPage`, supply direct objects in `resources`.
 
 Use `saved` to change graphics state. The block pairs save and restore

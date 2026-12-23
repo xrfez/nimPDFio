@@ -13,11 +13,13 @@
 ## The old title encoder missed PDFDocEncoding and allowed ESC. Omitting either
 ## early writer state check validated inputs before rejecting the closed writer.
 ## Removing the minimum height check let a zero-height page be written.
-## The string date parameter wrote "yesterday" as a creation date.
+## The date was a PdfDate: now() did not compile, and its utcOffset div 60 wrote
+## -01'00' for Berlin in winter. Dropping the minus sign in pdfDate does so again.
+## Taking the clock from the date itself moves a date with an offset in seconds.
 ## A default document wrote a file with no header. Without the early finish
 ## state check, a default document reports that it has no pages.
 
-import std/[assertions, importutils, macros, options, strutils]
+import std/[assertions, importutils, macros, strutils, times]
 import nimPDFio
 import nimPDFio/inflate
 
@@ -123,28 +125,65 @@ block metadata:
   doAssert "/CreationDate" notin plain
   let info = plain.objectsByNumber()[plain.numberAfter("/Info ")]
   doAssert "/Title(Plan \\(A\\))" in info, "missing ASCII title"
-  let unicode = onePage(
-    initPdfDocument(
-      "Aé水😀",
-      PdfDate(year: 2026, month: 12, day: 23, hour: 12, offsetMinutes: some(0)),
-    )
-  )
+  let unicode =
+    onePage(initPdfDocument("Aé水😀", dateTime(2026, mDec, 23, 12, zone = utc())))
   let meta = unicode.objectsByNumber()[unicode.numberAfter("/Info ")]
   var expected = ""
   expected.addPdf(toPdf("\xFE\xFF\x00A\x00\xE9\x6C\x34\xD8\x3D\xDE\x00"))
   doAssert "/Title" & expected in meta, "wrong UTF-16BE title"
   doAssert "/CreationDate(D:20261223120000Z)" in meta, "missing creation date"
-  let dated = onePage(initPdfDocument(creationDate = PdfDate(year: 2026)))
+  let dated =
+    onePage(initPdfDocument(creationDate = dateTime(2026, mJan, 1, zone = utc())))
   doAssert "/Title" notin dated
-  doAssert "/CreationDate(D:20260101000000)" in dated
+  doAssert "/CreationDate(D:20260101000000Z)" in dated
   static:
     doAssert not compiles(initPdfDocument("", "yesterday"))
-  doAssertRaises PdfValueError:
-    discard initPdfDocument(creationDate = PdfDate(year: 2026, month: 2, day: 29))
+    doAssert not declared(PdfDate), "the facade exported PdfDate"
   doAssertRaises PdfValueError:
     discard initPdfDocument("\xC3")
   doAssertRaises PdfValueError:
     discard initPdfDocument("\xED\xA0\x80")
+
+proc zoneEastOfUtc(seconds: int): Timezone =
+  ## A zone of one fixed offset, whatever zone the machine is in.
+  proc fromTime(time: Time): ZonedTime {.tags: [], raises: [], gcsafe.} =
+    ZonedTime(time: time, utcOffset: -seconds, isDst: false)
+
+  proc fromClock(clock: Time): ZonedTime {.tags: [], raises: [], gcsafe.} =
+    fromTime(clock - initDuration(seconds = seconds))
+
+  result = newTimezone("fixed " & $seconds, fromTime, fromClock)
+
+proc writtenDate(date: DateTime): string =
+  let pdf = onePage(initPdfDocument(creationDate = date))
+  let start = pdf.find("/CreationDate(") + "/CreationDate(".len
+  result = pdf[start ..< pdf.find(')', start)]
+
+block creationDateZones:
+  for (seconds, expected) in [
+    (3600, "D:20261223123015+01'00'"), # Berlin in winter
+    (7200, "D:20261223123015+02'00'"),
+    (-18000, "D:20261223123015-05'00'"), # New York in winter
+    (-12600, "D:20261223123015-03'30'"),
+    (20700, "D:20261223123015+05'45'"),
+    (0, "D:20261223123015Z"),
+    # Amsterdam before 1937. The same instant, 19 minutes east of UTC.
+    (1172, "D:20261223122943+00'19'"),
+    (-1172, "D:20261223123047-00'19'"),
+  ]:
+    let date = dateTime(2026, mDec, 23, 12, 30, 15, zone = zoneEastOfUtc(seconds))
+    doAssert date.writtenDate == expected, date.writtenDate & " for " & expected
+  let newYear = dateTime(2026, mDec, 31, 23, 59, 59, zone = zoneEastOfUtc(-3600))
+  doAssert newYear.writtenDate == "D:20261231235959-01'00'"
+
+block impossibleCreationDates:
+  for date in [
+    dateTime(10_000, mJan, 1, zone = utc()),
+    dateTime(-1, mJan, 1, zone = utc()),
+    dateTime(2026, mJan, 1, zone = zoneEastOfUtc(86_400)),
+  ]:
+    doAssertRaises PdfValueError:
+      discard initPdfDocument(creationDate = date)
 
 block titleEncoding:
   let latin = onePage(initPdfDocument("Café"))

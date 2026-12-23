@@ -1,10 +1,8 @@
 ## Writes a PDF one page at a time from drawing operations or raw streams.
 
-import std/tables
+import std/[options, tables, times]
 import ./[objects, serialize, filewriter, stdfonts, content, textstring]
 import ./codecs/deflate
-
-export PdfDate
 
 const
   MaxKids = 32
@@ -31,6 +29,22 @@ type
     levels: seq[PageNode]
     compressionLevel: int
 
+proc pdfDate(date: DateTime): PdfDate =
+  # std/times counts an offset in seconds west of UTC, a PDF in whole minutes
+  # east. Where the two differ by seconds, as in local times before standard
+  # zones, the clock time follows the written offset and the instant stays.
+  let east = -(date.utcOffset div 60)
+  let clock = (date.toTime + initDuration(minutes = east)).utc
+  result = PdfDate(
+    year: clock.year,
+    month: clock.month.ord,
+    day: clock.monthday,
+    hour: clock.hour,
+    minute: clock.minute,
+    second: clock.second,
+    offsetMinutes: some(east),
+  )
+
 proc initDocument(title, formattedDate: string, compressionLevel: int): PdfDocument =
   result = PdfDocument(writer: initPdfWriter(), compressionLevel: compressionLevel)
   var info: PdfDict
@@ -50,12 +64,16 @@ proc initPdfDocument*(title = "", compressionLevel: range[0 .. 9] = 1): PdfDocum
   initDocument(title, "", compressionLevel)
 
 proc initPdfDocument*(
-    title = "", creationDate: PdfDate, compressionLevel: range[0 .. 9] = 1
+    title = "", creationDate: DateTime, compressionLevel: range[0 .. 9] = 1
 ): PdfDocument =
-  ## Starts a document with a creation date supplied by the caller.
-  ## Writes the date through seconds, with an offset if present.
-  ## Invalid date fields or title text raise `PdfValueError`.
-  initDocument(title, formatPdfDate(creationDate), compressionLevel)
+  ## Starts a document that says when it was made, for example
+  ## `initPdfDocument(creationDate = now())` with `now` from std/times.
+  ## Writes the date's clock time through seconds and its offset from UTC in
+  ## minutes. A year outside 0 to 9999, an offset of a day or more, or invalid
+  ## title text raises `PdfValueError`.
+  ## `compressionLevel` sets how hard page content is packed with Flate, from 0
+  ## (as given) through 1 (fastest, the default) to 9 (slowest, usually smallest).
+  initDocument(title, formatPdfDate(pdfDate(creationDate)), compressionLevel)
 
 proc writeNode(w: var PdfWriter, node: PageNode, parent = PdfRef()) =
   var pages: PdfDict
