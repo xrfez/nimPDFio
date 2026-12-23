@@ -1,3 +1,5 @@
+## Opacity was missing. Disabling reuse gave repeated names and removing
+## resource rollback left unused names behind.
 ## Path and saved were missing. Removing the current point, scope, number,
 ## dash or polyline checks separately admits invalid drawing operations.
 ## Disabling rollback leaves partial operators after an exception.
@@ -173,3 +175,36 @@ block longTrace:
   doAssert c.bytes.startsWith("0 0 m 0.001 1 l ")
   doAssert c.bytes.endsWith("999.999 1 l S\n")
   doAssert c.bytes.count(" l ") == points.high
+
+block opacity:
+  var c: Content
+  rejected(c):
+    c.setOpacity()
+  rejected(c):
+    c.saved:
+      c.setOpacity(0.1, 0.9)
+      c.setOpacity(0, NaN)
+  c.saved:
+    for bad in [-0.1, 1.1, NaN, Inf]:
+      rejected(c):
+        c.setOpacity(bad, 0)
+      rejected(c):
+        c.setOpacity(0, bad)
+    c.setOpacity(fill = 0)
+    rejected(c):
+      c.saved:
+        c.setOpacity(0.1, 0.9)
+        c.setLine(-1)
+    c.setOpacity(stroke = 0)
+    c.setOpacity(0.1, 0.9)
+    c.setOpacity(0, 1)
+    c.setOpacity()
+  doAssert c.bytes == "q\n/GS1 gs\n/GS2 gs\n/GS3 gs\n/GS1 gs\n/GS4 gs\nQ\n",
+    "opacity names"
+  doAssert c.opacities ==
+    @[
+      Opacity(fill: 0, stroke: 1),
+      Opacity(fill: 1, stroke: 0),
+      Opacity(fill: 0.1, stroke: 0.9),
+      Opacity(fill: 1, stroke: 1),
+    ]

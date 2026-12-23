@@ -1,3 +1,6 @@
+## Opacity was missing. Disabling file reuse duplicated graphics states,
+## and omitting the page resource checks broke the exact dictionaries.
+## Dropping restore left unbalanced page streams.
 ## Initially initPdfDocument was missing. Disabling node rollover breaks
 ## the 32-child bound. Keeping a copy of each stream breaks the heap limit.
 ## Metadata and input checks were removed separately.
@@ -211,3 +214,56 @@ doAssert "(1 of 2) Tj" in tablePdf and "(2 of 2) Tj" in tablePdf
 doAssert tablePdf.count(" re f Q") == 2
 doAssert tablePdf.count(" l S Q") == 50
 doAssert tablePdf.endsWith("%%EOF\n")
+
+proc opacityPages(): string =
+  var doc = initPdfDocument()
+  var first, second, last: Content
+  first.saved:
+    first.setOpacity(0.25, 0.75)
+    first.text(0, 0, sfCourier, 10, "a")
+    first.saved:
+      first.setOpacity(0.75, 0.25)
+      first.line(0, 0, 1, 2, 1)
+    first.setOpacity(0.25000001, 0.75)
+  second.saved:
+    second.setOpacity(0.75, 0.25)
+    second.setOpacity(0.25, 0.75)
+  last.saved:
+    last.setOpacity(0.75, 0.25)
+  doAssert first.bytes == """
+q
+/GS1 gs
+BT /Courier 10 Tf 0 0 Td (a) Tj ET
+q
+/GS2 gs
+q 0 G 1 w 0 0 m 1 2 l S Q
+Q
+/GS1 gs
+Q
+""",
+    "unbalanced nested drawing"
+  doAssert second.bytes == "q\n/GS1 gs\n/GS2 gs\nQ\n"
+  doAssert last.bytes == "q\n/GS1 gs\nQ\n"
+  result = doc.take()
+  doAssertRaises PdfValueError:
+    doc.addPage(PageSize(width: Inf, height: 100), first)
+  doAssert doc.take() == "", "resources written before page validation"
+  for page in [first, second, last, Content()]:
+    doc.addPage(PageSize(width: 100, height: 100), page)
+    result.add doc.take()
+  doc.finish()
+  result.add doc.take()
+
+block opacityResources:
+  let pdf = opacityPages()
+  doAssert pdf == opacityPages()
+  doAssert pdf.count("/Type/ExtGState") == 2, "duplicate opacity"
+  doAssert "2 0 obj\n<</Type/ExtGState/ca 0.25/CA 0.75>>" in pdf
+  doAssert "3 0 obj\n<</Type/ExtGState/ca 0.75/CA 0.25>>" in pdf
+  doAssert "/Resources<</Font<</Courier 1 0 R>>/ExtGState<</GS1 2 0 R/GS2 3 0 R>>>>" in
+    pdf
+  doAssert "/Resources<</ExtGState<</GS1 3 0 R/GS2 2 0 R>>>>" in pdf
+  doAssert "/Resources<</ExtGState<</GS1 3 0 R>>>>" in pdf
+  doAssert pdf.count("/Resources<<>>") == 1, "unexpected resources on empty page"
+  doAssert pdf.count("/GS1 gs\n") == 4
+  doAssert pdf.count("/GS2 gs\n") == 2

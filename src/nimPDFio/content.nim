@@ -4,13 +4,20 @@
 ## Invalid operands or drawing order raise `PdfValueError` without changing
 ## the path or content. Use `saved` around changes to the graphics state.
 
+import std/tables
 import ./[objects, stdfonts]
 
 type
-  Content* = object ## A page's uncompressed operators and the standard fonts they use.
+  Opacity* = object ## Fill and stroke alpha values from transparent (0) to opaque (1).
+    fill*, stroke*: float64
+
+  Content* = object
+    ## A page's uncompressed operators and the fonts and opacity pairs they use.
     stream: string
     fonts: set[StandardFont]
     depth: int
+    states: seq[Opacity]
+    stateIds: Table[Opacity, int]
 
   Path* = object
     ## Reusable geometry. Start with `moveTo` or `rect` before drawing a segment.
@@ -42,6 +49,11 @@ type
     space: ColorSpace
     channels: array[4, float64]
 
+func `==`*(a, b: Content): bool =
+  ## Compares operators, resources and open scopes independently of cache layout.
+  a.stream == b.stream and a.depth == b.depth and a.fonts == b.fonts and
+    a.states == b.states
+
 func bytes*(c: Content): lent string {.inline.} =
   ## Borrows the uncompressed PDF content stream. Raises `PdfValueError`
   ## inside a `saved` block, where the stream is incomplete.
@@ -52,6 +64,10 @@ func bytes*(c: Content): lent string {.inline.} =
 func fonts*(c: Content): set[StandardFont] {.inline.} =
   ## Returns the fonts selected by the stream's text operators.
   c.fonts
+
+func opacities*(c: Content): lent seq[Opacity] {.inline.} =
+  ## Borrows the distinct opacity pairs in stream order, starting with GS1.
+  c.states
 
 template appendTo(dst: var string, body: untyped) =
   let start = dst.len
@@ -66,11 +82,11 @@ proc requireSaved(c: Content) =
     raise newException(PdfValueError, "change PDF graphics state inside saved")
 
 type Checkpoint = object
-  length: int
+  length, stateCount: int
   fonts: set[StandardFont]
 
 proc save(c: var Content): Checkpoint =
-  result = Checkpoint(length: c.stream.len, fonts: c.fonts)
+  result = Checkpoint(length: c.stream.len, fonts: c.fonts, stateCount: c.states.len)
   inc c.depth
   c.stream.add "q\n"
 
@@ -82,6 +98,9 @@ proc restore(c: var Content) =
 proc rollback(c: var Content, mark: Checkpoint) =
   c.stream.setLen(mark.length)
   c.fonts = mark.fonts
+  for i in countdown(c.states.high, mark.stateCount):
+    c.stateIds.del(c.states[i])
+  c.states.setLen(mark.stateCount)
 
 template saved*(c: var Content, body: untyped) =
   ## Saves the current graphics state and restores it on leaving the block,
@@ -324,3 +343,19 @@ proc setFill*(c: var Content, color: Color) {.inline.} =
 proc setStroke*(c: var Content, color: Color) {.inline.} =
   ## Sets the stroke colour inside `saved`. Components must be in [0, 1].
   c.select(color, ["G\n", "RG\n", "K\n"])
+
+proc alpha(n: float64): float64 =
+  # Intern the value that will appear in the file, including rounded endpoints.
+  checkNumber(n, 0, 1)
+  result = float64(int(n * 1_000_000 + 0.5)) / 1_000_000
+
+proc setOpacity*(c: var Content, fill = 1.0, stroke = 1.0) =
+  ## Sets both opacities inside `saved`. Values outside [0, 1] raise
+  ## `PdfValueError`. Each omitted value defaults to fully opaque.
+  c.requireSaved()
+  let state = Opacity(fill: alpha(fill), stroke: alpha(stroke))
+  if not c.stateIds.hasKeyOrPut(state, c.states.len + 1):
+    c.states.add state
+  c.stream.add "/GS"
+  c.stream.addInt(c.stateIds[state])
+  c.stream.add " gs\n"

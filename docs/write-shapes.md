@@ -15,6 +15,7 @@ c.saved:
   c.saved:
     c.clip(frame)
     c.setStroke(rgb(0, 0.3, 0.7))
+    c.setOpacity(fill = 1, stroke = 0.65)
     c.setLine(1.5, capRound, joinRound)
     c.setDash([4.0, 2.0])
     c.polyline([(-5.0, 10.0), (80.0, 90.0), (205.0, 40.0)])
@@ -28,7 +29,7 @@ let pdf = doc.take()
 Use `saved` to change graphics state. The block pairs save and restore
 even on early exit. This keeps a clip or transform from affecting later
 drawings and lets related operations share a style. Blocks nest. An
-exception that escapes a block discards its drawing and font selections.
+escaping catchable exception discards the block's drawing and resources.
 Finish the block before reading `bytes` or passing the page to `addPage`.
 
 ## Paths and painting
@@ -58,6 +59,12 @@ The default stroke is solid, one point wide, with butt caps, mitre joins
 and a mitre limit of 10. `setLine` accepts zero for a device hairline.
 Use `setDash(lengths, phase)` for alternating dashes and gaps starting
 at an offset into the pattern. Use `setDash([])` to return to solid strokes.
+
+Use `setOpacity(fill, stroke)` inside `saved`. Each number ranges from 0
+(transparent) to 1 (opaque). An omitted value is 1, so `setOpacity()`
+restores full opacity. Fill opacity also applies to text. Each page names
+only the pairs it selects, in first-use order. The document shares one
+graphics state object per distinct pair after rounding to six places.
 
 Coordinates are finite with magnitude at most 1e12, rounded to six
 decimal places. Rectangle dimensions and the width passed to `line`

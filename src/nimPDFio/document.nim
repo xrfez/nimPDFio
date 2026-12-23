@@ -1,5 +1,6 @@
 ## Writes a PDF one page at a time from drawing operations or raw streams.
 
+import std/tables
 from std/strutils import allCharsInSet
 from std/unicode import runes, validateUtf8
 import ./[objects, serialize, filewriter, stdfonts, content]
@@ -16,12 +17,13 @@ type
     count: int
 
   PdfDocument* = object
-    ## Owns a file writer, standard font references and one unfinished page
+    ## Owns a file writer, shared resource references and one unfinished page
     ## tree node per level.
     ## Start with `initPdfDocument` and write at least one page before `finish`.
     writer: PdfWriter
     info: PdfRef
     fonts: array[StandardFont, PdfRef]
+    states: Table[Opacity, PdfRef]
     levels: seq[PageNode]
 
 proc addUnit(bytes: var string, unit: int) =
@@ -98,12 +100,33 @@ proc fontResources(d: var PdfDocument, used: set[StandardFont]): PdfDict =
   result = PdfDict()
   result["Font"] = toPdf(fonts)
 
+proc pageResources(
+    d: var PdfDocument, used: set[StandardFont], states: openArray[Opacity]
+): PdfDict =
+  result = PdfDict()
+  if used != {}:
+    result = d.fontResources(used)
+  if states.len > 0:
+    var graphics: PdfDict
+    for i, state in states:
+      var id = d.states.getOrDefault(state)
+      if id.num == 0:
+        var dict: PdfDict
+        dict["Type"] = toPdf(PdfName("ExtGState"))
+        dict["ca"] = toPdf(state.fill)
+        dict["CA"] = toPdf(state.stroke)
+        id = d.writer.add(toPdf(dict))
+        d.states[state] = id
+      graphics["GS" & $(i + 1)] = toPdf(id)
+    result["ExtGState"] = toPdf(graphics)
+
 proc writePage(
     d: var PdfDocument,
     size: PageSize,
     content: sink string,
     resources: PdfDict,
     used: set[StandardFont],
+    states: openArray[Opacity] = [],
 ) =
   if not (size.width >= 1e-6 and size.height >= 1e-6):
     raise newException(
@@ -113,11 +136,11 @@ proc writePage(
   page["Type"] = toPdf(PdfName("Page"))
   page["MediaBox"] = toPdf(@[toPdf(0), toPdf(0), toPdf(size.width), toPdf(size.height)])
   page["Resources"] = toPdf(resources)
-  # Validate caller values before writing even the first font object.
+  # Validate caller values before writing even the first shared resource.
   var check = ""
   check.addPdf(toPdf(page))
-  if used != {}:
-    page["Resources"] = toPdf(d.fontResources(used))
+  if used != {} or states.len > 0:
+    page["Resources"] = toPdf(d.pageResources(used, states))
 
   let stream = PdfObject(kind: pkStream, streamData: content)
   page["Contents"] = toPdf(d.writer.add(stream))
@@ -135,11 +158,13 @@ proc addPage*(
   d.writePage(size, content, resources, {})
 
 proc addPage*(d: var PdfDocument, size: PageSize, content: Content) =
-  ## Writes a page immediately with exactly the fonts selected by `content`.
-  ## Pages in the same document share each font object. The media box starts
-  ## at (0, 0). Dimensions outside 0.000001 to 1e12 points or non-finite
-  ## dimensions raise `PdfValueError`. Adding after `finish` is a programming error.
-  d.writePage(size, content.bytes, PdfDict(), content.fonts)
+  ## Writes a page immediately with exactly the fonts and opacity pairs used
+  ## by `content`. Each resource is shared across pages in this document.
+  ## Finish all `saved` blocks before calling or `PdfValueError` is raised.
+  ## The media box starts at (0, 0). Non-finite dimensions or dimensions outside
+  ## 0.000001 to 1e12 points raise `PdfValueError`. Adding after `finish` is a
+  ## programming error.
+  d.writePage(size, content.bytes, PdfDict(), content.fonts, content.opacities)
 
 proc take*(d: var PdfDocument): string {.inline.} =
   ## Transfers pending file bytes. Store each chunk in order, including the
