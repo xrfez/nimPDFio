@@ -28,24 +28,28 @@ passed over.
 
 | Field | From | Meaning |
 |---|---|---|
-| `frame` | `/BBox`, `/Bounds` | The map's outline on the page. Without `/Bounds`, the corners of the viewport's box. |
-| `pagePoints` | `/LPTS` | Control points on the page. Without `/LPTS`, the corners of `/Bounds`, or else of the box. |
+| `frame` | `/BBox`, `/Bounds` | The map's outline on the page. Without `/Bounds`, or when it cannot be read, the corners of the viewport's box. |
+| `pagePoints` | `/LPTS` | Control points on the page. Without `/LPTS`, or when it is null, the corners of `/Bounds`, or else of the box. A list that is there but cannot be read is not replaced: the map is left out. |
 | `worldPoints` | `/GPTS` | The same points in the world, in the same order: latitude, then longitude, in degrees. |
-| `epsg`, `wkt`, `projected` | `/GCS` | The map's coordinate system: its EPSG number, its well-known text, or both. |
+| `epsg`, `wkt`, `projected` | `/GCS` | The map's coordinate system. `projected` is false when the system is geographic, or when nothing says it is projected. `epsg` is 0 and `wkt` is empty when the file gives none. |
 | `display` | `/DCS` | The system in which the file asks for positions to be shown, when it has one. |
 
 The corners of a box without `/Bounds` are lower left, upper left, upper right and lower
-right. The box is the same whichever two opposite corners the file names.
+right. The box is the same whichever two opposite corners the file names. A closed
+`/Bounds` may repeat its first corner at the end. That repeat is kept on the frame and is
+not a control point when it is the only extra pair.
 
 **World points are degrees even when `projected` is true.** They belong to the geographic
 system on which the projected one is based. Project them first to get coordinates in the
 system that `epsg` and `wkt` name.
 
-**Page points are in points**, 1/72 inch, before the page is turned by its `rotation`.
-The boxes of a page are in its own units, so multiply those by `userUnit` to compare. A
-page point is a pair of `float32`. Up to 2,048 points from the origin, that is at most
-0.00006 points off along each axis, or 0.5 mm on the ground at 1:24,000. Up to 4,096
-points it is 1 mm.
+**Page points and the frame are in the page's own units**, the same as its boxes and its
+drawing, before the page is turned by its `rotation`. UserUnit is not applied, so a page
+point compares directly with a box. Multiply a coordinate by the page's `userUnit` to get
+points (1/72 inch). A page point is a pair of `float32`. Up to 2,048 units from the
+origin, that is at most 0.00006 units off along each axis. At the default user unit of 1
+that is 0.00006 points, or 0.5 mm on the ground at 1:24,000. A larger user unit scales
+that ground error by the same amount. Up to 4,096 units, the error doubles.
 
 **A page can have several maps.** They are in the file's order. An inset often lies on the
 main map, and the last map that contains a point is the one that counts there.
@@ -68,8 +72,8 @@ or of the page when the viewport is written inside it.
 |---|---|
 | `nkViewportWrong` | `/VP`, an entry of it, or its `/Measure` is left out. So is a measure with `/GPTS` that is not marked as `/GEO`. |
 | `nkMapBox` | The map is left out, as nothing says where on the page it is. |
-| `nkMapBounds` | The viewport's box is the frame. An outline with an unusable corner is not used at all. |
-| `nkMapPairs` | The control points with a usable partner are used. The lists differ in length, or hold something that is no finite number. |
-| `nkMapPointsFew` | The map is left out. When `/LPTS` or `/Bounds` is there and damaged, no other points are assumed. |
-| `nkMapSystem` | What could be read of `/GCS` or `/DCS` is there. When neither its `/Type` nor its text says that it is projected, `projected` is false. |
+| `nkMapBounds` | The viewport's box is the frame. An outline that cannot be read, or that has an unusable corner, is not used at all. |
+| `nkMapPairs` | The control points with a usable partner are used. The lists differ in length, or hold something that is no finite number. A closed `/Bounds` that repeats its first corner is not a missing pair when that repeat is the only extra one; the frame keeps it. |
+| `nkMapPointsFew` | The map is left out. A list that is there but cannot be read is not treated as missing, so the corners of the box or of `/Bounds` are not assumed. |
+| `nkMapSystem` | What could be read of `/GCS` or `/DCS` is there. When `/Type` and the first word of the well-known text name different kinds, the text is believed and this note is added. When neither says the system is projected, `projected` is false. |
 | `nkMapTerraGo` | The page has a position in the older `/LGIDict` form, which is not read. |

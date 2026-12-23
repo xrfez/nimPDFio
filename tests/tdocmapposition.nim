@@ -1,5 +1,18 @@
-## Before the modules existed, importing them failed. Each guard was removed alone, and the
-## case named for it failed.
+## Each guard is named with the case that fails when that guard is removed.
+## readBox positive extent: unusableBox. fitsPage: notFinite, hugeNumbersInTheFile.
+## Fewer than three control points: tooFewPairs. Measure must be /GEO: unusableViewports.
+## A control point needs a usable partner: unusablePairKeepsTheOthersTogether.
+## An outline with an unusable corner is not used: unusableBounds.
+## maxMapBytes: limitOfMapBytes. Damage is not null: damagedList.
+## A missing object is not null: brokenList. A chain is judged by the object it reaches: brokenList.
+## A failed list is not read as null: brokenList. A failed /LPTS is not replaced: brokenList.
+## A failed /Bounds is not replaced when /LPTS is absent: brokenList.
+## An absent /Bounds is not a fault: nullListFallsBack.
+## A closed outline's repeated corner is not a missing pair: closedOutline.
+## That repeat must be the first corner: extraOutlineCorner.
+## It is dropped only when it is the one extra pair: closedOutline.
+## /Type and the well-known text disagreeing is noted, and the text is believed: systems.
+## UserUnit is not applied: largerUnit.
 
 import std/[assertions, math, options, sequtils, strutils]
 import nimPDFio/[limits, mapposition, objects, reader]
@@ -121,11 +134,12 @@ block withoutLocalPoints:
       @[(100.0, 400.0), (200.0, 600.0), (300.0, 400.0), (200.0, 200.0)]
 
 block largerUnit:
-  # The box counts in units of two points each.
+  # UserUnit is not applied. The box stays in the page's own units, as the drawing does.
+  let raw = @[(50.0, 100.0), (50.0, 300.0), (150.0, 300.0), (150.0, 100.0)]
   let maps = mapFile(
     "/UserUnit 2/VP[" & geo(Degrees & Corners & Wgs84, "/BBox[50 100 150 300]") & "]"
   ).read
-  doAssert maps[0].frame.pt == BoxPoints and maps[0].pagePoints.pt == BoxPoints
+  doAssert maps[0].frame.pt == raw and maps[0].pagePoints.pt == raw
 
 block unequalLists:
   let left = [note(nkMapPairs)]
@@ -150,9 +164,76 @@ block unusablePairKeepsTheOthersTogether:
     doAssert map.pagePoints.pt == @[BoxPoints[0], BoxPoints[2], BoxPoints[3]], lists
     doAssert map.worldPoints.deg == @[DegreePoints[0], DegreePoints[2], DegreePoints[3]]
 
+block nullListFallsBack:
+  # A list the file leaves out or gives as null still uses the corners that stand in.
+  doAssert oneMap(Degrees & "/LPTS 0 0 R" & Wgs84).pagePoints.pt == BoxPoints
+  doAssert oneMap(Degrees & "/Bounds null" & Wgs84).frame.pt == BoxPoints
+  let viaRef = mapFile("/VP[" & geo(Degrees & "/LPTS 4 0 R" & Wgs84) & "]", "null")
+  doAssert viaRef.read[0].pagePoints.pt == BoxPoints
+  let chain =
+    mapFile("/VP[" & geo(Degrees & "/LPTS 4 0 R" & Wgs84) & "]", "5 0 R", "null")
+  doAssert chain.read[0].pagePoints.pt == BoxPoints
+
+block brokenList:
+  # Object 99 does not exist. Corners are not invented for a reference that fails.
+  let left = [note(nkMapPointsFew)]
+  for lists in [
+    Degrees & "/LPTS 99 0 R",
+    Degrees & "/LPTS 99 0 R/Bounds[0 0 0 1 1 1 1 0]",
+    Degrees & "/Bounds 99 0 R",
+    "/GPTS 99 0 R" & Corners,
+  ]:
+    let pdf = mapFile("/VP[" & geo(lists & Wgs84) & "]")
+    doAssert pdf.read(left).len == 0, lists
+  let scaled = mapFile(
+    "/UserUnit 2/VP[" & geo(Degrees & "/LPTS 99 0 R" & Wgs84, "/BBox[50 100 150 300]") &
+      "]"
+  )
+  doAssert scaled.read(left).len == 0
+  # A reference that leads to a missing object is broken, even when the first one exists.
+  let chain = mapFile("/VP[" & geo(Degrees & "/LPTS 4 0 R" & Wgs84) & "]", "5 0 R")
+  doAssert chain.read(left).len == 0
+  # /LPTS is readable, so an unreadable /Bounds only loses the outline.
+  let kept = oneMap(Degrees & Corners & "/Bounds 99 0 R" & Wgs84, [note(nkMapBounds)])
+  doAssert kept.pagePoints.pt == BoxPoints and kept.frame.pt == BoxPoints
+
+block damagedList:
+  # A damaged object is not the same as a list the file left out.
+  let gone = [note(nkObjectUnreadable, 4), note(nkMapPointsFew)]
+  for lists in [
+    Degrees & "/LPTS 4 0 R", Degrees & "/Bounds 4 0 R", "/GPTS 4 0 R" & Corners
+  ]:
+    let pdf = mapFile("/VP[" & geo(lists & Wgs84) & "]", ")")
+    doAssert pdf.read(gone).len == 0, lists
+  let empty = mapFile("/VP[" & geo(Degrees & "/LPTS 4 0 R" & Wgs84) & "]", "")
+  doAssert empty.read([note(nkEmptyObject, 4), note(nkMapPointsFew)]).len == 0
+  let kept =
+    mapFile("/VP[" & geo(Degrees & Corners & "/Bounds 4 0 R" & Wgs84) & "]", ")")
+  let maps = kept.read([note(nkObjectUnreadable, 4), note(nkMapBounds)])
+  doAssert maps[0].pagePoints.pt == BoxPoints and maps[0].frame.pt == BoxPoints
+
+block closedOutline:
+  # The repeated closing corner is not a missing pair. The frame keeps it.
+  let map = oneMap(Degrees & "/Bounds[0 0 0 1 1 1 1 0 0 0]" & Wgs84)
+  doAssert map.pagePoints.pt == BoxPoints and map.worldPoints.deg == DegreePoints
+  doAssert map.frame.pt == BoxPoints & @[(100.0, 200.0)]
+  # A repeated corner with its own world point is a control point, not only a closer.
+  let paired = oneMap(
+    "/GPTS[40 -105 41 -105 41 -104 40 -104 40 -105]" & "/Bounds[0 0 0 1 1 1 1 0 0 0]" &
+      Wgs84
+  )
+  doAssert paired.pagePoints.len == 5 and paired.frame.len == 5
+
+block extraOutlineCorner:
+  # An extra corner that is not the repeated first one is still a missing pair.
+  let map =
+    oneMap(Degrees & "/Bounds[0 0 0 1 1 1 1 0 .2 .2]" & Wgs84, [note(nkMapPairs)])
+  doAssert map.pagePoints.pt == BoxPoints and map.frame.len == 5
+
 block tooFewPairs:
   for lists in [
     "",
+    "/GPTS null" & Corners,
     "/GPTS[40 -105 41 -105]" & Corners,
     "/GPTS[40 -105 41 -105 41 null]" & Corners,
     "/GPTS 7" & Corners,
@@ -232,12 +313,21 @@ block systems:
       let map = system("/GCS<<" & kind & "/WKT(" & word & "[1])>>")
       doAssert map.projected == projected, word
       doAssert map.wkt == word & "[1]" and map.epsg == 0
-  # A usable /Type counts.
-  doAssert not system("/GCS<</Type/GEOGCS/WKT(PROJCS[1])>>").projected
-  for gcs in ["", "/GCS 7", "/GCS 9 0 R", "/GCS<</Type/GEOGCS>>"]:
+  # When they disagree, the well-known text is believed: a caller hands that text on.
+  let opposed = system("/GCS<</Type/GEOGCS/WKT(PROJCS[1])>>", faulty)
+  doAssert opposed.projected and opposed.wkt == "PROJCS[1]"
+  doAssert not system("/GCS<</Type/PROJCS/WKT(GEOGCS[1])>>", faulty).projected
+  doAssert not system("/GCS<</Type/GEOGCS/WKT(GEOGCS[1])>>").projected
+  let shown = system(Wgs84 & "/DCS<</Type/GEOGCS/WKT(PROJCS[1])>>", faulty)
+  doAssert shown.display.get.projected and shown.display.get.wkt == "PROJCS[1]"
+  for gcs in ["", "/GCS null", "/GCS 7", "/GCS 9 0 R", "/GCS<</Type/GEOGCS>>"]:
     let map = system(gcs, faulty)
     doAssert map.epsg == 0 and map.wkt == "" and not map.projected, gcs
   doAssert system("/GCS<</EPSG 4326>>", faulty).epsg == 4326
+  doAssert not system("/GCS<</EPSG 4326>>", faulty).projected
+  let torn = mapFile("/VP[" & geo(Degrees & Corners & "/GCS 4 0 R") & "]", ")")
+  let tornMap = torn.read([note(nkObjectUnreadable, 4), note(nkMapSystem)])
+  doAssert tornMap[0].epsg == 0 and tornMap[0].wkt == "" and not tornMap[0].projected
   for epsg in ["0", "-1", "2147483648", "1.5", "/A"]:
     let map = system("/GCS<</Type/PROJCS/WKT(PROJCS[1])/EPSG " & epsg & ">>", faulty)
     doAssert map.epsg == 0 and map.wkt == "PROJCS[1]" and map.projected, epsg
