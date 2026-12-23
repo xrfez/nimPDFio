@@ -39,16 +39,6 @@ proc check(content: string, items: openArray[string], damage = 0) =
   doAssert d.text == @items, content & "\ngave " & $d.text
   doAssert d.damage == damage, content & "\nhas the notes " & $d.notes
 
-template limited(name: string, body: untyped) =
-  block:
-    var raised = false
-    try:
-      body
-    except PdfLimitError as error:
-      doAssert error.limit == name, error.msg
-      raised = true
-    doAssert raised, name & " was passed without an error"
-
 block writerAndBuilderAgree:
   var c: Content
   var shape: PdfPath

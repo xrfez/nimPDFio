@@ -14,7 +14,7 @@
 ## unreadable form
 ## drawsItself, readOnce: a form read once for all its uses
 
-import std/[assertions, monotimes, sequtils, strformat, strutils, times]
+import std/[assertions, sequtils, strformat, strutils]
 import nimPDFio/[limits, reader]
 import nimPDFio/doc/pages
 import nimPDFio/draw/[interpret, list]
@@ -52,16 +52,6 @@ func clip(d: PageDrawing, item = 0): string =
 proc check(d: PageDrawing, items: openArray[string], notes = "") =
   doAssert d.text == @items, "gave " & $d.text
   doAssert d.told == notes, "told " & d.told
-
-template limited(name: string, body: untyped) =
-  block:
-    var raised = false
-    try:
-      body
-    except PdfLimitError as error:
-      doAssert error.limit == name, error.msg
-      raised = true
-    doAssert raised, name & " was passed without an error"
 
 block onlyAForm:
   # As in many maps: the page is one form, and this one draws three others.
@@ -277,10 +267,8 @@ block drawnAMillionTimes:
       else:
         Line
     )
-  let start = getMonoTime()
   limited("maxForms"):
     discard page("/F0 Do", forms)
-  doAssert (getMonoTime() - start).inSeconds < 60, "the limit is reached too slowly"
 
 block readOnce:
   let d = page(

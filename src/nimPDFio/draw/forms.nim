@@ -13,7 +13,7 @@ type
     box*: Option[PdfBox] ## The clip, in the units of the content.
     resources*: ref Resources
     content*: ContentScanner
-    oc*: PdfObject ## The `/OC` entry as written, or null.
+    mark*: LayerMark ## Its value is null for a form that belongs to no layer.
     grouped*: bool ## It is a transparency group.
     faulty*: bool ## An entry was left out because it is missing or of the wrong kind.
     readable*: bool ## Otherwise `content` is empty.
@@ -70,19 +70,22 @@ proc readBox(forms: Forms, r: var PdfReader, form: Form, dict: PdfDict) =
   else:
     form.faulty = true
 
-proc readResources(forms: var Forms, r: var PdfReader, form: Form, dict: PdfDict) =
+proc readResources(
+    forms: var Forms, r: var PdfReader, form: Form, dict: PdfDict, id: PdfRef
+) =
   form.resources = forms.pageResources
   let entry = dict.getOrDefault("Resources")
   if entry.kind == pkRef and entry.refVal in forms.shared:
     form.resources = forms.shared.getOrDefault(entry.refVal)
   else:
-    var found = forms.budget.find(r, entry).value
-    if found.kind == pkDict:
+    var found = forms.budget.find(r, entry)
+    if found.value.kind == pkDict:
+      let holder = if found.id.num != 0: found.id.num else: id.num
       new(form.resources)
-      form.resources[] = initResources(move(found.dictVal), forms.budget)
+      form.resources[] = initResources(move(found.value.dictVal), forms.budget, holder)
       if entry.kind == pkRef:
         forms.shared[entry.refVal] = form.resources
-    elif found.kind != pkNull:
+    elif found.value.kind != pkNull:
       form.faulty = true
 
 proc readGroup(forms: Forms, r: var PdfReader, form: Form, dict: PdfDict) =
@@ -108,10 +111,11 @@ proc form*(forms: var Forms, r: var PdfReader, id: PdfRef): Form =
     result = Form()
     let found = forms.budget.find(r, toPdf(id)).value
     if found.kind == pkStream:
-      result.oc = found.streamDict.getOrDefault("OC")
+      result.mark =
+        LayerMark(value: found.streamDict.getOrDefault("OC"), holder: id.num)
       forms.readMatrix(r, result, found.streamDict)
       forms.readBox(r, result, found.streamDict)
-      forms.readResources(r, result, found.streamDict)
+      forms.readResources(r, result, found.streamDict, id)
       forms.readGroup(r, result, found.streamDict)
       r.readContent(result, id)
     forms.known[id] = result

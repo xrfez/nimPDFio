@@ -1,10 +1,10 @@
 ## Reads what a page draws: runs the operators of its content and of the forms in it, and
-## lists the lines and areas they paint.
+## lists the lines and areas they paint, each with the layers that show it.
 
 import std/[options, tables]
 import ../[filters, geometry, limits, objects, reader]
-import ../doc/pages
-import ./[forms, list, painter, resources, scan]
+import ../doc/[layers, pages]
+import ./[forms, list, painter, resources, scan, visibility]
 
 export DrawFeature
 
@@ -31,10 +31,40 @@ type
     formsDrawn, formDepth: int
     name: string ## Used again for each name operand.
 
+# Layers
+
+proc ruleOf(
+    p: var Interpreter, r: var PdfReader, layers: PdfLayers, mark: var LayerMark
+): VisId =
+  ## The rule of a mark, which is told when it names no layer.
+  result = p.painter.marks.ruleOf(p.painter.builder, r, layers, mark)
+  if result == Always:
+    p.painter.tell(dfLayer)
+
+proc openMark(
+    p: var Interpreter,
+    r: var PdfReader,
+    layers: PdfLayers,
+    res: var Resources,
+    s: ContentScanner,
+) =
+  ## Carries out `BDC`. Every tag has its `EMC`, though only `/OC` can hide something.
+  var rule = Always
+  if s.readName(2, p.name) and p.name == "OC":
+    if s.readName(1, p.name):
+      rule = p.ruleOf(r, layers, res.mark(r, p.name))
+    else:
+      p.painter.tell(dfLayer)
+  p.painter.marks.open(p.painter.builder, rule)
+
 # Forms and images
 
 proc run(
-  p: var Interpreter, r: var PdfReader, res: var Resources, s: var ContentScanner
+  p: var Interpreter,
+  r: var PdfReader,
+  layers: PdfLayers,
+  res: var Resources,
+  s: var ContentScanner,
 ) {.raises: [PdfError, ValueError].}
   ## Only the builder's refusal of unsound rules is a plain `ValueError`. None is made here.
 
@@ -49,9 +79,12 @@ proc countForm(p: var Interpreter, form: Form, limits: PdfLimits) =
   inc p.formsDrawn
   p.contentBytes += form.content.len
 
-proc runForm(p: var Interpreter, r: var PdfReader, form: Form) =
-  ## Draws a form. The state after it is the one before it.
+proc runForm(
+    p: var Interpreter, r: var PdfReader, layers: PdfLayers, form: Form, rule: VisId
+) =
+  ## Draws a form that shows by `rule`. The state after it is the one before it.
   let
+    marks = p.painter.marks.beginForm(p.painter.builder, rule)
     floor = p.painter.beginForm(r.limits)
     section = p.section
   p.section = Section()
@@ -61,13 +94,16 @@ proc runForm(p: var Interpreter, r: var PdfReader, form: Form) =
   form.running = true
   inc p.formDepth
   form.content.rewind()
-  p.run(r, form.resources[], form.content)
+  p.run(r, layers, form.resources[], form.content)
   dec p.formDepth
   form.running = false
   p.section = section
   p.painter.endForm(floor)
+  p.painter.marks.endForm(marks)
 
-proc drawForm(p: var Interpreter, r: var PdfReader, id: PdfRef): bool =
+proc drawForm(
+    p: var Interpreter, r: var PdfReader, layers: PdfLayers, id: PdfRef
+): bool =
   ## False when an entry of the form is left out.
   let form = p.forms.form(r, id)
   result = true
@@ -77,14 +113,19 @@ proc drawForm(p: var Interpreter, r: var PdfReader, id: PdfRef): bool =
     p.painter.tell(dfForm) # It would draw itself without an end.
   else:
     p.countForm(form, r.limits)
-    if form.oc.kind != pkNull:
-      p.painter.tell(dfLayer)
     if form.grouped:
       p.painter.tell(dfGroup)
-    p.runForm(r, form)
+    let rule =
+      if form.mark.value.kind == pkNull:
+        Always
+      else:
+        p.ruleOf(r, layers, form.mark)
+    p.runForm(r, layers, form, rule)
     result = not form.faulty
 
-proc placeObject(p: var Interpreter, r: var PdfReader, res: var Resources): bool =
+proc placeObject(
+    p: var Interpreter, r: var PdfReader, layers: PdfLayers, res: var Resources
+): bool =
   ## Carries out `Do` for the name in `p.name`.
   let placed = res.placed(r, p.name)
   case placed.kind
@@ -92,7 +133,7 @@ proc placeObject(p: var Interpreter, r: var PdfReader, res: var Resources): bool
     p.painter.tell(dfImage)
     result = true
   of xkForm:
-    result = p.drawForm(r, placed.id)
+    result = p.drawForm(r, layers, placed.id)
   of xkUnknown:
     result = false
 
@@ -141,6 +182,7 @@ func numbersNeeded(operator: OperatorCode): int =
 proc perform(
     p: var Interpreter,
     r: var PdfReader,
+    layers: PdfLayers,
     res: var Resources,
     s: var ContentScanner,
     operator: OperatorCode,
@@ -211,7 +253,7 @@ proc perform(
     if result:
       p.painter.tell(dfShading)
   of op"Do":
-    result = s.readName(1, p.name) and p.placeObject(r, res)
+    result = s.readName(1, p.name) and p.placeObject(r, layers, res)
   of op"BI":
     p.section.inImage = true
   of op"ID":
@@ -237,10 +279,12 @@ proc perform(
     discard
   # Marked content and compatibility
   of op"BDC":
-    if s.readName(2, p.name) and p.name == "OC":
-      p.painter.tell(dfLayer)
-        # What follows up to `EMC` is drawn as if its layer were on.
-  of op"MP", op"DP", op"BMC", op"EMC":
+    p.openMark(r, layers, res, s)
+  of op"BMC":
+    p.painter.marks.open(p.painter.builder)
+  of op"EMC":
+    result = p.painter.marks.close()
+  of op"MP", op"DP":
     discard
   of op"BX":
     inc p.section.compatible
@@ -250,7 +294,11 @@ proc perform(
     result = p.section.compatible > 0
 
 proc run(
-    p: var Interpreter, r: var PdfReader, res: var Resources, s: var ContentScanner
+    p: var Interpreter,
+    r: var PdfReader,
+    layers: PdfLayers,
+    res: var Resources,
+    s: var ContentScanner,
 ) =
   ## Carries out the operators of `s`, whose names are those of `res`.
   var operator = s.nextOperator()
@@ -258,7 +306,7 @@ proc run(
     let needed = numbersNeeded(operator)
     # Of too many operands the last count, as in common viewers.
     var sound = not s.damaged and (needed < 0 or s.count == needed)
-    if s.numbers < needed or not p.perform(r, res, s, operator, needed):
+    if s.numbers < needed or not p.perform(r, layers, res, s, operator, needed):
       sound = false
     if not sound:
       p.painter.tell(dfDamage)
@@ -307,20 +355,31 @@ func pageBox(box: PdfBox): Box =
 
   Box(x0: edge(box.left), y0: edge(box.bottom), x1: edge(box.right), y1: edge(box.top))
 
-proc drawList*(r: var PdfReader, page: PdfPage): PageDrawing =
+proc resourcesHolder(r: var PdfReader, page: PdfPage): int32 =
+  ## The number of the object that the page's resources stand in, as far as it is known.
+  let own = r.lookUp(page.dict.getOrDefault("Resources"))
+  result = if own.id.num != 0 and own.value.kind == pkDict: own.id.num else: page.id.num
+
+proc drawList*(r: var PdfReader, page: PdfPage, layers = PdfLayers()): PageDrawing =
   ## Lists the lines and areas of a page in the order they are painted, with those of the
   ## forms it draws. `page` must come from the same reader.
+  ##
+  ## `layers` says which layer each `LayerId` in the rules of the list means. Read them
+  ## once with `layers(r)` and pass them for all pages of the file. `list.shown` then
+  ## tells what a choice of layers shows. What belongs to a layer that is not in `layers`
+  ## always shows, and `dfLayer` counts it, which is the case for all without `layers`.
   let
     budget = ValueBudget()
     resources = new Resources
-  resources[] = initResources(page.resources, budget)
+  resources[] = initResources(page.resources, budget, r.resourcesHolder(page))
   var p = Interpreter(
-    painter: initPainter(pageBox(page.cropBox), r.limits),
+    painter:
+      initPainter(pageBox(page.cropBox), initVisibility(layers, budget), r.limits),
     forms: initForms(resources, budget),
   )
   var content = p.readContent(r, page.contents)
   p.contentBytes = content.len
-  p.run(r, resources[], content)
+  p.run(r, layers, resources[], content)
   result = PageDrawing(list: p.painter.finish())
   for feature, count in p.painter.counts:
     if count > 0:

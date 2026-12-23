@@ -2,12 +2,14 @@
 
 import std/[options, tables]
 import ../[limits, objects, reader]
+from ./list import VisId
 
 type
   ResourceKind* = enum ## The dictionaries of `/Resources` that are read here.
     rkState = "ExtGState"
     rkColourSpace = "ColorSpace"
     rkObject = "XObject"
+    rkMark = "Properties"
 
   ColourSpace* = enum
     ## How the operands of a colour are read.
@@ -38,6 +40,15 @@ type
     kind*: ObjectKind
     id*: PdfRef
 
+  LayerMark* = object ## The `/OC` entry of a form, or what marked content names for it.
+    value*: PdfObject ## As written, since only the reference tells which layer is meant.
+    holder*: int32 ## The number of the object that `value` stands in.
+    rule*: Option[VisId] ## Where the caller keeps the rule, once it has read it.
+
+  Named = object ## One of the dictionaries by name, so that many names are found fast.
+    values: Table[string, PdfObject]
+    holder: int32
+
   ValueBudget* = ref object
     ## Counts the values read for a page, which all its resources share.
     valuesRead: int
@@ -46,15 +57,19 @@ type
     ## A resource dictionary and what was found in it. Construct with `initResources`.
     dict: PdfDict
     budget: ValueBudget
-    entries: array[ResourceKind, Option[Table[string, PdfObject]]]
-      ## Each dictionary by name, so that looking up many names stays fast.
+    holder: int32 ## The number of the object that `dict` stands in.
+    entries: array[ResourceKind, Option[Named]]
     states: Table[string, StateChange]
     spaces: Table[string, ColourSpace]
     objects: Table[string, PlacedObject]
+    marks: Table[string, LayerMark]
 
-func initResources*(dict: sink PdfDict, budget = ValueBudget()): Resources =
-  ## Looks names up in `dict`, the `/Resources` of a page or a form.
-  Resources(dict: dict, budget: budget)
+func initResources*(
+    dict: sink PdfDict, budget = ValueBudget(), holder = 0'i32
+): Resources =
+  ## Looks names up in `dict`, the `/Resources` of a page or a form. Notes on what is
+  ## written in it have the number `holder`, that of the object it stands in.
+  Resources(dict: dict, budget: budget, holder: holder)
 
 func valueCount(value: PdfObject): int =
   ## The size of a value, counting long text by its length.
@@ -86,20 +101,28 @@ proc find*(budget: ValueBudget, r: var PdfReader, value: PdfObject): PdfFound =
 proc follow(res: Resources, r: var PdfReader, value: PdfObject): PdfObject =
   res.budget.find(r, value).value
 
+proc named(res: var Resources, r: var PdfReader, kind: ResourceKind): lent Named =
+  ## The dictionary of this kind, which is empty when there is none.
+  if res.entries[kind].isNone:
+    var named = Named(holder: res.holder)
+    let found = res.budget.find(r, res.dict.getOrDefault($kind))
+    if found.id.num != 0:
+      named.holder = found.id.num
+    if found.value.kind == pkDict:
+      for key, value in found.value.dictVal:
+        named.values[key] = value
+    res.entries[kind] = some(named)
+  result = res.entries[kind].get
+
 proc find(
     res: var Resources, r: var PdfReader, kind: ResourceKind, name: string
 ): PdfFound =
   ## What `name` stands for, or null.
-  if res.entries[kind].isNone:
-    var named = initTable[string, PdfObject]()
-    let dict = res.follow(r, res.dict.getOrDefault($kind))
-    if dict.kind == pkDict:
-      for key, value in dict.dictVal:
-        named[key] = value
-    res.entries[kind] = some(named)
-  result = res.budget.find(r, res.entries[kind].get.getOrDefault(name))
+  let value = res.named(r, kind).values.getOrDefault(name)
+  result = res.budget.find(r, value)
 
 func number*(value: PdfObject): Option[float64] =
+  ## The number, or none for any other value.
   case value.kind
   of pkInt:
     some(float64(value.intVal))
@@ -246,3 +269,11 @@ proc placed*(res: var Resources, r: var PdfReader, name: string): PlacedObject =
     res.objects[name] =
       PlacedObject(kind: res.readObjectKind(r, found.value), id: found.id)
   result = res.objects.getOrDefault(name)
+
+proc mark*(res: var Resources, r: var PdfReader, name: string): var LayerMark =
+  ## What the operator `BDC` marks content with by this name. The value is null when the
+  ## name leads to nothing.
+  if name notin res.marks:
+    let value = res.named(r, rkMark).values.getOrDefault(name)
+    res.marks[name] = LayerMark(value: value, holder: res.named(r, rkMark).holder)
+  result = res.marks.mgetOrPut(name)

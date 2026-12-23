@@ -3,7 +3,7 @@
 
 import std/[hashes, math, options, tables]
 import ../[geometry, limits, objects, reader]
-import ./[build, list, resources, scan]
+import ./[build, list, resources, scan, visibility]
 from ../doc/pages import PdfBox
 
 const
@@ -58,7 +58,8 @@ type
     spRefused ## A point was refused, so the whole path is left out.
 
   Painter* = object ## The list being made. Construct with `initPainter`.
-    builder: DrawBuilder
+    builder*: DrawBuilder
+    marks*: Visibility ## Says when what is painted shows.
     state*: GraphicsState
     saved: seq[GraphicsState]
     floor: int ## How many of `saved` belong to content around the one that is running.
@@ -77,11 +78,13 @@ type
   Painting* = object ## What a painting operator does with the path.
     close, fill, evenOdd, stroke: bool
 
-func initPainter*(page: Box, limits: PdfLimits): Painter =
+func initPainter*(page: Box, marks: sink Visibility, limits: PdfLimits): Painter =
   ## Starts the list of a page.
   let poolLen = clamp(limits.maxPoolLen, 1, int32.high.int)
   Painter(
-    builder: initDrawBuilder(page, maxPoolLen = poolLen), dashes: @[newSeq[float32]()]
+    builder: initDrawBuilder(page, maxPoolLen = poolLen),
+    marks: marks,
+    dashes: @[newSeq[float32]()],
   )
 
 proc tell*(p: var Painter, feature: DrawFeature) {.inline.} =
@@ -452,6 +455,7 @@ proc addItems(p: var Painter, how: Painting) =
           kind: dkFill,
           evenOdd: how.evenOdd,
           alpha: p.state.fillAlpha,
+          vis: p.marks.current,
           clip: p.state.clip,
           paint: p.paintOf(p.state.fill),
           data: path,
@@ -462,6 +466,7 @@ proc addItems(p: var Painter, how: Painting) =
         DrawItem(
           kind: dkStroke,
           alpha: p.state.strokeAlpha,
+          vis: p.marks.current,
           clip: p.state.clip,
           paint: p.paintOf(p.state.stroke),
           style: style,

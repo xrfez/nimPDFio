@@ -32,8 +32,8 @@ type
     maxFormDepth*: int = 64 ## Nesting of the form XObjects that a page draws.
     maxStateDepth*: int = 4096 ## Graphics states that a page's content saves at a time.
     maxResourceValues*: int = 10_000_000
-      ## Values read to look up the names in a page's content. An object counts each
-      ## time it is read, with all it holds.
+      ## Values read to look up the names in a page's content, and for its forms and
+      ## layer rules. An object counts each time it is read, with all it holds.
     maxPoolLen*: int = 20_000_000
       ## Entries in each list of a page's drawing: its items, points, styles and so on.
     maxLayers*: int = 100_000

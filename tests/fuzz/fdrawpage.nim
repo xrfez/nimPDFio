@@ -8,7 +8,7 @@
 
 import std/[math, sequtils, strformat, strutils]
 import nimPDFio/[geometry, limits, objects, reader]
-import nimPDFio/doc/pages
+import nimPDFio/doc/[layers, pages]
 import nimPDFio/draw/[interpret, list]
 import ./fdocpages
 
@@ -24,6 +24,8 @@ const DrawResources* = """<</ExtGState<<
 /Hatch[/Pattern/DeviceRGB]/Empty[]
 >>/XObject<<
 /Picture 6 0 R/Drawing 7 0 R/Neither 1 0 R/F0 8 0 R/F1 9 0 R/F2 10 0 R
+>>/Properties<<
+/L0 11 0 R/L1 12 0 R/M<</Type/OCMD/OCGs[11 0 R 12 0 R]/P/AllOff>>
 >>>>"""
   ## The names that the content of `pageFile` can use.
 
@@ -70,13 +72,10 @@ func pageFile*(
   )
 
 proc drawn*(
-    streams: openArray[string],
-    limits = PdfLimits(),
-    resources = DrawResources,
-    more: openArray[string] = [],
+    streams: openArray[string], limits = PdfLimits(), resources = DrawResources
 ): PageDrawing =
-  ## What the only page of `pageFile` draws.
-  var r = openPdf(pageFile(streams, resources, more), limits)
+  ## What the only page of `pageFile` draws, without the layers of the file.
+  var r = openPdf(pageFile(streams, resources), limits)
   result = r.drawList(r.page(r.readPages, 0))
 
 func text*(list: DrawList, id: PathId): string =
@@ -103,6 +102,17 @@ func text*(d: PageDrawing): seq[string] =
       line.add &" at {item.alpha:g}"
     result.add line & ": " & d.list.text(PathId(item.data))
 
+template limited*(name: string, body: untyped) =
+  ## Checks that `body` ends at the limit with this name.
+  block:
+    var raised = false
+    try:
+      body
+    except PdfLimitError as error:
+      doAssert error.limit == name, error.msg
+      raised = true
+    doAssert raised, name & " was passed without an error"
+
 func drawSeeds*(): seq[string] =
   ## Content with each operator that is read.
   @[
@@ -116,6 +126,8 @@ func drawSeeds*(): seq[string] =
       "q 2 0 0 2 0 0 cm /F0 Do Q /F1 Do /F2 Do", "0 0 m 9 9 l S /F1 Do Q",
       "/F2 Do q /F0 Do", "1 0 0 rg 0 0 9 9 re f /Pen gs 1 1 m",
     ].join(Separator),
+    "/OC /L0 BDC q /OC /M BDC 0 0 m 9 9 l S Q /F1 Do EMC /F0 Do EMC EMC /T BMC\n" &
+      "0 0 5 5 re f\n\xFF\n/OC /L1 BDC EMC EMC 0 0 m 1 1 l S\n\xFF\n/OC /L1 BDC 0 0 5 5 re B",
     "BI /W 2 /H 2 /BPC 8 /CS /G ID \x01EI\xFF\x02 EI 1 1 m % left\n9 9 l S 5 [1 2 (",
   ]
 
@@ -129,6 +141,7 @@ proc checkDrawing(d: PageDrawing) =
     for p in d.list.points(path):
       doAssert p.isFinite
     doAssert item.clip.int in 0 ..< d.list.clips.len
+    doAssert item.vis.int in 0 ..< d.list.rules.len
     doAssert item.alpha in 0'f32 .. 1'f32
     doAssert d.list.paints[item.paint].kind == pkColour
     if item.kind == dkStroke:
@@ -137,16 +150,22 @@ proc checkDrawing(d: PageDrawing) =
   for i, style in d.list.styles:
     for other in d.list.styles.toOpenArray(max(0, i - 5), i - 1):
       doAssert style != other or style.dashCount > 0, "a style is stored twice"
+  for i, rule in d.list.rules:
+    for j in rule.first ..< rule.first + rule.count:
+      doAssert d.list.ruleArgs[j].int < i
+  doAssert d.list.shown([true, false]).len == d.list.rules.len
   for length in d.list.dashes:
     doAssert length >= 0 and length.classify != fcInf
   for note in d.notes:
     doAssert note.count > 0
 
-func formBodies(contents: openArray[string]): seq[string] =
-  ## Forms of different kinds with these contents, which `DrawResources` names.
+func bodies(contents: openArray[string]): seq[string] =
+  ## Forms of different kinds with these contents, and layers. `DrawResources` names them.
   const Entries = [
-    "/BBox[0 0 50 50]", "/BBox[9 9 0 0]/Matrix[0 1 -1 0 9 0]/Group<</S/Transparency>>",
-    "/BBox[0 0 50 50]/Matrix[1 1 0 1 0 0]/Resources<</XObject<</F0 9 0 R/F2 8 0 R>>>>",
+    "/BBox[0 0 50 50]",
+    "/OC 11 0 R/BBox[9 9 0 0]/Matrix[0 1 -1 0 9 0]/Group<</S/Transparency>>",
+    "/BBox[0 0 50 50]/Matrix[1 1 0 1 0 0]/Resources<</XObject<</F0 9 0 R/F2 8 0 R>>>>" &
+      "/OC<</Type/OCMD/VE[/Not 12 0 R]>>",
   ]
   result = @[]
   for i, entries in Entries:
@@ -158,6 +177,13 @@ func formBodies(contents: openArray[string]): seq[string] =
     result.add "<</Subtype/Form" & entries & "/Length " & $content.len & ">>stream\n" &
       content & "\nendstream"
 
+proc drawnWithLayers(streams, more: openArray[string], limits: PdfLimits): PageDrawing =
+  var r = openPdf(pageFile(streams, more = more), limits)
+  let
+    pages = r.readPages
+    known = r.layers(pages, [0])
+  result = r.drawList(r.page(pages, 0), known)
+
 proc checkDraw*(input: string) {.raises: [].} =
   ## A page drawn from any bytes is a usable list, or a limit is passed. The page's
   ## content stands before those of its forms.
@@ -167,16 +193,14 @@ proc checkDraw*(input: string) {.raises: [].} =
       let
         parts = input.split(Separator, 3)
         content = parts[0]
-        forms = formBodies(parts.toOpenArray(1, parts.high))
+        more = bodies(parts.toOpenArray(1, parts.high))
         middle = content.len div 2
         # Few forms, as three that draw each other soon ask for a million.
         limits = PdfLimits(maxStateDepth: 50, maxForms: 40)
-      checkDrawing(drawn([content], limits, more = forms))
+      checkDrawing(drawnWithLayers([content], more, limits))
       checkDrawing(
-        drawn(
-          [content[0 ..< middle], content[middle .. ^1]],
-          PdfLimits(maxForms: 40),
-          more = forms,
+        drawnWithLayers(
+          [content[0 ..< middle], content[middle .. ^1]], more, PdfLimits(maxForms: 40)
         )
       )
     except PdfLimitError:
