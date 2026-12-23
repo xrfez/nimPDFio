@@ -71,23 +71,39 @@ proc addArray(dst: var string, values: seq[PdfObject]) =
     dst.addObject(value)
   dst.add ']'
 
+proc addEntry(dst: var string, key: string, value: PdfObject) =
+  dst.addName(key)
+  # Name, string and container delimiters already terminate the key.
+  if value.kind in {pkNull, pkBool, pkInt, pkReal, pkRef}:
+    dst.add ' '
+  dst.addObject(value)
+
 proc addDict(dst: var string, dict: PdfDict) =
   dst.add "<<"
   for key, value in dict:
-    dst.addName(key)
-    # Name, string and container delimiters already terminate the key.
-    if value.kind in {pkNull, pkBool, pkInt, pkReal, pkRef}:
-      dst.add ' '
-    dst.addObject(value)
+    dst.addEntry(key, value)
+  dst.add ">>"
+
+proc addStreamDict(dst: var string, dict: PdfDict, dataLen: int) =
+  # /Length is substituted while writing: setting it in `dict` would need a copy of
+  # the whole dictionary.
+  let length = toPdf(dataLen)
+  var placed = false
+  dst.add "<<"
+  for key, value in dict:
+    if key == "Length":
+      dst.addEntry(key, length)
+      placed = true
+    else:
+      dst.addEntry(key, value)
+  if not placed:
+    dst.addEntry("Length", length)
   dst.add ">>"
 
 proc addStream(dst: var string, o: PdfObject) =
   # Validate the entire dictionary before writing any of the stream.
-  let dataLen = o.streamData.len
-  var dict = o.streamDict
-  dict["Length"] = toPdf(dataLen)
   var header = ""
-  header.addDict(dict)
+  header.addStreamDict(o.streamDict, o.streamData.len)
   header.add "\nstream\n"
 
   dst.add header

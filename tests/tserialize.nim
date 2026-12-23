@@ -4,6 +4,9 @@
 ## Writing the stream dictionary into the destination breaks rollback.
 ## Routing top-level streams through nested serialization rejects a valid stream.
 ## Skipping the stream data loses the body when appending a large stream.
+## Setting /Length in a copy of the stream dictionary breaks the memory bound.
+## Appending /Length although one was written, or not appending a missing one,
+## breaks the /Length cases.
 
 import std/[assertions, strutils]
 import nimPDFio
@@ -22,6 +25,37 @@ proc expectInvalid(o: PdfObject, message: string) =
     doAssert error.msg == message
   doAssert dst == prefix, "partial output must be rolled back"
 
+proc checkStreamDictNotCopied() =
+  # Nulls take far more memory than the five bytes each writes, so a copy of the
+  # dictionary stands out from the output's own buffers. This runs first: memory
+  # freed by an earlier check would hide the copy from the high-water mark.
+  when declared(getMaxMem) and not defined(useMalloc):
+    var dict: PdfDict
+    dict["A"] = toPdf(newSeq[PdfObject](200_000))
+    let stream = toPdf(dict, "")
+    let dictMem = 200_000 * sizeof(PdfObject)
+    var dst = newStringOfCap(2_000_000)
+    let before = getMaxMem()
+    dst.addPdf(stream)
+    let grown = getMaxMem() - before
+    doAssert dst.len > 1_000_000
+    doAssert grown < dictMem,
+      "writing a stream held " & $grown & " more bytes for a dictionary of " & $dictMem
+
+proc checkLengthPlaces() =
+  proc written(keys: openArray[string]): string =
+    var entries: seq[tuple[key: string, value: PdfObject]]
+    for i, key in keys:
+      entries.add (key, toPdf(90 + i))
+    result = encoded(toPdf(initPdfDict(entries), "abc"))
+
+  const body = ">>\nstream\nabc\nendstream"
+  doAssert written([]) == "<</Length 3" & body
+  doAssert written(["A", "B"]) == "<</A 90/B 91/Length 3" & body
+  doAssert written(["Length", "B"]) == "<</Length 3/B 91" & body
+  doAssert written(["A", "Length"]) == "<</A 90/Length 3" & body
+  doAssert written(["A", "Length", "B", "Length"]) == "<</A 90/Length 3/B 92" & body
+
 proc checkLargeStream() =
   let data = repeat("\0\xFF\r\n", 250_000)
   let body = "<</Length 1000000>>\nstream\n" & data & "\nendstream"
@@ -36,6 +70,8 @@ proc checkLargeStream() =
   expectInvalid(toPdf(badDict, data), "PDF reference object number must be positive")
 
 proc main*() =
+  checkStreamDictNotCopied()
+  checkLengthPlaces()
   checkLargeStream()
   block scalars:
     doAssert encoded(toPdf()) == "null"
