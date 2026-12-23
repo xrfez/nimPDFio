@@ -1,8 +1,35 @@
 ## Initially initPdfWriter was missing. Dropping the drained byte count
 ## breaks the xref checks. Each refusal was also removed separately.
+## A default writer had no header. Removing the initialization assertion gave
+## operation-specific errors or returned bytes. Omitting put's state check
+## changed its error message. With the old temporary body the peak test fails.
+## Omitting rollback leaves an object prefix after a rejected stream dictionary.
 
 import std/[assertions, importutils, strutils]
 import nimPDFio
+
+template rejectsState(expected: string, body: untyped) =
+  block:
+    var message = ""
+    try:
+      body
+    except AssertionDefect as e:
+      message = e.msg
+    doAssert message.endsWith(expected), "wrong PDF writer assertion: " & message
+
+block useWithoutInit:
+  var w: PdfWriter
+  const Uninitialized = "PDF writer not initialized"
+  rejectsState(Uninitialized):
+    discard w.reserve()
+  rejectsState(Uninitialized):
+    discard w.add(toPdf())
+  rejectsState(Uninitialized):
+    w.put(PdfRef(num: 1), toPdf())
+  rejectsState(Uninitialized):
+    w.finish(PdfRef(num: 1))
+  rejectsState(Uninitialized):
+    discard w.take()
 
 block offsetsAcrossTakes:
   var w = initPdfWriter()
@@ -45,7 +72,9 @@ block offsetsAcrossTakes:
   doAssert pdf.continuesWith("trailer\n<</Size 4/Root 1 0 R/Info 3 0 R>>\n", pos + 20)
 
 block missingObject:
-  var w = initPdfWriter("1.4")
+  static:
+    doAssert not compiles(initPdfWriter("1.4")), "writer version still configurable"
+  var w = initPdfWriter()
   let root = w.add(toPdf(PdfDict()))
   let later = w.reserve()
   doAssertRaises PdfValueError:
@@ -53,7 +82,7 @@ block missingObject:
   w.put(later, toPdf(true))
   w.finish(root)
   let pdf = w.take()
-  doAssert pdf.startsWith("%PDF-1.4\n")
+  doAssert pdf.startsWith("%PDF-1.7\n")
   doAssert pdf.count("\nxref\n") == 1
   doAssert "/Info" notin pdf
 
@@ -76,7 +105,7 @@ block oneWritePerReservation:
     discard w.reserve()
   doAssertRaises AssertionDefect:
     discard w.add(toPdf())
-  doAssertRaises AssertionDefect:
+  rejectsState("PDF writer already finished"):
     w.put(root, toPdf())
   doAssertRaises AssertionDefect:
     w.finish(root)
@@ -93,6 +122,35 @@ block failedSerialization:
   w.put(root, toPdf(PdfDict()))
   doAssert w.add(toPdf(42)).num == 2
   w.finish(root)
+
+block failedStreamSerialization:
+  var w = initPdfWriter()
+  let stream = w.reserve()
+  var invalid: PdfDict
+  invalid["Invalid"] = toPdf(NaN)
+  doAssertRaises PdfValueError:
+    w.put(stream, toPdf(invalid, "should never be written"))
+  doAssert w.take() == "%PDF-1.7\n%\xE2\xE3\xCF\xD3\n",
+    "rejected stream left bytes in the writer"
+  w.put(stream, toPdf(PdfDict(), "valid"))
+  doAssert w.take() == "1 0 obj\n<</Length 5>>\nstream\nvalid\nendstream\nendobj\n"
+
+when declared(getMaxMem):
+  proc writeLargeStream() =
+    var w = initPdfWriter()
+    let size = 8 * 1024 * 1024
+    let stream = toPdf(PdfDict(), repeat('x', size))
+    let baseline = getOccupiedMem()
+    discard w.add(stream)
+    let peak = getMaxMem() - baseline
+    # The pending string can grow again for its suffix. A separate serialized
+    # object body adds another full-sized allocation to that peak.
+    doAssert peak < 3 * size,
+      "temporary serialized stream raised peak bytes to " & $peak
+    doAssert w.take().len > size
+
+  block streamPeak:
+    writeLargeStream()
 
 block largeOffsets:
   # Simulate an already drained prefix without allocating ten gigabytes.

@@ -26,6 +26,7 @@ doc.finish()
 let pdf = doc.take()
 ```
 
+Use `initPdfDocument` to start a PDF 1.7 file before adding pages.
 Pass a UTF-8 `title` and a `creationDate` such as `PdfDate(year: 2026)`
 to `initPdfDocument` to add metadata. The date is optional and comes from
 the caller. Set `compressionLevel = 0` to keep raw page content unpacked.

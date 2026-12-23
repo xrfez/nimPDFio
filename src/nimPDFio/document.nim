@@ -23,6 +23,7 @@ type
     ## Owns a file writer, shared resource references and one unfinished page
     ## tree node per level.
     ## Start with `initPdfDocument` and write at least one page before `finish`.
+    ## Using a document before initialization raises `AssertionDefect`.
     writer: PdfWriter
     info: PdfRef
     fonts: array[StandardFont, PdfRef]
@@ -189,6 +190,7 @@ proc finish*(d: var PdfDocument) =
   ## Raises `PdfValueError` for an empty document or an object offset exceeding
   ## ten digits. An offset error is final and the document cannot be completed.
   ## Only `take` may follow a successful call.
+  d.writer.requireOpen()
   if d.levels.len == 0:
     raise newException(PdfValueError, "PDF document has no pages")
   let catalog = d.writer.reserve()

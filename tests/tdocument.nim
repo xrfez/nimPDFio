@@ -14,8 +14,10 @@
 ## early writer state check validated inputs before rejecting the closed writer.
 ## Removing the minimum height check let a zero-height page be written.
 ## The string date parameter wrote "yesterday" as a creation date.
+## A default document wrote a file with no header. Without the early finish
+## state check, a default document reports that it has no pages.
 
-import std/[assertions, macros, options, strutils]
+import std/[assertions, importutils, macros, options, strutils]
 import nimPDFio
 import nimPDFio/inflate
 
@@ -179,6 +181,30 @@ block lifecycle:
   drawing.saved:
     doAssertRaises AssertionDefect:
       d.addPage(Sheet, drawing)
+  doAssertRaises AssertionDefect:
+    d.finish()
+
+block useWithoutInit:
+  var d: PdfDocument
+  doAssertRaises AssertionDefect:
+    d.addPage(Sheet, "")
+  var drawing: Content
+  doAssertRaises AssertionDefect:
+    d.addPage(Sheet, drawing)
+  doAssertRaises AssertionDefect:
+    d.finish()
+  doAssertRaises AssertionDefect:
+    discard d.take()
+
+block finalOffsetError:
+  privateAccess(PdfDocument)
+  privateAccess(PdfWriter)
+  var d = initPdfDocument()
+  d.addPage(Sheet, "")
+  discard d.take()
+  d.writer.taken = 10_000_000_000'i64
+  doAssertRaises PdfValueError:
+    d.finish()
   doAssertRaises AssertionDefect:
     d.finish()
 
