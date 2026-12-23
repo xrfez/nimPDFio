@@ -30,14 +30,16 @@ type
   PageNode = object ## A node of the tree, kept for what the pages below inherit.
     id: PdfRef
     num: int32
-      ## For notes: its number, the holder's, or negative when the holder has none.
+      ## For notes: its own number, or else that of the nearest numbered node above it
+      ## or of the catalog. 0 when none of them has one.
     parent: int ## Index of the node above, or -1.
     attributes: PdfDict
 
   PageLeaf = object
     id: PdfRef
     num: int32
-      ## For notes: its number, the holder's, or negative when the holder has none.
+      ## For notes: its own number, or else that of the nearest numbered node above it
+      ## or of the catalog. 0 when none of them has one.
     parent: int ## Index of the node above, or -1.
     dict: PdfDict ## Only for a page that is no object of its own.
 
@@ -69,7 +71,6 @@ type
     met: Table[PdfRef, Visit]
     open: seq[OpenNode] ## From the root down to the current node.
     usedKids: HashSet[PdfRef] ## Arrays that a node has taken as its `/Kids`.
-    apart: int32 ## Next negative note number. 0 cannot tell two unnumbered faults apart.
 
 const Letter = PdfBox(left: 0, bottom: 0, right: 612, top: 792)
 
@@ -162,18 +163,6 @@ proc closeNode(walk: var Walk, r: var PdfReader) =
   if id.num != 0:
     walk.met[id] = vDone
 
-proc noteNum(walk: var Walk, own, holder: int32): int32 =
-  ## Names the object, or the numbered object that holds it. A holder with no
-  ## number cannot tell two faults apart, so each thing under it gets its own
-  ## negative number. 0 would drop the second.
-  if own != 0:
-    result = own
-  elif holder > 0:
-    result = holder
-  else:
-    dec walk.apart
-    result = walk.apart
-
 proc meetAgain(walk: var Walk, r: var PdfReader, id: PdfRef) =
   ## A page listed twice is shown twice. A node is not, as nodes that repeat each other
   ## could stand for any number of pages.
@@ -189,7 +178,8 @@ proc meetAgain(walk: var Walk, r: var PdfReader, id: PdfRef) =
     discard
 
 proc meet(walk: var Walk, r: var PdfReader, kid: sink PdfObject, holder: int32) =
-  ## Adds the page or opens the node that `kid`, an entry of object `holder`, leads to.
+  ## Adds the page or opens the node that `kid` leads to. `holder` is the note number of
+  ## the node or catalog that has the entry.
   let named =
     if kid.kind == pkRef:
       kid.refVal
@@ -203,7 +193,8 @@ proc meet(walk: var Walk, r: var PdfReader, kid: sink PdfObject, holder: int32) 
     if found.id in walk.met:
       walk.meetAgain(r, found.id)
     else:
-      let num = walk.noteNum(found.id.num, holder)
+      # A note names an object that can be looked up, so nothing gets a made-up number.
+      let num = if found.id.num != 0: found.id.num else: holder
       let kind = r.treeKind(found.value, num)
       if found.id.num != 0:
         walk.met[found.id] = [vUnusable, vPage, vOpen][ord(kind)]
@@ -227,9 +218,9 @@ proc readPages*(r: var PdfReader): PdfPages =
   ## kids and no contents. Kids of that page, and the `/Contents` of a node, are left
   ## out with a note. Whatever is no page or node, and a node met a second time, is
   ## left out with a note, so a file without a usable tree has no pages.
-  ## A page or node written inside the tree is noted by the number of the object that
-  ## holds it. When that holder has no number, the note's number is negative and
-  ## different for each, so the same fault is not folded into one. 0 is not used.
+  ## A page or node written inside the tree is noted under the nearest numbered node
+  ## above it, or else under the catalog, or under 0 when the catalog has no number
+  ## either. One note then stands for all faults of that kind there.
   ## Raises `PdfSyntaxError` when the file has no catalog, and `PdfLimitError` beyond
   ## `maxPages` pages, `maxPageTreeDepth` levels of nodes or another limit.
   var walk = Walk()

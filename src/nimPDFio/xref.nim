@@ -63,9 +63,10 @@ type
   PdfNote* = object ## One fault that was worked around.
     what*: PdfNoteKind
     num*: int32
-      ## Number of the object, or 0 when the note is about the whole file or about a stream
-      ## that the reader did not load. A negative number is not an object: it tells apart
-      ## faults written under a holder that itself has no number, which 0 cannot.
+      ## Number of the object to look at: the faulty one, or the one that holds it when
+      ## the faulty one has no number of its own. 0 when the note is about the file as a
+      ## whole, or about a stream that the reader did not load, or when nothing with a
+      ## number holds the faulty one.
 
   XrefEntry* = object ## Where one object lies. The default value is a free entry.
     num*: int32

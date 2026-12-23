@@ -1,52 +1,40 @@
 # The catalog and pages of a file
 
-## The catalog
-
-The catalog is the dictionary from which the pages, bookmarks and layers of a file
-hang. `catalog` in `nimPDFio/doc/catalog` returns it with its reference:
-
-```nim
-import std/syncio
-import nimPDFio
-import nimPDFio/[objects, reader]
-import nimPDFio/doc/catalog
-
-var report = initPdfDocument(title = "Report")
-report.addPage(PageSize(width: 612, height: 792), "")
-report.finish()
-writeFile("report.pdf", report.take())
-
-var r = openPdf(readFile("report.pdf"))
-let found = r.catalog
-echo found.id.num, ": ", found.dict.len, " entries"
-```
-
-It is the dictionary that the trailer's `/Root` leads to. When `/Root` leads to no
-catalog, all objects are searched for a dictionary with `/Type /Catalog`. One whose
-`/Pages` leads to a dictionary is preferred, then the one with the highest number.
-A file without any catalog raises `PdfSyntaxError`.
-
 ## The pages
 
 `readPages` in `nimPDFio/doc/pages` walks the page tree once. `pageCount` is the number
-of pages it found, and `page` reads one of them, counted from 0:
+of pages it found, and `page` reads one of them, counted from 0. A program that reads a
+file passes the file's bytes to `openPdf`:
 
-```nim
-import std/syncio
-import nimPDFio
-import nimPDFio/[objects, reader]
-import nimPDFio/doc/pages
-
-var report = initPdfDocument(title = "Report")
-report.addPage(PageSize(width: 612, height: 792), "")
-report.finish()
-writeFile("report.pdf", report.take())
+```nim fragment
+import nimPDFio/reader
 
 var r = openPdf(readFile("report.pdf"))
+```
+
+The example makes its two pages in memory instead, so it runs as it stands and touches
+no file. It prints the size of every page as a viewer shows it:
+
+```nim
+import nimPDFio
+import nimPDFio/reader
+import nimPDFio/doc/pages
+
+var made = initPdfDocument(title = "Report")
+made.addPage(PageSize(width: 612, height: 792), "")
+made.addPage(PageSize(width: 842, height: 595), "")
+made.finish()
+
+var r = openPdf(made.take())
 let found = r.readPages
 for i in 0 ..< found.pageCount:
   let one = r.page(found, i)
-  echo one.cropBox, " turned by ", one.rotation
+  # The boxes are in units of `userUnit` points, and as the page lies before it is turned.
+  var width = (one.cropBox.right - one.cropBox.left) * one.userUnit
+  var height = (one.cropBox.top - one.cropBox.bottom) * one.userUnit
+  if one.rotation in [90, 270]:
+    swap(width, height)
+  echo "page ", i + 1, ": ", width, " x ", height, " points"
 ```
 
 The walk loads the dictionary of every page, but no content. `page` looks up what that
@@ -69,18 +57,45 @@ to the media box. "Above" is the way the walk came down. `/Parent` is not consul
 A file can have up to `maxPages` pages and `maxPageTreeDepth` levels of nodes. Beyond
 that `readPages` raises `PdfLimitError`. An index without a page raises `PdfError`.
 
+## The catalog
+
+The catalog is the dictionary from which the pages, bookmarks and layers of a file
+hang. `catalog` in `nimPDFio/doc/catalog` returns it with its reference.
+This example, too, makes its page in memory:
+
+```nim
+import nimPDFio
+import nimPDFio/reader
+import nimPDFio/doc/catalog
+
+var made = initPdfDocument(title = "Report")
+made.addPage(PageSize(width: 612, height: 792), "")
+made.finish()
+
+var r = openPdf(made.take())
+let found = r.catalog
+echo found.id.num, ": ", found.dict.len, " entries"
+```
+
+It is the dictionary that the trailer's `/Root` leads to. When `/Root` leads to no
+catalog, all objects are searched for a dictionary with `/Type /Catalog`. One whose
+`/Pages` leads to a dictionary is preferred, then the one with the highest number.
+A file without any catalog raises `PdfSyntaxError`.
+
 ## Faults that are worked around
 
-These are added to the reader's `notes`, each once per object. A fault in a page or node that is written
-inside the tree has the number of the object that holds it. When that holder has no number, the note's
-number is negative and different for each fault, because 0 would fold them into one.
+These are added to the reader's `notes`, each once per object. A page or node written
+inside the tree has no number: its faults are noted under the nearest numbered node
+above it, or else under the catalog. Only when the catalog has no number either, as it is
+written in the trailer, is the note's number 0. One note then stands for all faults of
+that kind there.
 
 | Note | What is done |
 |---|---|
 | `nkObjectUnreadable` | A damaged object, or a circle of references, counts as null. So does an object beyond a limit that is only met in the search for a catalog. |
 | `nkRootWrong` | The catalog was found by its `/Type`. The note has its number. |
 | `nkCatalogType` | The dictionary at `/Root` is used, as it has pages, although its `/Type` is not `/Catalog`. |
-| `nkPageNode` | An entry of the tree that is neither page nor node is left out. The note has its number, or that of the node which holds it. When it is the catalog's number, `/Pages` is missing. |
+| `nkPageNode` | An entry of the tree that is neither page nor node is left out. With the catalog's number, `/Pages` is missing or unusable, or the entry is in a node written in the catalog. |
 | `nkPageType` | A page or node is told by its keys. With `/Type /Page` it is a page, unless it has a `/Kids` array with entries and no `/Contents`. Otherwise such an array makes a node, even beside `/Contents`. |
 | `nkPageKidsLeft` | Kids of a page are not walked. The note says they were left out. |
 | `nkNodeContents` | The `/Contents` of a node is not shown. |
