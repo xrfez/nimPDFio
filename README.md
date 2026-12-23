@@ -86,6 +86,13 @@ order, including a final call after `finish`.
 The formatting test requires [nph 0.7.0](https://github.com/arnetheduck/nph) on
 your `PATH`; on Windows it is skipped when `nph` is missing.
 
+A fresh clone needs the Atlas tool (`atlas`) before `nim test`. Fetch the
+packages in `atlas.lock`, as CI does when that file lists any:
+
+```sh
+atlas rep atlas.lock
+```
+
 From the repository root, `nim test` without a name runs everything. Pass a
 test name to run that test alone. The following command runs the formatting
 test.
