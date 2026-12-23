@@ -2,9 +2,11 @@
 ## limit or the single-code case breaks the skewed block. Dropping match bounds breaks
 ## decoding or reads beyond the input in the boundary cases. Disabling
 ## lazy matching or always waiting loses the longer match. Ignoring the level or block costs
-## breaks the stored, fixed and dynamic size or type checks.
+## breaks the stored, fixed and dynamic size or type checks. Raising the header's own
+## code limit from 7 to 15 makes headerPast7 fail to decode. Searching every level at
+## level 6's depth leaves level 9 no smaller than level 1 on the buried match.
 
-import std/assertions
+import std/[assertions, random, sets]
 import nimPDFio/codecs/deflate
 import nimPDFio/inflate
 
@@ -26,6 +28,66 @@ proc pages(n: int): seq[byte] =
       result.add c.byte
     inc row
   result.setLen(n)
+
+const HeaderCounts = [
+  0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 1, 1, 9, 1, 1, 9, 1, 9, 1, 1, 5, 9, 1,
+  9, 17, 1, 1, 0, 1, 17, 1, 1, 9, 9, 1, 9, 9, 1, 9, 1, 1, 1, 9, 0, 1, 9, 1, 9, 9, 1, 9,
+  9, 1, 9, 9, 6, 9, 9, 1, 9, 0, 0, 9, 5, 0, 9, 9, 1, 9, 9, 1, 1, 9, 1, 9, 9, 1, 9, 9, 1,
+  9, 0, 1, 9, 1, 0, 9, 9, 1, 1, 9, 1, 1, 9, 1, 9, 9, 1, 9, 9, 1, 9, 9, 1, 1, 9, 1, 5, 1,
+  1, 9, 9, 1, 9, 9, 1, 1, 1, 1, 9, 9, 1, 1, 9, 1, 0, 9, 1, 9, 9, 1, 5, 9, 1, 9, 9, 1, 0,
+  9, 1, 1, 9, 1, 9, 9, 1, 1, 9, 1, 17, 1, 1, 1, 9, 1, 0, 9, 1, 9, 9, 1, 1, 1, 1, 5, 1,
+  1, 9, 9, 0, 9, 9, 9, 9, 9, 1, 17, 0, 1, 1, 1, 1, 1, 9, 1, 9, 9, 1, 9, 9, 1, 9, 9, 1,
+  9, 9, 1, 1, 1, 1, 0, 1, 0, 9, 9, 1, 9, 0, 9, 9, 1, 0, 5, 5, 1, 9, 9, 1, 9, 9, 1, 9, 9,
+  1, 9, 9, 1, 1, 9, 1, 1, 1, 1, 9, 9, 1, 9, 1, 1, 9, 1, 1, 1, 9, 4, 9, 1, 1, 9, 9,
+]
+
+proc headerPast7(): seq[byte] =
+  # These counts make the code-length alphabet's own tree deeper than 7 bits.
+  # Unique triples keep the block literal, so the counts reach that alphabet.
+  var bag: seq[byte] = @[]
+  for symbol, count in HeaderCounts:
+    for n in 0 ..< count:
+      bag.add byte(symbol)
+  var rng = initRand(11)
+  rng.shuffle(bag)
+  var separated = false
+  var spins = 0
+  while not separated and spins < 10000:
+    var seen = initHashSet[int]()
+    var clash = -1
+    for i in 0 .. bag.len - 3:
+      let key = (int(bag[i]) shl 16) or (int(bag[i + 1]) shl 8) or int(bag[i + 2])
+      if key in seen:
+        clash = i
+        break
+      seen.incl key
+    if clash < 0:
+      separated = true
+    else:
+      let j = rng.rand(bag.high)
+      let saved = bag[clash]
+      bag[clash] = bag[j]
+      bag[j] = saved
+      inc spins
+  doAssert separated, "could not keep every triple unique"
+  result = bag
+
+proc buriedMatch(): seq[byte] =
+  # 140 copies of each triple sit in front of the earlier run. Level 6 stops
+  # after 128 candidates, so only level 9 reaches the copy.
+  const
+    span = 24
+    decoys = 140
+  for i in 0 ..< span:
+    result.add byte(i)
+  for t in 0 ..< span - 2:
+    for k in 0 ..< decoys:
+      result.add byte(t)
+      result.add byte(t + 1)
+      result.add byte(t + 2)
+      result.add 255
+  for i in 0 ..< span:
+    result.add byte(i)
 
 proc skewed(): seq[byte] =
   # Every triple is unique, including those straddling a pair of separators.
@@ -88,6 +150,19 @@ proc main*() =
             doAssert (raw[2].ord and 6) == 0, "expected stored noise"
             doAssert page.len < n div 4, "page did not compress"
             doAssert zeros.len < n div 100, "run did not compress"
+
+  block headerLimit:
+    let data = headerPast7()
+    for level in 1 .. 9:
+      let z = check(data, level)
+      doAssert (z[2].ord and 6) == 4, "expected dynamic codes at level " & $level
+
+  block searchDepth:
+    let data = buriedMatch()
+    let shallow = check(data, 1)
+    let deep = check(data, 9)
+    doAssert shallow.len - deep.len >= 8,
+      "level 9 (" & $deep.len & ") was not smaller than level 1 (" & $shallow.len & ")"
 
   block history:
     let prefix = noise(65535)
