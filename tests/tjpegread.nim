@@ -67,9 +67,11 @@
 ## by 26"); the extra bits of an end-of-band run left out; the quantisation table taken from
 ## the wrong slot ("stored differs by 120").
 ##
-## Run it also with `-d:jpegChecked`, which turns the compiler's overflow and bounds
-## checks back on in the procs that otherwise run without them, and with `-d:danger`
-## and `-d:release`: `nim c -r [-d:jpegChecked|-d:release|-d:danger] tests/tjpegread.nim`.
+## `tjpegread.nims` always builds this file with `-d:jpegChecked`, which turns the
+## compiler's overflow and bounds checks back on in the procs that otherwise run without
+## them (the other tjpeg tests run them unchecked). Run it also with `-d:release` and
+## `-d:danger`: `nim c -r [-d:release|-d:danger] tests/tjpegread.nim`.
+## With the `<= 63` test of the fast AC lookup removed, it stops with an `IndexDefect`.
 
 import std/[os, strutils, times, sequtils]
 import nimPDFio/jpeg
@@ -651,23 +653,23 @@ proc main*() =
     doAssert r.status == jsDamaged and r.mcus == 2, $r.status & " " & $r.mcus
     o = d
     o[marks[1]] = 0xD0
-    (r, _) = decodeFull(o, JpegOptions())
+    r = decodeFull(o, JpegOptions())[0]
     doAssert r.status == jsDamaged and r.mcus == 4
     # a marker that is not a restart marker, and a missing one
     o = d
     o[marks[0]] = 0xE1
-    (r, _) = decodeFull(o, JpegOptions())
+    r = decodeFull(o, JpegOptions())[0]
     doAssert r.status == jsDamaged and r.mcus == 2
     o = d
     o = o[0 ..< marks[0] - 1] & o[marks[0] + 1 ..< o.len]
-    (r, _) = decodeFull(o, JpegOptions())
+    r = decodeFull(o, JpegOptions())[0]
     doAssert r.status != jsOk and r.written > 0
     # an interval of 3 set by a changed DRI: the markers come at the wrong places
     var dri = d
     for (m, s, e) in segments(d):
       if m == 0xDD:
         dri[s + 5] = 3
-    (r, _) = decodeFull(dri, JpegOptions())
+    r = decodeFull(dri, JpegOptions())[0]
     doAssert r.status != jsOk
 
   # ---------------------------------------------------------------- hostile input
