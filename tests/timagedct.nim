@@ -7,14 +7,22 @@
 ## seen: first pixel 19,213,116,27), a marker walk of our own in place of the decoder's
 ## (stray bytes hide the mark, and a mark behind a refused table is reported),
 ## `colorTransform` always 0 or always 1 ("writer /ColorTransform"), a stream without
-## a frame header accepted ("nothing_to_show").
+## a frame header accepted ("nothing_to_show"), and with the "no picture" refusal
+## gone as well a DivByZeroDefect (the sweep of damaged streams).
 ##
 ## JPEG pictures as PDF image samples (`nimPDFio/images/dct`): every stream of
 ## tests/data/jpeg against its stored samples, /ColorTransform against the Adobe
 ## mark, cut and damaged streams, and the pixel limit.
+##
+## The streams are synthetic and come from nimJPEGio, whose tests/data/jpeg/make.py
+## writes them. A line of index.txt is: name, width, height, components, colour, whether
+## make.py writes an RGB file for it, note. NAME.rgb holds a three-component picture as
+## RGB, NAME.stored the samples of the others as the file stores them (YCCK as CMYK);
+## two three-component pictures also have a .stored file, for /ColorTransform 0.
 
 import std/[assertions, options, os, strutils]
-import nimPDFio/[jpeg, objects]
+import nimJPEGio
+import nimPDFio/objects
 import nimPDFio/images/[dct, raw]
 
 const
@@ -361,6 +369,26 @@ block damaged:
   let image = decode(data)
   doAssert image.status == rsDamaged, $image.status
   doAssert image.decodedRows > 0 and image.decodedRows < 48
+
+proc checkDamaged(data: seq[byte], what: string) =
+  ## A picture of the size it claims, or a `PdfError`; any Defect ends the test.
+  try:
+    discard jpegInfo(data)
+    let image = jpegDecode(data, some(0), 1 shl 14)
+    doAssert image.samples.len == image.width * image.height * image.components, what
+    doAssert image.decodedRows in 0 .. image.height, what
+  except PdfError:
+    discard
+
+block damage_anywhere_is_a_picture_or_a_pdferror:
+  for name in ["grey_7x5_q75", "enc_prog_420_7x3", "ycck_32x24_q90"]:
+    let data = fixture(name)
+    for at in 0 ..< data.len:
+      checkDamaged(data[0 ..< at], name & " cut at " & $at)
+      for value in [0x00'u8, 0xFF, data[at] xor 0x11]:
+        var changed = data
+        changed[at] = value
+        checkDamaged(changed, name & " with " & $value & " at " & $at)
 
 block nothing_to_show:
   let data = fixture("grey_64x48_q75")

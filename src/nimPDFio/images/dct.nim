@@ -1,8 +1,9 @@
-## JPEG pictures (PDF's DCTDecode) as PDF image samples, decoded by `nimPDFio/jpeg`:
+## JPEG pictures (PDF's DCTDecode) as PDF image samples, decoded by `nimJPEGio`:
 ## 8 bits, baseline, extended or progressive Huffman coding.
 
 import std/options
-import ../[jpeg, objects]
+import nimJPEGio
+import ../objects
 import ./raw
 
 type DctInfo* = object ## What the headers of a JPEG stream say.
