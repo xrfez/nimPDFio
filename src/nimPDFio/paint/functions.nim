@@ -330,10 +330,15 @@ func evalExponential(f: PdfFunction, x: float64, outputs: var openArray[float64]
         else:
           f.range[i].lo
   else:
-    # The power can be infinite, and infinity times zero is NaN.
-    let factor = clip(power, (-MaxNumber, MaxNumber))
     for i, value in outputs.mpairs:
-      value = f.atZero[i] + factor * (f.atOne[i] - f.atZero[i])
+      let step = f.atOne[i] - f.atZero[i]
+      # The power can be infinite, and infinity times zero is NaN.
+      let product =
+        if step == 0:
+          0.0
+        else:
+          power * step
+      value = f.atZero[i] + clip(product, (-MaxNumber, MaxNumber))
 
 # Stitching functions (type 3)
 

@@ -4,8 +4,9 @@
 ## so a program always ends.
 ##
 ## Integers and reals are not told apart: an operator for integers takes any whole number.
+## Numbers may be written as PostScript writes them, `1.5e-2` and `16#1F` included.
 
-import std/[algorithm, fenv, math, options, sequtils]
+import std/[algorithm, fenv, math, options, parseutils, sequtils, strutils]
 import ../[lexer, limits, objects]
 
 const
@@ -15,6 +16,7 @@ const
   MaxCalculatorWork* = 100_000
     ## Maximum work in one run: a step counts as one, and `roll` as one more for each value.
   White = {'\0', '\t', '\v', '\n', '\f', '\r', ' '}
+  Delimiters = {'(', ')', '<', '>', '[', ']', '{', '}', '/', '%'}
   LineEnds = {'\r', '\n'}
   MaxReal = maximumPositiveValue(float64)
   MaxWhole = 9_007_199_254_740_992.0 # Up to 2^53 a float64 holds every integer.
@@ -125,23 +127,94 @@ proc namedStep(word: string, offset: int): Step =
         return Step(op: op, offset: offset)
     raise syntaxError(offset, "unknown operator in a PDF calculator function")
 
-proc readStep(source: openArray[byte], pos: var int, limits: PdfLimits): Step =
-  let token = nextToken(source, pos, limits)
-  case token.kind
-  of tkInteger:
-    result = Step(
-      op: opPush,
-      value: Value(kind: vkNumber, num: float64(token.intVal)),
-      offset: token.offset,
-    )
-  of tkReal:
-    result = Step(
-      op: opPush, value: Value(kind: vkNumber, num: token.realVal), offset: token.offset
-    )
-  of tkKeyword:
-    result = namedStep(token.text, token.offset)
+func digitValue(c: char): int =
+  # 36, which no base reaches, for what is no digit.
+  case c
+  of '0' .. '9':
+    result = ord(c) - ord('0')
+  of 'a' .. 'z':
+    result = ord(c) - ord('a') + 10
+  of 'A' .. 'Z':
+    result = ord(c) - ord('A') + 10
   else:
-    raise syntaxError(token.offset, "unexpected token in a PDF calculator function")
+    result = 36
+
+func digitsValue(word: string, first, stop, base: int): int64 =
+  # -1 for no digits, a digit outside the base or a value of more than 32 bits.
+  result = if first < stop: 0 else: -1
+  var i = first
+  while i < stop and result >= 0:
+    let digit = digitValue(word[i])
+    if digit < base and result <= (int64(high(uint32)) - digit) div base:
+      result = result * base + digit
+    else:
+      result = -1
+    inc i
+
+func radixNumber(word: string): Option[float64] =
+  # `16#1F`. As in PostScript, the 32 bits are those of a signed integer.
+  result = none(float64)
+  let hash = word.find('#')
+  let base = digitsValue(word, 0, hash, 10)
+  if base in 2'i64 .. 36'i64:
+    let value = digitsValue(word, hash + 1, word.len, int(base))
+    if value >= 0:
+      result = some(float64(cast[int32](uint32(value))))
+
+func exponentNumber(word: string): Option[float64] =
+  # `1.5e-2`. The checks keep out what Nim alone reads: `1_0`, `inf`, `.e1`.
+  result = none(float64)
+  var value = 0.0
+  let mark = word.find({'e', 'E'})
+  if mark >= 0 and word.substr(0, mark - 1).find({'0' .. '9'}) >= 0 and
+      word.allCharsInSet({'0' .. '9', '+', '-', '.', 'e', 'E'}) and
+      parseutils.parseFloat(word, value) == word.len and abs(value) <= MaxReal:
+    result = some(value)
+
+func readPostScriptNumber(
+    source: openArray[byte], pos: var int, maxBytes: int
+): Option[float64] =
+  # Reads a number in a form that PDF lacks. Anything else is left to the PDF lexer.
+  result = none(float64)
+  var stop = pos
+  while stop < source.len and char(source[stop]) notin White + Delimiters:
+    inc stop
+  # A longer word is left to the lexer, which raises the limit error for a number.
+  if stop - pos <= maxBytes:
+    var word = newString(stop - pos)
+    for i, c in word.mpairs:
+      c = char(source[pos + i])
+    result = radixNumber(word)
+    if result.isNone:
+      result = exponentNumber(word)
+    if result.isSome:
+      pos = stop
+
+proc readStep(source: openArray[byte], pos: var int, limits: PdfLimits): Step =
+  let start = pos
+  let number = readPostScriptNumber(source, pos, limits.maxNumberBytes)
+  if number.isSome:
+    let value = Value(kind: vkNumber, num: number.get)
+    result = Step(op: opPush, value: value, offset: start)
+  else:
+    let token = nextToken(source, pos, limits)
+    case token.kind
+    of tkInteger:
+      result = Step(
+        op: opPush,
+        value: Value(kind: vkNumber, num: float64(token.intVal)),
+        offset: token.offset,
+      )
+    of tkReal:
+      result = Step(
+        op: opPush,
+        value: Value(kind: vkNumber, num: token.realVal),
+        offset: token.offset,
+      )
+    of tkKeyword:
+      result = namedStep(token.text, token.offset)
+    else:
+      raise syntaxError(token.offset, "unexpected token in a PDF calculator function")
 
 proc expectWord(
     source: openArray[byte], pos: var int, limits: PdfLimits, word: string
@@ -243,13 +316,21 @@ func literalCount(c: Calculator, at, straightFrom: int): Option[float64] =
       c.steps[at - 1].op == opPush and c.steps[first].value.kind == vkNumber:
     result = some(c.steps[first].value.num)
 
-proc mostAfter(c: Calculator, at, straightFrom, most: int): int =
-  # The most values the stack can hold after a step that finds at most `most`.
+proc noteFailure(failure: var ref PdfSyntaxError, step: Step, message: string) =
+  if failure == nil:
+    failure = syntaxError(step.offset, message & " in a PDF calculator function")
+
+proc mostAfter(
+    c: Calculator, at, straightFrom, most: int, failure: var ref PdfSyntaxError
+): int =
+  # The most values the stack can hold after a step that finds at most `most`, or -1 when the
+  # step cannot run: a run that reaches it ends there. `failure` keeps the first such step.
   let step = c.steps[at]
   let (takes, leaves) = stackUse(step.op)
   let below = most - takes
   if below < 0:
-    raise syntaxError(step.offset, "stack is empty in a PDF calculator function")
+    failure.noteFailure(step, "stack is empty")
+    return -1
   result = below + leaves
   if step.op in {opCopy, opIndex, opRoll}:
     let count = c.literalCount(at, straightFrom)
@@ -260,9 +341,8 @@ proc mostAfter(c: Calculator, at, straightFrom, most: int): int =
         else:
           below
       if count.get < 0 or count.get > float64(last):
-        raise syntaxError(
-          step.offset, "count does not fit the stack in a PDF calculator function"
-        )
+        failure.noteFailure(step, "count does not fit the stack")
+        return -1
       if step.op == opCopy:
         result += int(count.get)
     elif step.op == opCopy:
@@ -271,21 +351,25 @@ proc mostAfter(c: Calculator, at, straightFrom, most: int): int =
   result = min(result, MaxCalculatorStack)
 
 proc checkStack(c: Calculator, inputCount, outputCount, sourceLen: int) =
-  # Refuses a program with a step that finds too few values by whatever way it is reached.
-  # What depends on the way taken is left to the run.
-  var most = inputCount
+  # Refuses a program that no way through can finish with enough values. A branch with a step
+  # that finds too few is left to the run, which may never take it.
+  var most = inputCount # -1 where no run arrives.
   var straightFrom = 0
   var mostByJump = newSeqWith(c.steps.len + 1, -1)
+  var failure: ref PdfSyntaxError = nil
   for at, step in c.steps:
     if mostByJump[at] >= 0:
       most = max(most, mostByJump[at])
       straightFrom = at
-    most = c.mostAfter(at, straightFrom, most)
+    most = c.mostAfter(at, straightFrom, most, failure)
     if step.op in {opJump, opJumpUnless}:
       mostByJump[step.target] = max(mostByJump[step.target], most)
     if step.op == opJump:
       most = -1 # The next step is reached by a jump alone.
-  if max(most, mostByJump[^1]) < outputCount:
+  let atEnd = max(most, mostByJump[^1])
+  if atEnd < 0:
+    raise failure
+  if atEnd < outputCount:
     raise syntaxError(
       sourceLen, "fewer values than outputs at the end of a PDF calculator function"
     )
@@ -297,9 +381,11 @@ proc parseCalculator*(
 ): Calculator =
   ## Reads a program of at most `maxLength` operators and numbers.
   ##
-  ## Raises `PdfSyntaxError` for a malformed program and for one with an operator that finds too
-  ## few values on the stack whichever branches are taken. Raises `PdfLimitError` past
-  ## `maxLength` or when braces nest deeper than `limits.maxDepth`.
+  ## Raises `PdfSyntaxError` for a malformed program and for one that no way through can finish
+  ## with `outputCount` values on the stack. A branch with an operator that finds too few values
+  ## is read all the same: `run` raises when it takes that branch. Raises `PdfLimitError` past
+  ## `maxLength`, when braces nest deeper than `limits.maxDepth` or for a number of more than
+  ## `limits.maxNumberBytes`.
   result = Calculator()
   var pos = 0
   skipTrivia(source, pos)
