@@ -65,24 +65,29 @@ func toPdf*(v: float64): PdfObject {.inline.} =
   ## Wraps a real number. Serialization checks its range.
   PdfObject(kind: pkReal, realVal: v)
 
-func toPdf*(v: PdfName): PdfObject {.inline.} =
+func toPdf*(v: sink PdfName): PdfObject {.inline.} =
   ## Wraps a raw name. Serialization checks its bytes.
+  ## Takes ownership when the caller no longer needs `v`.
   PdfObject(kind: pkName, nameVal: v)
 
-func toPdf*(v: string): PdfObject {.inline.} =
+func toPdf*(v: sink string): PdfObject {.inline.} =
   ## Wraps the bytes of a PDF string.
+  ## Takes ownership when the caller no longer needs `v`.
   PdfObject(kind: pkString, strVal: v)
 
-func toPdf*(v: seq[PdfObject]): PdfObject {.inline.} =
+func toPdf*(v: sink seq[PdfObject]): PdfObject {.inline.} =
   ## Wraps a sequence as a PDF array.
+  ## Takes ownership when the caller no longer needs `v`.
   PdfObject(kind: pkArray, arrayVal: v)
 
-func toPdf*(v: PdfDict): PdfObject {.inline.} =
+func toPdf*(v: sink PdfDict): PdfObject {.inline.} =
   ## Wraps a dictionary.
+  ## Takes ownership when the caller no longer needs `v`.
   PdfObject(kind: pkDict, dictVal: v)
 
-func toPdf*(dict: PdfDict, data: string): PdfObject {.inline.} =
+func toPdf*(dict: sink PdfDict, data: sink string): PdfObject {.inline.} =
   ## Wraps a stream dictionary and its encoded data bytes.
+  ## Takes ownership of each argument the caller no longer needs.
   PdfObject(kind: pkStream, streamDict: dict, streamData: data)
 
 func toPdf*(v: PdfRef): PdfObject {.inline.} =

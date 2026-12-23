@@ -18,7 +18,10 @@ The core works on bytes and is independent of files and GUI toolkits.
 PDF objects are Nim values. Copies can be edited independently, including nested arrays,
 dictionaries and stream data. An indirect reference stores an object number and a generation
 number. Cycles in a PDF are represented through these number pairs.
+The `toPdf` conversions can take ownership of names, strings, arrays, dictionaries and stream
+data at their last use.
 
 Dictionaries keep keys in insertion order. Replacing a value preserves its position.
 The serializer derives a stream's `/Length` from its data and leaves the original dictionary
-intact. It stages the object's bytes before adding them to the caller's string.
+intact. It validates and encodes the dictionary before appending the stream data directly to
+the caller's string. A `PdfValueError` leaves the destination bytes intact.

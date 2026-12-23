@@ -1,7 +1,10 @@
 ## With serialization absent, the public `addPdf` procedure fails to compile.
 ## Disabling real checks and normalization, escaping, token separators, stream
-## checks and length replacement, reference checks, or staged appending breaks
-## the corresponding serialization case.
+## checks and length replacement or reference checks breaks the corresponding case.
+## Writing the stream dictionary into the destination breaks rollback.
+## Routing top-level streams through nested serialization rejects a valid stream.
+## Skipping the alias check changes the aliased bytes, and copying an aliased
+## empty body reads outside the destination.
 
 import std/[assertions, strutils]
 import nimPDFio
@@ -20,7 +23,31 @@ proc expectInvalid(o: PdfObject, message: string) =
     doAssert error.msg == message
   doAssert dst == prefix, "partial output must be rolled back"
 
+proc checkLargeStream() =
+  let data = repeat("\0\xFF\r\n", 250_000)
+  let body = "<</Length 1000000>>\nstream\n" & data & "\nendstream"
+  let stream = toPdf(PdfDict(), data)
+  var dst = "existing\0bytes"
+  dst.addPdf(stream)
+  doAssert dst == "existing\0bytes" & body, "large stream lost bytes while appending"
+
+  var aliased = toPdf(PdfDict(), data)
+  aliased.streamData.addPdf(aliased)
+  doAssert aliased.streamData == data & body,
+    "aliased stream did not use the original bytes"
+
+  var empty = toPdf(PdfDict(), "")
+  empty.streamData.addPdf(empty)
+  doAssert empty.streamData == "<</Length 0>>\nstream\n\nendstream",
+    "aliased empty stream must stay empty in the output"
+
+  var badDict: PdfDict
+  badDict["Valid"] = toPdf(1)
+  badDict["Invalid"] = toPdf(PdfRef())
+  expectInvalid(toPdf(badDict, data), "PDF reference object number must be positive")
+
 proc main*() =
+  checkLargeStream()
   block scalars:
     doAssert encoded(toPdf()) == "null"
     doAssert encoded(toPdf(true)) == "true"

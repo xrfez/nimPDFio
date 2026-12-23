@@ -1,11 +1,52 @@
 ## With the object model absent, the public `toPdf` overloads fail to compile.
 ## Disabling key matching, membership, lookup, replacement, fallback, deletion,
 ## or the kind check breaks the corresponding dictionary or equality assertions.
+## Restoring borrowed constructor parameters breaks the corresponding storage checks.
 
 import std/assertions
 import nimPDFio
 
+proc checkMoves() =
+  block stringStorage:
+    var bytes = newString(16)
+    bytes[0] = 'A'
+    let storage = addr bytes[0]
+    let obj = toPdf(bytes)
+    doAssert addr(obj.strVal[0]) == storage, "toPdf copied the string"
+
+  block nameStorage:
+    var bytes = newString(16)
+    bytes[0] = 'A'
+    var name = PdfName(bytes)
+    let storage = addr string(name)[0]
+    let obj = toPdf(name)
+    doAssert addr(string(obj.nameVal)[0]) == storage, "toPdf copied the name"
+
+  block arrayStorage:
+    var values = @[toPdf(42)]
+    let storage = addr values[0]
+    let obj = toPdf(values)
+    doAssert addr(obj.arrayVal[0]) == storage, "toPdf copied the array"
+
+  block dictStorage:
+    var dict: PdfDict
+    dict["Key"] = toPdf(42)
+    let storage = addr dict["Key"]
+    let obj = toPdf(dict)
+    doAssert addr(obj.dictVal["Key"]) == storage, "toPdf copied the dictionary"
+
+  block streamStorage:
+    var dict: PdfDict
+    dict["Key"] = toPdf(42)
+    let entry = addr dict["Key"]
+    var data = newString(1_000_000)
+    let storage = addr data[0]
+    let obj = toPdf(dict, data)
+    doAssert addr(obj.streamData[0]) == storage, "toPdf copied the stream data"
+    doAssert addr(obj.streamDict["Key"]) == entry, "toPdf copied the stream dictionary"
+
 proc main*() =
+  checkMoves()
   block conversions:
     doAssert toPdf() == PdfObject(kind: pkNull)
     doAssert toPdf(true) == PdfObject(kind: pkBool, boolVal: true)

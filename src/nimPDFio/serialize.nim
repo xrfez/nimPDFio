@@ -61,14 +61,14 @@ proc addLiteralString(dst: var string, bytes: string) =
       dst.add toOct(ord(c), 3)
   dst.add ')'
 
-proc addObject(dst: var string, o: PdfObject, nested: bool)
+proc addObject(dst: var string, o: PdfObject)
 
 proc addArray(dst: var string, values: seq[PdfObject]) =
   dst.add '['
   for i, value in values:
     if i > 0:
       dst.add ' '
-    dst.addObject(value, nested = true)
+    dst.addObject(value)
   dst.add ']'
 
 proc addDict(dst: var string, dict: PdfDict) =
@@ -78,18 +78,31 @@ proc addDict(dst: var string, dict: PdfDict) =
     # Name, string and container delimiters already terminate the key.
     if value.kind in {pkNull, pkBool, pkInt, pkReal, pkRef}:
       dst.add ' '
-    dst.addObject(value, nested = true)
+    dst.addObject(value)
   dst.add ">>"
 
 proc addStream(dst: var string, o: PdfObject) =
+  # Validate the entire dictionary before writing any of the stream.
+  let dataLen = o.streamData.len
   var dict = o.streamDict
-  dict["Length"] = toPdf(o.streamData.len)
-  dst.addDict(dict)
-  dst.add "\nstream\n"
-  dst.add o.streamData
+  dict["Length"] = toPdf(dataLen)
+  var header = ""
+  header.addDict(dict)
+  header.add "\nstream\n"
+
+  if addr(dst) == addr(o.streamData):
+    # The source bytes are already in the original prefix of dst.
+    dst.add header
+    let dataStart = dst.len
+    dst.setLen(dataStart + dataLen)
+    if dataLen > 0:
+      copyMem(addr dst[dataStart], addr dst[0], dataLen)
+  else:
+    dst.add header
+    dst.add o.streamData
   dst.add "\nendstream"
 
-proc addObject(dst: var string, o: PdfObject, nested: bool) =
+proc addObject(dst: var string, o: PdfObject) =
   case o.kind
   of pkNull:
     dst.add "null"
@@ -108,9 +121,7 @@ proc addObject(dst: var string, o: PdfObject, nested: bool) =
   of pkDict:
     dst.addDict(o.dictVal)
   of pkStream:
-    if nested:
-      raise newException(PdfValueError, "PDF streams cannot be nested")
-    dst.addStream(o)
+    raise newException(PdfValueError, "PDF streams cannot be nested")
   of pkRef:
     if o.refVal.num <= 0:
       raise newException(PdfValueError, "PDF reference object number must be positive")
@@ -126,6 +137,10 @@ proc addPdf*(dst: var string, o: PdfObject) =
   ## Raises `PdfValueError` for out-of-range or non-finite reals, NUL bytes in
   ## names, nested streams, and non-positive reference numbers. On error,
   ## `dst` retains its original bytes.
-  var encoded = ""
-  encoded.addObject(o, nested = false)
-  dst.add encoded
+  ## Stream data is appended directly after the stream dictionary is validated.
+  if o.kind == pkStream:
+    dst.addStream(o)
+  else:
+    var encoded = ""
+    encoded.addObject(o)
+    dst.add encoded
