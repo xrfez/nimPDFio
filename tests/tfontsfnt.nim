@@ -5,6 +5,10 @@
 ## character search or a check of what a character table claims.
 ## While damage in the tables name, post, OS/2 and cmap refused the font, every use of
 ## `leavesOut` failed. So did the cases of widths missing from hmtx.
+## While one bad name record or character table cost the font all of them, the blocks damagedNames
+## and damagedCmaps failed. While a table that the end of the file cuts off was not read, the
+## blocks cutWidths, cutTables and damagedTables failed. Removing any one check of what is kept of
+## a cut table, of a name record, of a character table or of the limit on segments fails too.
 
 import std/[assertions, options, random, strutils]
 from std/unicode import Rune
@@ -184,8 +188,13 @@ block tablesOutsideTheFile:
   syntaxError("\"zzzz\" runs past"):
     discard font.tableRange("zzzz")
 
+func outside(file, tag: string): string =
+  ## Makes a table claim more bytes than the file has.
+  file.patched(file.rfind(tag) + 12, be32(0xFFFFFFFF))
+
 block damagedTables:
   # Each table that a font can lack runs past the end of the file, alone and with the others.
+  # Its size is wrong when another table follows, and nothing else says where it ends.
   let names = nameTable([(3, 1, 0x409, 1, "\0A"), (1, 0, 0, 6, "A-Bold")])
   let lesser = @[
     (tag: "name", bytes: names),
@@ -200,9 +209,6 @@ block damagedTables:
       if table.tag != tag:
         result.add table
 
-  func outside(file, tag: string): string =
-    file.patched(file.find(tag) + 12, be32(0xFFFFFFFF))
-
   let all = without("")
   for (index, file) in {
     0: fontFile(all), 0: fontFile(all, "OTTO"), 1: collection([requiredTables(), all])
@@ -212,16 +218,99 @@ block damagedTables:
     for table in lesser:
       let font = parseSfnt(file.outside(table.tag), NoLimit, index)
       doAssert font.damagedTables == @[table.tag]
-      let expected = parseSfnt(fontFile(without(table.tag)), NoLimit)
-      doAssert answers(font) == answers(expected)
+      # The last table ends with the file, so it is all there.
+      let kept =
+        if table.tag == "cmap":
+          all
+        else:
+          without(table.tag)
+      doAssert answers(font) == answers(parseSfnt(fontFile(kept), NoLimit)), table.tag
       allOutside = allOutside.outside(table.tag)
     doAssert parseSfnt(allOutside, NoLimit, index).damagedTables ==
       @["name", "post", "OS/2", "cmap"]
-    for tag in ["head", "hhea", "hmtx", "maxp"]:
-      var damaged = file
-      let entry = file.rfind(tag)
-      damaged = damaged.patched(entry + 12, be32(0xFFFFFFFF))
-      refused("runs past", damaged, index)
+    for tag in ["head", "hhea", "maxp"]:
+      refused("runs past", file.outside(tag), index)
+    let font = parseSfnt(file.outside("hmtx"), NoLimit, index)
+    doAssert font.damagedTables == @["hmtx"]
+    doAssert font.advanceWidth(0) == 500 and font.advanceWidth(3) == 600
+
+func cutTo(tables: seq[FontTable], tag, bytes: string, size: int): string =
+  ## Builds a font that ends `size` bytes into its last table.
+  let whole = fontFile(tables.with(tag, bytes))
+  whole[0 ..< whole.rfind(bytes) + size]
+
+block cutWidths:
+  proc widths(file: string): seq[int] =
+    let font = parseSfnt(file, NoLimit)
+    doAssert font.damagedTables == @["hmtx"], $font.damagedTables
+    for glyph in 0 .. font.glyphCount:
+      result.add font.advanceWidth(glyph)
+
+  let tables = requiredTables()
+  let hmtx = be16(500, 10, 600, 20, 30, 40)
+  doAssert widths(tables.cutTo("hmtx", hmtx, 11)) == [500, 600, 600, 600, 0]
+  doAssert widths(tables.cutTo("hmtx", hmtx, 6)) == [500, 600, 600, 600, 0]
+  doAssert widths(tables.cutTo("hmtx", hmtx, 5)) == [500, 500, 500, 500, 0]
+  doAssert widths(tables.cutTo("hmtx", hmtx, 0)) == [0, 0, 0, 0, 0]
+  # The table starts long after the file has ended.
+  let file = fontFile(tables)
+  let away = file.patched(file.find("hmtx") + 8, be32(0xFFFFFFF0))
+  doAssert widths(away) == [0, 0, 0, 0, 0]
+  # hhea claims more widths than there are: those of the next table's bytes are not widths.
+  let greedy = tables.with("hhea", bytesOf("hhea").patched(34, be16(900)))
+  let followed = fontFile(greedy.with("hmtx", hmtx) & (tag: "zzzz", bytes: be16(7, 7)))
+  doAssert widths(followed.outside("hmtx")) == [500, 600, 30, 30, 0]
+
+block cutTables:
+  proc cut(tag, bytes: string, size: int): SfntFont =
+    result = parseSfnt(requiredTables().cutTo(tag, bytes, size), NoLimit)
+    doAssert result.damagedTables == @[tag], $result.damagedTables
+
+  let names = nameTable([(1, 0, 0, 6, "A-Bold"), (3, 1, 0x409, 1, "\0A\0b")])
+  doAssert cut("name", names, names.len - 1).postScriptName == "A-Bold"
+  doAssert cut("name", names, names.len - 1).familyName == ""
+  doAssert cut("name", names, names.len - 5).postScriptName == ""
+  doAssert cut("name", names, 5).postScriptName == ""
+
+  let post = postTable(0x20000, be16(4, 36, 259, 258, 37) & "\3one\3two")
+  proc glyphNames(size: int): seq[string] =
+    let font = cut("post", post, size)
+    doAssert font.italicAngle == -12.5 and font.fixedPitch
+    for glyph in 0 .. 3:
+      result.add font.glyphName(glyph)
+
+  doAssert glyphNames(post.len - 1) == ["A", "", "one", "B"]
+  doAssert glyphNames(post.len - 4) == ["A", "", "one", "B"]
+  doAssert glyphNames(post.len - 5) == ["A", "", "", "B"]
+  doAssert glyphNames(41) == ["A", "", "", ""]
+  doAssert glyphNames(33) == ["", "", "", ""]
+  let header = cut("post", post, 11)
+  doAssert header.italicAngle == -12.5 and header.underlinePosition == -100
+  doAssert header.underlineThickness == 0 and not header.fixedPitch
+  let version = cut("post", postTable(0x10000), 7)
+  doAssert version.italicAngle == 0.0 and version.glyphName(3) == "space"
+  doAssert cut("post", post, 3).glyphName(0) == ""
+
+  let os2 = cut("OS/2", os2Table(4), 20).os2.get
+  doAssert os2 == Os2Metrics(weightClass: 700, widthClass: 5, embedding: 4)
+  doAssert cut("OS/2", os2Table(4), 80).os2.get.winDescent == 210
+  doAssert cut("OS/2", os2Table(4), 6).os2.get.weightClass == 700
+  doAssert cut("OS/2", os2Table(4), 5).os2.isNone
+
+  let cmap = cmapTable([(3, 1, cmapSegments()), (3, 0, cmapRun())])
+  let characters = cut("cmap", cmap, cmap.len - 1)
+  doAssert characters.glyphOf(Rune(0x20)) == 1 and not characters.hasCmap(3, 0)
+  doAssert not cut("cmap", cmap, 60).hasCmap(3, 1)
+
+  # A table that starts after the end is lost, the one before it is the last.
+  let tables = requiredTables().with("name", names)
+  let two = tables.cutTo("post", post, 0)
+  let font = parseSfnt(two[0 .. ^4], NoLimit)
+  doAssert font.damagedTables == ["name", "post"]
+  doAssert font.postScriptName == "A-Bold" and font.familyName == ""
+  # An empty table behind the last one takes nothing away from it.
+  let withEmpty = fontFile(tables & (tag: "zzzz", bytes: "")) & "\0\0\0\0"
+  doAssert parseSfnt(withEmpty.outside("name"), NoLimit).familyName == "Ab"
 
 block tableBytes:
   let font = parseSfnt(fontWith("glyf", "outlines"), NoLimit)
@@ -277,8 +366,26 @@ block damagedNames:
   leavesOut("name", table.patched(14, be16(4)))
   leavesOut("name", table.patched(16, be16(1)))
   leavesOut("name", table.patched(4, be16(65535)))
-  # A sound family name is not kept beside a damaged PostScript name.
-  leavesOut("name", nameTable([(1, 0, 0, 1, "A"), (3, 1, 0x409, 6, "\0Ab")]))
+  # Only the damaged record is left out: other names stay, and so do other copies of its own.
+  proc damaged(bytes: string): SfntFont =
+    result = parseSfnt(fontWith("name", bytes), NoLimit)
+    doAssert result.damagedTables == @["name"], $result.damagedTables
+
+  let postScript = damaged(nameTable([(1, 0, 0, 1, "A"), (3, 1, 0x409, 6, "\0Ab")]))
+  doAssert postScript.familyName == "A" and postScript.postScriptName == ""
+  let copies =
+    nameTable([(3, 1, 0x409, 1, "\0E"), (1, 0, 0, 1, "M"), (1, 0, 0, 6, "P")])
+  doAssert parseSfnt(fontWith("name", copies), NoLimit).familyName == "E"
+  for bytes in [copies.patched(14, be16(3)), copies.patched(16, be16(0xFFFF))]:
+    doAssert damaged(bytes).familyName == "M" and damaged(bytes).postScriptName == "P"
+  doAssert damaged(copies.patched(28, be16(9))).familyName == "E", "the copy not used"
+  let unread = nameTable([(3, 1, 0x409, 1, "\0E"), (1, 1, 0, 1, "\x83\x41")])
+  let font = parseSfnt(fontWith("name", unread.patched(26, be16(9))), NoLimit)
+  doAssert font.familyName == "E" and font.damagedTables.len == 0,
+    "a copy not read here"
+  # The records that are there count, however many the table claims.
+  let claiming = damaged(copies.patched(2, be16(65535)))
+  doAssert claiming.familyName == "E" and claiming.postScriptName == "P"
 
 block standardGlyphNames:
   let tables = requiredTables().with("maxp", be32(0x10000) & be16(300))
@@ -502,13 +609,40 @@ block damagedCmaps:
     (3, 1, cmapSegments()[0 .. ^2]),
   ]:
     leavesOut("cmap", cmapTable([(platform, encoding, bytes)]))
-    # The whole table counts as missing, with the sound characters read before the damage.
-    leavesOut("cmap", cmapTable([(1, 1, cmapRun()), (platform, encoding, bytes)]))
+    # Beside a sound subtable only the damaged one is left out, whichever is listed first.
+    let table = cmapTable([(0, 3, cmapSegments()), (platform, encoding, bytes)])
+    let swapped = table[0 .. 3] & table[12 .. 19] & table[4 .. 11] & table[20 .. ^1]
+    for table in [table, swapped]:
+      let font = parseSfnt(fontWith("cmap", table), NoLimit)
+      doAssert font.damagedTables == @["cmap"], $font.damagedTables
+      doAssert font.glyphOf(Rune(0x20)) == 1 and font.glyphOf(0, 3, 0x43) == 2
+      doAssert not font.hasCmap(platform, encoding)
   # The length field says nothing: here it is 0.
   let wrongLength =
     parseSfnt(cmapFont((3, 1, cmapSegments().patched(2, be16(0)))), NoLimit)
   doAssert wrongLength.damagedTables.len == 0
   doAssert wrongLength.glyphOf(Rune(0x20)) == 1
+
+block damagedCmapEntries:
+  proc damaged(bytes: string): SfntFont =
+    result = parseSfnt(fontWith("cmap", bytes), NoLimit)
+    doAssert result.damagedTables == @["cmap"], $result.damagedTables
+
+  let segments = cmapSegments()
+  # Of two entries with the same key, a damaged one does not count as the first.
+  let second =
+    damaged(cmapTable([(3, 1, segments), (3, 1, segments)]).patched(8, be32(-1)))
+  doAssert second.glyphOf(Rune(0x20)) == 1
+  # Every entry of a damaged subtable is left out.
+  let shared = cmapTable([(3, 1, ""), (0, 3, segments[0 .. ^2])])
+  doAssert not damaged(shared).hasCmap(3, 1) and not damaged(shared).hasCmap(0, 3)
+  # The entries that are there count, however many the table claims.
+  doAssert damaged(be16(0, 65535, 3, 1) & be32(12) & segments).glyphOf(Rune(0x20)) == 1
+  # A subtable whose damaged count takes in all bytes behind it does not cost the next one.
+  let greedy = be16(4, 0, 0, 40, 0, 0, 0) & be16(9, 0xFFFF).repeat(20)
+  let table = cmapTable([(1, 0, greedy), (3, 1, segments), (3, 0, cmapBytes())])
+  let next = damaged(table)
+  doAssert not next.hasCmap(1, 0) and next.glyphOf(Rune(0x20)) == 1
 
 block closingSegment:
   # Fonts exist whose closing segment, 0xFFFF alone, has an offset that leads nowhere.
@@ -538,17 +672,48 @@ block emptySegment:
 block overlappingSegments:
   # Subtables laid over one another would let a small file ask for a lot of checking. In
   # these bytes one of 20 segments starts at every fourth, and none leads outside.
-  let bytes = be16(4, 40).repeat(100)
-  proc cmap(starts: openArray[int]): string =
-    result = be16(0, starts.len)
+  proc cmap(starts: seq[int]): SfntFont =
+    var table = be16(0, starts.len)
     for i, start in starts:
-      result.add be16(3, i) & be32(4 + 8 * starts.len + start)
-    result.add bytes
+      table.add be16(3, i) & be32(4 + 8 * starts.len + start)
+    table.add be16(4, 40).repeat(200)
+    parseSfnt(fontWith("cmap", table), NoLimit)
 
-  leavesOut("cmap", cmap([0, 4, 8]))
+  var starts: seq[int] = @[]
+  for i in 0 ..< 80:
+    starts.add 4 * i
+  # The table has 1444 bytes, and may have as many segments.
+  let font = cmap(starts)
+  doAssert font.damagedTables == @["cmap"]
+  doAssert font.hasCmap(3, 71) and not font.hasCmap(3, 72)
   # One subtable can serve any number of entries.
-  let shared = parseSfnt(fontWith("cmap", cmap([0, 0, 0, 0, 0, 0])), NoLimit)
-  doAssert shared.damagedTables.len == 0 and shared.hasCmap(3, 5)
+  let shared = cmap(newSeq[int](100))
+  doAssert shared.damagedTables.len == 0 and shared.hasCmap(3, 99)
+
+block cutFonts:
+  # Wherever a file ends, a font that can still be read says nothing that the whole one does
+  # not say: an answer is the same or missing.
+  for seed in fontSeeds():
+    if not seed.startsWith("ttcf"):
+      let whole = parseSfnt(seed, NoLimit)
+      # The tables of the seeds behind maxp are those that can be cut.
+      for size in seed.rfind(bytesOf("maxp")) + 6 ..< seed.len:
+        let font = parseSfnt(seed[0 ..< size], NoLimit)
+        doAssert font.advanceWidth(0) in [0, 500]
+        doAssert font.advanceWidth(1) in [0, 500, 600]
+        doAssert font.familyName in ["", "Ann\u00E9", whole.familyName]
+        doAssert font.postScriptName in ["", whole.postScriptName]
+        doAssert font.italicAngle in [0.0, whole.italicAngle]
+        if font.os2.isSome:
+          doAssert font.os2.get.weightClass == 700
+          doAssert font.os2.get.capHeight in [0, 710]
+        for glyph in 0 .. 3:
+          if postTable(0x25000)[0 .. 7] notin seed: # Names of a format not read.
+            doAssert font.glyphName(glyph) in ["", whole.glyphName(glyph)]
+        for (platform, encoding) in [(1, 0), (3, 0), (3, 1), (3, 10)]:
+          for code in [0x20, 0x41, 0x43, 0x61, 0xFF, 0xF041, 0x1F600]:
+            let glyph = font.glyphOf(platform, encoding, code)
+            doAssert glyph in [0, whole.glyphOf(platform, encoding, code)]
 
 block unsortedSegments:
   # Searching must end, and give a glyph of the font.

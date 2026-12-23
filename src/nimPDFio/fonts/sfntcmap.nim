@@ -4,7 +4,7 @@
 ## A table is the range of its bytes in the font file. Every read takes a position in the
 ## table and raises `PdfSyntaxError` when the table has no such bytes.
 
-import std/[sets, tables]
+import std/[options, tables]
 import ../limits
 
 type
@@ -21,6 +21,7 @@ type
     glyphs: int ## Where the glyph numbers stand in the subtable, 0 when none are listed.
 
   Cmap* = object ## The character tables of a font. The default value has none.
+    damaged*: bool ## Whether a damaged character table was left out.
     subtables: Table[CmapKey, Subtable]
     unicode: CmapKey ## The best Unicode table. Without one, a key that is not there.
 
@@ -160,9 +161,14 @@ func unicodeGlyph*(cmap: Cmap, data: string, code: int64): int64 =
   ## Finds the glyph of a Unicode character as `glyph` does, in the best Unicode table.
   cmap.glyph(data, cmap.unicode, code)
 
-func readSubtable(data: string, table: Slice[int], start: int64): Subtable =
+func readSubtable(
+    data: string, table: Slice[int], start: int64, uncheckedSegments: var int
+): Subtable =
   ## Checks that the subtable holds what its counts claim. Its length field is not used: a
   ## long subtable of format 4 does not fit into it, so fonts exist where it is wrong.
+  ##
+  ## Raises `PdfSyntaxError` also when it has more than `uncheckedSegments` segments. Else
+  ## these are taken off.
   let format = u16At(data, table, start)
   let bytes = table.a + int(start) .. table.b
   result = Subtable(format: format, bytes: bytes)
@@ -170,13 +176,27 @@ func readSubtable(data: string, table: Slice[int], start: int64): Subtable =
   of 0:
     requireBytes(bytes, 0, 6 + 256)
   of 4:
-    requireBytes(bytes, 0, 16 + 8 * segmentCount(data, bytes))
+    let segments = segmentCount(data, bytes)
+    requireBytes(bytes, 0, 16 + 8 * segments)
+    if segments > uncheckedSegments:
+      raise syntaxError(bytes.a, "too many overlapping character tables")
+    uncheckedSegments -= segments
+    checkSegments(data, bytes)
   of 6:
     requireBytes(bytes, 0, 10 + 2 * u16At(data, bytes, 8))
   of 12:
     requireBytes(bytes, 0, 16 + 12 * u32At(data, bytes, 12))
   else:
     discard
+
+func soundSubtable(
+    data: string, table: Slice[int], start: int64, uncheckedSegments: var int
+): Option[Subtable] =
+  ## Reads a subtable, none when it is damaged.
+  try:
+    result = some(readSubtable(data, table, start, uncheckedSegments))
+  except PdfSyntaxError:
+    result = none(Subtable)
 
 func unicodeRank(key: CmapKey, format: int): int =
   ## Orders Unicode tables: a format read here first, then all of Unicode before its first
@@ -200,27 +220,33 @@ func unicodeRank(key: CmapKey, format: int): int =
 func parseCmap*(data: string, table: Slice[int]): Cmap =
   ## Reads which character tables a font has. An empty range gives a cmap without any.
   ##
-  ## Raises `PdfSyntaxError` when a table is too short for the counts it claims, or leads
-  ## outside for one of its codes. The order of the ranges in a table is not checked:
-  ## characters of an unsorted one can be missed.
+  ## Leaves out a character table that is too short for the counts it claims, or leads
+  ## outside for one of its codes, and says so in `Cmap.damaged`. The order of the ranges in
+  ## a character table is not checked: characters of an unsorted one can be missed.
+  ##
+  ## Raises `PdfSyntaxError` when the cmap table ends before its number of entries.
   if table.len > 0:
+    let count = u16At(data, table, 2)
+    let present = min(count, (table.len - 4) div 8)
+    result.damaged = present < count
     var bestRank = 0
-    var checked = initHashSet[int64]() # Where the subtables of format 4 start.
-    var segments = 0
-    for i in 0 ..< u16At(data, table, 2):
+    var subtables = initTable[int64, Option[Subtable]]() # By where they start.
+    # Each of up to 65,535 entries can point at many segments, so their number is limited to
+    # bound the time. A table has at most one segment for 8 of its bytes: this is enough for
+    # any 8 subtables, so that a damaged one does not use up what the others need.
+    var uncheckedSegments = table.len
+    for i in 0 ..< present:
       let entry = 4 + 8 * i
       let key = (u16At(data, table, entry), u16At(data, table, entry + 2))
       let start = u32At(data, table, entry + 4)
-      let subtable = readSubtable(data, table, start)
-      if subtable.format == 4 and not checked.containsOrIncl(start):
-        # Each of up to 65,535 entries can point at many segments. Those of subtables that do
-        # not overlap fit into the table together, which bounds the time.
-        segments += segmentCount(data, subtable.bytes)
-        requireBytes(table, 0, 8 * segments)
-        checkSegments(data, subtable.bytes)
-      # The first of two entries with the same key counts.
-      if not result.subtables.hasKeyOrPut(key, subtable):
-        let rank = unicodeRank(key, subtable.format)
+      if start notin subtables:
+        subtables[start] = soundSubtable(data, table, start, uncheckedSegments)
+      let subtable = subtables.getOrDefault(start)
+      if subtable.isNone:
+        result.damaged = true
+      elif not result.subtables.hasKeyOrPut(key, subtable.get):
+        # The first of two sound entries with the same key counts.
+        let rank = unicodeRank(key, subtable.get.format)
         if rank > bestRank:
           result.unicode = key
           bestRank = rank

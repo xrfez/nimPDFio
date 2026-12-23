@@ -151,6 +151,11 @@ proc fontSeeds*(): seq[string] =
   result.add fontFile(requiredTables() & (tag: "cmap", bytes: cmapTable(cmaps)))
   for cmap in cmaps:
     result.add fontFile(requiredTables() & (tag: "cmap", bytes: cmapTable([cmap])))
+  # Cut short, these end inside a table that a font can be read without.
+  let required = requiredTables()
+  result.add fontFile([required[0], required[1], required[3], required[2]])
+  result.add fontFile(requiredTables() & (tag: "OS/2", bytes: os2Table(4)))
+  result.add fontFile(requiredTables() & (tag: "name", bytes: names))
   for format in [0x10000, 0x25000, 0x30000]:
     result.add fontFile(requiredTables() & (tag: "post", bytes: postTable(format)))
 
@@ -172,20 +177,27 @@ template answered(body: untyped) =
   except PdfError as error:
     doAssert false, "a parsed font refused a question: " & error.msg
 
+proc isCut(font: SfntFont, tag: string): bool {.raises: [].} =
+  try:
+    discard font.tableRange(tag)
+    result = false
+  except PdfSyntaxError:
+    result = true
+
 proc checkDamaged(font: SfntFont) {.raises: [].} =
-  ## Of a table that was left out, nothing may be kept.
+  ## Of a damaged post or OS/2 table that lies inside the file, nothing may be kept.
   var last = -1
   for tag in font.damagedTables:
     let at = ["hmtx", "name", "post", "OS/2", "cmap"].find(tag)
     doAssert at > last, "table listed twice, or one that a font needs"
     last = at
-  if "name" in font.damagedTables:
-    doAssert font.familyName == "" and font.postScriptName == ""
-  if "post" in font.damagedTables:
+  for tag in ["hmtx", "name", "post", "OS/2", "cmap"]:
+    doAssert not font.isCut(tag) or tag in font.damagedTables, "cut table not listed"
+  if "post" in font.damagedTables and not font.isCut("post"):
     doAssert font.italicAngle == 0 and not font.fixedPitch
     answered:
       doAssert font.glyphName(0) == ""
-  if "OS/2" in font.damagedTables:
+  if "OS/2" in font.damagedTables and not font.isCut("OS/2"):
     doAssert font.os2.isNone
 
 proc checkGlyphs(font: SfntFont) {.raises: [].} =
@@ -223,7 +235,6 @@ proc checkCharacters(font: SfntFont) {.raises: [].} =
         let glyph = font.glyphOf(platform, encoding, code)
         doAssert glyph in 0 ..< font.glyphCount
         doAssert glyph == 0 or font.hasCmap(platform, encoding)
-        doAssert "cmap" notin font.damagedTables or not font.hasCmap(platform, encoding)
 
 proc checkFont*(data: openArray[byte]) {.raises: [].} =
   ## A font file must be refused with a PDF error or answer every question within its bounds.

@@ -4,10 +4,15 @@
 ## Fonts taken from a PDF are often stripped, so only the tables head, maxp, hhea and hmtx
 ## are required. What a missing table would have said stays empty or zero.
 ##
-## Damage in a required table raises `PdfSyntaxError`, but an hmtx that is only too short is
-## read as far as it goes. The glyphs can be sound without the tables name, post, OS/2 and
-## cmap: a damaged one counts as missing. `SfntFont.damagedTables` names the tables of both
-## kinds. A damaged table that `parseSfnt` does not read is reported by `tableRange`.
+## Damage in a required table raises `PdfSyntaxError`, but an hmtx that is too short or runs
+## past the end of the file is read as far as it goes.
+##
+## The glyphs can be sound without the tables name, post, OS/2 and cmap, so damage in these
+## never raises. Of name and cmap only the damaged records and character tables are left out,
+## while a damaged post or OS/2 counts as missing. When the file was cut off, the last table
+## in it is read as far as it goes. `SfntFont.damagedTables` names every table concerned.
+##
+## A damaged table that `parseSfnt` does not read is reported by `tableRange`.
 
 import std/[options, strutils, tables]
 from std/unicode import Rune, add, toRunes
@@ -25,10 +30,12 @@ type
     naming: GlyphNaming
     table: Slice[int]
     listedGlyphs: int ## Glyphs with a name number.
-    starts: seq[int] ## The font's own names: where each length byte stands.
+    starts: seq[int]
+      ## The font's own names: where each length byte stands. A cut table lacks the last ones.
 
   Os2Metrics* = object
-    ## The OS/2 table. A field that the table is too short for is zero.
+    ## The OS/2 table. A field that the table is too short for, or that was cut off with the
+    ## end of the file, is zero.
     weightClass*: int ## 400 for regular, 700 for bold.
     widthClass*: int ## 5 for normal, less for condensed.
     embedding*: int ## The fsType bits: what the font's licence says about embedding.
@@ -53,8 +60,10 @@ type
     fixedPitch*: bool
     os2*: Option[Os2Metrics]
     damagedTables*: seq[string]
-      ## The tags of name, post, OS/2 and cmap when they were left out for damage, and hmtx
-      ## when it is shorter than hhea claims. Glyphs then have the last width it holds, or 0.
+      ## The tags of the tables that are damaged and yet did not raise. name, post, OS/2 and
+      ## cmap were left out, in part or whole. Other names or characters can still be there.
+      ## hmtx is shorter than hhea claims or runs past the end of the file. Glyphs without a
+      ## width then have the last one it holds, or 0.
     data: string
     tables: Table[string, int] ## Where each tag's entry stands in the table directory.
     hmtx: Slice[int]
@@ -96,6 +105,10 @@ const
       "¿¡¬√ƒ≈∆«»…\u00A0ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄€‹›ﬁﬂ‡·‚„‰ÂÊÁËÈÍÎÏÌÓÔ\uF8FFÒÚÛÙıˆ˜¯˘˙˚¸˝˛ˇ"
   ) ## The characters of the Mac Roman bytes from 0x80 on.
   NameIndexStart = 34 ## Where the name numbers start in a post table of format 2.
+  Os2RequiredSize = 64
+    ## Up to the fsSelection bits. An OS/2 table of any version has them.
+  NameRecordsStart = 6
+  NameRecordSize = 12
   FamilyNameId = 1
   PostScriptNameId = 6
 
@@ -107,27 +120,52 @@ func data*(f: SfntFont): lent string {.inline.} =
   ## The whole font file.
   f.data
 
+func claimedRange(f: SfntFont, entry: int): Slice[int64] =
+  ## Returns where a table lies by its directory entry, even if the file is shorter.
+  let file = 0 .. f.data.high
+  let start = u32At(f.data, file, entry + 8)
+  result = start .. start + u32At(f.data, file, entry + 12) - 1
+
 func tableRange*(f: SfntFont, tag: string): Slice[int] =
   ## Returns where the table lies in `data`, ready for `toOpenArrayByte`. The range is empty
   ## when the font has no such table. `tag` has four characters, as in `"CFF "`.
   ##
-  ## Raises `PdfSyntaxError` when the table runs past the end of the file.
+  ## Raises `PdfSyntaxError` when the table runs past the end of the file, also for one that
+  ## `parseSfnt` read as far as it goes.
   let entry = f.tables.getOrDefault(tag, -1)
   if entry < 0:
     result = 0 .. -1
   else:
-    let file = 0 .. f.data.high
-    let start = u32At(f.data, file, entry + 8)
-    let past = start + u32At(f.data, file, entry + 12)
-    if past > f.data.len:
+    let claimed = f.claimedRange(entry)
+    if claimed.b >= f.data.len:
       raise syntaxError(
         entry, "font table " & escape(tag) & " runs past the end of the file"
       )
-    result = int(start) .. int(past) - 1
+    result = int(claimed.a) .. int(claimed.b)
 
-func requiredTable(f: SfntFont, tag: string): Slice[int] =
+func remainingRange(f: SfntFont, start: int64): Slice[int] =
+  ## Returns what the file has of a table that runs past its end: the bytes from `start` to
+  ## the next table or, without one, to the end of the file.
+  result = int(start) .. f.data.high
+  for entry in f.tables.values:
+    let other = f.claimedRange(entry)
+    if other.a > start and other.len > 0:
+      result.b = int(min(result.b, other.a - 1))
+
+func presentPart(f: SfntFont, tag: string): tuple[table: Slice[int], cut: bool] =
+  ## Returns where the table lies in the file, and whether the file ends before the table does.
+  let entry = f.tables.getOrDefault(tag, -1)
+  if entry >= 0 and f.claimedRange(entry).b >= f.data.len:
+    result = (f.remainingRange(f.claimedRange(entry).a), true)
+  else:
+    result = (f.tableRange(tag), false)
+
+func requireTable(f: SfntFont, tag: string) =
   if tag notin f.tables:
     raise syntaxError(0, "font without the table " & escape(tag))
+
+func requiredTable(f: SfntFont, tag: string): Slice[int] =
+  f.requireTable(tag)
   result = f.tableRange(tag)
 
 func findFont(data: string, index: int): tuple[start: int64, count: int] =
@@ -191,8 +229,10 @@ proc readHorizontal(f: var SfntFont) =
   let claimed = u16At(f.data, hhea, 34)
   if claimed == 0:
     raise syntaxError(hhea.a + 34, "font without glyph widths")
-  f.hmtx = f.requiredTable("hmtx")
-  if f.hmtx.len < 4 * claimed:
+  f.requireTable("hmtx")
+  let (hmtx, cut) = f.presentPart("hmtx")
+  f.hmtx = hmtx
+  if cut or hmtx.len < 4 * claimed:
     f.damagedTables.add "hmtx"
   # Each width has 2 bytes and is followed by 2 that are not read, so the last may lack them.
   f.advanceCount = min(claimed, (f.hmtx.len + 2) div 4)
@@ -232,110 +272,162 @@ func nameRank(platform, encoding, language: int): int =
   elif platform == 1 and encoding == 0 and language == 0:
     result = 2
 
-func readName(f: SfntFont, table: Slice[int], nameId: int): string =
+func readName(
+    f: SfntFont, table: Slice[int], nameId: int
+): tuple[text: string, sound: bool] =
+  ## Reads the best copy of a name. `sound` is false when a copy had to be left out.
   let count = u16At(f.data, table, 2)
+  let storage = u16At(f.data, table, 4)
+  let present = min(count, (table.len - NameRecordsStart) div NameRecordSize)
+  result.sound = present == count
   # Only the best copy is decoded: many records can point at the same long text.
-  var best, bestRank = 0
-  for i in 0 ..< count:
-    let entry = 6 + 12 * i
+  var bestRank = 0
+  var best = 0 .. -1
+  var isMacRoman = false
+  for i in 0 ..< present:
+    let entry = NameRecordsStart + NameRecordSize * i
     if u16At(f.data, table, entry + 6) == nameId:
+      let platform = u16At(f.data, table, entry)
       let rank = nameRank(
-        u16At(f.data, table, entry),
-        u16At(f.data, table, entry + 2),
-        u16At(f.data, table, entry + 4),
+        platform, u16At(f.data, table, entry + 2), u16At(f.data, table, entry + 4)
       )
-      if rank > bestRank:
-        best = entry
-        bestRank = rank
-  if bestRank > 0:
-    let start = u16At(f.data, table, 4) + u16At(f.data, table, best + 10)
-    let size = u16At(f.data, table, best + 8)
-    requireBytes(table, start, size)
-    let text = table.a + start ..< table.a + start + size
-    result =
-      if u16At(f.data, table, best) == 1:
-        macRomanText(f.data, text)
-      else:
-        utf16Text(f.data, text)
+      if rank > 0:
+        let size = u16At(f.data, table, entry + 8)
+        let start = storage + u16At(f.data, table, entry + 10)
+        let wholeUnits = platform == 1 or size mod 2 == 0
+        if start + size > table.len or not wholeUnits:
+          result.sound = false
+        elif rank > bestRank:
+          bestRank = rank
+          best = table.a + start ..< table.a + start + size
+          isMacRoman = platform == 1
+  result.text =
+    if isMacRoman:
+      macRomanText(f.data, best)
+    else:
+      utf16Text(f.data, best)
 
-proc readNames(f: var SfntFont, table: Slice[int]) =
-  # Damage in the second name must not leave the first one behind.
+proc readNames(f: var SfntFont, table: Slice[int], cut: bool): bool =
   let family = f.readName(table, FamilyNameId)
   let postScript = f.readName(table, PostScriptNameId)
-  f.familyName = family
-  f.postScriptName = postScript
+  f.familyName = family.text
+  f.postScriptName = postScript.text
+  result = family.sound and postScript.sound
 
-proc readOs2(f: var SfntFont, table: Slice[int]) =
+func holds(table: Slice[int], pos, count: int): bool {.inline.} =
+  pos + count <= table.len
+
+func presentU16(data: string, table: Slice[int], pos: int): int =
+  ## Reads a number as `u16At` does, 0 when the table ends before it.
+  if table.holds(pos, 2):
+    result = u16At(data, table, pos)
+
+func presentI16(data: string, table: Slice[int], pos: int): int =
+  if table.holds(pos, 2):
+    result = i16At(data, table, pos)
+
+proc readOs2(f: var SfntFont, table: Slice[int], cut: bool): bool =
+  # A cut table still says something once it has the weight.
+  requireBytes(table, 0, if cut: 6 else: Os2RequiredSize)
   var os2 = Os2Metrics(
-    weightClass: u16At(f.data, table, 4),
-    widthClass: u16At(f.data, table, 6),
-    embedding: u16At(f.data, table, 8),
-    familyClass: u16At(f.data, table, 30),
-    selection: u16At(f.data, table, 62),
+    weightClass: presentU16(f.data, table, 4),
+    widthClass: presentU16(f.data, table, 6),
+    embedding: presentU16(f.data, table, 8),
+    familyClass: presentU16(f.data, table, 30),
+    selection: presentU16(f.data, table, 62),
+    typoAscent: presentI16(f.data, table, 68),
+    typoDescent: presentI16(f.data, table, 70),
+    typoLineGap: presentI16(f.data, table, 72),
+    winAscent: presentU16(f.data, table, 74),
+    winDescent: presentU16(f.data, table, 76),
   )
-  if table.len >= 78:
-    os2.typoAscent = i16At(f.data, table, 68)
-    os2.typoDescent = i16At(f.data, table, 70)
-    os2.typoLineGap = i16At(f.data, table, 72)
-    os2.winAscent = u16At(f.data, table, 74)
-    os2.winDescent = u16At(f.data, table, 76)
-  if table.len >= 90 and u16At(f.data, table, 0) >= 2:
-    os2.xHeight = i16At(f.data, table, 86)
-    os2.capHeight = i16At(f.data, table, 88)
+  if presentU16(f.data, table, 0) >= 2:
+    os2.xHeight = presentI16(f.data, table, 86)
+    os2.capHeight = presentI16(f.data, table, 88)
   f.os2 = some(os2)
+  result = true
 
-func readListedNames(data: string, post: Slice[int]): GlyphNames =
+func readListedNames(data: string, post: Slice[int], cut: bool): GlyphNames =
   ## Finds the font's own glyph names, which are as long as they say and follow one another.
+  ## Of a cut table, those that are whole.
   let count = u16At(data, post, NameIndexStart - 2)
-  result = GlyphNames(naming: gnListed, table: post, listedGlyphs: count)
+  let present =
+    if cut:
+      min(count, (post.len - NameIndexStart) div 2)
+    else:
+      count
+  result = GlyphNames(naming: gnListed, table: post, listedGlyphs: present)
   var ownNames = 0
-  for i in 0 ..< count:
+  for i in 0 ..< present:
     let number = u16At(data, post, NameIndexStart + 2 * i)
     ownNames = max(ownNames, number + 1 - StandardNames.len)
   var pos = NameIndexStart + 2 * count
-  for _ in 0 ..< ownNames:
-    requireBytes(post, pos, 1)
-    let size = ord(data[post.a + pos])
-    requireBytes(post, pos + 1, size)
-    result.starts.add post.a + pos
-    pos += 1 + size
+  var ended = false
+  while result.starts.len < ownNames and not ended:
+    ended = not post.holds(pos, 1) or not post.holds(pos + 1, ord(data[post.a + pos]))
+    if not ended:
+      result.starts.add post.a + pos
+      pos += 1 + ord(data[post.a + pos])
+  if ended and not cut:
+    raise syntaxError(post.b + 1, "font table ends early")
 
-func readGlyphNames(data: string, post: Slice[int]): GlyphNames =
+func readGlyphNames(data: string, post: Slice[int], cut: bool): GlyphNames =
   case u32At(data, post, 0)
   of 0x10000:
     result = GlyphNames(naming: gnStandard)
   of 0x20000:
-    result = readListedNames(data, post)
+    result =
+      if cut and not post.holds(0, NameIndexStart):
+        GlyphNames(naming: gnNone)
+      else:
+        readListedNames(data, post, cut)
   of 0x30000:
     result = GlyphNames(naming: gnNone)
   else:
     result = GlyphNames(naming: gnUnsupported)
 
-proc readPost(f: var SfntFont, table: Slice[int]) =
-  requireBytes(table, 0, 16)
-  f.glyphNames = readGlyphNames(f.data, table)
+proc readPost(f: var SfntFont, table: Slice[int], cut: bool): bool =
+  if not cut:
+    requireBytes(table, 0, 16)
+  let names = readGlyphNames(f.data, table, cut)
   # The angle is a signed number with 16 bits after the point.
-  f.italicAngle =
-    float64(i16At(f.data, table, 4)) + float64(u16At(f.data, table, 6)) / 65536
-  f.underlinePosition = i16At(f.data, table, 8)
-  f.underlineThickness = i16At(f.data, table, 10)
-  f.fixedPitch = u32At(f.data, table, 12) != 0
+  let angle =
+    if table.holds(4, 4):
+      float64(i16At(f.data, table, 4)) + float64(u16At(f.data, table, 6)) / 65536
+    else:
+      0.0
+  let fixedPitch = table.holds(12, 4) and u32At(f.data, table, 12) != 0
+  f.glyphNames = names
+  f.italicAngle = angle
+  f.underlinePosition = presentI16(f.data, table, 8)
+  f.underlineThickness = presentI16(f.data, table, 10)
+  f.fixedPitch = fixedPitch
+  result = true
 
-proc readCmap(f: var SfntFont, table: Slice[int]) =
+proc readCmap(f: var SfntFont, table: Slice[int], cut: bool): bool =
   f.cmap = parseCmap(f.data, table)
+  result = not f.cmap.damaged
 
 proc readLesser(
     f: var SfntFont,
     tag: string,
-    read: proc(f: var SfntFont, table: Slice[int]) {.nimcall, raises: [PdfSyntaxError].},
+    read: proc(f: var SfntFont, table: Slice[int], cut: bool): bool {.
+      nimcall, raises: [PdfSyntaxError]
+    .},
 ) =
-  ## Reads a table that the glyphs do not need, or lists it as damaged. `read` must leave the
-  ## font as it was when it raises.
-  try:
-    let table = f.tableRange(tag)
-    if table.len > 0:
-      f.read(table)
-  except PdfSyntaxError:
+  ## Reads a table that the glyphs do not need, and lists it when it is damaged. `read`
+  ## returns false when it left out a part. It must leave the font as it was when it raises.
+  let (table, cut) = f.presentPart(tag)
+  var sound = not cut
+  # When another table follows a cut one, the file was not cut there: the size is wrong, and
+  # nothing says where the table ends.
+  if table.len > 0 and (not cut or table.b == f.data.high):
+    try:
+      if not f.read(table, cut):
+        sound = false
+    except PdfSyntaxError:
+      sound = false
+  if not sound:
     f.damagedTables.add tag
 
 func advanceWidth*(f: SfntFont, glyph: Natural): int =
@@ -357,10 +449,11 @@ func glyphName*(f: SfntFont, glyph: Natural): string =
     of gnListed:
       if glyph < f.glyphNames.listedGlyphs:
         let number = u16At(f.data, f.glyphNames.table, NameIndexStart + 2 * glyph)
-        if number < StandardNames.len:
+        let own = number - StandardNames.len
+        if own < 0:
           result = StandardNames[number]
-        else:
-          let start = f.glyphNames.starts[number - StandardNames.len]
+        elif own < f.glyphNames.starts.len:
+          let start = f.glyphNames.starts[own]
           result = f.data[start + 1 .. start + ord(f.data[start])]
     of gnUnsupported:
       raise unsupported("glyph names in a post table of an old format")
@@ -392,8 +485,8 @@ func hasCmap*(f: SfntFont, platform, encoding: int): bool =
 proc parseSfnt*(data: sink string, maxGlyphs: Natural, index: Natural = 0): SfntFont =
   ## Reads a font file and keeps `data`. `index` picks a font of a collection.
   ##
-  ## Damage in name, post, OS/2 or cmap, and widths missing from hmtx, do not raise: see
-  ## `SfntFont.damagedTables`.
+  ## Damage in name, post, OS/2 or cmap does not raise, nor do widths missing from hmtx or a
+  ## file that ends inside one of these five: see `SfntFont.damagedTables`.
   ##
   ## Raises `PdfSyntaxError` for a damaged table directory, a missing or damaged required
   ## table or an `index` that the file does not have, `PdfLimitError` for more than
