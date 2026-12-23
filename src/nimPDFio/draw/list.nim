@@ -1,0 +1,261 @@
+## A page in paint order. Each item carries its paint, bounds, clip and visibility.
+## Only a group spans multiple items. Paths and glyph outlines share geometry pools.
+import ../geometry
+
+type
+  LayerId* = distinct int32 ## Index into a page's layers.
+  VisId* = distinct int32 ## Index into a drawing list's visibility rules.
+  ClipId* = distinct int32 ## Index of the innermost link in a clip chain.
+  PathId* = distinct int32 ## Index into the shared path geometry.
+
+  VisOp* = enum
+    ## The operations that combine layer switches.
+    voAlways
+    voLayer
+    voAll
+    voAny
+    voNot
+
+  VisRule* = object ## A visibility rule with a range of earlier rule IDs in `ruleArgs`.
+    op*: VisOp
+    layer*: LayerId ## The innermost layer, or NoLayer.
+    first*, count*: int32
+
+  ClipKind* = enum
+    ## The shape of a clip or soft mask. For ckRect, the box is the shape.
+    ckRect
+    ckPath
+    ckText
+    ckMask
+
+  ClipLink* = object
+    ## A clip or mask combined with its parent. The box is already cut to the parent's bounds.
+    parent*: ClipId
+    kind*: ClipKind
+    evenOdd*: bool
+    data*: int32 ## Path, glyph run or mask index, according to kind.
+    box*: Box
+
+  PaintKind* = enum
+    ## The source of the colour for a painted item.
+    pkColour
+    pkTiling
+    pkShading
+
+  Paint* = object ## A colour, tiling pattern or shading.
+    kind*: PaintKind
+    rgb*: array[3, uint8] ## Also the base colour of an uncoloured pattern.
+    data*: int32 ## Tiling or shading index.
+
+  StrokeStyle* = object
+    ## A stroke's pen and line shape, with a range of entries in `dashes`.
+    width*: float32 ## Page points. Zero is a device hairline.
+    pen*: array[4, float32] = [1'f32, 0, 0, 1]
+      ## Linear transform of the pen in PDF order.
+    miterLimit*: float32 = 10
+    cap*, join*: uint8 ## PDF line cap and line join codes.
+    dashFirst*, dashCount*: int32
+    dashPhase*: float32
+
+  Part* = object ## A range of `partItems` for a mask or one cell of a tiling pattern.
+    first*, count*: int32
+
+  Mask* = object
+    ## A soft mask whose coverage comes from its content's luminosity or alpha.
+    content*: Part
+    luminosity*: bool
+
+  Group* = object
+    ## A compositing group and the number of items between its begin and end markers.
+    inside*: int32
+    isolated*, knockout*: bool
+
+  Glyph* = object ## A placed glyph referencing a reusable outline in em units.
+    outline*: PathId
+    x*, y*: float32 ## Origin in page points.
+
+  GlyphRun* = object
+    ## A range of placed glyphs with a common linear transform from em units to page points.
+    first*, count*: int32
+    m*: array[4, float32]
+
+  ImagePlace* = object
+    ## One use of an image, with a transform from the unit square to the page.
+    image*: int32
+    m*: Matrix
+
+  BlendMode* = enum
+    ## The operation that combines an item with the painted backdrop.
+    bmNormal
+    bmMultiply
+    bmScreen
+    bmOverlay
+    bmDarken
+    bmLighten
+    bmColorDodge
+    bmColorBurn
+    bmHardLight
+    bmSoftLight
+    bmDifference
+    bmExclusion
+    bmHue
+    bmSaturation
+    bmColor
+    bmLuminosity
+
+  DrawKind* = enum
+    ## The paint operation or group marker carried by an item.
+    dkFill
+    dkStroke
+    dkImage
+    dkGlyphs
+    dkShading
+    dkGroupBegin
+    dkGroupEnd
+
+  DrawItem* = object
+    ## An operation with conservative, clipped paint bounds in page coordinates.
+    box*: Box
+    kind*: DrawKind
+    blend*: BlendMode
+    evenOdd*: bool
+    alpha*: float32 = 1
+    vis*: VisId
+    clip*: ClipId
+    paint*: int32
+    style*: int32 ## Stroke style index for dkStroke.
+    data*: int32 ## Path, image placement, glyph run, shading or group index.
+
+  PathSpan = object
+    verb, point: int32
+
+  DrawList* = object
+    ## The ordered operations and shared data for a page. The default value is empty.
+    items, partItems: seq[DrawItem]
+    rules: seq[VisRule]
+    ruleArgs: seq[VisId]
+    clips: seq[ClipLink]
+    paints: seq[Paint]
+    styles: seq[StrokeStyle]
+    dashes: seq[float32]
+    masks: seq[Mask]
+    groups: seq[Group]
+    runs: seq[GlyphRun]
+    glyphs: seq[Glyph]
+    images: seq[ImagePlace]
+    # Each span starts a path. The final sentinel gives the end of the last one.
+    spans: seq[PathSpan]
+    verbPool: seq[PathVerb]
+    pointPool: seq[Point]
+
+func `==`*(a, b: LayerId): bool {.borrow.} ## Compare two layer IDs.
+func `==`*(a, b: VisId): bool {.borrow.} ## Compare two visibility rule IDs.
+func `==`*(a, b: ClipId): bool {.borrow.} ## Compare two clip IDs.
+func `==`*(a, b: PathId): bool {.borrow.} ## Compare two path IDs.
+
+const
+  NoLayer* = LayerId(-1) ## No layer is associated with the rule.
+  Always* = VisId(0) ## The rule for unconditional visibility.
+  WholePage* = ClipId(0) ## The root clip, covering the page.
+
+func items*(l: DrawList): lent seq[DrawItem] {.inline.} =
+  ## Borrow the page items in paint order.
+  l.items
+
+func partItems*(l: DrawList): lent seq[DrawItem] {.inline.} =
+  ## Borrow the items stored for masks and tiling cells.
+  l.partItems
+
+func rules*(l: DrawList): lent seq[VisRule] {.inline.} =
+  ## Borrow the visibility rules in evaluation order.
+  l.rules
+
+func ruleArgs*(l: DrawList): lent seq[VisId] {.inline.} =
+  ## Borrow the argument pool for the visibility rules.
+  l.ruleArgs
+
+func clips*(l: DrawList): lent seq[ClipLink] {.inline.} =
+  ## Borrow the clip links. WholePage is the root of each chain.
+  l.clips
+
+func paints*(l: DrawList): lent seq[Paint] {.inline.} =
+  ## Borrow the paint definitions.
+  l.paints
+
+func styles*(l: DrawList): lent seq[StrokeStyle] {.inline.} =
+  ## Borrow the stroke styles.
+  l.styles
+
+func dashes*(l: DrawList): lent seq[float32] {.inline.} =
+  ## Borrow the stroke styles' shared dash lengths.
+  l.dashes
+
+func masks*(l: DrawList): lent seq[Mask] {.inline.} =
+  ## Borrow the definitions of the soft masks.
+  l.masks
+
+func groups*(l: DrawList): lent seq[Group] {.inline.} =
+  ## Borrow the compositing groups.
+  l.groups
+
+func runs*(l: DrawList): lent seq[GlyphRun] {.inline.} =
+  ## Borrow the glyph run definitions.
+  l.runs
+
+func glyphs*(l: DrawList): lent seq[Glyph] {.inline.} =
+  ## Borrow the placed glyphs of all runs.
+  l.glyphs
+
+func images*(l: DrawList): lent seq[ImagePlace] {.inline.} =
+  ## Borrow the image placements.
+  l.images
+
+func pathCount*(l: DrawList): int {.inline.} =
+  ## Count the stored paths and outlines.
+  max(0, l.spans.len - 1)
+
+template points*(l: DrawList, id: PathId): openArray[Point] =
+  ## View a path's points directly in the pool. Bind expensive arguments before calling.
+  toOpenArray(l.pointPool, l.spans[id.int].point.int, l.spans[id.int + 1].point.int - 1)
+
+template verbs*(l: DrawList, id: PathId): openArray[PathVerb] =
+  ## View a path's verbs directly in the pool. Bind expensive arguments before calling.
+  toOpenArray(l.verbPool, l.spans[id.int].verb.int, l.spans[id.int + 1].verb.int - 1)
+
+func box*(l: DrawList, id: PathId): Box =
+  ## Bound the path, including its Bézier control points.
+  box(l.points(id))
+
+func shown*(l: DrawList, layerOn: openArray[bool]): seq[bool] =
+  ## Evaluate the rules in ID order for a set of layer switches. An omitted layer is off.
+  result = newSeq[bool](l.rules.len)
+  for i, rule in l.rules:
+    case rule.op
+    of voAlways:
+      result[i] = true
+    of voLayer:
+      let layer = rule.layer.int
+      result[i] = layer in 0 ..< layerOn.len and layerOn[layer]
+    of voAll, voAny:
+      let all = rule.op == voAll
+      result[i] = all
+      for j in rule.first.int ..< (rule.first.int + rule.count.int):
+        if result[l.ruleArgs[j].int] != all:
+          result[i] = not all
+          break
+    of voNot:
+      result[i] = not result[l.ruleArgs[rule.first.int].int]
+
+iterator pick*(l: DrawList, shown: openArray[bool], rect: Box): lent DrawItem =
+  ## Yield visible items that touch the rectangle, in paint order.
+  ## A skipped group is omitted whole. Each yielded group begin has a matching end.
+  var i = 0
+  while i < l.items.len:
+    let item = l.items[i]
+    if item.kind == dkGroupEnd or (shown[item.vis.int] and item.box.touches(rect)):
+      yield l.items[i]
+      inc i
+    elif item.kind == dkGroupBegin:
+      i += l.groups[item.data].inside.int + 2
+    else:
+      inc i
