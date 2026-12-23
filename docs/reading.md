@@ -1,5 +1,68 @@
 # Reading PDF data
 
+## Opening a file
+
+Import `nimPDFio/reader` and pass the bytes of a whole file to `openPdf`. The
+library opens no file itself, and the reader takes ownership of the bytes.
+
+```nim
+import nimPDFio/[objects, reader]
+
+var r = openPdf(readFile("report.pdf"))
+let catalog = r.resolve(r.trailer["Root"])
+for note in r.notes:
+  echo note.num, ": ", note.what
+```
+
+`openPdf` reads the header, the cross-reference tables and the trailers.
+`trailer` borrows the newest trailer. `load(ref)` returns one object, or null for
+an object that is free or absent or has another generation. `resolve(value)` returns
+the value itself, or follows it through up to `maxReferenceHops` references.
+
+A stream comes back with its data as stored in the file, still encoded. Its
+dictionary has no `/Length`, because the length of `streamData` says it. The
+writer adds the entry again.
+
+The reader keeps parsed objects up to about `maxCachedBytes` of memory, by default
+64 MiB, and empties that store when the next object would not fit. The data of a
+stream is copied from the file at each `load`.
+
+### Updates and tables
+
+The `/Prev` chain is followed through up to `maxPrevHops` older tables. The newest
+entry of an object wins, and within one table the first. Linearized files are read
+the same way. `/Size` is not consulted. Only entries that are in the file take
+memory, whatever number of them a table claims. An object number above `maxObjects`
+raises `PdfLimitError`.
+
+Up to 1,024 bytes may precede the header, and `startxref` must lie in the last
+2,048 bytes. Offsets in the file count from the header. The `offset` of a
+`PdfSyntaxError` counts from the start of the bytes given to `openPdf`.
+
+### Faults that are worked around
+
+`notes` lists each of these once, with the object's number or 0 for the file. Notes
+about objects appear when the object is loaded.
+
+| Note | What the reader does |
+|---|---|
+| `nkFileEnd` | Uses the last `startxref`, although `%%EOF` is missing or bytes follow it. A file whose last update was cut off opens in its state before that update. |
+| `nkPrevLoop` | Ends the chain at a table already read. |
+| `nkTableStart` | Lowers the numbers of a table that starts at 1 with the entry of object 0. |
+| `nkRepeatedEntry` | Takes the first of two different entries in one table. |
+| `nkStreamStart` | Starts the data after a lone CR, or directly after `stream`. |
+| `nkLengthMissing`, `nkLengthWrong` | Ends the data before the next `endstream` and the line end in front of it. |
+| `nkEndobjMissing` | Takes the object as it is. |
+
+Entries of 19 or 21 bytes instead of 20 are read without a note.
+
+### Errors
+
+A damaged table raises `PdfSyntaxError` when the file is opened. An entry that leads to
+anything but the object asked for raises it when that object is loaded, and the
+other objects still load. A cross-reference stream, a hybrid file with
+`/XRefStm` and an encrypted file raise `PdfUnsupportedError`.
+
 ## Reading tokens
 
 Use `nimPDFio/lexer` to read PDF tokens from a byte array. `nextToken` skips
@@ -22,8 +85,7 @@ Import `nimPDFio/parser` and pass bytes and a mutable cursor to
 indirect reference and stays at its original position on a syntax or limit
 error. Arrays and dictionaries can contain other objects. A repeated
 dictionary key retains its first position and takes its last value.
-Tokens read an object's header and `stream`; the data is then exactly
-/Length raw bytes after that line's end.
+Stream data and indirect object headers are read by `nimPDFio/reader`.
 A number's spelling determines its kind, except that an integer outside the
 range of `int64` becomes a real. The writer can emit an integer token for a
 whole-valued real. A reference to an object that cannot exist, because its number

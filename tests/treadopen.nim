@@ -1,8 +1,12 @@
 ## Before the modules existed, importing them failed. Each guard was removed alone, and the
 ## case named for it failed.
 
-import std/[assertions, strutils]
-import nimPDFio/[limits, objects, xref]
+import std/[assertions, importutils, strutils, tables]
+import nimPDFio/[document, filewriter, limits, objects, reader, serialize, xref]
+import ./fuzz/fopen
+
+privateAccess(PdfReader)
+privateAccess(typeof(PdfReader().kept[1]))
 
 const Head = "%PDF-1.4\n"
 
@@ -239,3 +243,375 @@ block unsupportedFeatures:
     closed(body & stream, table, "<</Prev " & $body.len & ">>"),
     "cross-reference stream",
   )
+
+func fileOf(objects: varargs[string]): string =
+  ## A file whose table lists the given bodies as objects 1, 2 and so on.
+  var body = Head
+  var table = "0 " & $(objects.len + 1) & "\n" & FreeHead
+  for i, text in objects:
+    let mark = $(i + 1) & " 0 obj\n"
+    table.add align($body.len, 10, '0') & " 00000 n \n"
+    body.add mark & text & "\nendobj\n"
+  result = closed(body, table)
+
+proc loadOnly(pdf: string, num = 1'i32, options = PdfLimits()): PdfObject =
+  var r = openPdf(pdf, options)
+  result = r.load(PdfRef(num: num))
+
+template damaged(pdf: string, message: string, at = -1) =
+  ## Opening must work and loading object 1 must fail.
+  block:
+    var r = openPdf(pdf)
+    try:
+      discard r.load(PdfRef(num: 1))
+      doAssert false, "loaded, expected: " & message
+    except PdfSyntaxError as error:
+      doAssert message in error.msg, error.msg
+      doAssert at < 0 or error.offset == at, error.msg
+
+template overLimit(name: string, body: untyped) =
+  block:
+    try:
+      body
+      doAssert false, "expected the limit " & name
+    except PdfLimitError as error:
+      doAssert error.limit == name, error.msg
+
+block writtenObjectsLoadEqual:
+  var dict: PdfDict
+  dict["A#B"] = toPdf(PdfName("x y"))
+  dict["Nested"] = toPdf(@[toPdf(@[toPdf(1), toPdf()]), toPdf(PdfDict())])
+  var streamDict: PdfDict
+  streamDict["Type"] = toPdf(PdfName("Metadata"))
+  let values = [
+    toPdf(dict),
+    toPdf(),
+    toPdf(false),
+    toPdf(low(int64)),
+    toPdf(-0.25),
+    toPdf(PdfName("")),
+    toPdf("\0()\\\r\n\xFF"),
+    toPdf(PdfRef(num: 1)),
+    toPdf(streamDict, "\r\n\0 endstream-like bytes\r\n"),
+    toPdf(PdfDict(), ""),
+    toPdf(PdfDict(), "endstream\nendobj\n10 0 obj"),
+  ]
+  var w = initPdfWriter()
+  var refs: seq[PdfRef] = @[]
+  for value in values:
+    refs.add w.add(value)
+  w.finish(refs[0], refs[0])
+  var r = openPdf(w.take())
+  for pass in 1 .. 2:
+    for i, at in refs:
+      doAssert r.load(at) == values[i], $values[i].kind
+  doAssert r.trailer["Info"] == toPdf(refs[0])
+  doAssert r.notes.len == 0
+
+func pageText(page: int): string =
+  "BT (page " & $page & ") Tj ET"
+
+proc documentOf(pages: int): string =
+  var d = initPdfDocument("Pages")
+  for page in 1 .. pages:
+    d.addPage(PageSize(width: 100, height: 200), pageText(page))
+  d.finish()
+  result = d.take()
+
+proc checkEveryObject(pdf: string): int =
+  ## Compares each object's file text with that of the loaded value, and returns how
+  ## many objects the file holds.
+  var r = openPdf(pdf)
+  var pos = pdf.find("\n", pdf.find("\n") + 1) + 1
+  while not pdf.continuesWith("xref\n", pos):
+    let num = parseInt(pdf[pos ..< pdf.find(' ', pos)])
+    var text = $num & " 0 obj\n"
+    text.addPdf(r.load(PdfRef(num: int32(num))))
+    text.add "\nendobj\n"
+    doAssert pdf.continuesWith(text, pos), "object " & $num & " differs"
+    pos += text.len
+    inc result
+  doAssert r.notes.len == 0
+
+proc pageContents(r: var PdfReader, node: PdfObject): seq[string] =
+  for kid in r.resolve(node.dictVal["Kids"]).arrayVal:
+    let child = r.resolve(kid)
+    if "Kids" in child.dictVal:
+      result.add r.pageContents(child)
+    else:
+      result.add r.resolve(child.dictVal["Contents"]).streamData
+
+block documentsLoadEqual:
+  for pages in [1, 33, 3000]:
+    let pdf = documentOf(pages)
+    let objects = checkEveryObject(pdf)
+    var r = openPdf(pdf)
+    doAssert objects == r.trailer["Size"].intVal - 1
+    let catalog = r.resolve(r.trailer["Root"])
+    let contents = r.pageContents(r.resolve(catalog.dictVal["Pages"]))
+    doAssert contents.len == pages
+    for i, text in contents:
+      doAssert text == pageText(i + 1)
+
+block severalUpdates:
+  let one = fileOf("(one)", "(two)", "(three)")
+  let changed = "2 0 obj\n(new two)\nendobj\n"
+  let two = update(one, changed, "2 1\n" & (one & changed).entry("2 0 obj"))
+  let again = "2 1 obj\n(newest)\nendobj\n"
+  let line = (two & again).entry("2 1 obj").replace("00000 n", "00001 n")
+  let three = update(two, again, "2 2\n" & line & "0000000000 00001 f \n")
+  doAssert loadOnly(two, 2) == toPdf("new two")
+  var r = openPdf(three)
+  doAssert r.load(PdfRef(num: 1)) == toPdf("one")
+  doAssert r.load(PdfRef(num: 2, gen: 1)) == toPdf("newest")
+  doAssert r.load(PdfRef(num: 2)).kind == pkNull
+  doAssert r.load(PdfRef(num: 3)).kind == pkNull
+  doAssert r.notes.len == 0
+
+func linearized(): string =
+  ## The first page's table comes first in the file and points to the main table.
+  let head =
+    Head & "4 0 obj\n<</Linearized 1>>\nendobj\n" & "xref\n4 2\n" & Head.entry("%PDF") &
+    "FIVE...... 00000 n \ntrailer\n<</Size 6/Root 5 0 R/Prev MAIN..>>\n" &
+    "startxref\n0\n%%EOF\n"
+  let body = head & "5 0 obj\n<</Type/Catalog>>\nendobj\n" & "1 0 obj\n(one)\nendobj\n"
+  let lines = FreeHead & body.entry("1 0 obj") & body.entry("5 0 obj")
+  let whole =
+    body & "xref\n0 2\n" & lines[0 ..< 40] & "trailer\n<</Size 4>>\nstartxref\n" &
+    $(head.find("\nxref") + 1) & "\n%%EOF\n"
+  result = whole
+    .replace("0000000000 00000 n", align($Head.len, 10, '0') & " 00000 n")
+    .replace("FIVE......", align($body.rfind("5 0 obj"), 10, '0'))
+    .replace("MAIN..", align($body.len, 6, '0'))
+
+block linearizedFile:
+  var r = openPdf(linearized())
+  doAssert r.load(PdfRef(num: 1)) == toPdf("one")
+  doAssert r.load(PdfRef(num: 4)).dictVal["Linearized"] == toPdf(1)
+  doAssert r.resolve(r.trailer["Root"]).dictVal["Type"] == toPdf(PdfName("Catalog"))
+  doAssert r.trailer["Size"] == toPdf(6)
+  doAssert r.notes.len == 0
+
+block freeAndAbsent:
+  var r = openPdf(fileOf("(one)"))
+  for at in [
+    PdfRef(),
+    PdfRef(num: 0, gen: 65535),
+    PdfRef(num: 2),
+    PdfRef(num: -1),
+    PdfRef(num: high(int32)),
+    PdfRef(num: 1, gen: 1),
+  ]:
+    doAssert r.load(at).kind == pkNull
+    doAssert r.resolve(toPdf(at)).kind == pkNull
+  # Object 0 is never there, whatever the table says.
+  let zero = Head & "0 0 obj\n(zero)\nendobj\n"
+  doAssert loadOnly(closed(zero, "0 1\n" & zero.entry("0 0 obj")), 0).kind == pkNull
+
+block references:
+  var r = openPdf(fileOf("2 0 R", "3 0 R", "(end)", "4 0 R", "6 0 R", "5 0 R", "9 0 R"))
+  doAssert r.load(PdfRef(num: 1)) == toPdf(PdfRef(num: 2))
+  doAssert r.resolve(toPdf(PdfRef(num: 1))) == toPdf("end")
+  doAssert r.resolve(toPdf(12)) == toPdf(12)
+  doAssert r.resolve(toPdf(PdfRef(num: 7))).kind == pkNull
+  for circle in [4'i32, 5]:
+    doAssert r.load(PdfRef(num: circle)).kind == pkRef
+    overLimit("maxReferenceHops"):
+      discard r.resolve(toPdf(PdfRef(num: circle)))
+  for hops in 2 .. 3:
+    var limited =
+      openPdf(fileOf("2 0 R", "3 0 R", "(end)"), PdfLimits(maxReferenceHops: hops))
+    if hops == 3:
+      doAssert limited.resolve(toPdf(PdfRef(num: 1))) == toPdf("end")
+    else:
+      overLimit("maxReferenceHops"):
+        discard limited.resolve(toPdf(PdfRef(num: 1)))
+
+func streamFile(stream: string, length = "7 0 R"): string =
+  ## Object 1 is the given stream and the others are lengths to refer to.
+  fileOf(
+    stream, "4", "2 0 R", "(4)", "5 0 R", "<</Length 1 0 R>>\nstream\nx\nendstream", ")"
+  )
+
+template streamIs(text, expected: string, faults: varargs[PdfNoteKind]) =
+  block:
+    var r = openPdf(streamFile(text))
+    for pass in 1 .. 2:
+      let value = r.load(PdfRef(num: 1))
+      doAssert value.kind == pkStream
+      doAssert value.streamData == expected, value.streamData.escape
+      doAssert "Length" notin value.streamDict
+      let span = r.kept[1].data
+      doAssert span.b - span.a + 1 == expected.len, $span
+    var found: seq[PdfNote] = @[]
+    for fault in faults:
+      found.add PdfNote(what: fault, num: 1)
+    doAssert r.notes == found, $r.notes
+
+block streamLengths:
+  streamIs("<</Length 4>>stream\nabcd\nendstream", "abcd")
+  streamIs("<</Length 4>>\nstream\nabcdendstream", "abcd")
+  streamIs("<</Length 4>>\nstream\nabcd \r\n\nendstream", "abcd")
+  streamIs("<</Length 2 0 R>>\nstream\nabcd\nendstream", "abcd")
+  streamIs("<</Length 3 0 R>>\nstream\nabcd\nendstream", "abcd")
+  streamIs("<</Length 13>>\nstream\nabcdendstream\nendstream", "abcdendstream")
+  streamIs("<</Length 4>> % a comment\nstream\nabcd\nendstream", "abcd")
+
+  streamIs("<<>>\nstream\nabcd\nendstream", "abcd", nkLengthMissing)
+  # Not a number, free, a string, a stream that refers back, and damaged.
+  for length in ["(4)", "null", "4.0", "99 0 R", "4 0 R", "6 0 R", "7 0 R"]:
+    streamIs(
+      "<</Length " & length & ">>\nstream\nabcd\nendstream", "abcd", nkLengthMissing
+    )
+  for length in ["0", "3", "6", "8", "-1", "-99999", "99999", $high(int64)]:
+    streamIs(
+      "<</Length " & length & ">>\nstream\nabcd\nendstream", "abcd", nkLengthWrong
+    )
+  for lineEnd in ["", "\n", "\r", "\r\n"]:
+    streamIs("<<>>stream\nab" & lineEnd & "endstream", "ab", nkLengthMissing)
+    streamIs("<<>>stream\n" & lineEnd & "endstream", "", nkLengthMissing)
+  streamIs("<<>>stream\nab\n\nendstream", "ab\n", nkLengthMissing)
+
+  let circle = streamFile("<</Length 5 0 R>>\nstream\nabcd\nendstream")
+  overLimit("maxReferenceHops"):
+    discard loadOnly(circle)
+  damaged(fileOf("<</Length 4>>\nstream\nabcd"), "without endstream")
+
+  # A length that an update freed is gone, even where its old place is still given.
+  let old = streamFile("<</Length 2 0 R>>\nstream\nabcd\nendstream")
+  let line = old.entry("2 0 obj").replace(" n", " f")
+  var r = openPdf(update(old, "", "2 1\n" & line))
+  doAssert r.load(PdfRef(num: 1)).streamData == "abcd"
+  doAssert r.notes == @[PdfNote(what: nkLengthMissing, num: 1)]
+
+block streamStarts:
+  streamIs("<</Length 4>>\nstream\r\nabcd\nendstream", "abcd")
+  streamIs("<</Length 4>>\nstream\n\rbcd\nendstream", "\rbcd")
+  streamIs("<</Length 4>>\nstream\rabcd\rendstream", "abcd", nkStreamStart)
+  streamIs("<</Length 4>>\nstreamabcd\nendstream", "abcd", nkStreamStart)
+  streamIs("<<>>stream\rabcd\rendstream", "abcd", nkStreamStart, nkLengthMissing)
+  streamIs("<<>>stream\rendstream", "", nkStreamStart, nkLengthMissing)
+
+block endOfObject:
+  let whole = fileOf("(one)")
+  doAssert loadOnly(whole.replace("endobj", "      ")) == toPdf("one")
+  var r = openPdf(whole.replace("endobj", "      "))
+  discard r.load(PdfRef(num: 1))
+  doAssert r.notes == @[PdfNote(what: nkEndobjMissing, num: 1)]
+  streamIs("<</Length 1>>stream\nx\nendstream 5", "x", nkEndobjMissing)
+  # `stream` belongs to a dictionary only.
+  r = openPdf(fileOf("[1]\nstream\nx\nendstream"))
+  doAssert r.load(PdfRef(num: 1)).kind == pkArray
+  doAssert r.notes == @[PdfNote(what: nkEndobjMissing, num: 1)]
+
+block entriesThatPointElsewhere:
+  let body = Head & "1 0 obj\n(one)\nendobj\n2 0 obj\n(1 0 obj)\nendobj\n"
+  proc pointing(offset: SomeInteger): string =
+    closed(body, "1 1\n" & align($offset, 10, '0') & " 00000 n \n")
+
+  doAssert loadOnly(pointing(Head.len)) == toPdf("one")
+  let second = body.find("2 0 obj")
+  damaged(pointing(second), "expected PDF object 1 0, found 2 0", second)
+  damaged(pointing(second + 1), "expected a PDF generation number")
+  damaged(pointing(Head.len + 9), "expected a PDF object number")
+  # Its own line in the table.
+  damaged(pointing(body.len + "xref\n1 1\n".len), "expected the keyword obj")
+  damaged(pointing(9_999_999_999), "lies outside the file")
+  damaged(pointing(high(int64)), "lies outside the file")
+  damaged(pointing(closed(body, body.entry("1 0 obj")).len + 4), "expected")
+  damaged(
+    fileOf("(one)").replace("1 0 obj", "1 1 obj"), "expected PDF object 1 0, found 1 1"
+  )
+  damaged(fileOf(""), "unexpected PDF keyword")
+
+block twoObjectsWithOneNumber:
+  # The table decides, not the order in the file.
+  let body = Head & "1 0 obj\n(first)\nendobj\n1 0 obj\n(second)\nendobj\n"
+  let first = "1 1\n" & align($Head.len, 10, '0') & " 00000 n \n"
+  doAssert loadOnly(closed(body, first)) == toPdf("first")
+  doAssert loadOnly(closed(body, "1 1\n" & body.entry("1 0 obj"))) == toPdf("second")
+
+block offsetsAfterJunk:
+  let junk = "junk before the file\n"
+  let pdf = junk & streamFile("<</Length 2 0 R>>stream\nabcd\nendstream")
+  doAssert loadOnly(pdf).streamData == "abcd"
+  # Errors count from the start of the data.
+  damaged(junk & fileOf(")"), "unexpected PDF delimiter", junk.len + Head.len + 8)
+
+block keptObjects:
+  let text = repeat('x', 1000)
+  let pdf =
+    fileOf("(" & text & ")", "(" & text & ")", "<<>>stream\n" & text & "endstream")
+  func cap(bytes: int): PdfLimits =
+    PdfLimits(maxCachedBytes: bytes)
+
+  template keptAfterAll(bytes: int): int =
+    var r = openPdf(pdf, cap(bytes))
+    for pass in 1 .. 2:
+      for num in 1'i32 .. 3:
+        let value = r.load(PdfRef(num: num))
+        doAssert (if num == 3: value.streamData else: value.strVal) == text
+        doAssert r.keptBytes <= bytes
+    r.kept.len
+
+  doAssert keptAfterAll(1_000_000) == 3
+  doAssert keptAfterAll(0) == 0
+  # Room for one string and the dictionary of the stream, whose data is not kept.
+  doAssert keptAfterAll(1500) == 2
+  doAssert keptAfterAll(500) == 1
+
+  # A caller's change stays with the caller.
+  var r = openPdf(pdf)
+  var value = r.load(PdfRef(num: 1))
+  value.strVal[0] = 'y'
+  # Without the file's bytes, only what was kept can answer.
+  r.data = ""
+  doAssert r.load(PdfRef(num: 1)).strVal == text
+
+block readerLimitsReachObjects:
+  overLimit("maxStringBytes"):
+    discard loadOnly(fileOf("(12345)"), 1, PdfLimits(maxStringBytes: 4))
+
+block cutAtEveryByte:
+  let one = fileOf("(one)", "<</Length 3>>stream\nabc\nendstream", "[1 0 R 2 0 R]")
+  let changed = "1 0 obj\n(new)\nendobj\n"
+  let two = update(one, changed, "1 1\n" & (one & changed).entry("1 0 obj"))
+  var opened = 0
+  for size in 0 .. two.len:
+    let cut = two[0 ..< size]
+    checkOpen(cut)
+    try:
+      var r = openPdf(cut)
+      inc opened
+      let expected = if size > two.rfind("startxref") + 9: "new" else: "one"
+      doAssert r.load(PdfRef(num: 1)) == toPdf(expected)
+      doAssert r.load(PdfRef(num: 2)).streamData == "abc"
+      # An update cut off is not passed over in silence.
+      let isWhole = size in [one.len - 1, one.len, two.len - 1, two.len]
+      doAssert (r.notes.len == 0) == isWhole, $size
+    except PdfSyntaxError:
+      discard
+  doAssert opened > 100
+
+block cutLinearizedFile:
+  # The table at the front is not taken for the file's newest without the end of the file.
+  let whole = linearized()
+  for size in 0 .. whole.rfind("startxref") + "startxref\n".len:
+    let cut = whole[0 ..< size]
+    checkOpen(cut)
+    try:
+      discard openPdf(cut)
+      doAssert false, "opened at " & $size
+    except PdfSyntaxError:
+      discard
+
+block changedBytes:
+  for seed in openSeeds() & linearized():
+    checkOpen(seed)
+    checkOpen(pointedAtLastTable(seed))
+    var changed = seed
+    for i, original in seed:
+      for c in ['\0', '9', ' ', '(']:
+        changed[i] = c
+        checkOpen(changed)
+      changed[i] = original
