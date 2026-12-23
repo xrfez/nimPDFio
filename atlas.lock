@@ -5,11 +5,18 @@
       "url": "https://github.com/xrfez/nimJPEGio",
       "commit": "fd4d24fb7acde33452ab25ecf1468d789d770715",
       "version": ""
+    },
+    "nimDeflate": {
+      "dir": "$deps/nimdeflate",
+      "url": "https://github.com/xrfez/nimDeflate",
+      "commit": "a30dad8124aeddbb8b964ec095fcc29e2d561b9a",
+      "version": ""
     }
   },
   "nimcfg": [
     "############# begin Atlas config section ##########",
     "--noNimblePath",
+    "--path:\"deps/nimdeflate/src\"",
     "--path:\"deps/nimjpegio/src\"",
     "############# end Atlas config section   ##########",
     ""
@@ -29,6 +36,7 @@
       "",
       "requires \"nim >= 2.4.2\"",
       "requires \"https://github.com/xrfez/nimJPEGio >= 0.1.1\"",
+      "requires \"https://github.com/xrfez/nimDeflate >= 0.3.0\"",
       ""
     ]
   }
