@@ -3,6 +3,10 @@
 ## A letter sat one font unit left of its left side bearing, and a scaled offset was
 ## rotated with the part: both failed before the bearing was applied once, after the
 ## transforms, and the offset was scaled by the lengths of the matrix rows.
+## A composite glyph whose metrics part has no shape stood at 0: emptyMetricsPart failed before
+## the read of a glyph handed back the left edge of its box, 0 when there is no shape.
+## metricsPartWithoutContours, cutMetricsPart and emptyWithoutABearing were each seen failing
+## with their check removed: that of the contour count, the header's size and the points.
 
 import std/[assertions, math, strutils]
 import nimPDFio/geometry
@@ -435,6 +439,31 @@ block cutHmtx:
   let glyph = boxed(simpleGlyph(@[on(0, 0), on(90, 0), on(0, 90)]), -80, 0, 90, 90)
   let got = shape(fontOf([glyph], be16(600), 1), 0)
   doAssert got == ("M 0 0 L 90 0 L 0 90 Z", true), $got
+
+block emptyMetricsPart:
+  # A part without a shape still gives its bearing: its left edge is 0.
+  let whole = compositeGlyph(part(0, 0, 0, 0x0200), last(1, 0, 0))
+  let got = shape(fontOf(["", triangle, whole], be16(500, 40, 600, 0, 700, 7), 3), 2)
+  doAssert got == ("M 40 0 L 130 0 L 40 90 Z", false), $got
+
+block metricsPartWithoutContours:
+  # A header that counts no contours is no shape either: its box says nothing.
+  let whole = compositeGlyph(part(0, 0, 0, 0x0200), last(1, 0, 0))
+  let bare = be16(0, 5, 0, 9, 9)
+  let got = shape(fontOf([bare, triangle, whole], be16(500, 40, 600, 0, 700, 7), 3), 2)
+  doAssert got == ("M 40 0 L 130 0 L 40 90 Z", false), $got
+
+block cutMetricsPart:
+  # A metrics part that ends inside its header is marked, and its left edge is 0.
+  let whole = compositeGlyph(part(0, 0, 0, 0x0200), last(1, 0, 0))
+  let cut = "\0\1\0\5\0\0"
+  let got = shape(fontOf([cut, triangle, whole], be16(500, 40, 600, 0, 700, 7), 3), 2)
+  doAssert got == ("M 40 0 L 130 0 L 40 90 Z", true), $got
+
+block emptyWithoutABearing:
+  # There is nothing to move, so nothing is missing.
+  let got = shape(fontOf([""], be16(600), 1), 0)
+  doAssert got == ("", false), $got
 
 block shearScaled:
   # xx = 1, xy = 0.5: 10 scales to 11, and y is not sheared into the offset.

@@ -60,6 +60,10 @@ type
       ## An offset, or a point of the glyph so far and the point of this part to lay on it.
     xx, xy, yx, yy: float64 ## x becomes xx x + xy y, y becomes yx x + yy y.
 
+  Metrics = object ## The glyph that gives another its width and its place.
+    glyph: int ## -1 when a part gives none.
+    xMin: int ## The left edge of that glyph's box, 0 for a glyph without a shape.
+
 func u8At(data: string, table: Slice[int], pos: int): int =
   requireBytes(table, pos, 1)
   result = ord(data[table.a + pos])
@@ -268,14 +272,14 @@ func place(shape: var Shape, part: Part, first, mark: int): bool =
 
 func readGlyph(
   shape: var Shape, f: SfntFont, tables: GlyphTables, glyph: int
-): int {.raises: [].}
+): Metrics {.raises: [].}
 
 func addPart(
     shape: var Shape, f: SfntFont, tables: GlyphTables, part: Part, first: int
-): int =
-  ## Appends one part of the composite glyph whose points start at `first`. Returns the glyph
-  ## whose width the part gives to the whole, or -1.
-  result = -1
+): Metrics =
+  ## Appends one part of the composite glyph whose points start at `first`. Returns the
+  ## metrics that the part gives to the whole, or glyph -1.
+  result = Metrics(glyph: -1)
   if part.glyph >= f.glyphCount or part.glyph in shape.chain or
       shape.chain.len > MaxDepth:
     shape.incomplete = true
@@ -293,9 +297,10 @@ func addPart(
 
 func readComposite(
     shape: var Shape, f: SfntFont, tables: GlyphTables, glyph: Slice[int]
-): int =
-  ## Appends the parts of a composite glyph. Returns the glyph whose width it takes, or -1.
-  result = -1
+): Metrics =
+  ## Appends the parts of a composite glyph. Returns the metrics of the last part that gives
+  ## its own, or glyph -1.
+  result = Metrics(glyph: -1)
   # Until the end, `incomplete` speaks of this glyph's parts alone.
   let before = shape.incomplete
   shape.incomplete = false
@@ -310,27 +315,33 @@ func readComposite(
         break
       dec shape.partsLeft
       let metrics = shape.addPart(f, tables, part, first)
-      if metrics >= 0:
+      if metrics.glyph >= 0:
         result = metrics
       more = (part.flags and MoreParts) != 0
   except PdfSyntaxError:
     shape.incomplete = true
   shape.incomplete = shape.incomplete or before
 
-func readGlyph(shape: var Shape, f: SfntFont, tables: GlyphTables, glyph: int): int =
-  ## Appends the glyph's contours. Returns the glyph whose width is this glyph's width.
-  result = glyph
+func readGlyph(
+    shape: var Shape, f: SfntFont, tables: GlyphTables, glyph: int
+): Metrics =
+  ## Appends the glyph's contours. Returns the metrics it is drawn with: its own, or those of
+  ## the part of a composite glyph that gives them.
+  result = Metrics(glyph: glyph)
   shape.chain.add glyph
   try:
     let bytes = glyphBytes(f.data, tables, glyph, shape.incomplete)
     if bytes.len > 0:
       requireBytes(bytes, 0, HeaderSize)
       let contours = i16At(f.data, bytes, 0)
+      # Without contours there is no shape, and FreeType takes no notice of the box.
+      if contours != 0:
+        result.xMin = i16At(f.data, bytes, 2)
       if contours > 0:
         shape.readSimple(f.data, bytes, contours)
       elif contours < 0:
         let metrics = shape.readComposite(f, tables, bytes)
-        if metrics >= 0:
+        if metrics.glyph >= 0:
           result = metrics
   except PdfSyntaxError:
     shape.incomplete = true
@@ -403,53 +414,43 @@ func toPath(shape: Shape, scale: float64): Path =
       result.addContour(shape.points.toOpenArray(first, past - 1), scale)
     first = past
 
-func bearingMove(
-    f: SfntFont, metrics: int, incomplete: var bool
-): float64 {.raises: [].} =
-  ## How far the metrics glyph's header xMin stands from its left side bearing. Missing
-  ## bytes move nothing and mark the outline incomplete.
-  try:
-    let lsb = f.leftSideBearing(metrics)
-    var bad = false
-    let bytes = glyphBytes(f.data, f.glyphTables, metrics, bad)
-    if bytes.len < 4:
-      incomplete = true
-    else:
-      result = float64(lsb - i16At(f.data, bytes, 2))
-  except PdfSyntaxError:
-    incomplete = true
-
 func outline*(f: SfntFont, glyph: Natural): GlyphOutline {.raises: [].} =
   ## Returns the shape and width of a glyph of a TrueType font. A glyph without a shape, and
   ## one the font does not have, give an empty path. A font without the tables loca and glyf
   ## gives empty, incomplete outlines.
   ##
   ## A composite glyph takes the width and the left side bearing of a part that asks for
-  ## them. After every part is placed, the glyph moves so the left edge of that bearing's
-  ## glyph stands at the bearing. The offset of a part is scaled by the lengths of its
-  ## matrix rows only when the font says so, and that scale does not rotate the offset.
+  ## them. After every part is placed, the glyph moves so that the left edge of the box of
+  ## the glyph that gives the bearing stands at the bearing. The offset of a part is scaled by
+  ## the lengths of its matrix rows only when the font says so, and that scale does not rotate
+  ## the offset.
   ##
   ## A damaged glyph keeps the contours and parts that could be read and is marked
   ## `incomplete`. So does a glyph that holds itself, without that part, and one that passes
   ## a limit: 65536 points, 1024 parts, or parts nested 16 deep. A part that is placed by
   ## matching points is left out when an earlier part of its glyph is not whole. A missing
-  ## left side bearing, or a metrics glyph without its box, moves nothing and is incomplete.
+  ## left side bearing moves nothing and is incomplete. A glyph without a shape that gives
+  ## the bearing has its left edge at 0.
   let scale = 1.0 / float64(f.unitsPerEm)
   if glyph < f.glyphCount:
     var
       shape = Shape()
-      metrics = int(glyph)
+      metrics = Metrics(glyph: int(glyph))
     try:
       metrics = shape.readGlyph(f, f.glyphTables, glyph)
     except PdfSyntaxError:
       shape.incomplete = true
     try:
-      result.advance = float32(float64(f.advanceWidth(metrics)) * scale)
+      result.advance = float32(float64(f.advanceWidth(metrics.glyph)) * scale)
     except PdfSyntaxError:
       shape.incomplete = true
     if shape.points.len > 0:
-      let move = f.bearingMove(metrics, shape.incomplete)
-      for p in shape.points.mitems:
-        p.x += move
+      # The left edge of the metrics glyph's box stands at its bearing, as in FreeType.
+      try:
+        let move = float64(f.leftSideBearing(metrics.glyph) - metrics.xMin)
+        for p in shape.points.mitems:
+          p.x += move
+      except PdfSyntaxError:
+        shape.incomplete = true
     result.path = shape.toPath(scale)
     result.incomplete = shape.incomplete
