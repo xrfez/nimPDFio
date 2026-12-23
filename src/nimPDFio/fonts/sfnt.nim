@@ -158,7 +158,7 @@ func remainingRange(f: SfntFont, start: int64): Slice[int] =
     if other.a > start and other.len > 0:
       result.b = int(min(result.b, other.a - 1))
 
-func presentPart(f: SfntFont, tag: string): tuple[table: Slice[int], cut: bool] =
+func presentPart*(f: SfntFont, tag: string): tuple[table: Slice[int], cut: bool] =
   ## Returns where the table lies in the file, and whether the file ends before the table does.
   let entry = f.tables.getOrDefault(tag, -1)
   if entry >= 0 and f.claimedRange(entry).b >= f.data.len:

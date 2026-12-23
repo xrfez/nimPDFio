@@ -1,0 +1,162 @@
+## Reads the shapes of glyphs that the test builds byte by byte.
+## Before the module existed, importing it failed.
+
+import std/[assertions, math, strutils]
+import nimPDFio/geometry
+import nimPDFio/fonts/[glyf, sfnt]
+import ./fuzz/ffontsfnt
+
+const NoLimit = 0xFFFF
+
+func on(x, y: int): GlyphPoint =
+  (x, y, true)
+
+func off(x, y: int): GlyphPoint =
+  (x, y, false)
+
+proc drawn(path: Path): string =
+  ## Writes a path in font units: M 0 0 L 9 0 Z.
+  var at = 0
+  var parts: seq[string] = @[]
+  for verb in path.verbs:
+    let count =
+      case verb
+      of pvMove, pvLine: 1
+      of pvCubic: 3
+      of pvClose: 0
+    parts.add ["M", "L", "C", "Z"][ord(verb)]
+    for p in path.points[at ..< at + count]:
+      for v in [p.x, p.y]:
+        parts.add formatFloat(round(v.float64 * 1000, 2), ffDecimal, 2)
+          .strip(leading = false, chars = {'0'})
+          .strip(leading = false, chars = {'.'})
+    at += count
+  doAssert at == path.points.len
+  result = parts.join(" ")
+
+proc shape(file: string, glyph = 0): tuple[path: string, incomplete: bool] =
+  let shown = parseSfnt(file, NoLimit).outline(glyph)
+  result = (drawn(shown.path), shown.incomplete)
+
+proc one(glyph: string): tuple[path: string, incomplete: bool] =
+  shape(fontFile(glyphFontTables([glyph])))
+
+const Triangle = "M 0 0 L 90 0 L 0 90 Z"
+
+let triangle = simpleGlyph(@[on(0, 0), on(90, 0), on(0, 90)])
+
+block lines:
+  let font = parseSfnt(fontFile(glyphFontTables(["", triangle])), NoLimit)
+  let shown = font.outline(1)
+  doAssert drawn(shown.path) == Triangle, drawn(shown.path)
+  doAssert shown.advance == 0.6'f32 and not shown.incomplete
+
+block contours:
+  let two = simpleGlyph(
+    @[on(0, 0), on(90, 0), on(0, 90)], @[on(100, 100), on(200, 100), on(100, 200)]
+  )
+  doAssert one(two) == (Triangle & " M 100 100 L 200 100 L 100 200 Z", false)
+
+block curves:
+  proc check(points: seq[GlyphPoint], path: string) =
+    let got = one(simpleGlyph(points))
+    doAssert got == (path, false), $got
+
+  # A quadratic curve becomes the cubic with the same points.
+  check @[on(0, 0), off(300, 600), on(600, 0)], "M 0 0 C 200 400 400 400 600 0 Z"
+  # The curve back to the start.
+  check @[on(0, 0), on(600, 0), off(300, 600)], "M 0 0 L 600 0 C 400 400 200 400 0 0 Z"
+  # Starting off the curve, ending on it: the last point is the start.
+  check @[off(300, 600), on(600, 0), on(0, 0)], "M 0 0 C 200 400 400 400 600 0 Z"
+  # Two points off the curve have one on it between them.
+  check @[on(0, 0), off(0, 600), off(600, 600), on(600, 0)],
+    "M 0 0 C 0 400 100 600 300 600 C 500 600 600 400 600 0 Z"
+  # No point on the curve at all.
+  check @[off(0, 0), off(600, 0), off(600, 600), off(0, 600)],
+    "M 0 300 C 0 100 100 0 300 0 C 500 0 600 100 600 300 " &
+      "C 600 500 500 600 300 600 C 100 600 0 500 0 300 Z"
+
+block packedCoordinates:
+  # Five points after 3 bytes of instructions. The first takes 2 bytes a coordinate, the
+  # second 1 forwards, two more (one flag, repeated) 1 backwards, the last none.
+  let glyph =
+    be16(1, 0, 0, 0, 0) & be16(4) & be16(3) & "ins" & "\x01\x37\x0F\x01\x31" & be16(10) &
+    "\x05\x06\x07" & be16(20) & "\x03\x02\x01"
+  doAssert one(glyph) == ("M 10 20 L 15 23 L 9 21 L 2 20 L 2 20 Z", false), $one(glyph)
+
+block longOffsets:
+  let file = fontFile(glyphFontTables([triangle, triangle & "\0"], long = true))
+  doAssert shape(file, 1) == (Triangle, false)
+
+block noShape:
+  let font =
+    parseSfnt(fontFile(glyphFontTables(["", simpleGlyph(@[on(5, 5)])])), NoLimit)
+  for (glyph, advance) in [(0, 0.5'f32), (1, 0.6'f32), (2, 0'f32), (high(int), 0'f32)]:
+    let shown = font.outline(glyph)
+    doAssert shown.path.verbs.len == 0 and shown.path.points.len == 0
+    doAssert shown.advance == advance and not shown.incomplete, $glyph
+  # A glyph without contours.
+  doAssert one(be16(0, 0, 0, 0, 0, 0)) == ("", false)
+
+block damagedContours:
+  let two = simpleGlyph(
+    @[on(0, 0), on(90, 0), on(0, 90)], @[on(100, 100), on(200, 100), on(100, 200)]
+  )
+  # 14 bytes of header and ends, 2 of instruction length, 6 flags, then 12 of x and 12 of y.
+  doAssert two.len == 46
+  doAssert one(two[0 ..< 44]) == (Triangle, true), "y of the second contour"
+  doAssert one(two[0 ..< 30]) == ("", true), "x"
+  doAssert one(two[0 ..< 19]) == ("", true), "flags"
+  doAssert one(two[0 ..< 12]) == ("", true), "contour ends"
+  doAssert one(two[0 ..< 8]) == ("", true), "header"
+  doAssert one(be16(0, 0)) == ("", true), "header of a glyph without contours"
+  # The second contour ends before the first does.
+  var unordered =
+    simpleGlyph(@[on(0, 0), on(90, 0), on(0, 90)], @[on(1, 1)], @[on(2, 2), on(3, 3)])
+  unordered[12 .. 13] = be16(1)
+  doAssert one(unordered) == (Triangle, true), $one(unordered)
+  # The last entry says how many points there are, and an earlier one passes it.
+  var short = two
+  short[12 .. 13] = be16(1)
+  doAssert one(short) == ("", true), $one(short)
+  # A flag repeated past the last point.
+  let repeated = be16(1, 0, 0, 0, 0) & be16(2) & be16(0) & "\x39\x09"
+  doAssert one(repeated) == ("M 0 0 L 0 0 L 0 0 Z", true), $one(repeated)
+
+block damagedOffsets:
+  let sound = glyphFontTables([triangle, triangle])
+  proc withTable(tag, bytes: string): string =
+    var tables = sound
+    for table in tables.mitems:
+      if table.tag == tag:
+        table.bytes = bytes
+    fontFile(tables)
+
+  let half = triangle.len div 2 + triangle.len mod 2
+  doAssert shape(withTable("loca", be16(half, 0, half))) == ("", true), "backwards"
+  doAssert shape(withTable("loca", be16(900, 901, 901))) == ("", true), "past glyf"
+  doAssert shape(withTable("loca", be16(0, 900, 900))) == (Triangle, true), "clipped"
+  doAssert shape(withTable("loca", be16(0, half)), 1) == ("", true), "short loca"
+  var head = sound[0].bytes
+  head[50 .. 51] = be16(2)
+  doAssert shape(withTable("head", head)) == ("", true), "unknown format"
+  # A font without glyf tables, such as one with CFF outlines.
+  let without = parseSfnt(fontFile(requiredTables()), NoLimit).outline(1)
+  doAssert without.incomplete and without.path.verbs.len == 0
+  doAssert without.advance == 0.6'f32
+
+block cutFile:
+  # glyf is the last table: what the file still has of it is read.
+  let file = fontFile(glyphFontTables([triangle, triangle]))
+  let cut = file[0 ..< file.len - 4]
+  doAssert shape(cut, 0) == (Triangle, false)
+  doAssert shape(cut, 1) == ("", true)
+
+block pointLimit:
+  # One simple glyph can number all the points that an outline holds.
+  var flags = ""
+  for _ in 1 .. 256:
+    flags.add "\x39\xFF"
+  let full = be16(1, 0, 0, 0, 0) & be16(0xFFFF) & be16(0) & flags
+  let shown = parseSfnt(fontFile(glyphFontTables([full])), NoLimit).outline(0)
+  doAssert shown.path.verbs.len == 65537 and not shown.incomplete
