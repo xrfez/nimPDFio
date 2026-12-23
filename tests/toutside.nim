@@ -15,6 +15,8 @@
 ## Each of these passed until a point was added for it: invisible text (`3 Tr`),
 ## a clip without its non-zero `W`, a cap's number written for the join, a rule
 ## of twice its width, and `line` drawing in black whatever the stroke colour.
+## The pictures' points caught a CMYK JPEG without its /Decode, a missing soft mask,
+## and a picture's x and y swapped.
 ## Raw pages have no resources. qpdf and the blue ticket check that page.
 import std/[assertions, os, osproc, strutils, tempfiles, times]
 import nimPDFio
@@ -23,6 +25,8 @@ const
   Sheet = PageSize(width: 160, height: 128)
   Shapes = PageSize(width: 300, height: 220)
   Ticket = PageSize(width: 40, height: 20)
+  Album = PageSize(width: 280, height: 120)
+  Jpegs = currentSourcePath().parentDir / "data" / "jpeg"
   Count = 3000
   Rows = ["Café", "Zürich", "Málaga"]
   Created = "D:20261223202009Z" # What `creationDate` is in a file.
@@ -161,6 +165,50 @@ proc tickets(path: string) =
   doc.finish()
   file.write(doc.take())
 
+proc quarters(colors: array[4, string]): string =
+  ## Pixels of a 40 x 40 picture: top left, top right, bottom left, bottom right.
+  result = ""
+  for y in 0 ..< 40:
+    for x in 0 ..< 40:
+      result.add colors[2 * (y div 20) + x div 20]
+
+proc pictures(path: string) =
+  var doc = initPdfDocument()
+
+  proc jpeg(name: string): ImageHandle =
+    doc.addJpeg(readFile(Jpegs / name & ".jpg"))
+
+  let
+    greys = quarters(["\x00", "\x50", "\xA0", "\xF0"])
+    colors = quarters(["\xFF\x00\x00", "\x00\xFF\x00", "\x00\x00\xFF", "\xFF\xFF\x00"])
+    alpha = quarters(["\xFF", "\x80", "\x00", "\x40"])
+    grey = doc.addImage(40, 40, 1, greys)
+    color = doc.addImage(40, 40, 3, colors)
+    greyMasked = doc.addImage(40, 40, 1, greys, alpha)
+    colorMasked = doc.addImage(40, 40, 3, colors, alpha)
+  var c: Content
+  c.fillRect(100, 60, 100, 50, rgb(0, 0, 1)) # Shows through the masks.
+  c.image(grey, 10, 65, 40, 40)
+  c.image(color, 55, 65, 40, 40)
+  c.image(greyMasked, 105, 65, 40, 40)
+  c.image(colorMasked, 150, 65, 40, 40)
+  c.saved:
+    # A quarter turn to the left at half the size.
+    c.transform(0, 0.5, -0.5, 0, 230, 65)
+    c.image(color, 0, 0, 40, 40)
+  c.saved:
+    c.setOpacity(fill = 0.5)
+    c.image(grey, 235, 65, 40, 40)
+  c.image(jpeg("grey_64x48_q75"), 5, 5, 64, 48)
+  c.image(jpeg("ycc444_64x48_q95"), 74, 5, 64, 48)
+  c.image(jpeg("rgb_64x48_q95"), 143, 5, 64, 48)
+  c.image(jpeg("cmyk_32x24_q90"), 212, 5, 32, 24)
+  c.image(jpeg("ycck_32x24_q90"), 212, 32, 32, 24)
+  c.image(jpeg("enc_cmyk_jfif_24x16"), 249, 5, 24, 16)
+  doc.addPage(Album, c)
+  doc.finish()
+  writeFile(path, doc.take())
+
 proc run(tool: string, args: varargs[string]) =
   let child = startProcess(tool, args = args, options = {poParentStreams})
   defer:
@@ -280,6 +328,53 @@ proc checkShapes(p: Picture) =
   p.pixel(158, 186, Black)
   p.pixel(199, 205, White)
 
+proc checkQuarters(p: Picture, x, y: int, colors: array[4, array[3, int]]) =
+  ## The middle of each quarter of a 40 x 40 picture with its corner at (x, y).
+  for i, color in colors:
+    p.pixel(x + 10 + 20 * (i mod 2), y + 30 - 20 * (i div 2), color)
+
+proc checkJpeg(p: Picture, name: string, left, bottom: int) =
+  ## A 64 x 48 picture drawn a point a pixel, against the samples it decodes to.
+  ## MuPDF gives them exactly; Poppler blends each with its neighbours.
+  let
+    isGrey = name.startsWith("grey")
+    samples = readFile(Jpegs / name & (if isGrey: ".stored" else: ".rgb"))
+  for (column, row) in [(4, 3), (58, 5), (30, 25), (6, 44), (59, 42)]:
+    var color: array[3, int]
+    for i in 0 .. 2:
+      let at = row * 64 + column
+      color[i] = ord(
+        samples[
+          if isGrey:
+            at
+          else:
+            3 * at + i
+        ]
+      )
+    p.pixel(left + column, bottom + 47 - row, color, tolerance = 40)
+
+proc checkPictures(p: Picture) =
+  const Blue = [0, 0, 255]
+  p.checkQuarters(10, 65, [Black, [80, 80, 80], [160, 160, 160], [240, 240, 240]])
+  p.checkQuarters(55, 65, [[255, 0, 0], [0, 255, 0], Blue, [255, 255, 0]])
+  p.checkQuarters(105, 65, [Black, [40, 40, 168], Blue, [60, 60, 251]])
+  p.checkQuarters(150, 65, [[255, 0, 0], [0, 128, 127], Blue, [64, 64, 191]])
+  p.checkQuarters(
+    235, 65, [[128, 128, 128], [168, 168, 168], [208, 208, 208], [248, 248, 248]]
+  )
+  # Turned to the left, the top right quarter comes to the top left.
+  p.pixel(215, 80, [0, 255, 0])
+  p.pixel(225, 80, [255, 255, 0])
+  p.pixel(215, 70, [255, 0, 0])
+  p.pixel(225, 70, Blue)
+  p.checkJpeg("grey_64x48_q75", 5, 5)
+  p.checkJpeg("ycc444_64x48_q95", 74, 5)
+  p.checkJpeg("rgb_64x48_q95", 143, 5)
+  # Ink taken for its opposite gives (12, 105, 109), (5, 109, 13) and (15, 12, 10).
+  p.pixel(240, 26, [122, 15, 11], tolerance = 50)
+  p.pixel(214, 35, [128, 14, 119], tolerance = 50)
+  p.pixel(251, 7, [145, 157, 165], tolerance = 50)
+
 proc render(tool, pdf: string, pages: int, poppler: bool) =
   let prefix = pdf & (if poppler: ".poppler" else: ".mupdf")
   if poppler:
@@ -300,6 +395,8 @@ proc render(tool, pdf: string, pages: int, poppler: bool) =
         else:
           [0, 255, 0]
       readPicture(path, Ticket).pixel(35, 15, color)
+    elif pages == 1:
+      readPicture(path, Album).checkPictures()
     elif page == 1:
       readPicture(path, Sheet).checkSheet()
     else:
@@ -312,6 +409,7 @@ proc checkDocuments() =
   report(dir / "plain.pdf", "Cities", 0)
   report(dir / "packed.pdf", "Cités 東京", 1)
   tickets(dir / "tickets.pdf")
+  pictures(dir / "pictures.pdf")
   for name in ["qpdf", "pdfinfo", "pdftotext", "pdftoppm", "mutool"]:
     let tool = findExe(name)
     if tool.len == 0:
@@ -323,19 +421,25 @@ proc checkDocuments() =
         ("plain.pdf", "Cities", Created),
         ("packed.pdf", "Cités 東京", Created),
         ("tickets.pdf", "", ""),
+        ("pictures.pdf", "", ""),
       ]:
         let
           pdf = dir / file
-          many = file == "tickets.pdf"
+          pages =
+            case file
+            of "tickets.pdf": Count
+            of "pictures.pdf": 1
+            else: 2
         case name
         of "qpdf":
           run(tool, "--check", pdf)
         of "pdfinfo":
           checkInfo(tool, pdf, title, created)
         of "pdftotext":
-          checkText(tool, pdf, many)
+          if file != "pictures.pdf": # It holds no text.
+            checkText(tool, pdf, pages == Count)
         else:
-          render(tool, pdf, if many: Count else: 2, name == "pdftoppm")
+          render(tool, pdf, pages, name == "pdftoppm")
 
 block outside:
   checkDocuments()

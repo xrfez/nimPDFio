@@ -8,6 +8,7 @@
 
 import std/[parseutils, strutils, tables]
 import ./[objects, stdfonts]
+import ./write/image
 
 type
   Opacity* = object ## Fill and stroke alpha values from transparent (0) to opaque (1).
@@ -19,16 +20,22 @@ type
 
   Scope = object # An open `saved` block and what to restore if discarded.
     id: ScopeId
-    start, stateCount: int
+    start, stateCount, imageCount: int
     fonts: set[StandardFont]
 
+  Numbered[T] = object
+    # The distinct resources of one kind, numbered from 1 in order of first use.
+    items: seq[T]
+    numbers: Table[T, int]
+
   Content* = object
-    ## A page's uncompressed operators and the fonts and opacity pairs they use.
+    ## A page's uncompressed operators and the fonts, opacity pairs and pictures
+    ## they use.
     ## Assignment copies the drawing and any open blocks.
     stream: string
     fonts: set[StandardFont]
-    states: seq[Opacity]
-    stateIds: Table[Opacity, int]
+    states: Numbered[Opacity]
+    images: Numbered[ImageHandle]
     open: seq[Scope] # The `saved` blocks not yet left, innermost last.
 
   PdfPath* = object
@@ -74,7 +81,7 @@ const
 func `==`*(a, b: Content): bool =
   ## Compares operators, resources and open scopes independently of cache layout.
   a.stream == b.stream and a.open.len == b.open.len and a.fonts == b.fonts and
-    a.states == b.states
+    a.states.items == b.states.items and a.images.items == b.images.items
 
 func requireFinished(c: Content) =
   if c.open.len != 0:
@@ -90,7 +97,7 @@ func bytes*(c: Content): lent string {.inline.} =
 
 proc takeBytes*(c: var Content): string =
   ## Moves the uncompressed PDF content stream out of `c` without a copy.
-  ## Fonts and opacity pairs stay. Raises `PdfValueError` inside a `saved` block.
+  ## The resources it uses stay listed. Raises `PdfValueError` inside a `saved` block.
   c.requireFinished()
   result = move(c.stream)
 
@@ -100,7 +107,21 @@ func fonts*(c: Content): set[StandardFont] {.inline.} =
 
 func opacities*(c: Content): lent seq[Opacity] {.inline.} =
   ## Borrows the distinct opacity pairs in stream order, starting with GS1.
-  c.states
+  c.states.items
+
+func images*(c: Content): lent seq[ImageHandle] {.inline.} =
+  ## Borrows the distinct pictures in order of first use, starting with Im1.
+  c.images.items
+
+proc numberOf[T](resources: var Numbered[T], item: T): int =
+  result = resources.numbers.mgetOrPut(item, resources.items.len + 1)
+  if result > resources.items.len:
+    resources.items.add item
+
+proc shrink[T](resources: var Numbered[T], count: int) =
+  for i in countdown(resources.items.high, count):
+    resources.numbers.del(resources.items[i])
+  resources.items.setLen(count)
 
 template appendTo(dst: var string, body: untyped) =
   let start = dst.len
@@ -117,7 +138,11 @@ proc requireSaved(c: Content) =
 proc enter(c: var Content): ScopeId =
   result = ScopeId()
   c.open.add Scope(
-    id: result, start: c.stream.len, stateCount: c.states.len, fonts: c.fonts
+    id: result,
+    start: c.stream.len,
+    stateCount: c.states.items.len,
+    imageCount: c.images.items.len,
+    fonts: c.fonts,
   )
   c.stream.add "q\n"
 
@@ -133,9 +158,8 @@ proc leave(c: var Content, id: ScopeId, keep: bool) =
   else:
     c.stream.setLen(scope.start)
     c.fonts = scope.fonts
-    for i in countdown(c.states.high, scope.stateCount):
-      c.stateIds.del(c.states[i])
-    c.states.setLen(scope.stateCount)
+    c.states.shrink(scope.stateCount)
+    c.images.shrink(scope.imageCount)
 
 template saved*(c: var Content, body: untyped) =
   ## Saves the current graphics state and restores it on leaving the block,
@@ -284,6 +308,22 @@ proc fillRect*(c: var Content, x, y, w, h: float64, color: PdfColor) =
     c.stream.add ' '
     c.stream.addRect(x, y, w, h)
     c.stream.add "f Q\n"
+
+proc image*(c: var Content, handle: ImageHandle, x, y, w, h: float64) =
+  ## Draws a picture of the document, stretched to `w` by `h` points, with its lower
+  ## left corner at (x, y). The fill opacity, clip and transform in force apply.
+  ## Each dimension must be at least 0.000001 points. Invalid numbers raise
+  ## `PdfValueError` without changing `c`. The handle is checked by `addPage`,
+  ## which knows the document.
+  appendTo c.stream:
+    c.stream.add "q "
+    c.stream.addNumber(w, "image width", 1e-6)
+    c.stream.add "0 0 "
+    c.stream.addNumber(h, "image height", 1e-6)
+    c.stream.addPoint(x, y, "the image's corner")
+    c.stream.add "cm /Im"
+    c.stream.addInt(c.images.numberOf(handle))
+    c.stream.add " Do Q\n"
 
 proc requirePath(p: PdfPath) =
   if p.data.len == 0:
@@ -450,9 +490,6 @@ proc setOpacity*(c: var Content, fill = 1.0, stroke = 1.0) =
   c.requireSaved()
   let state =
     Opacity(fill: alpha(fill, "fill opacity"), stroke: alpha(stroke, "stroke opacity"))
-  let id = c.stateIds.mgetOrPut(state, c.states.len + 1)
-  if id > c.states.len:
-    c.states.add state
   c.stream.add "/GS"
-  c.stream.addInt(id)
+  c.stream.addInt(c.states.numberOf(state))
   c.stream.add " gs\n"

@@ -2,6 +2,7 @@
 
 import std/[options, tables, times]
 import ./[objects, filewriter, stdfonts, content, textstring]
+import ./write/image
 import nimDeflate/deflate
 
 const
@@ -26,6 +27,7 @@ type
     info: PdfRef
     fonts: array[StandardFont, PdfRef]
     states: Table[Opacity, PdfRef]
+    images: Table[ImageHandle, PdfRef]
     levels: seq[PageNode]
     compressionLevel: int
 
@@ -56,9 +58,10 @@ proc initDocument(title, formattedDate: string, compressionLevel: int): PdfDocum
 proc initPdfDocument*(title = "", compressionLevel: range[0 .. 9] = 1): PdfDocument =
   ## Starts a PDF 1.7 document. Encodes a nonempty UTF-8 title as PDFDocEncoding
   ## or UTF-16BE. Malformed UTF-8 or U+001B raises `PdfValueError`.
-  ## `compressionLevel` controls how hard page content is packed with Flate.
-  ## Level 0 writes content as given. Level 1 is the fastest compression and
-  ## the default. Higher levels take longer and usually give a smaller file.
+  ## `compressionLevel` controls how hard page content and the pixels of
+  ## `addImage` are packed with Flate. Level 0 writes both as given. Level 1 is
+  ## the fastest compression and the default. Higher levels take longer and
+  ## usually give a smaller file.
   initDocument(title, "", compressionLevel)
 
 proc initPdfDocument*(
@@ -69,8 +72,9 @@ proc initPdfDocument*(
   ## Writes the instant in UTC through seconds (`D:...Z`). The zone is not kept.
   ## An unset date, a UTC year outside 0 to 9999, or invalid title text raises
   ## `PdfValueError`.
-  ## `compressionLevel` sets how hard page content is packed with Flate, from 0
-  ## (as given) through 1 (fastest, the default) to 9 (slowest, usually smallest).
+  ## `compressionLevel` sets how hard page content and the pixels of `addImage`
+  ## are packed with Flate, from 0 (as given) through 1 (fastest, the default)
+  ## to 9 (slowest, usually smallest).
   initDocument(title, formatPdfDate(pdfDate(creationDate)), compressionLevel)
 
 proc writeNode(w: var PdfWriter, node: PageNode, parent = PdfRef()) =
@@ -115,9 +119,26 @@ proc fontResources(d: var PdfDocument, used: set[StandardFont]): PdfDict =
   result = PdfDict()
   result["Font"] = toPdf(fonts)
 
+proc imageResources(d: PdfDocument, used: openArray[ImageHandle]): PdfDict =
+  result = PdfDict()
+  for i, handle in used:
+    let id = d.images.getOrDefault(handle)
+    if id.num == 0:
+      raise newException(
+        PdfValueError,
+        "PDF page draws a picture that is not in this document: image " & $(i + 1) &
+          " of the page",
+      )
+    result["Im" & $(i + 1)] = toPdf(id)
+
 proc pageResources(
-    d: var PdfDocument, used: set[StandardFont], states: openArray[Opacity]
+    d: var PdfDocument,
+    used: set[StandardFont],
+    states: openArray[Opacity],
+    images: openArray[ImageHandle],
 ): PdfDict =
+  # First, since it can refuse the page and the others write objects.
+  let pictures = d.imageResources(images)
   result = PdfDict()
   if used != {}:
     result = d.fontResources(used)
@@ -134,21 +155,66 @@ proc pageResources(
         d.states[state] = id
       graphics["GS" & $(i + 1)] = toPdf(id)
     result["ExtGState"] = toPdf(graphics)
+  if pictures.len > 0:
+    result["XObject"] = toPdf(pictures)
 
-proc contentStream(content: sink string, compressionLevel: int): PdfObject =
-  ## A page's stream, packed only where that makes the file smaller.
+proc packedStream(
+    dict: sink PdfDict, content: sink string, compressionLevel: int
+): PdfObject =
+  ## A stream of `content`, packed only where that makes the file smaller.
   var packed = ""
   if compressionLevel > 0:
-    # Room for one stored block, so a small page is packed without growing.
-    packed = newStringOfCap(min(content.len, 65535) + 11)
+    # Room for the longest result, all blocks stored. Growing would copy what is
+    # packed so far, and a large picture that packs badly took twice the memory.
+    packed = newStringOfCap(content.len + 5 * (content.len div 65535 + 1) + 6)
     packed.addDeflate(content.toOpenArrayByte(0, content.high), compressionLevel)
   if packed.len > 0 and
       packed.len + ($packed.len).len + FilterEntry.len < content.len + ($content.len).len:
-    var dict: PdfDict
     dict["Filter"] = toPdf(PdfName("FlateDecode"))
-    result = PdfObject(kind: pkStream, streamDict: dict, streamData: packed)
+    result = toPdf(dict, packed)
   else:
-    result = PdfObject(kind: pkStream, streamData: content)
+    result = toPdf(dict, content)
+
+proc register(d: var PdfDocument, picture: PdfRef): ImageHandle =
+  result = nextImageHandle()
+  d.images[result] = picture
+
+proc addJpeg*(d: var PdfDocument, bytes: sink string): ImageHandle =
+  ## Writes a JPEG file's bytes into the document at once and unchanged, and
+  ## returns the handle that `Content.image` draws it by. Grey, colour and CMYK
+  ## files are accepted, baseline or progressive. Only the headers are read: a file
+  ## cut or damaged after them is written as it is.
+  ##
+  ## Raises `PdfValueError` before anything is written when the bytes are no JPEG or
+  ## of a kind that is not supported. Adding a picture after `finish` is a
+  ## programming error. A last use of `bytes` is moved, not copied.
+  d.writer.requireOpen()
+  result = d.register(d.writer.add(jpegImage(bytes)))
+
+proc addImage*(
+    d: var PdfDocument,
+    width, height, channels: int,
+    pixels: sink string,
+    alpha: sink string = "",
+): ImageHandle =
+  ## Writes a picture into the document at once and returns the handle that
+  ## `Content.image` draws it by. `pixels` holds one byte for each of the
+  ## `channels`, 1 for grey or 3 for RGB, of each pixel: rows from the top, pixels
+  ## from the left, no padding. `alpha` holds one byte a pixel in the same order,
+  ## from transparent (0) to opaque (255); when it is empty the picture is opaque.
+  ## Both are packed at the document's compression level if the file shrinks.
+  ##
+  ## Raises `PdfValueError` before anything is written for a width or height below
+  ## 1, another number of channels, or data of another length than the picture
+  ## needs. Adding a picture after `finish` is a programming error. A last use of
+  ## `pixels` or `alpha` is moved, not copied.
+  d.writer.requireOpen()
+  checkPixels(width, height, channels, pixels.len, alpha.len)
+  var dict = imageDict(width, height, channels)
+  if alpha.len > 0:
+    let mask = packedStream(imageDict(width, height, 1), alpha, d.compressionLevel)
+    dict["SMask"] = toPdf(d.writer.add(mask))
+  result = d.register(d.writer.add(packedStream(dict, pixels, d.compressionLevel)))
 
 proc writePage(
     d: var PdfDocument,
@@ -156,6 +222,7 @@ proc writePage(
     content: sink string,
     used: set[StandardFont],
     states: openArray[Opacity] = [],
+    images: openArray[ImageHandle] = [],
 ) =
   for (name, side) in [("width", size.width), ("height", size.height)]:
     if not (side >= 1e-6 and side <= 1e12):
@@ -165,8 +232,9 @@ proc writePage(
   var page: PdfDict
   page["Type"] = toPdf(PdfName("Page"))
   page["MediaBox"] = toPdf(@[toPdf(0), toPdf(0), toPdf(size.width), toPdf(size.height)])
-  page["Resources"] = toPdf(d.pageResources(used, states))
-  page["Contents"] = toPdf(d.writer.add(contentStream(content, d.compressionLevel)))
+  page["Resources"] = toPdf(d.pageResources(used, states, images))
+  page["Contents"] =
+    toPdf(d.writer.add(packedStream(PdfDict(), content, d.compressionLevel)))
   let id = d.writer.reserve()
   page["Parent"] = toPdf(d.appendChild(0, id, 1))
   d.writer.put(id, toPdf(page))
@@ -177,7 +245,7 @@ proc addPage*(d: var PdfDocument, size: PageSize, content: sink string) =
   ## It is given unpacked: the document packs it at its compression level when
   ## that makes the file smaller.
   ## The page has no resources, so `content` can use only operators that need
-  ## none; text and opacity need a Content.
+  ## none; text, opacity and pictures need a Content.
   ## The media box starts at (0, 0). Non-finite dimensions or dimensions outside
   ## 0.000001 to 1e12 points raise `PdfValueError`. Adding a page after
   ## `finish` is a programming error.
@@ -185,8 +253,9 @@ proc addPage*(d: var PdfDocument, size: PageSize, content: sink string) =
   d.writePage(size, content, {})
 
 proc addPage*(d: var PdfDocument, size: PageSize, content: sink Content) =
-  ## Writes a page immediately with exactly the fonts and opacity pairs used
-  ## by `content`. Each resource is shared across pages in this document.
+  ## Writes a page immediately with exactly the fonts, opacity pairs and pictures
+  ## used by `content`. Each resource is shared across pages in this document.
+  ## A picture that is not in this document raises `PdfValueError`.
   ## The content is packed at the document's compression level if the file shrinks.
   ## Finish all `saved` blocks before calling or `PdfValueError` is raised.
   ## The media box starts at (0, 0). Non-finite dimensions or dimensions outside
@@ -195,7 +264,7 @@ proc addPage*(d: var PdfDocument, size: PageSize, content: sink Content) =
   d.writer.requireOpen()
   var page = content
   let bytes = page.takeBytes()
-  d.writePage(size, bytes, page.fonts, page.opacities)
+  d.writePage(size, bytes, page.fonts, page.opacities, page.images)
 
 proc take*(d: var PdfDocument): string {.inline.} =
   ## Transfers pending file bytes. Store each chunk in order, including the

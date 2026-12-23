@@ -18,16 +18,17 @@ requires "https://github.com/xrfez/nimPDFio >= 0.1.0"
 ```
 
 This also brings in [nimDeflate](https://github.com/xrfez/nimDeflate), which
-packs pages, and [nimJPEGio](https://github.com/xrfez/nimJPEGio), which only the
-JPEG module, `nimPDFio/images/dct`, uses.
+packs pages, and [nimJPEGio](https://github.com/xrfez/nimJPEGio), which reads
+the headers of JPEG pictures.
 
-Or clone this repository and nimDeflate 0.3.0 or newer, and give the compiler
-both `src` folders. A program that uses `import nimPDFio` needs no other package:
+Or clone this repository, nimDeflate 0.3.0 or newer and nimJPEGio 0.1.1 or newer,
+and give the compiler the three `src` folders:
 
 ```sh
 git clone https://github.com/xrfez/nimPDFio
 git clone https://github.com/xrfez/nimDeflate
-nim c -r --path:nimPDFio/src --path:nimDeflate/src program.nim
+git clone https://github.com/xrfez/nimJPEGio
+nim c -r --path:nimPDFio/src --path:nimDeflate/src --path:nimJPEGio/src program.nim
 ```
 
 ## A two-page table
@@ -75,6 +76,9 @@ Use `Content.text` to place UTF-8 text in `sfCourier` or `sfCourierBold`.
 `textWidth` measures it in points. Both raise `PdfEncodingError` on a character
 outside WinAnsiEncoding. Use `firstUnencodable` to find its byte index before
 drawing. All three reject malformed UTF-8 with `PdfValueError`.
+
+Use `addJpeg` or `addImage` to put a JPEG file or pixels into the document once, and
+`Content.image` to draw it on any page ([docs/write-images.md](docs/write-images.md)).
 
 Use `initPdfWriter()` to write indirect objects. Call `reserve` for forward
 references and `put` to fill them, or `add` to write an object immediately.
