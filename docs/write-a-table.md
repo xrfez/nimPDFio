@@ -10,7 +10,8 @@ nim c -r --path:<clone>/src squares.nim
 Replace `<clone>` with the path of the clone. That command works in an empty
 folder: it does not need `nimPDFio` already on Nim's import path. The program
 opens `squares.pdf` in the current directory, creating an empty file or
-truncating an existing one, then writes 60 rows across three US Letter pages.
+truncating an existing one, then writes 60 rows across three US Letter pages
+(26, 26 and 8 rows).
 
 PDF coordinates are in points, with 72 points to an inch. A 612 × 792 point page
 is 8½ × 11 inches. The origin is at the lower left. Increasing `x` moves right and
@@ -22,8 +23,23 @@ import nimPDFio
 
 const
   Letter = PageSize(width: 612, height: 792)
+  Left = 48.0  # the table's left and right edges
+  Right = Letter.width - 48
+  NumberRight = 270.0  # right edge of the first column
+  SquareRight = Right - 12
+  Top = Letter.height - 52  # top of the shaded header
+  HeaderRule = Top - 26
+  FirstRow = HeaderRule - 17  # baseline of the first row
+  RowStep = 25.0  # from one baseline down to the next
+  Footer = 48.0  # baseline of the page number
+  LowestRow = Footer + 24  # clearance for the row rule and page number
+
+static:
+  doAssert RowStep > 0 and FirstRow >= LowestRow, "no row fits on this page"
+
+const
+  RowsPerPage = int((FirstRow - LowestRow) / RowStep) + 1
   RowCount = 60
-  RowsPerPage = 24
   PageCount = (RowCount + RowsPerPage - 1) div RowsPerPage
 
 proc rightText(c: var Content; right, y: float64; font: StandardFont; value: string) =
@@ -37,20 +53,20 @@ proc writeSquares(path: string) =
   var report = initPdfDocument(title = "Squares")
   for page in 1..PageCount:
     var c: Content
-    c.fillRect(48, 714, 516, 26, [0.9, 0.93, 1.0])
-    c.rightText(270, 722, sfCourierBold, "Number")
-    c.rightText(552, 722, sfCourierBold, "Square")
-    c.line(48, 714, 564, 714, 1)
+    c.fillRect(Left, HeaderRule, Right - Left, Top - HeaderRule, [0.9, 0.93, 1.0])
+    c.rightText(NumberRight, HeaderRule + 8, sfCourierBold, "Number")
+    c.rightText(SquareRight, HeaderRule + 8, sfCourierBold, "Square")
+    c.line(Left, HeaderRule, Right, HeaderRule, 1)
 
     let first = (page - 1) * RowsPerPage + 1
     let last = min(first + RowsPerPage - 1, RowCount)
     for n in first..last:
-      let y = float64(697 - 25 * (n - first))
-      c.rightText(270, y, sfCourier, $n)
-      c.rightText(552, y, sfCourier, $(n * n))
-      c.line(48, y - 8, 564, y - 8, 0.5)
+      let y = FirstRow - RowStep * float64(n - first)
+      c.rightText(NumberRight, y, sfCourier, $n)
+      c.rightText(SquareRight, y, sfCourier, $(n * n))
+      c.line(Left, y - 8, Right, y - 8, 0.5)
 
-    c.rightText(564, 48, sfCourier, "Page " & $page & " of " & $PageCount)
+    c.rightText(Right, Footer, sfCourier, "Page " & $page & " of " & $PageCount)
     report.addPage(Letter, c)
     output.write(report.take())
     output.flushFile()
@@ -65,34 +81,22 @@ writeSquares("squares.pdf")
 a point lies on the page. A string that starts at a negative `x`, or a row drawn
 below `y` 0, is written anyway, and the program exits 0.
 
-`RowsPerPage`, the first baseline `697`, the step `25` and the footer baseline
-`48` belong together. The last baseline on a full page is
-`697 - 25 * (RowsPerPage - 1)`, and that baseline has to stay above the footer.
-With these numbers, 26 rows fit: row 26 is at y 72, row 27 is at y 47 and prints
-over the footer, and row 30 is at y -28, off the page. This program uses 24.
-`PageCount` follows `RowCount` and `RowsPerPage`, so a longer table adds pages
-on its own. If you raise `RowsPerPage`, move `697`, `25` or `48` with it so the
-last baseline stays above the footer. Keep the first baseline below the header
-rule at 714.
+Change the layout constants at the top of the program to adjust the table.
+The program calculates how many rows fit from the first baseline, the row step
+and the clearance above the footer.
 
-`rightText` subtracts `textWidth` from the column's right edge (270 for the
-number, 552 for the square, 564 for the footer). Compare that width with the
-column before drawing. The number column runs from the left rule at 48 to 270,
-which is 222 points. Courier is fixed-width: each character is 0.6 of the font
-size, 7.2 points at size 12, so 30 characters fit in that column and 31 do not.
-A 50-character heading is 360 points wide and starts at x -90, off the page.
-If you change a column, change its right edge, the rules at 48 and 564, and the
-header rectangle (from 48, width 516, so it ends at 564) together, and compare
-`textWidth` with the new width. The drawing calls do not do that comparison.
+A string wider than its column extends to the left of the column.
+Compare `textWidth` with `NumberRight - Left` for the number column.
+At size 12, that column holds 30 Courier characters.
 
 Courier and Courier-Bold use WinAnsiEncoding. `text` and `textWidth` raise
 `PdfEncodingError` for a character outside that encoding, and `PdfValueError`
-for malformed UTF-8. Because `open` already truncated `squares.pdf`, an
-unhandled `PdfEncodingError` leaves the file at 0 bytes. Call
-`firstUnencodable` before measuring or drawing text from another source. It
-returns `-1` when every character fits, otherwise the UTF-8 byte offset of the
-first that does not. Replace that character, for example `<=` for `≤`, and
-check the replacement before measuring it.
+for malformed UTF-8. For text from another source, call `firstUnencodable`
+before `open`, since an error after the first flush leaves an incomplete PDF
+that viewers cannot open. `firstUnencodable` returns `-1` when every character
+fits, or the UTF-8 byte offset of the first that does not. Replace that
+character, for example with `<=` for `≤`, and check the replacement before
+measuring it.
 
 ```nim
 import nimPDFio
@@ -100,11 +104,6 @@ import nimPDFio
 echo sfCourier.firstUnencodable("n <= 10")  # -1
 echo sfCourier.firstUnencodable("n ≤ 10")  # 2
 ```
-
-Each page starts with a fresh `Content`, so the loop draws the header and footer
-again. The final page stops at row 60 even though it has room for more. To align
-the right edges, `rightText` measures each string with the same font and size it
-uses to draw, then subtracts that width from the column's right edge.
 
 Each `addPage` queues the page's bytes for `take`. The program writes and flushes
 that chunk before building the next page. After the last page, `finish` writes
