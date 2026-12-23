@@ -5,10 +5,12 @@ the page, the same points in the world, and the name of a coordinate system. The
 are in `nimPDFio/mapposition`. A page point is `Point` from `nimPDFio/geometry`, which
 `mapposition` exports, so a program can import both.
 
-The example writes a one-page file with the library's writer, reads it, and prints each
-control point with the latitude and longitude the file gives for it.
+The example writes a one-page file with the library's writer, reads it, and finds where a
+point of the page lies in the world. Its made-up map is in a geographic system, so it needs
+no library for coordinate systems. "Placing a point" below has the steps for every map.
 
 ```nim
+import std/math
 import nimPDFio/[filewriter, geometry, mapposition, objects, reader]
 import nimPDFio/doc/[mapread, pages]
 
@@ -47,18 +49,69 @@ proc smallMap(): string =
   w.finish(w.add(toPdf(catalog)))
   w.take()
 
+type
+  Line = array[3, float64] ## The value at x, y is `[0] + [1] * x + [2] * y`.
+
+func at(line: Line, p: Point): float64 =
+  line[0] + line[1] * float64(p.x) + line[2] * float64(p.y)
+
+func fit(points: seq[Point], values: seq[float64]): Line =
+  ## Least squares, about the middle of the points so that no large numbers cancel.
+  let count = float64(points.len)
+  var x, y, v = 0.0
+  for i, p in points:
+    x += float64(p.x) / count
+    y += float64(p.y) / count
+    v += values[i] / count
+  var xx, xy, yy, xv, yv = 0.0
+  for i, p in points:
+    let (dx, dy, dv) = (float64(p.x) - x, float64(p.y) - y, values[i] - v)
+    xx += dx * dx
+    xy += dx * dy
+    yy += dy * dy
+    xv += dx * dv
+    yv += dy * dv
+  let area = xx * yy - xy * xy
+  doAssert area > 1e-9 * xx * yy, "the control points lie on one line"
+  let alongX = (xv * yy - yv * xy) / area
+  let alongY = (yv * xx - xv * xy) / area
+  [v - alongX * x - alongY * y, alongX, alongY]
+
 var r = openPdf(smallMap())
 let sheets = r.readPages
 for map in r.mapPositions(r.page(sheets, 0)):
-  echo "EPSG ", map.epsg, ", projected: ", map.projected
-  for i, point in map.pagePoints:
-    let here: Point = point
-    let world = map.worldPoints[i]
-    echo here.x, " ", here.y, " is latitude ", world.a, ", longitude ", world.b
+  var norths, easts: seq[float64]
+  for world in map.worldPoints: # Steps 1 and 2 would transform these.
+    norths.add world.a
+    easts.add world.b
+  let north = fit(map.pagePoints, norths) # Step 3.
+  let east = fit(map.pagePoints, easts)
+  var worst = 0.0 # Step 4.
+  for i, p in map.pagePoints:
+    worst = max(worst, hypot(north.at(p) - norths[i], east.at(p) - easts[i]))
+  doAssert worst < 1e-6, "the fit misses a control point"
+  let here = Point(x: 150, y: 300) # Step 5.
+  echo "EPSG ", map.epsg, ": latitude ", north.at(here), ", longitude ", east.at(here)
 ```
 
-The library reads what the file says and converts nothing. Working out the coordinates of
-any other point takes a library for coordinate systems.
+## Placing a point
+
+The library reads what the file says and converts nothing. The steps from there to the
+coordinates of any point of the page:
+
+1. Hand `wkt`, or `epsg` when there is no `wkt`, to a library for coordinate systems, and
+   ask it for the geographic system on which that system is based. The world points are
+   degrees in that system's datum, which need not be WGS 84. When the file gives neither,
+   nothing says which datum it is.
+2. Transform the world points from the geographic system into the map's own. For a map in a
+   geographic system this changes nothing, so it needs no case of its own: do not branch on
+   `kind`, which only repeats what the file says and can be wrong. `a` is the latitude;
+   many libraries want the longitude first.
+3. Fit an affine transform from the page points to those coordinates by least squares. It
+   takes three points at least that do not lie on one line.
+4. Put the control points themselves through the fit. When one lands far from its
+   coordinates, do not place the map: the points or the system are not what the file says.
+5. Put any point of the page through the fit. Its coordinates are in the map's own system.
 
 ## What is read
 
@@ -68,26 +121,28 @@ passed over.
 
 | Field | From | Meaning |
 |---|---|---|
-| `frame` | `/BBox`, `/Bounds` | The map's outline on the page. Without `/Bounds`, or when it cannot be read, the corners of the viewport's box. |
-| `pagePoints` | `/LPTS` | Control points on the page. Without `/LPTS`, or when it is null, the corners of `/Bounds`, or else of the box. A list that is there but cannot be read is not replaced: the map is left out. |
+| `frame` | `/BBox`, `/Bounds` | The map's outline on the page. Without a usable `/Bounds`, the corners of the viewport's box. |
+| `pagePoints` | `/LPTS` | Control points on the page. |
 | `worldPoints` | `/GPTS` | The same points in the world, in the same order: latitude, then longitude, in degrees. |
-| `epsg`, `wkt`, `projected` | `/GCS` | The map's coordinate system. `projected` is false when the system is geographic, or when nothing says it is projected. `epsg` is 0 and `wkt` is empty when the file gives none. |
+| `epsg`, `wkt`, `kind` | `/GCS` | The map's coordinate system. `epsg` is 0 and `wkt` is empty when the file gives none. `kind` is what `/Type` says: `mkGeographic`, `mkProjected`, or `mkUnstated` when it says neither. It is not checked against the other two. |
 | `display` | `/DCS` | The system in which the file asks for positions to be shown, when it has one. |
 
-The corners of a box without `/Bounds` are lower left, upper left, upper right and lower
-right. The box is the same whichever two opposite corners the file names. A closed
-`/Bounds` may repeat its first corner at the end. That repeat is kept on the frame and is
-not a control point when it is the only extra pair.
+**No position is made up.** A map needs a usable `/BBox`, `/GPTS` and `/LPTS`. When one of
+them is missing or cannot be read, whatever the reason, the map is left out with a note, and
+no corners stand in for its control points. The other entries may be missing. One that is
+there, even as null, and cannot be used is passed over with a note.
 
-**World points are degrees even when `projected` is true.** They belong to the geographic
-system on which the projected one is based. Project them first to get coordinates in the
-system that `epsg` and `wkt` name.
+The corners of a box without `/Bounds` are lower left, upper left, upper right and lower
+right. The box is the same whichever two opposite corners the file names.
+
+**World points are degrees even when the system is projected.** They belong to the geographic
+system on which the projected one is based.
 
 **Page points and the frame are in the page's own units**, the same as its boxes and its
 drawing, before the page is turned by its `rotation`. UserUnit is not applied, so a page
 point compares directly with a box. Multiply a coordinate by the page's `userUnit` to get
 points (1/72 inch). A page point is a pair of `float32`. Up to 2,048 units from the
-origin, that is at most 0.00006 units off along each axis. At the default user unit of 1
+origin, that is up to about 0.00006 units off along each axis. At the default user unit of 1
 that is 0.00006 points, or 0.5 mm on the ground at 1:24,000. A larger user unit scales
 that ground error by the same amount. Up to 4,096 units, the error doubles.
 
@@ -110,10 +165,10 @@ or of the page when the viewport is written inside it.
 
 | Note | What is done |
 |---|---|
-| `nkViewportWrong` | `/VP`, an entry of it, or its `/Measure` is left out. So is a measure with `/GPTS` that is not marked as `/GEO`. |
+| `nkViewportWrong` | `/VP`, an entry of it, or its `/Measure` is left out. So is a measure with `/GPTS` that is not marked as `/GEO`, or one whose `/Subtype` is no name. |
 | `nkMapBox` | The map is left out, as nothing says where on the page it is. |
-| `nkMapBounds` | The viewport's box is the frame. An outline that cannot be read, or that has an unusable corner, is not used at all. |
-| `nkMapPairs` | The control points with a usable partner are used. The lists differ in length, or hold something that is no finite number. A closed `/Bounds` that repeats its first corner is not a missing pair when that repeat is the only extra one; the frame keeps it. |
-| `nkMapPointsFew` | The map is left out. A list that is there but cannot be read is not treated as missing, so the corners of the box or of `/Bounds` are not assumed. |
-| `nkMapSystem` | What could be read of `/GCS` or `/DCS` is there. When `/Type` and the first word of the well-known text name different kinds, the text is believed and this note is added. When neither says the system is projected, `projected` is false. |
+| `nkMapBounds` | The viewport's box is the frame. An outline that cannot be read, has fewer than three corners, or has an unusable one is not used at all. |
+| `nkMapPairs` | The control points with a usable partner are used. The lists differ in length, or hold something that is no finite number. |
+| `nkMapPointsFew` | The map is left out, as `/GPTS` and `/LPTS` give fewer than three usable pairs. Either list may be missing, unreadable or too short. |
+| `nkMapSystem` | What could be read of `/GCS` or `/DCS` is there. `/GCS` is missing, or one of the two is no dictionary, has no known `/Type`, has neither a usable `/EPSG` nor a usable `/WKT`, or has one of them that cannot be used. |
 | `nkMapTerraGo` | The page has a position in the older `/LGIDict` form, which is not read. |

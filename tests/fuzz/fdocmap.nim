@@ -32,10 +32,14 @@ proc mapSeeds*(): seq[string] =
     [
       "/LGIDict<<>>/UserUnit 2/VP[4 0 R 5 0 R 7 0 R 4 0 R]",
       "<</BBox[90 90 10 10]/Measure 6 0 R>>",
-      "<</BBox[20 20 30 30]/Measure<</Subtype/GEO/GPTS 8 0 R/DCS 9 0 R/GCS 9 0 R>>>>",
-      "<</Subtype/GEO/Bounds[0 .5 .5 1 1 .5 .5 0]/GPTS 8 0 R/GCS<</WKT(GEOGCS[])>>>>",
-      "<</Measure<</Subtype/RL>>>>", "[1.5 2 3 4 5 6 null 8 9]",
+      "<</BBox[20 20 30 30]/Measure<</Subtype/GEO/GPTS 8 0 R/LPTS[0 0 0 1 1 1]" &
+        "/DCS 9 0 R/GCS 9 0 R>>>>",
+      "<</Subtype/GEO/Bounds[0 .5 .5 1 1 .5 .5 0]/GPTS 8 0 R/LPTS 10 0 R" &
+        "/GCS<</WKT(GEOGCS[])>>>>",
+      "<</Measure<</Subtype/RL>>>>",
+      "[1.5 2 3 4 5 6 null 8 9]",
       "<</Type/PROJCS/EPSG 32613/WKT(PROJCS[\"x\"])>>",
+      "[0 .5 .5 1 1 .5 .5 0]",
     ].join(Separator),
   ]
 
@@ -68,8 +72,13 @@ proc checkMap(map: MapPosition) =
   doAssert map.worldPoints.allIt(it.a.isFinite and it.b.isFinite)
   doAssert map.epsg >= 0
 
-proc checkFile(file: string) =
-  ## A reader that keeps nothing must find the same maps.
+func canHoldMap(input: string): bool =
+  ## Whether the input names every part without which there is no map. A name can hide
+  ## its letters only behind `#`.
+  '#' in input or ["BBox", "GPTS", "LPTS"].allIt(it in input)
+
+proc checkFile(file: string, canHoldMap: bool) =
+  ## A reader that keeps nothing must find the same maps, and no part is made up.
   var opened = tryPage(file, PdfLimits(maxMapBytes: 1_000_000))
   var forgetful = tryPage(file, PdfLimits(maxMapBytes: 1_000_000, maxCachedBytes: 0))
   doAssert opened.isSome == forgetful.isSome
@@ -77,13 +86,14 @@ proc checkFile(file: string) =
     let maps = opened.get[0].tryMaps(opened.get[1])
     doAssert maps == forgetful.get[0].tryMaps(forgetful.get[1])
     doAssert opened.get[0].notes == forgetful.get[0].notes
+    doAssert canHoldMap or maps.get(@[]).len == 0
     for map in maps.get(@[]):
       checkMap(map)
 
 proc checkMaps*(input: string) {.raises: [].} =
   ## Only a PDF error may stop the reading of the maps.
   {.cast(raises: []).}:
-    checkFile(mapFile(input.split(Separator)))
+    checkFile(mapFile(input.split(Separator)), input.canHoldMap)
 
 when isMainModule:
   when defined(fuzzSeeds):

@@ -65,8 +65,9 @@ type
     nkMapPairs =
       "some of the map's control points have no usable partner and are left out"
     nkMapPointsFew =
-      "the map is left out, as it has fewer than three usable control points"
-    nkMapSystem = "the map's /GCS or /DCS is missing, or not wholly usable"
+      "the map is left out, as /GPTS and /LPTS give fewer than three usable pairs"
+    nkMapSystem =
+      "the map has no /GCS, or a /GCS or /DCS that is not wholly usable, /Type included"
     nkMapTerraGo = "the page has a map position in /LGIDict, which is not read"
 
   PdfNote* = object ## One fault that was worked around.
