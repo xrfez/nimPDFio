@@ -5,8 +5,8 @@
 ## For seed generation, use a normal Nim C build with -d:fuzzSeeds.
 ## Run the seed generator with a corpus directory.
 
-import std/[assertions, unicode]
-import nimPDFio/objects
+import std/[assertions, options, unicode]
+import nimPDFio/[limits, objects]
 import nimPDFio/fonts/sfnt
 
 type FontTable* = tuple[tag, bytes: string]
@@ -163,17 +163,40 @@ proc checkTables(font: SfntFont) {.raises: [].} =
     except PdfError:
       discard
 
+template answered(body: untyped) =
+  ## Damage is found while parsing, so only an unsupported format may refuse a question.
+  try:
+    body
+  except PdfUnsupportedError:
+    discard
+  except PdfError as error:
+    doAssert false, "a parsed font refused a question: " & error.msg
+
+proc checkDamaged(font: SfntFont) {.raises: [].} =
+  ## Of a table that was left out, nothing may be kept.
+  var last = -1
+  for tag in font.damagedTables:
+    let at = ["hmtx", "name", "post", "OS/2", "cmap"].find(tag)
+    doAssert at > last, "table listed twice, or one that a font needs"
+    last = at
+  if "name" in font.damagedTables:
+    doAssert font.familyName == "" and font.postScriptName == ""
+  if "post" in font.damagedTables:
+    doAssert font.italicAngle == 0 and not font.fixedPitch
+    answered:
+      doAssert font.glyphName(0) == ""
+  if "OS/2" in font.damagedTables:
+    doAssert font.os2.isNone
+
 proc checkGlyphs(font: SfntFont) {.raises: [].} =
   for glyph in 0 .. font.glyphCount:
-    try:
+    answered:
       let width = font.advanceWidth(glyph)
       doAssert width in 0 .. 0xFFFF
       let name = font.glyphName(glyph)
       doAssert name.len <= 255
       doAssert glyph < font.glyphCount or (width == 0 and name == ""),
         "answer for a glyph the font lacks"
-    except PdfError:
-      discard
 
 proc checkCharacters(font: SfntFont) {.raises: [].} =
   const Codes = [
@@ -193,17 +216,14 @@ proc checkCharacters(font: SfntFont) {.raises: [].} =
     high(int32).int,
   ]
   for code in Codes:
-    try:
+    answered:
       doAssert font.glyphOf(Rune(code)) in 0 ..< font.glyphCount
-    except PdfError:
-      discard
     for (platform, encoding) in [(0, 3), (1, 0), (3, 0), (3, 1), (3, 10)]:
-      try:
+      answered:
         let glyph = font.glyphOf(platform, encoding, code)
         doAssert glyph in 0 ..< font.glyphCount
         doAssert glyph == 0 or font.hasCmap(platform, encoding)
-      except PdfError:
-        discard
+        doAssert "cmap" notin font.damagedTables or not font.hasCmap(platform, encoding)
 
 proc checkFont*(data: openArray[byte]) {.raises: [].} =
   ## A font file must be refused with a PDF error or answer every question within its bounds.
@@ -217,6 +237,7 @@ proc checkFont*(data: openArray[byte]) {.raises: [].} =
       doAssert font.glyphCount in 1 .. MaxGlyphs
       doAssert font.unitsPerEm > 0
       checkTables(font)
+      checkDamaged(font)
       checkGlyphs(font)
       checkCharacters(font)
     except PdfError:
