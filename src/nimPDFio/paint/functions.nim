@@ -1,11 +1,12 @@
 ## Evaluates the functions stored in PDF files: sampled tables (type 0), exponential
-## interpolation (type 2) and stitching (type 3).
+## interpolation (type 2), stitching (type 3) and calculator programs (type 4).
 ##
-## Damaged functions raise `PdfSyntaxError`. Its `offset` is -1 when the error lies in a
-## dictionary, which has no position of its own.
+## Damaged functions raise `PdfSyntaxError`. Its `offset` counts from the start of a calculator
+## program, and is -1 when the error lies in a dictionary, which has no position of its own.
 
 import std/[algorithm, math]
 import ../[limits, objects]
+import ./calculator
 
 const
   MaxFunctionInputs* = 32 ## Maximum inputs of a function.
@@ -27,6 +28,7 @@ type
     fnSampled
     fnExponential
     fnStitching
+    fnCalculator
 
   PdfFunction* = object ## A function read by `parseFunction`.
     domain: seq[Interval] # One an input.
@@ -46,6 +48,8 @@ type
       parts: seq[PdfFunction]
       bounds: seq[float64] # The inputs at which one part gives way to the next.
       partEncode: seq[Interval]
+    of fnCalculator:
+      program: Calculator
 
   FunctionParser = object
     resolve: ResolveRef
@@ -54,6 +58,7 @@ type
     depth: int
     partCount: int
     dataBytes: int
+    programLength: int
 
 func functionError(message: string): ref PdfSyntaxError =
   result = newException(PdfSyntaxError, message)
@@ -424,6 +429,25 @@ proc evalStitching(f: PdfFunction, x: float64, outputs: var openArray[float64]) 
   )
   f.parts[i].eval([interpolate(x, source, f.partEncode[i])], outputs)
 
+# Calculator functions (type 4)
+
+proc parseCalculator(
+    p: var FunctionParser, domain, range: seq[Interval], data: string
+): PdfFunction =
+  if range.len == 0:
+    raise functionError("calculator PDF function lacks /Range")
+  let program = parseCalculator(
+    data.toOpenArrayByte(0, data.high), MaxCalculatorLength - p.programLength, p.limits
+  )
+  p.programLength += program.len
+  result = PdfFunction(
+    kind: fnCalculator,
+    domain: domain,
+    range: range,
+    outputCount: range.len,
+    program: program,
+  )
+
 # Any function
 
 proc parsePart(p: var FunctionParser, dict: PdfDict, data: sink string): PdfFunction =
@@ -449,6 +473,8 @@ proc parsePart(p: var FunctionParser, dict: PdfDict, data: sink string): PdfFunc
     result = p.parseExponential(dict, domain, range)
   elif functionType == 3:
     result = p.parseStitching(dict, domain, range)
+  elif functionType == 4:
+    result = p.parseCalculator(domain, range, data)
   else:
     raise functionError("unknown /FunctionType of a PDF function")
   dec p.depth
@@ -463,7 +489,8 @@ proc parseFunction*(
   ## Raises `PdfUnsupportedError` for a sampled function of more than `MaxSampledInputs` inputs
   ## or with cubic interpolation. Raises `PdfLimitError` past `MaxFunctionInputs`,
   ## `MaxFunctionOutputs` or `MaxFunctionParts`, when functions nest deeper than
-  ## `limits.maxDepth`, and when all their data together passes `limits.maxDecodedStreamBytes`.
+  ## `limits.maxDepth`, when all their data together passes `limits.maxDecodedStreamBytes`, and
+  ## when all their calculator programs together pass `MaxCalculatorLength`.
   var parser = FunctionParser(resolve: resolve, limits: limits)
   result = parser.parsePart(obj)
 
@@ -482,7 +509,8 @@ proc eval*(
   ## outputs are clipped to its range when it has one, and are always finite. Allocates nothing.
   ##
   ## Raises `PdfSyntaxError` unless there are exactly `inputCount` inputs and `outputCount`
-  ## outputs.
+  ## outputs, and when a calculator program divides by zero or fails in another way. Raises
+  ## `PdfLimitError` when one passes its limit of stack or work.
   if inputs.len != f.domain.len or outputs.len != f.outputCount:
     raise functionError(
       "PDF function has " & $f.domain.len & " inputs and " & $f.outputCount &
@@ -498,5 +526,7 @@ proc eval*(
     f.evalExponential(clipped[0], outputs)
   of fnStitching:
     f.evalStitching(clipped[0], outputs)
+  of fnCalculator:
+    f.program.run(clipped.toOpenArray(0, inputs.high), outputs)
   for i, interval in f.range:
     outputs[i] = clip(outputs[i], interval)

@@ -1,10 +1,11 @@
 ## Checks reading and evaluating PDF functions against values worked out by hand.
-## Before the module existed, importing it failed. Each `refused` case below fails when the
-## check it is named after is removed.
+## Before the module existed, importing it failed. Each `refused`, `limited` and
+## `unsupported` case below failed with the check it is about removed, and the clipping cases with
+## the clip removed.
 
 import std/[assertions, math, strutils]
 import nimPDFio/[limits, objects, parser]
-import nimPDFio/paint/functions
+import nimPDFio/paint/[calculator, functions]
 import ./fuzz/fpaintfunction
 
 proc parsed(s: string): PdfObject =
@@ -498,19 +499,283 @@ block totals:
       parsed(twice), resolver(@[table]), PdfLimits(maxDecodedStreamBytes: 199)
     )
 
+proc calculator(program: string, outputCount = 1, inputCount = 1): PdfFunction =
+  ## A function whose domain and range are wide enough to leave numbers alone.
+  function(
+    "<</FunctionType 4/Domain[" & repeat("-9999 9999 ", inputCount) & "]/Range[" &
+      repeat("-9999999999 9999999999 ", outputCount) & "]>>",
+    program,
+  )
+
+proc results(program: string, outputCount = 1): seq[float64] =
+  ## What a program leaves on the stack above its input, zero.
+  calculator(program, outputCount).values(0.0)
+
+proc real(x: SomeNumber): float64 =
+  float64(x)
+
+template computes(program: string, expected: varargs[float64, real]) =
+  block:
+    let got = results("{" & program & "}", expected.len)
+    doAssert near(got, expected), program & ": " & $got
+
+template holds(program: string, expected: bool) =
+  ## The program leaves a boolean.
+  computes(program & " {1} {0} ifelse", float64(ord(expected)))
+
+block calculatorArithmetic:
+  computes("-3 abs 3.5 abs", 3, 3.5)
+  computes("3 4 add 9.5 1 add", 7, 10.5)
+  computes("3 4 sub 1.5 1 sub", -1, 0.5)
+  computes("3 -4 mul .5 5 mul", -12, 2.5)
+  computes("3 2 div 4 2 div", 1.5, 2)
+  computes("7 2 idiv -7 2 idiv", 3, -3)
+  computes("5 3 mod 5 2 mod -5 3 mod", 2, 1, -2)
+  computes("4.5 neg -3 neg", -4.5, 3)
+  computes("3.2 ceiling -4.8 ceiling 99 ceiling", 4, -4, 99)
+  computes("3.2 floor -4.8 floor 99 floor", 3, -5, 99)
+  computes("3.2 round 6.5 round -4.8 round -6.5 round 99 round", 3, 7, -5, -6, 99)
+  computes("3.2 truncate -4.8 truncate 99 truncate", 3, -4, 99)
+  computes("2.25 sqrt 0 sqrt", 1.5, 0)
+  computes("0 sin 30 sin 90 sin -90 sin 750 sin", 0, 0.5, 1, -1, 0.5)
+  computes("0 cos 60 cos 90 cos 180 cos", 1, 0.5, 0, -1)
+  computes("0 1 atan 1 0 atan -100 0 atan 4 4 atan 0 -1 atan", 0, 90, 270, 45, 180)
+  computes("9 0.5 exp -9 -1 exp 2 10 exp", 3, -1 / 9, 1024)
+  computes("10 ln 100 ln 1 ln", 2.302585092994046, 4.605170185988092, 0)
+  computes("10 log 100 log", 1, 2)
+  computes("3.7 cvi -47.8 cvi 520 cvi", 3, -47, 520)
+  computes("3 cvr", 3)
+
+block calculatorIntegers:
+  # What an operator leaves shows in which operators take it: idiv takes integers only.
+  computes("7 abs 1 add 2 mul 1 sub neg round 2 idiv", -7)
+  computes("7.9 cvi 2 idiv", 3)
+  for real in ["7.0", "7 cvr", "14 2 div", "49 sqrt", "7.2 floor", "3.5 2 mul"]:
+    refused("expected an integer"):
+      discard results("{" & real & " 2 idiv}")
+  # An integer past 32 bits becomes a real.
+  computes("2147483647 1 add", 2147483648.0)
+  computes("-2147483648 neg", 2147483648.0)
+  computes("-2147483648 -1 idiv", 2147483648.0)
+  computes("4000000000", 4000000000.0)
+  refused("expected an integer"):
+    discard results("{2147483647 1 add 2 idiv}")
+
+block calculatorLogic:
+  holds("true", true)
+  holds("false", false)
+  holds("4.0 4 eq", true)
+  holds("4 5 eq", false)
+  holds("true true eq", true)
+  holds("true 1 eq", false)
+  holds("4 5 ne", true)
+  holds("4 4 ne", false)
+  holds("5 4 gt", true)
+  holds("4 4 gt", false)
+  holds("4 4 ge", true)
+  holds("3 4 ge", false)
+  holds("3 4 lt", true)
+  holds("4 4 lt", false)
+  holds("4 4 le", true)
+  holds("5 4 le", false)
+  holds("true false and", false)
+  holds("true true and", true)
+  holds("true false or", true)
+  holds("false false or", false)
+  holds("true true xor", false)
+  holds("true false xor", true)
+  holds("true not", false)
+  computes("99 1 and 52 7 and", 1, 4)
+  computes("17 5 or", 21)
+  computes("7 3 xor 12 3 xor", 4, 15)
+  computes("52 not", -53)
+  computes("7 3 bitshift 142 -3 bitshift", 56, 17)
+  computes("1 31 bitshift 1 32 bitshift 1 -32 bitshift", -2147483648.0, 0, 0)
+  computes("-1 -28 bitshift", 15)
+
+block calculatorStack:
+  computes("1 2 3 pop", 1, 2)
+  computes("1 2 exch", 2, 1)
+  computes("1 dup", 1, 1)
+  computes("1 2 3 2 copy", 1, 2, 3, 2, 3)
+  computes("1 2 0 copy", 1, 2)
+  computes("1 2 3 0 index", 1, 2, 3, 3)
+  computes("1 2 3 2 index", 1, 2, 3, 1)
+  computes("1 2 3 3 1 roll", 3, 1, 2)
+  computes("1 2 3 3 -1 roll", 2, 3, 1)
+  computes("1 2 3 3 0 roll", 1, 2, 3)
+  computes("1 2 3 2 5 roll", 1, 3, 2)
+  computes("1 2 3 3 2147483647 roll", 3, 1, 2)
+  computes("1 2 0 7 roll", 1, 2)
+
+block calculatorConditions:
+  computes("5 true {pop 6} if", 6)
+  computes("5 false {pop 6} if", 5)
+  computes("true {1}{2} ifelse false {1}{2} ifelse", 1, 2)
+  computes("5 true {} if false {}{} ifelse", 5)
+  let sign = calculator(
+    "{dup 0 lt {pop -1} {dup 0 gt {5 gt {2} {1} ifelse} {pop 0} ifelse} ifelse}"
+  )
+  for (x, y) in {-3.0: -1.0, 0.0: 0.0, 3.0: 1.0, 7.0: 2.0}:
+    sign.gives([x], [y])
+  let clamped = calculator("{dup 1 gt {pop 1 dup 0 gt {2 mul} if} if}")
+  clamped.gives([0.5], [0.5])
+  clamped.gives([9.0], [2.0])
+
+block calculatorSyntax:
+  computes("% a comment } {" & "\r1%\n2 add", 3)
+  computes("1 true{2}if", 1, 2)
+  doAssert results("  %x" & "\n{4}\n%end\n\x00") == @[4.0]
+  refused("lacks its opening brace at byte 0"):
+    discard calculator("")
+  refused("lacks its opening brace at byte 1"):
+    discard calculator(" 1 }")
+  refused("unterminated PDF calculator function at byte 3"):
+    discard calculator("{1 ")
+  refused("expected if in a PDF calculator function at byte 10"):
+    discard calculator("{true {1 }")
+  refused("data after the end of a PDF calculator function at byte 4"):
+    discard calculator("{1} }")
+  refused("unknown operator in a PDF calculator function at byte 3"):
+    discard calculator("{1 foo}")
+  for word in ["if", "ifelse", "Add", "ab_s", "(push)", "inf"]:
+    refused(" at byte 1"):
+      discard calculator("{" & word & "}")
+  refused("expected if in a PDF calculator function at byte 9"):
+    discard calculator("{true {1}ifelse}")
+  refused("expected ifelse in a PDF calculator function at byte 12"):
+    discard calculator("{true {1}{2}if}")
+  refused("unexpected token in a PDF calculator function at byte 1"):
+    discard calculator("{/abs}")
+  refused("calculator PDF function lacks /Range"):
+    discard function("<</FunctionType 4/Domain[0 1]>>", "{}")
+
+block calculatorNoResult:
+  for program in [
+    "1 0 div", "0 0 div", "1 0.0 div", "-1 sqrt", "0 ln", "-1 ln", "0 log", "0 -1 exp",
+    "-8 0.5 exp", "10 999 exp", "10 300 exp dup mul", "10 308 exp dup add",
+  ]:
+    refused("result is not a finite number"):
+      discard results("{" & program & "}")
+  for program in ["1 0 idiv", "1 0 mod"]:
+    refused("division by zero in a PDF calculator function at byte 5"):
+      discard results("{" & program & "}")
+  refused("angle of zero by zero"):
+    discard results("{0 0 atan}")
+  for program in ["2147483648 cvi", "-2147483649.5 cvi", "10 300 exp cvi"]:
+    refused("does not fit an integer"):
+      discard results("{" & program & "}")
+  # Only the branch taken counts.
+  computes("0 0 ne {1 0 div} {8} ifelse", 8)
+
+block calculatorOperands:
+  let empty = [
+    "pop pop", "pop dup", "exch", "add", "pop abs", "pop not", "pop {1} if", "pop 1 eq",
+    "pop 1 and",
+  ]
+  for program in empty:
+    refused("stack is empty"):
+      discard results("{" & program & "}")
+  refused("stack is empty in a PDF calculator function at byte 5"):
+    discard results("{pop pop 1}")
+  refused("stack is empty"):
+    discard results("{1}", 3)
+  for program in [
+    "true abs", "true 1 add", "1 true lt", "true sqrt", "true cvi", "true"
+  ]:
+    refused("expected a number"):
+      discard results("{" & program & "}")
+  for program in ["1.0 1 bitshift", "1 1.0 mod", "1.0 copy", "1.0 index", "1 1.0 roll"]:
+    refused("expected an integer"):
+      discard results("{" & program & "}")
+  for program in ["1 {2} if", "1.0 {2}{3} ifelse"]:
+    refused("expected a boolean"):
+      discard results("{" & program & "}")
+  refused("expected an integer or a boolean"):
+    discard results("{1.0 not}")
+  for program in ["true 1 and", "1.0 1.0 or", "1 1.0 xor"]:
+    refused("expected two integers or two booleans"):
+      discard results("{" & program & "}")
+  for program in ["-1 copy", "2 copy", "-1 index", "2 index", "-1 0 roll", "2 0 roll"]:
+    refused("count does not fit the stack"):
+      discard results("{" & program & "}")
+  refused("index is past the stack"):
+    discard results("{1 index}")
+
+block calculatorLimits:
+  # The input is the first of the hundred values.
+  doAssert results("{" & repeat("7 ", MaxCalculatorStack - 1) & "}") == @[7.0]
+  limited("maxCalculatorStack"):
+    discard results("{" & repeat("7 ", MaxCalculatorStack) & "}")
+  limited("maxCalculatorStack"):
+    discard results("{" & repeat("7 ", 59) & "50 copy}")
+
+  let longest = "{" & repeat("neg ", MaxCalculatorLength) & "}"
+  doAssert results(longest) == @[0.0]
+  limited("maxCalculatorLength"):
+    discard calculator("{" & repeat("neg ", MaxCalculatorLength + 1) & "}")
+  # The programs of all parts are counted together.
+  let part =
+    toPdf(parsed("<</FunctionType 4/Domain[0 1]/Range[0 1]>>").dictVal, longest)
+  limited("maxCalculatorLength"):
+    discard parseFunction(
+      parsed("<<" & Stitching & "/Bounds[.5]/Encode[0 1 0 1]/Functions[1 0 R 1 0 R]>>"),
+      resolver(@[part]),
+    )
+
+  # A thousand rolls of 97 values pass the limit, although the program is short.
+  let full = "{" & repeat("7 ", 97)
+  doAssert results(full & repeat("97 1 roll ", 900) & "}") == @[7.0]
+  limited("maxCalculatorWork"):
+    discard results(full & repeat("97 1 roll ", 1100) & "}")
+
+  proc nestedProgram(levels: int): string =
+    # The braces of the program itself are a level.
+    "{5" & repeat(" true {", levels - 1) & repeat("} if", levels - 1) & "}"
+
+  doAssert results(nestedProgram(MaxPdfDepth)) == @[5.0]
+  limited("maxDepth"):
+    discard calculator(nestedProgram(MaxPdfDepth + 1))
+  limited("maxDepth"):
+    discard calculator(repeat("{", 100_000))
+  # The caller can lower the depth, not raise it.
+  let empty = parsed("<</FunctionType 4/Domain[0 1]/Range[0 1]>>").dictVal
+  for (levels, maxDepth) in {3: 2, MaxPdfDepth + 1: high(int)}:
+    limited("maxDepth"):
+      discard parseFunction(
+        toPdf(empty, nestedProgram(levels)), noObjects, PdfLimits(maxDepth: maxDepth)
+      )
+
+block calculatorFunction:
+  # The inputs lie on the stack in order, the outputs come off it likewise, both clipped.
+  let f = function(
+    "<</FunctionType 4/Domain[0 1 0 10]/Range[0 5 -1 1 0 100]>>",
+    "{2 copy add 3 1 roll sub 42}",
+  )
+  f.gives([1.0, 2.0], [3.0, -1.0, 42.0])
+  f.gives([9.0, 3.5], [4.5, -1.0, 42.0])
+  f.gives([0.5, 99.0], [5.0, -1.0, 42.0])
+  # What lies below the outputs is left alone.
+  calculator("{1 2 3}", 2).gives([0.0], [2.0, 3.0])
+
 block noAllocation:
   let table =
     toPdf(parsed("<<" & Sampled & "/Size[2]/BitsPerSample 8>>").dictVal, "\x00\xff")
+  let program = toPdf(
+    parsed("<</FunctionType 4/Domain[0 1]/Range[0 1]>>").dictVal,
+    "{dup 0.8 lt {1 1 roll} {dup mul sqrt 1 copy pop} ifelse}",
+  )
   let f = parseFunction(
     parsed(
-      "<<" & Stitching & "/Bounds[.5]/Encode[0 1 0 1]/Functions[1 0 R " & Linear & "]>>"
+      "<<" & Stitching & "/Bounds[.3 .6]/Encode[0 1 0 1 0 1]/Functions[1 0 R " & Linear &
+        " 2 0 R]>>"
     ),
-    resolver(@[table]),
+    resolver(@[table, program]),
   )
   var outputs = [0.0]
   let start = getAllocStats()
-  f.eval([0.25], outputs)
-  f.eval([0.75], outputs)
+  for x in [0.25, 0.5, 0.7, 0.9]:
+    f.eval([x], outputs)
   let evaluated = getAllocStats()
   doAssert evaluated == start, "eval allocated memory"
   # The counter runs only with the define in this file's .nims.

@@ -26,6 +26,12 @@ proc functionSeeds*(): seq[string] =
     "<</FunctionType 2/Domain[0 1]/C0[1 0 0.5]/C1[0 1 .25]/N 1.5>>|",
     "<</FunctionType 3/Domain[0 1]/Bounds[0.5]/Encode[0 1 1 0]/Functions[2 0 R 2 0 R]>>" &
       "<</FunctionType 2/Domain[0 1]/N 1>>|",
+    "<</FunctionType 4/Domain[-1 1 0 1]/Range[0 1 0 9]/Length 9>>|" &
+      "{2 copy gt {exch pop 3 mul} {pop dup 0 lt {neg} if} ifelse % note\n dup sqrt 1 index}",
+    "<</FunctionType 4/Domain[-9 9]/Range[0 1]/Length 9>>|" &
+      "{cvi dup 3 bitshift 7 and exch 2 idiv 5 mod xor 2 1 roll 4 -1 roll true not and}",
+    "<</FunctionType 4/Domain[-9 9]/Range[0 1]/Length 9>>|" &
+      "{dup sin exch cos atan 90 div 2 exp 1 add ln round truncate cvr 0.5 eq {1} {0} ifelse}",
     "<</FunctionType 3/Domain[0 1]/Bounds[]/Encode[0 1]/Functions[1 0 R]>>|",
   ]
 
