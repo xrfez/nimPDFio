@@ -30,7 +30,7 @@ type
     fixedPitch*: bool ## All glyphs have the same advance.
 
   Face = object
-    names, widths: int
+    nameTable, widthTable: int ## Indexes into Names and Widths.
     metrics: Std14Metrics
 
 func height(field: string): Option[int] {.compileTime.} =
@@ -44,8 +44,8 @@ proc readFaces(): array[Std14Font, Face] {.compileTime.} =
     let f = line.splitWhitespace()
     let font = parseEnum[Std14Font](f[0])
     result[font] = Face(
-      names: parseInt(f[1]),
-      widths: parseInt(f[2]),
+      nameTable: parseInt(f[1]),
+      widthTable: parseInt(f[2]),
       metrics: Std14Metrics(
         ascent: height(f[3]),
         descent: height(f[4]),
@@ -82,29 +82,45 @@ func glyphWidth*(font: Std14Font, name: string): Option[int] {.raises: [].} =
   ## Returns the advance in thousandths of the font size, or none if the
   ## exact glyph name is absent, even for a fixed-pitch font.
   let face = Faces[font]
-  let index = Names[face.names].binarySearch(name)
+  let index = Names[face.nameTable].binarySearch(name)
   if index >= 0:
-    result = some(int(Widths[face.widths][index]))
+    result = some(int(Widths[face.widthTable][index]))
   else:
     result = none(int)
 
 proc fontNames(): seq[tuple[name: string, font: Std14Font]] {.compileTime.} =
+  # Written without spaces. Arial Narrow, Arial Black and Arial Unicode MS have other widths.
   const aliases = [
     Courier: "CourierNew CourierNewPSMT",
-    CourierBold: "CourierNew,Bold CourierNew-Bold CourierNewPS-BoldMT",
-    CourierOblique: "CourierNew,Italic CourierNew-Italic CourierNewPS-ItalicMT",
+    CourierBold: "Courier,Bold CourierNew,Bold CourierNew-Bold CourierNewPS-BoldMT",
+    CourierOblique:
+      "Courier,Italic Courier-Italic " &
+      "CourierNew,Italic CourierNew-Italic CourierNewPS-ItalicMT",
     CourierBoldOblique:
+      "Courier,BoldItalic Courier-BoldItalic " &
       "CourierNew,BoldItalic CourierNew-BoldItalic CourierNewPS-BoldItalicMT",
     Helvetica: "Arial ArialMT",
-    HelveticaBold: "Arial,Bold Arial-Bold Arial-BoldMT",
-    HelveticaOblique: "Arial,Italic Arial-Italic Arial-ItalicMT",
-    HelveticaBoldOblique: "Arial,BoldItalic Arial-BoldItalic Arial-BoldItalicMT",
-    TimesRoman: "TimesNewRoman TimesNewRomanPSMT",
-    TimesBold: "TimesNewRoman,Bold TimesNewRoman-Bold TimesNewRomanPS-BoldMT",
-    TimesItalic: "TimesNewRoman,Italic TimesNewRoman-Italic TimesNewRomanPS-ItalicMT",
+    HelveticaBold: "Helvetica,Bold Arial,Bold Arial-Bold Arial-BoldMT",
+    HelveticaOblique:
+      "Helvetica,Italic Helvetica-Italic Arial,Italic Arial-Italic Arial-ItalicMT",
+    HelveticaBoldOblique:
+      "Helvetica,BoldItalic Helvetica-BoldItalic " &
+      "Arial,BoldItalic Arial-BoldItalic Arial-BoldItalicMT",
+    TimesRoman: "Times TimesNewRoman TimesNewRomanPS TimesNewRomanPSMT",
+    TimesBold:
+      "Times,Bold TimesNewRoman,Bold TimesNewRoman-Bold " &
+      "TimesNewRomanPS,Bold TimesNewRomanPS-Bold TimesNewRomanPS-BoldMT",
+    TimesItalic:
+      "Times,Italic TimesNewRoman,Italic TimesNewRoman-Italic " &
+      "TimesNewRomanPS,Italic TimesNewRomanPS-Italic TimesNewRomanPS-ItalicMT",
     TimesBoldItalic:
-      "TimesNewRoman,BoldItalic TimesNewRoman-BoldItalic TimesNewRomanPS-BoldItalicMT",
-    Symbol: "",
+      "Times,BoldItalic TimesNewRoman,BoldItalic TimesNewRoman-BoldItalic " &
+      "TimesNewRomanPS,BoldItalic TimesNewRomanPS-BoldItalic TimesNewRomanPS-BoldItalicMT",
+    Symbol:
+      "Symbol,Bold Symbol-Bold Symbol,Italic Symbol-Italic " &
+      "Symbol,BoldItalic Symbol-BoldItalic " &
+      "SymbolMT SymbolMT,Bold SymbolMT-Bold SymbolMT,Italic SymbolMT-Italic " &
+      "SymbolMT,BoldItalic SymbolMT-BoldItalic",
     ZapfDingbats: "",
   ]
   result = @[]
@@ -115,14 +131,26 @@ proc fontNames(): seq[tuple[name: string, font: Std14Font]] {.compileTime.} =
 
 const BaseNames = fontNames()
 
-func std14Font*(name: string): Option[Std14Font] {.raises: [].} =
-  ## Matches a decoded BaseFont name without its slash, including Arial,
-  ## CourierNew and TimesNewRoman aliases. Ignores one six-capital subset
-  ## tag followed by '+'. Other names return none.
+func findStd14Font*(name: string): Option[Std14Font] {.raises: [].} =
+  ## Finds the standard font that a decoded BaseFont name, without its slash,
+  ## stands for. Besides the 14 names it knows Courier, CourierNew, Helvetica,
+  ## Arial, Times, TimesNewRoman, TimesNewRomanPS, Symbol and SymbolMT, each
+  ## alone or with Bold, Italic or BoldItalic after a comma or a hyphen, and
+  ## PostScript names such as Arial-BoldMT. Every style of Symbol gives Symbol,
+  ## which has one set of widths. Case matters, spaces do not. Other names
+  ## return none.
+  ##
+  ## Use the result as a last resort: the file's own `/Widths` and embedded
+  ## font come first. A subset mark (six capitals and '+') is ignored here,
+  ## but it means that the file carries its own font, whose widths may differ.
+  ## A caller that falls back on these widths should report it, so that they
+  ## are not taken for the file's own.
+  let compact = name.replace(" ", "")
   var start = 0
-  if name.len >= 7 and name[6] == '+' and name.skipWhile({'A' .. 'Z'}) == 6:
+  if compact.len >= 7 and compact[6] == '+' and compact.skipWhile({'A' .. 'Z'}) == 6:
     start = 7
   for entry in BaseNames:
-    if name.toOpenArray(start, name.high) == entry.name.toOpenArray(0, entry.name.high):
+    if compact.toOpenArray(start, compact.high) ==
+        entry.name.toOpenArray(0, entry.name.high):
       return some(entry.font)
   result = none(Std14Font)

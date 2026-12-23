@@ -49,6 +49,12 @@ proc table(name: string, rows: seq[seq[string]]): string =
     result.add '\n'
   result.add "\"\"\"\n"
 
+proc adobeTerms(): string =
+  ## The last paragraph of Adobe's readme, unchanged, as Nim comment lines.
+  result = ""
+  for line in readFile(Data / "readme.txt").strip.split("\n\n")[^1].splitLines:
+    result.add "# " & line.strip & "\n"
+
 proc generateStd14*(): string =
   ## Returns the Nim source made from the bundled Adobe font metrics.
   var
@@ -80,7 +86,9 @@ proc generateStd14*(): string =
     "# Font tables made from tests/data/fonts/afm/*.afm by tools/makestd14.nim.\n"
   for notice in notices:
     result.add "# " & notice & "\n"
-  result.add "# See tests/data/fonts/afm/readme.txt for terms of use.\n\n"
+  result.add "#\n# The widths and font-wide values are Adobe's; the layout is not, and the rest of each\n"
+  result.add "# AFM file is left out. Adobe's terms, from the readme.txt beside those files:\n#\n"
+  result.add adobeTerms() & "\n"
   result.add "# Name, glyph table, width table, ascent, descent, cap height, box, angle, fixed pitch.\n"
   result.add "const FaceData = \"\"\"\n" & faces & "\"\"\"\n\n"
   result.add table("NameData", names)

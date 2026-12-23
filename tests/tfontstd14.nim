@@ -2,6 +2,8 @@
 ## names. Removing subset checks accepts malformed tags or loses tagged fonts.
 ## Removing missing-height handling breaks Symbol. Changing table sharing,
 ## notice deduplication or row spacing makes the generated source differ.
+## Removing any alias, or the dropping of spaces, loses a name in `aliases` or
+## `spaces`. Leaving Adobe's terms out of the tool fails `adobeTerms`.
 import std/[assertions, options, os, strutils, tables]
 import nimPDFio/fonts/std14
 import ../tools/makestd14
@@ -12,8 +14,8 @@ block adobeMetrics:
   var count = 0
   for font in Std14Font:
     let name = $font
-    doAssert std14Font(name) == some(font), name
-    doAssert std14Font("ABCDEF+" & name) == some(font), name
+    doAssert findStd14Font(name) == some(font), name
+    doAssert findStd14Font("ABCDEF+" & name) == some(font), name
     var fields = initTable[string, string]()
     var glyphs = 0
     for line in lines(Root / "tests/data/fonts/afm" / (name & ".afm")):
@@ -47,42 +49,69 @@ block adobeMetrics:
   doAssert Std14Font.Courier.glyphWidth("Alpha").isNone
   doAssert Std14Font.ZapfDingbats.glyphWidth("Alpha").isNone
 
-proc checkStyle(family, ps: string, fonts: array[4, Std14Font]) =
-  for i, style in ["", "Bold", "Italic", "BoldItalic"]:
-    let suffix =
-      if i == 0:
-        ""
-      else:
-        "-" & style
-    let comma =
-      if i == 0:
-        ""
-      else:
-        "," & style
-    for alias in [family & comma, family & suffix, ps & suffix & "MT"]:
-      doAssert std14Font(alias) == some(fonts[i]), alias
-      doAssert std14Font("ZYXWVU+" & alias) == some(fonts[i]), alias
+proc checkFont(name: string, font: Std14Font) =
+  doAssert findStd14Font(name) == some(font), name
+  doAssert findStd14Font("ZYXWVU+" & name) == some(font), "subset of " & name
+
+proc checkStyles(family: string, fonts: array[4, Std14Font]) =
+  checkFont(family, fonts[0])
+  for i, style in ["Bold", "Italic", "BoldItalic"]:
+    checkFont(family & "," & style, fonts[i + 1])
+    checkFont(family & "-" & style, fonts[i + 1])
+
+proc checkPostScript(family: string, fonts: array[4, Std14Font]) =
+  for i, style in ["", "-Bold", "-Italic", "-BoldItalic"]:
+    checkFont(family & style & "MT", fonts[i])
+
+const
+  CourierFonts = [Courier, CourierBold, CourierOblique, CourierBoldOblique]
+  HelveticaFonts = [Helvetica, HelveticaBold, HelveticaOblique, HelveticaBoldOblique]
+  TimesFonts = [TimesRoman, TimesBold, TimesItalic, TimesBoldItalic]
+  SymbolFonts = [Std14Font.Symbol, Symbol, Symbol, Symbol]
 
 block aliases:
-  checkStyle(
-    "Arial", "Arial", [Helvetica, HelveticaBold, HelveticaOblique, HelveticaBoldOblique]
-  )
-  checkStyle(
-    "TimesNewRoman",
-    "TimesNewRomanPS",
-    [TimesRoman, TimesBold, TimesItalic, TimesBoldItalic],
-  )
-  checkStyle(
-    "CourierNew",
-    "CourierNewPS",
-    [Courier, CourierBold, CourierOblique, CourierBoldOblique],
-  )
+  for family in ["Courier", "CourierNew"]:
+    checkStyles(family, CourierFonts)
+  for family in ["Helvetica", "Arial"]:
+    checkStyles(family, HelveticaFonts)
+  for family in ["Times", "TimesNewRoman", "TimesNewRomanPS"]:
+    checkStyles(family, TimesFonts)
+  for family in ["Symbol", "SymbolMT"]:
+    checkStyles(family, SymbolFonts)
+  checkPostScript("CourierNewPS", CourierFonts)
+  checkPostScript("Arial", HelveticaFonts)
+  checkPostScript("TimesNewRomanPS", TimesFonts)
+
+block spaces:
+  checkStyles("Courier New", CourierFonts)
+  checkStyles("Times New Roman", TimesFonts)
+  checkFont(" Times New Roman, Bold Italic ", TimesBoldItalic)
+  checkFont("Zapf Dingbats", ZapfDingbats)
+  doAssert findStd14Font("ABCDEF + Courier New") == some(Courier)
+
+block lookalikes:
   for bad in [
     "", "Arial-Black", "Helvetica-Narrow", "ABCDEF-Arial", "ABCDEFGArial",
     "ABCDE1+Arial", "AbCDEF+Arial", "ABCDE+Arial", "ABCDEFG+Arial", "ABCDEF+",
-    "ABCDEF+Arial-Black", "ABCDEF+ABCDEF+Arial", "arial", "Arial\0",
+    "ABCDEF+Arial-Black", "ArialNarrow", "ArialNarrow,Bold", "ArialNarrow-Bold",
+    "Arial Narrow", "Arial Black", "ArialUnicodeMS", "Arial Unicode MS",
+    "TimesNewRomanMT", "TimesTen", "Symbols", "Helvetica,", "Helvetica,Black", " ",
+    "ABCDEF+ ", "ABCDEF+ABCDEF+Arial", "arial", "Arial\0",
   ]:
-    doAssert std14Font(bad).isNone, "unexpected font " & bad
+    doAssert findStd14Font(bad).isNone, "unexpected font " & bad
+
+block adobeTerms:
+  # Compared as words, so that the test does not depend on the tool's line breaks.
+  let readme = readFile(Root / "tests/data/fonts/afm/readme.txt")
+  let start = readme.find("This file and the 14 PostScript(R) AFM files")
+  doAssert start >= 0
+  let terms = readme.substr(start).splitWhitespace.join(" ")
+  doAssert terms.endsWith("to support the use of the AFM files.")
+  var head = ""
+  for line in lines(Root / "src/nimPDFio/fonts/std14data.nim"):
+    if line.startsWith("#"):
+      head.add line.substr(1) & " "
+  doAssert terms in head.splitWhitespace.join(" "), "Adobe's terms are not in full"
 
 block generated:
   doAssert generateStd14() == readFile(Root / "src/nimPDFio/fonts/std14data.nim")

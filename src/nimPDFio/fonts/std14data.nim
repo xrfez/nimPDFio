@@ -5,7 +5,17 @@
 # Copyright (c) 1985, 1987, 1989, 1990, 1997 Adobe Systems Incorporated. All rights reserved.
 # Copyright (c) 1985, 1987, 1989, 1990, 1993, 1997 Adobe Systems Incorporated.  All Rights Reserved.Times is a trademark of Linotype-Hell AG and/or its subsidiaries.
 # Copyright (c) 1985, 1987, 1988, 1989, 1997 Adobe Systems Incorporated. All Rights Reserved.ITC Zapf Dingbats is a registered trademark of International Typeface Corporation.
-# See tests/data/fonts/afm/readme.txt for terms of use.
+#
+# The widths and font-wide values are Adobe's; the layout is not, and the rest of each
+# AFM file is left out. Adobe's terms, from the readme.txt beside those files:
+#
+# This file and the 14 PostScript(R) AFM files it accompanies may be used, copied,
+# and distributed for any purpose and without charge, with or without modification,
+# provided that all copyright notices are retained; that the AFM files are not
+# distributed without this file; that all modifications to this file or any of
+# the AFM files are prominently noted in the modified file(s); and that this
+# paragraph is not modified. Adobe Systems has no responsibility or obligation
+# to support the use of the AFM files.
 
 # Name, glyph table, width table, ascent, descent, cap height, box, angle, fixed pitch.
 const FaceData = """
