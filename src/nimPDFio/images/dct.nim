@@ -5,13 +5,15 @@ import std/options
 import ../[jpeg, objects]
 import ./raw
 
-type JpegInfo* = object ## What the headers of a JPEG stream say.
+type DctInfo* = object ## What the headers of a JPEG stream say.
   width*, height*: int
   components*: int ## 1 grey, 3 colour, 4 CMYK or YCCK
   bitsPerComponent*: int ## 8
-  adobe*: bool
-    ## an Adobe APP14 segment is there. A four-component file with one usually
-    ## stores 255 minus the ink (see `jpegDecode`).
+  adobeTransform*: Option[int]
+    ## the Adobe APP14 transform byte when that mark stands before the first
+    ## scan (none: no mark). A writer sets /ColorTransform from it: 0 when the
+    ## byte is 0, 1 when the byte is anything else, and leaves the entry out
+    ## when there is no mark.
 
 proc headers(src: openArray[byte]): jpeg.JpegResult =
   ## The frame header's facts, whatever the picture's size.
@@ -19,28 +21,70 @@ proc headers(src: openArray[byte]): jpeg.JpegResult =
   if result.status != jsOk:
     raise newException(PdfError, "JPEG: " & describe(result.status))
 
-proc jpegInfo*(src: openArray[byte]): JpegInfo =
+func adobeBeforeScan(src: openArray[byte]): Option[int] =
+  ## Transform byte of the last Adobe APP14 segment before the first scan.
+  ## `peekJpeg` stops at the frame header, so a mark after it is read here.
+  ## A length that does not fit ends the walk: a damaged header raises nothing.
+  if src.len >= 2 and src[0] == 0xFF and src[1] == 0xD8:
+    var p = 2
+    var walking = true
+    while walking and p < src.len:
+      if src[p] != 0xFF:
+        walking = false
+      else:
+        while p < src.len and src[p] == 0xFF:
+          inc p
+        if p >= src.len:
+          walking = false
+        else:
+          let m = int(src[p])
+          inc p
+          if m == 0 or m == 0xD8 or m == 0xD9:
+            walking = false
+          elif m == 0x01 or (m >= 0xD0 and m <= 0xD7):
+            discard
+          elif p + 1 >= src.len:
+            walking = false
+          else:
+            let len = (int(src[p]) shl 8) or int(src[p + 1])
+            if len < 2 or int64(p) + int64(len) > int64(src.len):
+              walking = false
+            elif m == 0xDA:
+              walking = false
+            else:
+              let a = p + 2
+              let b = p + len
+              if m == 0xEE and b - a >= 12 and src[a] == byte('A') and
+                  src[a + 1] == byte('d') and src[a + 2] == byte('o') and
+                  src[a + 3] == byte('b') and src[a + 4] == byte('e'):
+                result = some(int(src[a + 11]))
+              p = b
+
+proc jpegInfo*(src: openArray[byte]): DctInfo =
   ## Reads the headers of a JPEG stream without decoding it, for a writer that
-  ## stores the stream as it is. What follows the frame header is not looked at,
-  ## so a stream that is cut or damaged there passes.
+  ## stores the stream as it is. Markers are walked up to the first scan, so an
+  ## Adobe mark after the frame header is seen; a cut or a damaged length there
+  ## ends that walk and the headers still pass.
   ##
   ## Raises `PdfError` when the headers cannot be read or name a kind of JPEG
   ## that is not supported.
   let info = headers(src).info
-  JpegInfo(
+  DctInfo(
     width: info.width,
     height: info.height,
     components: info.components,
     bitsPerComponent: info.precision,
-    adobe: info.adobe,
+    adobeTransform: adobeBeforeScan(src),
   )
 
-func colourModel(info: jpeg.JpegInfo, colorTransform: Option[int]): JpegColour =
-  ## How the components are coded. An Adobe segment in the stream wins over
+func colourModel(
+    info: jpeg.JpegInfo, adobe: Option[int], colorTransform: Option[int]
+): JpegColour =
+  ## How the components are coded. An Adobe mark before the first scan wins over
   ## /ColorTransform; with neither, the stream's own rule decides.
   let transformed =
-    if info.adobe:
-      some(info.adobeTransform != 0)
+    if adobe.isSome:
+      some(adobe.get != 0)
     elif colorTransform == some(0):
       some(false)
     elif colorTransform == some(1):
@@ -80,23 +124,27 @@ proc jpegDecode*(
   ## Decodes a JPEG stream into 8-bit samples of 1 (grey), 3 (RGB) or 4 (CMYK)
   ## components. A stream that is cut or damaged gives the picture as far as it
   ## goes, with zero samples where nothing was decoded; see `RawImage.status`.
+  ## A file cut before anything was decoded is `rsCut` with no decoded rows.
   ##
   ## `colorTransform` is the /ColorTransform of the PDF stream's parameters: 1 says
   ## that three components are YCbCr and four are YCCK, 0 that they are RGB or
-  ## CMYK. An Adobe segment in the JPEG data overrides it. With neither (or
-  ## another value), three components are YCbCr, unless the stream has no JFIF
-  ## segment and names its components R, G and B; four are CMYK.
+  ## CMYK. An Adobe mark anywhere before the first scan wins over it, whether the
+  ## mark stands before the frame header or after it. With neither (or another
+  ## value), three components are YCbCr, unless the stream has no JFIF segment
+  ## and names its components R, G and B; four are CMYK.
   ##
-  ## Four components come out as stored; nothing is inverted, though Adobe's
-  ## programs store 255 minus the ink. In a PDF the image's /Decode array says
-  ## so: the caller has to apply /Decode to these samples, and must not invert
-  ## them because of an Adobe segment. A writer that puts such a file into a PDF
-  ## has to give it the /Decode array `[1 0 1 0 1 0 1 0]`.
+  ## YCCK comes out as CMYK. A file that already stores CMYK is not converted.
+  ## Nothing is inverted, though a four-component file with an Adobe mark stores
+  ## 255 minus the ink. The caller applies the image's /Decode array to these
+  ## samples, and must not invert them because of an Adobe mark. The /Decode
+  ## array for a writer is for four-component files with an Adobe mark only:
+  ## `[1 0 1 0 1 0 1 0]`. A four-component file without that mark is not inverted.
   ##
   ## Raises `PdfError` when the picture has more than `maxPixels` pixels (before
-  ## its memory is taken) or when nothing of it can be decoded.
+  ## its memory is taken) or when no scan was started, so nothing can be decoded.
   let head = headers(src).info
   checkSize(head, maxPixels)
+  let adobe = adobeBeforeScan(src)
   let output =
     case head.components
     of 1: joStored
@@ -104,7 +152,7 @@ proc jpegDecode*(
     else: joCmyk
   let opts = JpegOptions(
     output: output,
-    colour: colourModel(head, colorTransform),
+    colour: colourModel(head, adobe, colorTransform),
     maxSamples: high(int), # `checkSize` is the limit
   )
   result = RawImage(

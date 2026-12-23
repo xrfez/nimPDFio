@@ -2,7 +2,10 @@
 ## also seen to fail on its own: the size check taken out (the oversized picture was
 ## not refused), the Adobe mark ignored or /ColorTransform ignored ("samples differ"),
 ## the "no picture" refusal taken out (an empty picture came back), the row count taken
-## as the full height ("decodedRows"), damage reported as a cut (the damaged case).
+## as the full height ("decodedRows"), damage reported as a cut (the damaged case),
+## an Adobe mark after the frame header ignored (first pixel 19,213,116,27),
+## a segment length not checked (IndexDefect), a mark after the scan counted,
+## an APP14 that is not Adobe counted.
 ##
 ## JPEG pictures as PDF image samples (`nimPDFio/images/dct`): every stream of
 ## tests/data/jpeg against its stored samples, /ColorTransform against the Adobe
@@ -34,6 +37,52 @@ proc asStored(data: seq[byte]): string =
   result = newString(info.width * info.height * info.components)
   let res = decodeJpeg(data, result.toOpenArrayByte(0, result.high))
   doAssert res.status == jsOk, $res.status
+
+proc throughFrame(data: seq[byte]): seq[byte] =
+  ## Bytes from the start through the end of the first frame header.
+  var p = 0
+  while not (data[p] == 0xFF and data[p + 1] in [0xC0'u8, 0xC1, 0xC2]):
+    inc p
+  let len = int(data[p + 2]) * 256 + int(data[p + 3])
+  data[0 ..< p + 2 + len]
+
+proc adobeBehindFrame(data: seq[byte]): seq[byte] =
+  ## The stream with its Adobe APP14 segment moved to just after the frame header.
+  var p = 2
+  var adobeA, adobeB, sofB = -1
+  while p + 1 < data.len and data[p] == 0xFF and sofB < 0:
+    var q = p
+    while q < data.len and data[q] == 0xFF:
+      inc q
+    if q >= data.len:
+      p = data.len
+    else:
+      let m = int(data[q])
+      let start = q - 1
+      inc q
+      if m == 0xD9 or m == 0x01 or (m >= 0xD0 and m <= 0xD7):
+        p = q
+      elif q + 1 >= data.len:
+        p = data.len
+      else:
+        let len = int(data[q]) * 256 + int(data[q + 1])
+        if len < 2 or q + len > data.len:
+          p = data.len
+        else:
+          if m == 0xEE and data[q + 2] == byte('A'):
+            adobeA = start
+            adobeB = q + len
+          if m == 0xC0 or m == 0xC1 or m == 0xC2:
+            sofB = q + len
+          elif m == 0xDA:
+            p = data.len
+          else:
+            p = q + len
+  doAssert adobeA >= 0 and adobeB <= sofB, "no Adobe mark before the frame"
+  result = data[0 ..< adobeA]
+  result.add data[adobeB ..< sofB]
+  result.add data[adobeA ..< adobeB]
+  result.add data[sofB ..^ 1]
 
 proc remarked(data: seq[byte], adobe = none(int), jfif = false): seq[byte] =
   ## The stream with its JFIF and Adobe segments replaced by the ones asked for.
@@ -73,10 +122,11 @@ block every_fixture_matches_its_samples:
   doAssert seen == {1'u8, 3, 4}
 
 block adobe_mark_is_reported:
-  doAssert jpegInfo(fixture("cmyk_32x24_q90")).adobe
-  doAssert jpegInfo(fixture("ycck_32x24_q90")).adobe
-  doAssert not jpegInfo(fixture("grey_7x5_q75")).adobe
-  doAssert not jpegInfo(fixture("enc_cmyk_jfif_24x16")).adobe
+  doAssert jpegInfo(fixture("cmyk_32x24_q90")).adobeTransform == some(0)
+  doAssert jpegInfo(fixture("ycck_32x24_q90")).adobeTransform == some(2)
+  doAssert jpegInfo(fixture("rgb_33x17_q90")).adobeTransform == some(0)
+  doAssert jpegInfo(fixture("grey_7x5_q75")).adobeTransform.isNone
+  doAssert jpegInfo(fixture("enc_cmyk_jfif_24x16")).adobeTransform.isNone
 
 block color_transform_against_the_adobe_mark:
   const Choices = [none(int), some(0), some(1), some(7)]
@@ -116,6 +166,65 @@ block adobe_mark_wins_over_jfif:
   doAssert decode(data).samples == expected("ycc444_17x33_q75", ".stored"),
     "samples differ"
 
+block adobe_after_the_frame_header:
+  # Broken on purpose first: colour was taken from a peek that stops at the frame
+  # header, so this mark was ignored and /ColorTransform 0 won (raw 19,213,116,27).
+  let data = adobeBehindFrame(fixture("ycck_32x24_q90"))
+  var sof, adobe = 0
+  while not (data[sof] == 0xFF and data[sof + 1] == 0xC0):
+    inc sof
+  while not (data[adobe] == 0xFF and data[adobe + 1] == 0xEE):
+    inc adobe
+  doAssert adobe > sof
+  doAssert jpegInfo(data).adobeTransform == some(2)
+  for choice in [none(int), some(0), some(1)]:
+    let image = decode(data, choice)
+    doAssert image.samples.len >= 4
+    doAssert [
+      int(image.samples[0]),
+      int(image.samples[1]),
+      int(image.samples[2]),
+      int(image.samples[3]),
+    ] == [253, 255, 85, 27],
+      "first pixel " & $int(image.samples[0]) & "," & $int(image.samples[1]) & "," &
+        $int(image.samples[2]) & "," & $int(image.samples[3]) & " choice " & $choice
+
+block adobe_after_the_scan_does_not_count:
+  let src = fixture("grey_7x5_q75")
+  var p = 0
+  while not (src[p] == 0xFF and src[p + 1] == 0xDA):
+    inc p
+  let at = p + 2 + int(src[p + 2]) * 256 + int(src[p + 3])
+  var data = src[0 ..< at]
+  data.add bytes("\xFF\xEE\x00\x0EAdobe\x00\x64\x00\x00\x00\x00")
+  data.add byte(2)
+  let info = jpegInfo(data)
+  doAssert info.adobeTransform.isNone, "mark after the scan: " & $info.adobeTransform
+
+block app14_that_is_not_adobe:
+  var data = throughFrame(fixture("grey_64x48_q75"))
+  data.add bytes("\xFF\xEE\x00\x0ENotAd\x00\x64\x00\x00\x00\x00")
+  data.add byte(1)
+  let info = jpegInfo(data)
+  doAssert info.adobeTransform.isNone, "not Adobe counted: " & $info.adobeTransform
+
+block damaged_length_ends_the_walk:
+  let head = throughFrame(fixture("grey_64x48_q75"))
+  for extra in [
+    bytes("\xFF\xEE\xFF\xFF"), bytes("\xFF\xEE\x00\x00"), bytes("\xFF\xEE\x00")
+  ]:
+    let info = jpegInfo(head & extra)
+    doAssert info.width == 64 and info.adobeTransform.isNone, "damaged length"
+    doAssertRaises PdfError:
+      discard decode(head & extra)
+
+block short_adobe_mark_is_not_a_defect:
+  let data = throughFrame(fixture("grey_64x48_q75")) & bytes("\xFF\xEE\x00\x07Adobe")
+  let info = jpegInfo(data)
+  doAssert info.width == 64 and info.adobeTransform.isNone, "short Adobe mark"
+  doAssertRaises PdfError:
+    discard decode(data)
+
 block component_letters_say_rgb_without_a_mark:
   let data = remarked(fixture("rgb_33x17_q90"))
   doAssert decode(data).samples == expected("rgb_33x17_q90", ".rgb"), "samples differ"
@@ -133,6 +242,17 @@ block cut_in_the_middle:
   # all but the last row of blocks is complete; nothing is there from `rows` on
   doAssert image.samples[0 ..< (rows - 8) * 64] == whole.samples[0 ..< (rows - 8) * 64]
   doAssert image.samples[rows * 64 ..^ 1].count('\0') == (48 - rows) * 64
+
+block cut_before_any_row:
+  let data = fixture("grey_64x48_q75")
+  var p = 0
+  while not (data[p] == 0xFF and data[p + 1] == 0xDA):
+    inc p
+  let at = p + 2 + int(data[p + 2]) * 256 + int(data[p + 3])
+  let image = decode(data[0 ..< at])
+  doAssert image.status == rsCut, $image.status
+  doAssert image.decodedRows == 0, "decodedRows " & $image.decodedRows
+  doAssert image.samples.count('\0') == image.samples.len
 
 block cut_progressive:
   let data = fixture("progressive_64x48")
