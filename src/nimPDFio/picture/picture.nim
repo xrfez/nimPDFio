@@ -1,5 +1,5 @@
 ## Render a rectangle of a drawing list into memory.
-import std/options
+import std/[math, options]
 import ../geometry, ../draw/list
 import ./[coverage, stroke]
 
@@ -16,6 +16,7 @@ type
       ## Picked operations that could not be painted, by kind.
 
 func bounds(inv: Matrix, view: PictureView, margin: float64): Box =
+  # The part of the page under the view and a margin of pixels around it.
   let
     x = view.width.float64 + margin
     y = view.height.float64 + margin
@@ -31,27 +32,29 @@ func bounds(inv: Matrix, view: PictureView, margin: float64): Box =
 func supported(list: DrawList, item: DrawItem, depth: int): bool =
   result =
     depth == 0 and item.kind in {dkFill, dkStroke} and item.blend == bmNormal and
-    list.paints[item.paint].kind == pkColour
+    not item.alpha.isNaN and list.paints[item.paint].kind == pkColour
   var id = item.clip
   while result and id != WholePage:
     let link = list.clips[id.int]
     result = link.kind == ckRect
     id = link.parent
 
+proc fill(
+    c: var Coverage,
+    verbs: openArray[PathVerb],
+    pts: openArray[Point],
+    m: Matrix,
+    points: var seq[Vec],
+) =
+  for closed in contours(verbs, pts, m, points):
+    c.polygon(points)
+
 proc render(
     list: DrawList, shown: openArray[bool], view: PictureView, inv: Matrix
 ): Picture =
-  var margin = 0.0
-  for style in list.styles:
-    margin = max(
-      margin,
-      if style.join == 0:
-        max(1.0, style.miterLimit * 0.5)
-      else:
-        1.0,
-    )
-  let rect = bounds(inv, view, 0)
-  let query = bounds(inv, view, margin)
+  # An item's box holds its pen, except for a hairline. That one has no mitres and
+  # reaches less than a pixel past its line.
+  let query = bounds(inv, view, 1)
   var
     c = initCoverage(view.width, view.height, view.toPixels)
     points: seq[Vec] = @[]
@@ -66,6 +69,7 @@ proc render(
       elif item.kind == dkGroupEnd:
         dec depth
     else:
+      c.begin(item.box, list.clips[item.clip.int].box)
       if item.kind == dkStroke:
         try:
           stroker.stroke(c, list, item, view.toPixels, view.width, view.height, points)
@@ -73,11 +77,8 @@ proc render(
           inc result.skipped[item.kind]
           c.clear()
       else:
-        for closed in contours(list, PathId(item.data), view.toPixels, points):
-          c.polygon(points)
-      let clip = list.clips[item.clip.int].box
-      if clip.x0 > rect.x0 or clip.y0 > rect.y0 or clip.x1 < rect.x1 or clip.y1 < rect.y1:
-        c.clipTo(view.toPixels, clip)
+        let path = PathId(item.data)
+        c.fill(list.verbs(path), list.points(path), view.toPixels, points)
       c.paint(
         item.kind == dkFill and item.evenOdd,
         list.paints[item.paint].rgb,
@@ -90,8 +91,11 @@ proc picture*(
 ): Picture =
   ## Draw colour fills and strokes with rectangular clips. Count unsupported operations,
   ## including all picked members of compositing groups, in `skipped`.
-  ## Invalid pens or patterns and strokes exceeding one million dash steps
-  ## are counted as skipped. Subpixel strokes fade to preserve their ink.
+  ## Invalid pens or patterns, strokes exceeding one million dash steps and items
+  ## whose alpha is NaN are counted as skipped. Subpixel strokes fade to preserve
+  ## their ink. Coverage is exact to a byte or so except in pixels where outlines
+  ## cross or coincide. The work space takes up to eight bytes
+  ## a pixel.
   ## Only reads the list. Several threads may draw from one list at once.
   ## Pass the rule values returned by `list.shown(layerOn)`.
   ## A zero dimension gives an empty picture. Raise ValueError for negative
@@ -100,8 +104,10 @@ proc picture*(
   let
     w = view.width
     h = view.height
-  if w < 0 or h < 0 or
-      (h > 0 and (w > int.high div 8 or w > min(maxPixels, int.high div 4) div h)):
+    # Room for four bytes of colour, the work space and its margins.
+    limit = min(maxPixels, int.high div 64)
+  if w < 0 or h < 0 or (h > 0 and w > min(limit div h, int32.high.int)) or
+      (w > 0 and h > int32.high.int):
     raise newException(ValueError, "picture dimensions exceed the pixel or byte limit")
   if w > 0 and h > 0:
     let inv = view.toPixels.inverse()

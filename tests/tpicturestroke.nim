@@ -1,9 +1,12 @@
 ## With the optional picture module absent, the public import fails.
 ## Disabled stroke dispatch loses cap area. Removing the pick margin, pen
-## validation, mitre limit, dash validation or dash budget fails below.
-## Sharing one projected width across turns or subpaths loses the wider arm.
-import std/[assertions, math]
+## validation, mitre limit, dash validation or dash budget fails below. So does
+## widening a thin pen to a pixel, taking
+## the inner side of a wide pen's short turns past the centre, a pick margin that
+## follows the mitre limit, and work that grows faster than the length of the lines.
+import std/[assertions, math, random]
 import nimPDFio/[geometry, draw/list, draw/build, picture/picture]
+import nimPDFio/picture/[coverage, stroke]
 
 const
   Page = Box(x0: -100, y0: -100, x1: 100, y1: 100)
@@ -158,6 +161,54 @@ block invalidStyle:
   doAssert skipped(StrokeStyle(width: 1), [0'f32, 0]) == 1, "empty dash period"
   doAssert skipped(StrokeStyle(width: 1), [0'f32, 0.00001]) == 1, "dash step limit"
 
+block dashLimit:
+  # The second line needs too many dashes. Those of the first must not stay behind.
+  var b = initDrawBuilder(Page)
+  b.moveTo(Point(x: 4, y: 8))
+  b.lineTo(Point(x: 5, y: 8))
+  b.lineTo(Point(x: 5, y: 80))
+  b.stroke(StrokeStyle(width: 2), [1e-4'f32, 1e-5])
+  b.moveTo(Point(x: 9, y: 2))
+  b.lineTo(Point(x: 9, y: 3))
+  b.stroke(StrokeStyle(width: 1))
+  let
+    list = b.finish()
+    view = PictureView(toPixels: IdentityMatrix, width: 16, height: 80)
+    img = picture(list, list.shown([]), view, 16 * 80)
+  var area = 0.0
+  for i in 0 ..< 16 * 80:
+    area += img.rgba[4 * i + 3].float64 / 255
+  doAssert img.skipped[dkStroke] == 1 and abs(area - 1) < 0.01,
+    "a refused stroke leaves nothing behind"
+
+  # No single line passes the limit here, but all of them together do.
+  var points = @[Point(x: 4, y: 8)]
+  for i in 1 .. 4:
+    points.add(Point(x: float32(4 + 6 * (i mod 2)), y: 8))
+  let many = chain(points, StrokeStyle(width: 1), [0'f32, 2e-5])
+  doAssert picture(many, many.shown([]), View, 256).skipped[dkStroke] == 1,
+    "the dash limit holds for the whole stroke"
+
+  # So many repetitions that adding one more no longer changes their count. The line
+  # passes the picture by, but its box does not.
+  let stalled = chain(
+    [Point(x: -50, y: 20), Point(x: 20, y: -50)],
+    StrokeStyle(width: 1),
+    [1e-30'f32, 1e-30],
+  )
+  doAssert picture(stalled, stalled.shown([]), View, 256).skipped[dkStroke] == 1,
+    "an endless pattern is given up"
+
+  let one = chain(Line, StrokeStyle(width: 1), [1e-6'f32, 1e-6])
+  var
+    c = initCoverage(16, 16, IdentityMatrix)
+    s: Stroker
+    buffer: seq[Vec] = @[]
+  c.begin(one.items[0].box, Page)
+  doAssertRaises ValueError:
+    s.stroke(c, one, one.items[0], IdentityMatrix, 16, 16, buffer)
+  doAssert c.steps == 0, "a hopeless pattern is refused before it is drawn"
+
 block turningPen:
   let list = chain(
     [Point(x: 2, y: 4), Point(x: 12, y: 4), Point(x: 12, y: 12)],
@@ -166,3 +217,168 @@ block turningPen:
   let pixels = list.render()
   doAssert pixels[(4 * 16 + 4) * 4 + 3] == 32 and pixels[(9 * 16 + 12) * 4 + 3] == 255,
     "a stretched pen changes projected width at a turn"
+
+func sampled(points: openArray[Point], style: StrokeStyle, x, y: int): float64 =
+  ## The coverage of a pixel by 24 x 24 samples, in bytes. The turns have to be gentle:
+  ## a disc stands for each join and is cut off with the line at its ends.
+  const Samples = 24
+  let
+    r = style.width.float64 / 2
+    beyond = [0.0, r, r][style.cap]
+  func along(a, b: Point, px, py: float64): tuple[ahead, beside, length: float64] =
+    let (dx, dy) = (b.x.float64 - a.x, b.y.float64 - a.y)
+    result.length = hypot(dx, dy)
+    result.ahead = ((px - a.x) * dx + (py - a.y) * dy) / result.length
+    result.beside = abs((px - a.x) * dy - (py - a.y) * dx) / result.length
+
+  for i in 0 ..< Samples * Samples:
+    let
+      px = x.float64 + ((i mod Samples).float64 + 0.5) / Samples
+      py = y.float64 + ((i div Samples).float64 + 0.5) / Samples
+      first = along(points[0], points[1], px, py)
+      last = along(points[^2], points[^1], px, py)
+    var inside = false
+    if first.ahead >= -beyond and last.ahead <= last.length + beyond:
+      if style.cap == 2:
+        inside =
+          (first.ahead <= 0 and first.beside <= r) or
+          (last.ahead >= last.length and last.beside <= r)
+      for j in 1 .. points.high:
+        let s = along(points[j - 1], points[j], px, py)
+        inside = inside or (s.beside <= r and s.ahead in 0.0 .. s.length)
+      for j, p in points:
+        if j in 1 ..< points.high or style.cap == 1:
+          inside = inside or hypot(px - p.x, py - p.y) <= r
+    result += inside.ord.float64 * 255 / (Samples * Samples)
+
+block widths:
+  # The rule for thin pens ends at one pixel. No width stands out on either side.
+  var r = initRand(11)
+  for width in [0.1'f32, 0.5, 0.9, 1.1, 2]:
+    for cap in 0'u8 .. 2:
+      for (count, step) in [(4, 3.0), (40, 0.25)]:
+        var
+          points = @[Point(x: 4, y: 7)]
+          angle = r.rand(0.5)
+        while points.len < count:
+          points.add(
+            Point(
+              x: points[^1].x + step * cos(angle), y: points[^1].y + step * sin(angle)
+            )
+          )
+          angle += r.rand(0.3) - 0.15
+        let
+          style = StrokeStyle(width: width, cap: cap, join: 1)
+          rgba = chain(points, style).render
+        for i in 0 ..< 256:
+          let want = points.sampled(style, i mod 16, i div 16)
+          doAssert abs(rgba[4 * i + 3].float64 - want) <= 10,
+            "a pen covers its true width"
+
+block smallCircle:
+  # The inner outline turns inside out and must not cut a hole.
+  var points: seq[Point] = @[]
+  for i in 0 .. 40:
+    let angle = TAU * i.float64 / 40
+    points.add(Point(x: 8 + 0.5 * cos(angle), y: 8 + 0.5 * sin(angle)))
+  for join in 0'u8 .. 2:
+    let list = chain(points, StrokeStyle(width: 8, join: join))
+    doAssert abs(list.alphaArea - PI * 4.5 * 4.5) < 1.5,
+      "a wide pen fills a small circle"
+
+block closedPoint:
+  proc dots(cap, join: uint8, closes: int, dashes: openArray[float32] = []): float64 =
+    var b = initDrawBuilder(Page)
+    b.moveTo(Point(x: 8, y: 8))
+    for i in 0 ..< closes:
+      b.closePath()
+    b.stroke(StrokeStyle(width: 2, cap: cap, join: join), dashes)
+    result = b.finish().alphaArea
+
+  doAssert abs(dots(1, 0, 1) - PI) < 0.04, "a closed point with round caps is a dot"
+  doAssert abs(dots(1, 0, 1, [3'f32, 1]) - PI) < 0.04, "whatever its dashes"
+  doAssert dots(1, 0, 0) == 0, "a lone move paints nothing"
+  doAssert dots(0, 1, 1) == 0 and dots(2, 1, 1) == 0, "other caps paint nothing"
+  var b = initDrawBuilder(Page)
+  b.moveTo(Point(x: 2, y: 2))
+  b.lineTo(Point(x: 6, y: 2))
+  b.closePath()
+  b.closePath()
+  b.stroke(StrokeStyle(width: 2, cap: 1, join: 2))
+  doAssert abs(b.finish().alphaArea - 8) < 0.04, "a second close adds no dot"
+
+block unboundedMitre:
+  var view = View
+  view.toPixels = [0.1, 0, 0, 0.1, 0, 0]
+  let list = chain(Line, StrokeStyle(width: 2, miterLimit: 3e38))
+  doAssert picture(list, list.shown([]), view, 256).skipped[dkStroke] == 0,
+    "a mitre limit does not widen the search for items"
+
+block hairlineCorners:
+  # A mitre would reach five pixels beyond the box of this item.
+  let
+    list = chain(
+      [Point(x: 1, y: 7), Point(x: 8, y: 8), Point(x: 1, y: 9)], StrokeStyle(width: 0)
+    )
+    whole = list.render
+  for i in 0 ..< 256:
+    let tile = PictureView(
+      toPixels: [1.0, 0, 0, 1, -float64(i mod 16), -float64(i div 16)],
+      width: 1,
+      height: 1,
+    )
+    doAssert list.render(tile) == whole[4 * i ..< 4 * i + 4], "a hairline has no spikes"
+
+block work:
+  # Counted, not timed: rows, pixels and groups visited.
+  proc steps(strokes: int, at = 0'f32, shape = 1'u8): int =
+    var
+      b = initDrawBuilder(Page)
+      r = initRand(3)
+    for i in 0 ..< strokes:
+      var p = Point(x: at + r.rand(64.0), y: r.rand(64.0))
+      b.moveTo(p)
+      for j in 0 ..< 6:
+        p = Point(
+          x: at + r.rand(64.0) * 0.1 + (p.x - at) * 0.9, y: p.y * 0.9 + r.rand(6.4)
+        )
+        b.lineTo(p)
+    # One line on the left keeps the whole picture in the item's box.
+    b.moveTo(Point(x: 1, y: 1))
+    b.lineTo(Point(x: 1, y: 63))
+    b.stroke(StrokeStyle(width: 0.7, cap: shape, join: 2 - shape))
+    let list = b.finish()
+    var
+      c = initCoverage(64, 64, IdentityMatrix)
+      s: Stroker
+      points: seq[Vec] = @[]
+      rgba = newSeq[byte](4 * 64 * 64)
+    c.begin(list.items[0].box, Page)
+    s.stroke(c, list, list.items[0], IdentityMatrix, 64, 64, points)
+    c.paint(false, [0'u8, 0, 0], 1, rgba)
+    result = c.steps
+
+  let (few, many) = (steps(2_000), steps(20_000))
+  doAssert many < 20_000 * 6 * 30, "a dense stroke costs a few steps for each segment"
+  doAssert many < 11 * few, "and no more for each if there are ten times as many"
+  doAssert steps(2_000, 70) < 300, "what lies right of the picture costs nothing"
+
+block longDashes:
+  # A line of a million dashes, seen through tiles at its middle.
+  var b = initDrawBuilder(Box(x0: -2e6, y0: -2e6, x1: 2e6, y1: 2e6))
+  b.moveTo(Point(x: -1e6, y: -7e5))
+  b.lineTo(Point(x: 1e6, y: 7e5))
+  b.lineTo(Point(x: 1e6, y: 8e5))
+  b.stroke(StrokeStyle(width: 1.5, cap: 1), [1.3'f32, 1.1])
+  let
+    list = b.finish()
+    whole = list.render
+  doAssert list.alphaArea > 10
+  for i in 0 ..< 256:
+    let tile = PictureView(
+      toPixels: [1.0, 0, 0, 1, -float64(i mod 16), -float64(i div 16)],
+      width: 1,
+      height: 1,
+    )
+    doAssert list.render(tile) == whole[4 * i ..< 4 * i + 4],
+      "a dash starts at the same place in every tile"
