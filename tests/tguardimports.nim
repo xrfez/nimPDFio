@@ -5,6 +5,9 @@
 ## import each other or a crossing is reported again within the same group.
 ## compilerExample fails if other options count as paths or if genDepend
 ## cannot find guarddep through a path relative to nim.cfg.
+## windowsDotExample fails with the old host-native path conversion.
+## Its path checks fail if the Windows conversion runs on POSIX or short labels.
+## dotExample fails if the missing-module diagnostic omits or floods the DOT sample.
 
 import
   std/[
@@ -59,28 +62,43 @@ proc sideOf(path: string, sides: openArray[SideEntry]): Side =
       longest = name.len
       result = side
 
-proc modulePath(path, projectDir, src: string): string =
+proc dotPath(path: string, windowsPaths: bool): string =
+  result = path.replace('\\', '/')
+  if windowsPaths and result.len >= 3:
+    # genDepend calls nativeToUnixPath, which spells D:\dir as /D/dir.
+    if result[0] in Letters and result[1] == ':' and result[2] == '/':
+      result[1] = result[0]
+      result[0] = '/'
+    if result[0] == '/' and result[2] == '/':
+      result[1] = result[1].toLowerAscii()
+
+proc modulePath(path, projectDir, src: string, windowsPaths: bool): string =
   let relative =
-    absolutePath(path.replace('\\', '/'), projectDir).relativePath(src, '/')
+    absolutePath(dotPath(path, windowsPaths), projectDir).relativePath(src, '/')
   if relative == ".." or relative.startsWith("../") or relative.isAbsolute:
     result = ""
   else:
     result = relative
 
-proc readDependencies(dot, projectDir, src: string): Dependencies =
+proc readDependencies(
+    dot, projectDir, src: string, windowsPaths = defined(windows)
+): Dependencies =
   const separator = "\" -> \""
+  let base = dotPath(projectDir, windowsPaths)
+  let sourceDir = dotPath(src, windowsPaths)
   for raw in dot.splitLines():
     let line = raw.strip()
     let split = line.find(separator)
     if line.startsWith('"') and split > 0 and line.endsWith("\";"):
-      let target =
-        modulePath(line.substr(split + separator.len, line.len - 3), projectDir, src)
+      let target = modulePath(
+        line.substr(split + separator.len, line.len - 3), base, sourceDir, windowsPaths
+      )
       if target.len > 0:
         let source = line.substr(1, split - 1)
         if source == "all":
           result.entries.incl target
         else:
-          let importer = modulePath(source, projectDir, src)
+          let importer = modulePath(source, base, sourceDir, windowsPaths)
           if importer.len > 0:
             result.arrows.add (importer, target)
 
@@ -118,11 +136,18 @@ proc checkedDependencies(
   let dot = projectDir / "all.dot"
   if not fileExists(dot):
     raise newException(ValueError, "nim genDepend produced no all.dot:\n" & output)
-  let graph = readDependencies(readFile(dot), projectDir, src)
+  let contents = readFile(dot)
+  let graph = readDependencies(contents, projectDir, src)
   for path in modules:
     if path notin graph.entries:
+      const sampleLines = 5
+      let start = max(0, contents.find("\"all\" -> "))
+      let lines = contents.substr(start).split('\n', maxsplit = sampleLines)
+      let sample = lines[0 ..< min(lines.len, sampleLines)].join("\n")
       raise newException(
-        ValueError, "nim genDepend did not list src/" & path & ".nim\n" & output
+        ValueError,
+        "nim genDepend did not list src/" & path & ".nim\n" & output &
+          "\nSample of all.dot:\n" & sample,
       )
   result = graph.arrows
 
@@ -298,6 +323,10 @@ proc dotExample(projectDir: string) =
   let src = projectDir / "src"
   let dot = """
 digraph all {
+"std/a" -> "std/b";
+"std/b" -> "std/c";
+"std/c" -> "std/d";
+"std/d" -> "std/e";
 "all" -> "src/a";
 "src/a" -> "src\b";
 "src2/outside" -> "src/a";
@@ -310,10 +339,61 @@ digraph all {
   block missingDot:
     doAssertRaises ValueError:
       discard checkedDependencies(projectDir, src, "compiler failed", ["a"])
-  writeFile(projectDir / "all.dot", dot)
+  writeFile(projectDir / "all.dot", dot & "}\n// end of graph\n// beyond the sample\n")
   block missingEntry:
-    doAssertRaises ValueError:
-      discard checkedDependencies(projectDir, src, "", ["a", "b"])
+    var message = ""
+    try:
+      discard checkedDependencies(projectDir, src, "compiler output", ["a", "b"])
+    except ValueError as err:
+      message = err.msg
+    doAssert "src/b.nim" in message and "compiler output" in message and
+      "\"all\" -> \"src/a\";" in message and "beyond the sample" notin message,
+      "missing module diagnostic did not show a bounded DOT sample"
+
+proc windowsDotExample() =
+  doAssert dotPath("/D/a", windowsPaths = false) == "/D/a",
+    "DOT reader folded a POSIX directory name"
+  doAssert dotPath("a", windowsPaths = true) == "a",
+    "DOT reader changed a one-letter module name"
+  let projectDir = r"C:\Users\RUNNER~1\AppData\Local\Temp"
+  let src = "D:/a/nimPDFio/src"
+  block compilerDrive:
+    let compilerDot = """
+digraph all {
+"all" -> "/D/a/nimPDFio/src/nimPDFio";
+"/D/a/nimPDFio/src/nimPDFio" -> "/D/a/nimPDFio/src/writer";
+}
+"""
+    let graph = readDependencies(compilerDot, projectDir, src, windowsPaths = true)
+    doAssert graph.entries == ["nimPDFio"].toHashSet() and
+      graph.arrows == @[("nimPDFio", "writer")],
+      "DOT reader lost a compiler cross-drive import"
+  let dot = """
+digraph all {
+"all" -> "/D/a/nimPDFio/src/nimPDFio";
+"/D/a/nimPDFio/src/nimPDFio" -> "d:\a\nimPDFio\src\writer";
+"D:\\a\\nimPDFio\\src\\writer" -> "D:/a/nimPDFio/src/reader";
+"/d/a/nimPDFio/src/reader" -> "C:/a/nimPDFio/src/outside";
+"/d/a/nimPDFio/src/reader" -> "/D/a/nimPDFio/src2/outside";
+}
+"""
+  let graph = readDependencies(dot, projectDir, src, windowsPaths = true)
+  doAssert graph.entries == ["nimPDFio"].toHashSet() and
+    graph.arrows == @[("nimPDFio", "writer"), ("writer", "reader")],
+    "DOT reader lost a Windows import or included an external module"
+  let sameDrive = """
+"all" -> "..\..\a\src\root";
+"..\\..\\a\\src\\root" -> "/c/Users/RUNNER~1/a/src/leaf";
+"""
+  let relativeGraph = readDependencies(
+    sameDrive,
+    r"C:\Users\RUNNER~1\AppData\Temp",
+    r"C:\Users\RUNNER~1\a\src",
+    windowsPaths = true,
+  )
+  doAssert relativeGraph.entries == ["root"].toHashSet() and
+    relativeGraph.arrows == @[("root", "leaf")],
+    "DOT reader lost a same-drive Windows import"
 
 proc compilerExample(projectDir: string) =
   let src = projectDir / "src"
@@ -368,6 +448,7 @@ proc main() =
   defer:
     removeDir(tmp)
   ruleExamples()
+  windowsDotExample()
   dotExample(tmp / "dot example")
   compilerExample(tmp / "compiler example")
   let root = currentSourcePath().parentDir.parentDir
