@@ -4,7 +4,7 @@
 ## Damaged functions raise `PdfSyntaxError`. Its `offset` counts from the start of a calculator
 ## program, and is -1 when the error lies in a dictionary, which has no position of its own.
 
-import std/[algorithm, math]
+import std/[algorithm, math, sequtils]
 import ../[limits, objects]
 import ./calculator
 
@@ -34,6 +34,7 @@ type
     domain: seq[Interval] # One an input.
     range: seq[Interval] # One an output, or empty: the outputs are not clipped.
     outputCount: int
+    approximated: bool
     case kind: FunctionKind
     of fnSampled:
       sizes: seq[int] # Grid points along each input.
@@ -202,17 +203,15 @@ proc sampleBits(p: var FunctionParser, dict: PdfDict): int =
     raise functionError("invalid /BitsPerSample of a PDF function")
   result = int(bits)
 
-proc checkOrder(p: var FunctionParser, dict: PdfDict) =
-  if "Order" in dict:
-    let order = p.number(dict, "Order")
-    if order == 3:
-      let error = newException(
-        PdfUnsupportedError, "cubic spline interpolation of a PDF function"
-      )
-      error.feature = "CubicSplineInterpolation"
-      raise error
-    elif order != 1:
-      raise functionError("invalid /Order of a PDF function")
+proc isCubic(p: var FunctionParser, dict: PdfDict): bool =
+  let order =
+    if "Order" in dict:
+      p.number(dict, "Order")
+    else:
+      1.0
+  if order notin [1.0, 3.0]:
+    raise functionError("invalid /Order of a PDF function")
+  result = order == 3
 
 proc parseSampled(
     p: var FunctionParser,
@@ -227,7 +226,6 @@ proc parseSampled(
       newException(PdfUnsupportedError, "sampled PDF function of more than 4 inputs")
     error.feature = "SampledFunctionInputs"
     raise error
-  p.checkOrder(dict)
   let bits = p.sampleBits(dict)
   let sizes = p.gridSizes(dict, domain.len, data.len * 8 div (bits * range.len))
   var wholeGrid = newSeqOfCap[Interval](sizes.len)
@@ -238,6 +236,7 @@ proc parseSampled(
     domain: domain,
     range: range,
     outputCount: range.len,
+    approximated: p.isCubic(dict), # `eval` interpolates linearly all the same.
     sizes: sizes,
     gridEncode: p.mapIntervals(dict, "Encode", domain.len, wholeGrid),
     decode: p.mapIntervals(dict, "Decode", range.len, range),
@@ -299,10 +298,6 @@ proc parseExponential(
 ): PdfFunction =
   checkSingleInput(domain)
   let exponent = p.number(dict, "N")
-  if domain[0].lo < 0 and exponent != floor(exponent):
-    raise functionError("fractional /N of a PDF function with negative inputs")
-  if exponent < 0 and domain[0].lo <= 0 and domain[0].hi >= 0:
-    raise functionError("negative /N of a PDF function with zero in its /Domain")
   var atZero = p.numbers(dict, "C0")
   var atOne = p.numbers(dict, "C1")
   if atZero.len == 0:
@@ -325,10 +320,20 @@ proc parseExponential(
   )
 
 func evalExponential(f: PdfFunction, x: float64, outputs: var openArray[float64]) =
-  # The power of a number in the domain can overflow, and infinity times zero is NaN.
-  let power = clip(pow(x, f.exponent), (-MaxNumber, MaxNumber))
-  for i, value in outputs.mpairs:
-    value = f.atZero[i] + power * (f.atOne[i] - f.atZero[i])
+  let power = pow(x, f.exponent)
+  if power.isNaN:
+    # A fractional power of a negative number.
+    for i, value in outputs.mpairs:
+      value =
+        if f.range.len == 0:
+          0.0
+        else:
+          f.range[i].lo
+  else:
+    # The power can be infinite, and infinity times zero is NaN.
+    let factor = clip(power, (-MaxNumber, MaxNumber))
+    for i, value in outputs.mpairs:
+      value = f.atZero[i] + factor * (f.atOne[i] - f.atZero[i])
 
 # Stitching functions (type 3)
 
@@ -398,13 +403,17 @@ proc parseStitching(
       raise functionError("stitching PDF function lacks /Functions")
   checkParts(parts)
   checkOutputCount(range, parts[0].outputCount)
+  # Read before the constructor: raising inside it leaks the fields already copied.
+  let bounds = p.partBounds(dict, domain[0], parts.len)
+  let partEncode = p.mapIntervals(dict, "Encode", parts.len)
   result = PdfFunction(
     kind: fnStitching,
     domain: domain,
     range: range,
     outputCount: parts[0].outputCount,
-    bounds: p.partBounds(dict, domain[0], parts.len),
-    partEncode: p.mapIntervals(dict, "Encode", parts.len),
+    approximated: parts.anyIt(it.approximated),
+    bounds: bounds,
+    partEncode: partEncode,
     parts: parts,
   )
 
@@ -437,7 +446,11 @@ proc parseCalculator(
   if range.len == 0:
     raise functionError("calculator PDF function lacks /Range")
   let program = parseCalculator(
-    data.toOpenArrayByte(0, data.high), MaxCalculatorLength - p.programLength, p.limits
+    data.toOpenArrayByte(0, data.high),
+    domain.len,
+    range.len,
+    MaxCalculatorLength - p.programLength,
+    p.limits,
   )
   p.programLength += program.len
   result = PdfFunction(
@@ -486,11 +499,13 @@ proc parseFunction*(
   ## stream must be decoded. `resolve` is called for every reference met.
   ##
   ## Raises `PdfSyntaxError` for a damaged function and for one that contains itself.
-  ## Raises `PdfUnsupportedError` for a sampled function of more than `MaxSampledInputs` inputs
-  ## or with cubic interpolation. Raises `PdfLimitError` past `MaxFunctionInputs`,
-  ## `MaxFunctionOutputs` or `MaxFunctionParts`, when functions nest deeper than
-  ## `limits.maxDepth`, when all their data together passes `limits.maxDecodedStreamBytes`, and
-  ## when all their calculator programs together pass `MaxCalculatorLength`.
+  ## Raises `PdfUnsupportedError` for a sampled function of more than `MaxSampledInputs`
+  ## inputs. Raises `PdfLimitError` past `MaxFunctionInputs`, `MaxFunctionOutputs` or
+  ## `MaxFunctionParts`, when functions nest deeper than `limits.maxDepth`, when all their data
+  ## together passes `limits.maxDecodedStreamBytes`, and when all their calculator programs
+  ## together pass `MaxCalculatorLength`.
+  ##
+  ## A function that asks for cubic interpolation is read, but see `isApproximated`.
   var parser = FunctionParser(resolve: resolve, limits: limits)
   result = parser.parsePart(obj)
 
@@ -502,14 +517,23 @@ func outputCount*(f: PdfFunction): int {.inline.} =
   ## Returns how many outputs `eval` computes.
   f.outputCount
 
+func isApproximated*(f: PdfFunction): bool {.inline.} =
+  ## Returns whether `eval` computes less exactly than the file asks: a sampled function, or one
+  ## stitched into this one, asks for cubic interpolation and gets linear interpolation.
+  f.approximated
+
 proc eval*(
     f: PdfFunction, inputs: openArray[float64], outputs: var openArray[float64]
 ) =
   ## Computes the outputs for `inputs`, which are first clipped to the function's domain. The
   ## outputs are clipped to its range when it has one, and are always finite. Allocates nothing.
   ##
+  ## Where an exponential function has no value, its outputs are the lower ends of its range, or
+  ## 0 without one. In a calculator program a division by zero gives the largest or the lowest
+  ## number, and an operator that has no value, as zero divided by zero, gives 0.
+  ##
   ## Raises `PdfSyntaxError` unless there are exactly `inputCount` inputs and `outputCount`
-  ## outputs, and when a calculator program divides by zero or fails in another way. Raises
+  ## outputs, and when a calculator program finds missing or wrong operands. Raises
   ## `PdfLimitError` when one passes its limit of stack or work.
   if inputs.len != f.domain.len or outputs.len != f.outputCount:
     raise functionError(

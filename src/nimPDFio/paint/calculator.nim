@@ -2,8 +2,10 @@
 ##
 ## A program is read once into a flat list of steps. Its conditionals become jumps forward,
 ## so a program always ends.
+##
+## Integers and reals are not told apart: an operator for integers takes any whole number.
 
-import std/[algorithm, math]
+import std/[algorithm, fenv, math, options, sequtils]
 import ../[lexer, limits, objects]
 
 const
@@ -14,6 +16,8 @@ const
     ## Maximum work in one run: a step counts as one, and `roll` as one more for each value.
   White = {'\0', '\t', '\v', '\n', '\f', '\r', ' '}
   LineEnds = {'\r', '\n'}
+  MaxReal = maximumPositiveValue(float64)
+  MaxWhole = 9_007_199_254_740_992.0 # Up to 2^53 a float64 holds every integer.
 
 type
   Operator = enum
@@ -60,13 +64,12 @@ type
     opRoll = "roll"
 
   ValueKind = enum
-    vkInt
-    vkReal
+    vkNumber
     vkBool
 
   Value = object
     kind: ValueKind
-    num: float64 # Holds a 32-bit integer exactly; true is 1.
+    num: float64 # True is 1.
 
   Step = object
     op: Operator
@@ -86,12 +89,11 @@ type
 func toValue(x: bool): Value {.inline.} =
   Value(kind: vkBool, num: float64(ord(x)))
 
-func fitsInt(x: float64): bool {.inline.} =
-  x >= float64(low(int32)) and x <= float64(high(int32))
+func isWhole(value: Value): bool {.inline.} =
+  value.kind == vkNumber and value.num == trunc(value.num)
 
-func toIntValue(x: float64): Value {.inline.} =
-  # PostScript turns an integer past 32 bits into a real.
-  Value(kind: if fitsInt(x): vkInt else: vkReal, num: x)
+func toInt(value: Value): int64 {.inline.} =
+  int64(clamp(value.num, -MaxWhole, MaxWhole))
 
 # Reading a program
 
@@ -127,11 +129,14 @@ proc readStep(source: openArray[byte], pos: var int, limits: PdfLimits): Step =
   let token = nextToken(source, pos, limits)
   case token.kind
   of tkInteger:
-    result =
-      Step(op: opPush, value: toIntValue(float64(token.intVal)), offset: token.offset)
+    result = Step(
+      op: opPush,
+      value: Value(kind: vkNumber, num: float64(token.intVal)),
+      offset: token.offset,
+    )
   of tkReal:
     result = Step(
-      op: opPush, value: Value(kind: vkReal, num: token.realVal), offset: token.offset
+      op: opPush, value: Value(kind: vkNumber, num: token.realVal), offset: token.offset
     )
   of tkKeyword:
     result = namedStep(token.text, token.offset)
@@ -203,13 +208,98 @@ proc parseProcedure(
     else:
       c.add(readStep(source, pos, limits), maxLength)
 
+# Checking the stack of a program
+
+func stackUse(op: Operator): tuple[takes, leaves: int] =
+  # Without the values that `copy`, `index` and `roll` count below their operands.
+  case op
+  of opJump:
+    (0, 0)
+  of opPush:
+    (0, 1)
+  of opJumpUnless, opPop, opCopy:
+    (1, 0)
+  of opAbs .. opCvi, opNot, opIndex:
+    (1, 1)
+  of opAdd .. opXor, opEq .. opLe:
+    (2, 1)
+  of opExch:
+    (2, 2)
+  of opDup:
+    (1, 2)
+  of opRoll:
+    (2, 0)
+
+func literalCount(c: Calculator, at, straightFrom: int): Option[float64] =
+  # The count of the `copy`, `index` or `roll` at a step, unless the program computes it.
+  # Steps before `straightFrom` may have been jumped over.
+  let first =
+    if c.steps[at].op == opRoll:
+      at - 2
+    else:
+      at - 1
+  result = none(float64)
+  if first >= straightFrom and c.steps[first].op == opPush and
+      c.steps[at - 1].op == opPush and c.steps[first].value.kind == vkNumber:
+    result = some(c.steps[first].value.num)
+
+proc mostAfter(c: Calculator, at, straightFrom, most: int): int =
+  # The most values the stack can hold after a step that finds at most `most`.
+  let step = c.steps[at]
+  let (takes, leaves) = stackUse(step.op)
+  let below = most - takes
+  if below < 0:
+    raise syntaxError(step.offset, "stack is empty in a PDF calculator function")
+  result = below + leaves
+  if step.op in {opCopy, opIndex, opRoll}:
+    let count = c.literalCount(at, straightFrom)
+    if count.isSome:
+      let last =
+        if step.op == opIndex:
+          below - 1
+        else:
+          below
+      if count.get < 0 or count.get > float64(last):
+        raise syntaxError(
+          step.offset, "count does not fit the stack in a PDF calculator function"
+        )
+      if step.op == opCopy:
+        result += int(count.get)
+    elif step.op == opCopy:
+      result += below
+  # A run stops at this many. Without the cap, doubling at every `copy` would overflow.
+  result = min(result, MaxCalculatorStack)
+
+proc checkStack(c: Calculator, inputCount, outputCount, sourceLen: int) =
+  # Refuses a program with a step that finds too few values by whatever way it is reached.
+  # What depends on the way taken is left to the run.
+  var most = inputCount
+  var straightFrom = 0
+  var mostByJump = newSeqWith(c.steps.len + 1, -1)
+  for at, step in c.steps:
+    if mostByJump[at] >= 0:
+      most = max(most, mostByJump[at])
+      straightFrom = at
+    most = c.mostAfter(at, straightFrom, most)
+    if step.op in {opJump, opJumpUnless}:
+      mostByJump[step.target] = max(mostByJump[step.target], most)
+    if step.op == opJump:
+      most = -1 # The next step is reached by a jump alone.
+  if max(most, mostByJump[^1]) < outputCount:
+    raise syntaxError(
+      sourceLen, "fewer values than outputs at the end of a PDF calculator function"
+    )
+
 proc parseCalculator*(
-    source: openArray[byte], maxLength: Natural, limits = PdfLimits()
+    source: openArray[byte],
+    inputCount, outputCount, maxLength: Natural,
+    limits = PdfLimits(),
 ): Calculator =
   ## Reads a program of at most `maxLength` operators and numbers.
   ##
-  ## Raises `PdfSyntaxError` for a malformed program, and `PdfLimitError` past `maxLength` or
-  ## when braces nest deeper than `limits.maxDepth`.
+  ## Raises `PdfSyntaxError` for a malformed program and for one with an operator that finds too
+  ## few values on the stack whichever branches are taken. Raises `PdfLimitError` past
+  ## `maxLength` or when braces nest deeper than `limits.maxDepth`.
   result = Calculator()
   var pos = 0
   skipTrivia(source, pos)
@@ -219,6 +309,7 @@ proc parseCalculator*(
   skipTrivia(source, pos)
   if pos < source.len:
     raise syntaxError(pos, "data after the end of a PDF calculator function")
+  result.checkStack(inputCount, outputCount, source.len)
 
 func len*(c: Calculator): int {.inline.} =
   ## Returns how many of the allowed operators and numbers the program takes up.
@@ -233,13 +324,19 @@ proc push(s: var Stack, value: Value) =
   if s.len == MaxCalculatorStack:
     raise limitError("maxCalculatorStack")
   s.values[s.len] = value
+  # Adding zero makes a negative zero positive: dividing by it must not change the sign.
+  s.values[s.len].num += 0.0
   inc s.len
 
-proc pushReal(s: var Stack, x: float64) =
-  # Division by zero, overflow and roots of negative numbers all end here.
-  if not (abs(x) < Inf):
-    s.fail("result is not a finite number")
-  s.push Value(kind: vkReal, num: x)
+proc pushNumber(s: var Stack, x: float64) =
+  # Division by zero, overflow and roots of negative numbers all end here. They are clipped
+  # instead of refused, so that one bad pixel does not end a picture.
+  let finite =
+    if x.isNaN:
+      0.0
+    else:
+      clamp(x, -MaxReal, MaxReal)
+  s.push Value(kind: vkNumber, num: finite)
 
 proc pop(s: var Stack): Value =
   if s.len == 0:
@@ -247,16 +344,17 @@ proc pop(s: var Stack): Value =
   dec s.len
   result = s.values[s.len]
 
-proc popNumber(s: var Stack): Value =
-  result = s.pop()
-  if result.kind == vkBool:
-    s.fail("expected a number")
-
-proc popInt(s: var Stack): int =
+proc popNumber(s: var Stack): float64 =
   let value = s.pop()
-  if value.kind != vkInt:
+  if value.kind != vkNumber:
+    s.fail("expected a number")
+  result = value.num
+
+proc popInt(s: var Stack): int64 =
+  let value = s.pop()
+  if not value.isWhole:
     s.fail("expected an integer")
-  result = int(value.num)
+  result = value.toInt
 
 proc popBool(s: var Stack): bool =
   let value = s.pop()
@@ -266,9 +364,10 @@ proc popBool(s: var Stack): bool =
 
 proc popCount(s: var Stack): int =
   # A number of values that must lie on the stack below it.
-  result = s.popInt()
-  if result < 0 or result > s.len:
+  let count = s.popInt()
+  if count < 0 or count > s.len:
     s.fail("count does not fit the stack")
+  result = int(count)
 
 # Operators
 
@@ -278,9 +377,7 @@ func roundedHalfUp(x: float64): float64 =
     result += 1
 
 proc applyRounding(s: var Stack, op: Operator) =
-  # An integer stays one.
-  let a = s.popNumber()
-  var x = a.num
+  var x = s.popNumber()
   case op
   of opAbs:
     x = abs(x)
@@ -294,125 +391,110 @@ proc applyRounding(s: var Stack, op: Operator) =
     x = roundedHalfUp(x)
   else:
     x = trunc(x)
-  s.push(
-    if a.kind == vkInt:
-      toIntValue(x)
-    else:
-      Value(kind: vkReal, num: x)
-  )
+  s.pushNumber x
 
-proc applyUnaryReal(s: var Stack, op: Operator) =
-  let x = s.popNumber().num
+proc applyMath(s: var Stack, op: Operator) =
+  let x = s.popNumber()
   case op
   of opSqrt:
-    s.pushReal sqrt(x)
+    s.pushNumber sqrt(x)
   of opSin:
-    s.pushReal sin(degToRad(x mod 360))
+    s.pushNumber sin(degToRad(x mod 360))
   of opCos:
-    s.pushReal cos(degToRad(x mod 360))
+    s.pushNumber cos(degToRad(x mod 360))
   of opLn:
-    s.pushReal ln(x)
+    s.pushNumber ln(x)
   of opLog:
-    s.pushReal log10(x)
+    s.pushNumber log10(x)
   else:
-    s.pushReal x
-
-proc applyCvi(s: var Stack) =
-  let x = trunc(s.popNumber().num)
-  if not fitsInt(x):
-    s.fail("number does not fit an integer")
-  s.push toIntValue(x)
-
-proc applyArithmetic(s: var Stack, op: Operator) =
-  let b = s.popNumber()
-  let a = s.popNumber()
-  var x = 0.0
-  case op
-  of opAdd:
-    x = a.num + b.num
-  of opSub:
-    x = a.num - b.num
-  else:
-    x = a.num * b.num
-  if a.kind == vkInt and b.kind == vkInt:
-    s.push toIntValue(x)
-  else:
-    s.pushReal x
+    s.pushNumber x # A number is always a real.
 
 func degrees(num, den: float64): float64 =
+  # Zero for zero by zero.
   result = radToDeg(arctan2(num, den))
   if result < 0:
     result += 360
 
-proc applyBinaryReal(s: var Stack, op: Operator) =
-  let b = s.popNumber().num
-  let a = s.popNumber().num
+proc applyArithmetic(s: var Stack, op: Operator) =
+  let b = s.popNumber()
+  let a = s.popNumber()
   case op
+  of opAdd:
+    s.pushNumber a + b
+  of opSub:
+    s.pushNumber a - b
+  of opMul:
+    s.pushNumber a * b
   of opDiv:
-    s.pushReal a / b
+    s.pushNumber a / b
   of opAtan:
-    if a == 0 and b == 0:
-      s.fail("angle of zero by zero")
-    s.pushReal degrees(a, b)
+    s.pushNumber degrees(a, b)
   else:
-    s.pushReal pow(a, b)
+    s.pushNumber pow(a, b)
 
-func shifted(x, by: int): int =
-  # The bits shifted in are zero in both directions.
-  let bits = cast[uint32](int32(x))
+func shifted(x, by: int64): int32 =
+  # Shifts the low 32 bits. The bits shifted in are zero in both directions.
+  let bits = cast[uint32](x)
   var moved = 0'u32
   if by in 0 .. 31:
     moved = bits shl by
   elif by in -31 .. -1:
     moved = bits shr -by
-  result = int(cast[int32](moved))
+  result = cast[int32](moved)
 
 proc applyInteger(s: var Stack, op: Operator) =
   let b = s.popInt()
   let a = s.popInt()
-  if op == opBitshift:
-    s.push toIntValue(float64(shifted(a, b)))
-  elif b == 0:
-    s.fail("division by zero")
-  elif op == opIdiv:
-    s.push toIntValue(float64(a div b))
+  case op
+  of opBitshift:
+    s.pushNumber float64(shifted(a, b))
+  of opIdiv:
+    if b == 0:
+      s.pushNumber float64(a) / 0.0
+    else:
+      s.pushNumber float64(a div b)
   else:
-    s.push toIntValue(float64(a mod b))
+    # A division by zero has no remainder.
+    s.pushNumber(
+      if b == 0:
+        0.0
+      else:
+        float64(a mod b)
+    )
 
 proc applyNot(s: var Stack) =
   let a = s.pop()
-  case a.kind
-  of vkBool:
+  if a.kind == vkBool:
     s.push toValue(a.num == 0)
-  of vkInt:
-    s.push toIntValue(float64(not int(a.num)))
-  of vkReal:
+  elif a.isWhole:
+    s.pushNumber float64(not a.toInt)
+  else:
     s.fail("expected an integer or a boolean")
 
 proc applyLogic(s: var Stack, op: Operator) =
   let b = s.pop()
   let a = s.pop()
-  if a.kind != b.kind or a.kind == vkReal:
+  if a.kind != b.kind or (a.kind == vkNumber and not (a.isWhole and b.isWhole)):
     s.fail("expected two integers or two booleans")
-  var bits = 0
+  var bits = 0'i64
   case op
   of opAnd:
-    bits = int(a.num) and int(b.num)
+    bits = a.toInt and b.toInt
   of opOr:
-    bits = int(a.num) or int(b.num)
+    bits = a.toInt or b.toInt
   else:
-    bits = int(a.num) xor int(b.num)
+    bits = a.toInt xor b.toInt
   s.push Value(kind: a.kind, num: float64(bits))
 
 proc applyEquality(s: var Stack, op: Operator) =
   let b = s.pop()
   let a = s.pop()
-  let equal = (a.kind == vkBool) == (b.kind == vkBool) and a.num == b.num
+  let equal = a.kind == b.kind and a.num == b.num
   s.push toValue(equal == (op == opEq))
 
 proc applyOrder(s: var Stack, op: Operator) =
-  let b = s.popNumber().num
-  let a = s.popNumber().num
+  let b = s.popNumber()
+  let a = s.popNumber()
   case op
   of opGt:
     s.push toValue(a > b)
@@ -434,7 +516,7 @@ proc applyRoll(s: var Stack) =
   let count = s.popCount()
   s.work += count
   if count > 0:
-    discard s.values.rotateLeft(s.len - count ..< s.len, -by)
+    discard s.values.rotateLeft(s.len - count ..< s.len, -int(by mod count))
 
 proc applyIndex(s: var Stack) =
   let depth = s.popCount()
@@ -457,16 +539,12 @@ proc apply(s: var Stack, op: Operator) =
   case op
   of opPush, opJump, opJumpUnless:
     discard # Handled by `run`.
-  of opAbs .. opTruncate:
+  of opAbs .. opTruncate, opCvi:
     s.applyRounding(op)
   of opSqrt .. opCvr:
-    s.applyUnaryReal(op)
-  of opCvi:
-    s.applyCvi()
-  of opAdd .. opMul:
+    s.applyMath(op)
+  of opAdd .. opExp:
     s.applyArithmetic(op)
-  of opDiv .. opExp:
-    s.applyBinaryReal(op)
   of opIdiv .. opBitshift:
     s.applyInteger(op)
   of opAnd .. opXor:
@@ -492,14 +570,15 @@ proc apply(s: var Stack, op: Operator) =
 
 proc run*(c: Calculator, inputs: openArray[float64], outputs: var openArray[float64]) =
   ## Runs the program on `inputs`, which must be finite, and takes `outputs` from the top of the
-  ## stack, the last one uppermost. The outputs are finite. Allocates nothing.
+  ## stack, the last one uppermost. The outputs are finite: a result past the largest float64,
+  ## as of a division by zero, is clipped to it, and a result that is no number, as of zero
+  ## divided by zero or the root of a negative number, is 0. Allocates nothing.
   ##
-  ## Raises `PdfSyntaxError` for an operator without a result, such as a division by zero, and
-  ## for missing or wrong operands. Raises `PdfLimitError` past `MaxCalculatorStack` or
-  ## `MaxCalculatorWork`.
+  ## Raises `PdfSyntaxError` for missing or wrong operands, and `PdfLimitError` past
+  ## `MaxCalculatorStack` or `MaxCalculatorWork`.
   var stack = Stack()
   for x in inputs:
-    stack.pushReal x
+    stack.pushNumber x
   var at = 0
   while at < c.steps.len:
     let step = c.steps[at]
@@ -519,4 +598,4 @@ proc run*(c: Calculator, inputs: openArray[float64], outputs: var openArray[floa
     else:
       stack.apply(step.op)
   for i in countdown(outputs.high, 0):
-    outputs[i] = stack.popNumber().num
+    outputs[i] = stack.popNumber()

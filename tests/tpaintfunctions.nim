@@ -1,7 +1,9 @@
 ## Checks reading and evaluating PDF functions against values worked out by hand.
 ## Before the module existed, importing it failed. Each `refused`, `limited` and
 ## `unsupported` case below failed with the check it is about removed, and the clipping cases with
-## the clip removed.
+## the clip removed. The cases of `cubicOrder`, `exponentUnfit`, `calculatorWholeReals`,
+## `calculatorClipped` and `calculatorStackCheck` failed while such functions were refused, or
+## were refused only by `eval`.
 
 import std/[assertions, math, strutils]
 import nimPDFio/[limits, objects, parser]
@@ -119,15 +121,26 @@ block powerOverflow:
   doAssert got[0] > 1e30 and got[0] < Inf, $got
   doAssert got[1] == 1, $got
 
+block exponentUnfit:
+  # A fractional power of a negative number has no value: the lower end of the range, or 0.
+  let root = "<</FunctionType 2/Domain[-1 1]/N 0.5/C0[0 1]/C1[1 0]"
+  function(root & ">>").gives([-0.25], [0.0, 0])
+  function(root & ">>").gives([0.25], [0.5, 0.5])
+  let ranged = function(root & "/Range[0.2 1 -3 1]>>")
+  ranged.gives([-0.25], [0.2, -3])
+  ranged.gives([0.25], [0.5, 0.5])
+  # A negative power of zero is infinite, and clipped like any number too large.
+  let inverse = "<</FunctionType 2/Domain[-1 1]/N -1/C0[0 1 5]/C1[1 0 5]"
+  function(inverse & "/Range[-9 9 -9 9 0 9]>>").gives([0.0], [9.0, -9, 5])
+  function(inverse & ">>").gives([0.5], [2.0, -1, 5])
+  let unclipped = function(inverse & ">>").values(0.0)
+  doAssert unclipped[0] > 1e30 and unclipped[0] < Inf, $unclipped
+
 block exponentialRefused:
   refused("invalid number in /N"):
     discard function("<<" & Exponential & ">>")
   refused("invalid number in /N"):
     discard function("<<" & Exponential & "/N(1)>>")
-  refused("/N of a PDF function with negative inputs"):
-    discard function("<</FunctionType 2/Domain[-1 1]/N 0.5>>")
-  refused("with zero in its /Domain"):
-    discard function("<<" & Exponential & "/N -1>>")
   refused("differ in length"):
     discard function("<<" & Exponential & "/N 1/C0[1 2]>>")
   refused("/Range of a PDF function does not match"):
@@ -309,15 +322,37 @@ block sampledRefused:
       "<</FunctionType 0/Domain[0 1]/Range[0 1 0 1]/Size[1]/BitsPerSample 8/Decode[0 1]>>",
       "ab",
     )
-  unsupported("CubicSplineInterpolation"):
-    discard sampled("/Size[2]/BitsPerSample 8/Order 3")
   unsupported("SampledFunctionInputs"):
     discard function(
       "<</FunctionType 0/Domain[0 1 0 1 0 1 0 1 0 1]/Range[0 1]" &
         "/Size[1 1 1 1 1]/BitsPerSample 8>>",
       "a",
     )
-  doAssert sampled("/Size[2]/BitsPerSample 8/Order 1").outputCount == 1
+
+block cubicOrder:
+  const Table = "<<" & Sampled & "/Size[4]/BitsPerSample 8"
+  let data = "\x00\xff\x33\x00"
+  let cubic = function(Table & "/Order 3>>", data)
+  doAssert cubic.isApproximated
+  cubic.gives([0.5], [0.6])
+  for exact in [function(Table & ">>", data), function(Table & "/Order 1>>", data)]:
+    doAssert not exact.isApproximated
+    exact.gives([0.5], [0.6])
+  doAssert not function(Linear).isApproximated
+
+  # A function made of parts is as exact as the least exact one, at any depth.
+  proc stitched(entries: string): PdfFunction =
+    let table = toPdf(parsed(Table & entries & ">>").dictVal, data)
+    let pair = parsed(
+      "<<" & Stitching & "/Bounds[.5]/Encode[0 1 0 1]/Functions[" & Linear & "1 0 R]>>"
+    )
+    parseFunction(
+      parsed("<<" & Stitching & "/Bounds[]/Encode[0 1]/Functions[2 0 R]>>"),
+      resolver(@[table, pair]),
+    )
+
+  doAssert stitched("/Order 3").isApproximated
+  doAssert not stitched("/Order 1").isApproximated
 
 block stitching:
   let f = function(
@@ -547,19 +582,26 @@ block calculatorArithmetic:
   computes("3 cvr", 3)
 
 block calculatorIntegers:
-  # What an operator leaves shows in which operators take it: idiv takes integers only.
   computes("7 abs 1 add 2 mul 1 sub neg round 2 idiv", -7)
   computes("7.9 cvi 2 idiv", 3)
-  for real in ["7.0", "7 cvr", "14 2 div", "49 sqrt", "7.2 floor", "3.5 2 mul"]:
-    refused("expected an integer"):
-      discard results("{" & real & " 2 idiv}")
-  # An integer past 32 bits becomes a real.
+  # Past 32 bits a number stays what it is.
   computes("2147483647 1 add", 2147483648.0)
   computes("-2147483648 neg", 2147483648.0)
   computes("-2147483648 -1 idiv", 2147483648.0)
   computes("4000000000", 4000000000.0)
-  refused("expected an integer"):
-    discard results("{2147483647 1 add 2 idiv}")
+  computes("4000000000 cvi -2147483649.5 cvi", 4000000000.0, -2147483649.0)
+  computes("4000000000 2 idiv 4000000001 2 mod", 2000000000.0, 1)
+
+block calculatorWholeReals:
+  for real in ["7.0", "7 cvr", "14 2 div", "49 sqrt", "7.2 floor", "3.5 2 mul"]:
+    computes(real & " 2 idiv", 3)
+    computes("-15 " & real & " idiv", -2)
+  computes("7.0 4.0 mod 7 4.0 mod", 3, 3)
+  computes("7.0 3.0 bitshift", 56)
+  computes("5.0 3 and 5 2.0 or 5.0 3.0 xor 52.0 not", 1, 7, 6, -53)
+  computes("1 2 2.0 copy", 1, 2, 1, 2)
+  computes("1 2 1.0 index", 1, 2, 1)
+  computes("1 2 3 3.0 1.0 roll", 3, 1, 2)
 
 block calculatorLogic:
   holds("true", true)
@@ -650,57 +692,110 @@ block calculatorSyntax:
   refused("calculator PDF function lacks /Range"):
     discard function("<</FunctionType 4/Domain[0 1]>>", "{}")
 
-block calculatorNoResult:
+block calculatorClipped:
+  # The range ends where the clipped result shows, whether it is the largest or the lowest.
+  const Most = 9999999999.0
   for program in [
-    "1 0 div", "0 0 div", "1 0.0 div", "-1 sqrt", "0 ln", "-1 ln", "0 log", "0 -1 exp",
-    "-8 0.5 exp", "10 999 exp", "10 300 exp dup mul", "10 308 exp dup add",
+    "1 0 div", "1 0.0 div", "7 0 idiv", "7.0 0.0 idiv", "0 -1 exp", "10 999 exp",
+    "10 300 exp dup mul", "10 308 exp dup add", "1 0 div cvi", "1 0 div round",
+    "1 0 div 2 idiv",
   ]:
-    refused("result is not a finite number"):
-      discard results("{" & program & "}")
-  for program in ["1 0 idiv", "1 0 mod"]:
-    refused("division by zero in a PDF calculator function at byte 5"):
-      discard results("{" & program & "}")
-  refused("angle of zero by zero"):
-    discard results("{0 0 atan}")
-  for program in ["2147483648 cvi", "-2147483649.5 cvi", "10 300 exp cvi"]:
-    refused("does not fit an integer"):
-      discard results("{" & program & "}")
-  # Only the branch taken counts.
-  computes("0 0 ne {1 0 div} {8} ifelse", 8)
+    computes(program, Most)
+  for program in ["-1 0 div", "-7 0 idiv", "0 ln", "0 log", "10 308 exp neg dup add"]:
+    computes(program, -Most)
+  # No number at all.
+  for program in [
+    "0 0 div", "0 0 idiv", "0 0 mod", "7 0 mod", "-1 sqrt", "-1 ln", "-1 log",
+    "-8 0.5 exp", "0 0 atan", "0 0 neg atan",
+  ]:
+    computes(program, 0)
+  # A zero has no sign that would turn the result round.
+  computes("1 0 neg div 1 0 -5 mul div 1 -0.0 div", Most, Most, Most)
+  # The program goes on with the clipped number.
+  computes("0 0 div 5 add 1 0 div 0 gt {8} {9} ifelse", 5, 8)
+  # Integer operators keep to numbers a float64 holds exactly.
+  computes("1 0 div 9007199254740992 idiv", 1)
+  computes("1 0 div 1 and 1 0 div 1 bitshift", 0, 0)
+  # Infinity divided by itself would be no number.
+  computes("1 0 div dup div", 1)
+
+  # One bad input leaves the others alone, and is clipped to the range of the function.
+  let inverse = function(
+    "<</FunctionType 4/Domain[-1 1]/Range[-5 5 0.5 5]>>", "{1 1 index div exch dup div}"
+  )
+  inverse.gives([0.5], [2.0, 1])
+  inverse.gives([0.0], [5.0, 0.5])
+  inverse.gives([-0.5], [-2.0, 1])
+
+block calculatorStackCheck:
+  # Refused before any run: no way through the program leaves enough on the stack.
+  for program in [
+    "pop pop", "pop dup", "exch", "add", "pop abs", "pop not", "pop {1} if", "pop 1 eq",
+    "pop 1 and", "1 roll pop pop", "pop index", "pop copy", "true {pop pop} if 1",
+    "true {1} {pop pop} ifelse", "true {pop} {pop} ifelse pop",
+    "true {1} {pop} ifelse pop pop pop",
+  ]:
+    refused("stack is empty"):
+      discard calculator("{" & program & "}")
+  refused("stack is empty in a PDF calculator function at byte 13"):
+    discard calculator("{pop 1 1 add add}")
+  for program in [
+    "-1 copy", "2 copy", "-1 index", "2 index", "1 index", "-1 0 roll", "2 0 roll",
+    "true {1} if 3 copy",
+  ]:
+    refused("count does not fit the stack"):
+      discard calculator("{" & program & "}")
+  refused("fewer values than outputs at the end of a PDF calculator function at byte 3"):
+    discard calculator("{1}", 3)
+  refused("fewer values than outputs"):
+    discard calculator("{true {pop} {pop} ifelse}")
+  refused("fewer values than outputs"):
+    discard function("<</FunctionType 4/Domain[0 1]/Range[0 1 0 1]>>", "{}")
+  # What some way through the program provides for is read, and runs that way.
+  computes("true {1 2} {} ifelse add", 3)
+  computes("true {1 2} if add", 3)
+  computes("1 2 true {2} {1} ifelse copy", 1, 2, 1, 2)
+  computes("1 2 3 3 true {1} {2} ifelse roll", 3, 1, 2)
+  computes("1 2 3 true {3} {9} ifelse 1 roll", 3, 1, 2)
+  computes("1 2 1 1 add copy pop pop add", 3)
+  computes("7 true {1} {5} ifelse index", 7, 0)
+  # Each of these could double the stack, as far as reading the program can tell.
+  computes(repeat("0 cvi copy ", 100), 0)
 
 block calculatorOperands:
-  let empty = [
-    "pop pop", "pop dup", "exch", "add", "pop abs", "pop not", "pop {1} if", "pop 1 eq",
-    "pop 1 and",
-  ]
-  for program in empty:
+  # The checks of a run, for what depends on the way through the program.
+  for program in ["false {1 2} if add", "true {pop} if", "false {1} if pop pop 1"]:
     refused("stack is empty"):
       discard results("{" & program & "}")
-  refused("stack is empty in a PDF calculator function at byte 5"):
-    discard results("{pop pop 1}")
-  refused("stack is empty"):
-    discard results("{1}", 3)
+  refused("stack is empty in a PDF calculator function at byte 16"):
+    discard results("{false {1 2} if add}")
+  for count in ["-1 cvi", "2 cvi"]:
+    for operator in ["copy", "index", "0 roll"]:
+      refused("count does not fit the stack"):
+        discard results("{" & count & " " & operator & "}")
+  refused("count does not fit the stack"):
+    discard results("{1 0 div copy}")
+  refused("index is past the stack"):
+    discard results("{1 cvi index}")
   for program in [
     "true abs", "true 1 add", "1 true lt", "true sqrt", "true cvi", "true"
   ]:
     refused("expected a number"):
       discard results("{" & program & "}")
-  for program in ["1.0 1 bitshift", "1 1.0 mod", "1.0 copy", "1.0 index", "1 1.0 roll"]:
+  for program in [
+    "1.5 1 bitshift", "1 1.5 mod", "7.5 2 idiv", "true 2 idiv", "0.5 copy",
+    "1 0.5 index", "true copy", "1 1.5 roll",
+  ]:
     refused("expected an integer"):
       discard results("{" & program & "}")
   for program in ["1 {2} if", "1.0 {2}{3} ifelse"]:
     refused("expected a boolean"):
       discard results("{" & program & "}")
   refused("expected an integer or a boolean"):
-    discard results("{1.0 not}")
-  for program in ["true 1 and", "1.0 1.0 or", "1 1.0 xor"]:
+    discard results("{1.5 not}")
+  for program in ["true 1 and", "1 true or", "1.5 1 or", "1 1.5 xor"]:
     refused("expected two integers or two booleans"):
       discard results("{" & program & "}")
-  for program in ["-1 copy", "2 copy", "-1 index", "2 index", "-1 0 roll", "2 0 roll"]:
-    refused("count does not fit the stack"):
-      discard results("{" & program & "}")
-  refused("index is past the stack"):
-    discard results("{1 index}")
 
 block calculatorLimits:
   # The input is the first of the hundred values.
@@ -757,6 +852,26 @@ block calculatorFunction:
   f.gives([0.5, 99.0], [5.0, -1.0, 42.0])
   # What lies below the outputs is left alone.
   calculator("{1 2 3}", 2).gives([0.0], [2.0, 3.0])
+
+block refusedFreed:
+  # Failed while the entries were read inside the constructor of the function.
+  let refusals = [
+    "<<" & Stitching & "/Encode[0 1 0 1]/Functions[" & Linear & Linear & "]>>",
+    "<<" & Stitching & "/Bounds[]/Functions[" & Linear & "]>>",
+  ]
+  for dict in refusals:
+    proc refuse() =
+      try:
+        discard function(dict)
+        doAssert false, "not refused: " & dict
+      except PdfSyntaxError:
+        discard
+
+    refuse()
+    let occupied = getOccupiedMem()
+    for i in 1 .. 100:
+      refuse()
+    doAssert getOccupiedMem() == occupied, "memory kept after refusing " & dict
 
 block noAllocation:
   let table =
