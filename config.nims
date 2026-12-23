@@ -48,8 +48,8 @@ task asan, "Run the tests under AddressSanitizer (clang)":
     "--flags:'--cc:clang -d:useMalloc -d:noSignalHandler --debugger:native " &
     "--passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address'"
 
-task fmt, "Format every Nim file with nimpretty":
-  exec "find src tests tools -name '*.nim' -exec nimpretty --indent:2 --maxLineLen:100 {} +"
+task fmt, "Format every Nim file with nph (only when no one is editing them)":
+  exec "nph src tests tools"
 
 task docs, "HTML documentation into htmldocs/":
   selfExec "doc --project --outdir:htmldocs " & main

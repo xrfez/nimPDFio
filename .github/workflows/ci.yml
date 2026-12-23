@@ -38,6 +38,12 @@ jobs:
           path: ~/.cache/nim
           key: nimcache-linux-2.4.2-${{ github.sha }}
           restore-keys: nimcache-linux-2.4.2-
+      - name: nph, the formatter tformat checks with (keep in step with the nim-dev image)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/nph.tar.gz" https://github.com/arnetheduck/nph/releases/download/v0.7.0/nph-linux_x64.tar.gz
+          echo "1a01337e704e18471cf5d584547ff82ce92cb54df1e44b25c5027c73cc67479f  $RUNNER_TEMP/nph.tar.gz" | sha256sum --check --strict -
+          mkdir -p "$HOME/.local/bin" && tar -xzf "$RUNNER_TEMP/nph.tar.gz" -C "$HOME/.local/bin" nph
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Tests (the format guard included)
         run: nim test
       - run: nim nimPortable
