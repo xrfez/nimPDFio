@@ -1,11 +1,16 @@
-## Without the object bound, a cut stream reads into its neighbour or table.
+## Runs alone: compares how the times of two sizes grow.
+##
+## Each guard was removed alone, and the case named for it failed. An entry of another
+## object that lies into a stream used to cut it (entriesThatLie). Without the bound of a
+## search, a cut stream reads into its neighbour or table (objectBound, tableBound,
+## supersededObjectBound) and many of them take quadratic time (growth).
 ## The first-marker fallback truncates embedded text. Without the length check
 ## on a padded stream line, whitespace can be lost or included in the data.
 ## Without the empty-object check, endobj is an unexpected keyword.
 ## Without slot accounting, 25,000 integers overfill the cache. Removing either
 ## ownership hook permits copying a reader.
 
-import std/[assertions, importutils, strutils, tables]
+import std/[assertions, importutils, strutils, tables, times]
 import nimPDFio/[limits, objects, reader]
 
 privateAccess(PdfReader)
@@ -56,8 +61,14 @@ block objectBound:
     pdfOf(["<</Length 22>>\nstream\nabc\n", "42\nendobj\nendstream\nendobj\n"])
   checkStream(
     distant,
+    "abc\n2 0 obj\n42\nendobj\n",
+    "a length that leads to a later endstream was not believed",
+    [],
+  )
+  checkStream(
+    pdfOf(["<</Length 14>>\nstream\nabc\n", "42\nendobj\n"]),
     "abc\n",
-    "the declared length crossed the object bound",
+    "a cut stream reached the endobj of the next object",
     [nkLengthWrong, nkStreamCut, nkEndobjMissing],
   )
 
@@ -144,6 +155,156 @@ block paddedLine:
     "abc",
     "a reference did not confirm the padded line of a cut stream",
     [nkStreamStart, nkStreamCut],
+  )
+
+block statedLength:
+  # Only the bytes at the end of the data count, whatever follows them.
+  checkStream(
+    pdfOf(["<</Length 3>>\nstream\nabc\nendstreamendobj\n"]),
+    "abc",
+    "endobj directly after endstream hid it",
+    [],
+  )
+  checkStream(
+    pdfOf(["<</Length 3>>\nstream\nabc\nendstream", "5\nendobj\n"]),
+    "abc",
+    "a number directly after endstream hid it",
+    [nkEndobjMissing],
+  )
+  let inside = "a\nendstream endobj\nb"
+  checkStream(
+    pdfOf(["<</Length " & $inside.len & ">>\nstream\n" & inside & "\nendstream\n"]),
+    inside,
+    "a right length without endobj lost to embedded markers",
+    [nkEndobjMissing],
+  )
+  # Five bytes from the line end on would end at endstream as well.
+  checkStream(
+    pdfOf(["<</Length 5>>\nstream\r\nabcendstream\nendobj\n"]),
+    "abc",
+    "the line end after stream was read as data",
+    [nkLengthWrong],
+  )
+
+block farEndobj:
+  # What follows endstream is looked at for 256 bytes only.
+  for (gap, faults) in [(248, @[]), (252, @[nkEndobjMissing])]:
+    checkStream(
+      pdfOf(["<</Length 3>>\nstream\nabc\nendstream" & repeat(' ', gap) & "endobj\n"]),
+      "abc",
+      "endobj after " & $gap & " blanks",
+      faults,
+    )
+
+func withEntry(body: string, objects: openArray[int], extra: int): string =
+  ## A file whose table lists the objects and one more entry, which leads to `extra`.
+  var xref = "0 " & $(objects.len + 2) & "\n" & Free
+  for at in objects:
+    xref.add entry(at)
+  closed(body, xref & entry(extra))
+
+block entriesThatLie:
+  let data = "0123456789abcdefghij"
+  let right =
+    Head & "1 0 obj\n<</Length 20>>\nstream\n" & data & "\nendstream\nendobj\n"
+  for extra in [right.find("abc"), right.find("Length")]:
+    checkStream(
+      right.withEntry([Head.len], extra),
+      data,
+      "a right length lost to the entry of another object",
+      [],
+    )
+  # A search is bounded by real headers only, and from the data on.
+  let lost =
+    Head & "1 0 obj\n<</Note(5 0 obj)>>\nstream\n" & data & "\nendstream\nendobj\n"
+  for extra in [lost.find("abc"), lost.find("5 0 obj")]:
+    checkStream(
+      lost.withEntry([Head.len], extra),
+      data,
+      "a search ended where no object starts",
+      [nkLengthMissing],
+    )
+  # An entry may lead to the blanks or the comment before a header.
+  let next = "abc  %c\n2 0 obj\n(two)\nendobj\n"
+  let cut = Head & "1 0 obj\n<<>>\nstream\n" & next
+  for extra in [cut.find("  %c"), cut.find("%c")]:
+    checkStream(
+      cut.withEntry([Head.len], extra),
+      "abc  %c\n",
+      "a search ended before the next header",
+      [nkLengthMissing, nkStreamCut, nkEndobjMissing],
+    )
+
+block entryBeforeItsObject:
+  let body = Head & "\n1 0 obj\n(one)\nendobj\n"
+  var r = openPdf(body.withEntry([Head.len], Head.len + 1))
+  doAssert r.load(PdfRef(num: 1)) == toPdf("one"), "two entries on one object"
+  doAssert r.notes.len == 0
+  # The header must be complete within 256 bytes.
+  for gap in [249, 250]:
+    let far = Head & repeat(' ', gap) & "1 0 obj\n(one)\nendobj\n"
+    r = openPdf(far.withEntry([Head.len], Head.len))
+    if gap == 249:
+      doAssert r.load(PdfRef(num: 1)) == toPdf("one")
+    else:
+      doAssertRaises PdfSyntaxError:
+        discard r.load(PdfRef(num: 1))
+
+func atOneGap(count: int): string =
+  ## Entries of object 1 that all lead to one run of blanks as long as the table.
+  var xref = ""
+  for i in 1 .. count:
+    xref.add "1 1\n" & entry(Head.len)
+  closed(Head & repeat(' ', xref.len) & "1 0 obj\n1\nendobj\n", xref)
+
+func withoutEnds(count: int, header = " 0 obj\n"): string =
+  ## Streams with neither a length nor any closing keyword.
+  var body = Head
+  var xref = "1 " & $count & "\n"
+  for num in 1 .. count:
+    xref.add entry(body.len)
+    body.add $num & header & "<<>>stream\nabc\n"
+  closed(body, xref)
+
+template seconds(body: untyped): float =
+  ## The shortest of five runs.
+  block:
+    var best = Inf
+    for run in 1 .. 5:
+      let start = cpuTime()
+      body
+      best = min(best, cpuTime() - start)
+    best
+
+proc openOnly(pdf: string) =
+  discard openPdf(pdf)
+
+proc loadAll(pdf: string, count: int) =
+  var r = openPdf(pdf)
+  for num in 1'i32 .. int32(count):
+    doAssert r.load(PdfRef(num: num)).streamData == "abc\n"
+
+block growth:
+  # Twice the input takes about twice the time. Quadratic work would take four times it.
+  let few = atOneGap(8_000)
+  let many = atOneGap(16_000)
+  let opening = [seconds(openOnly(few)), seconds(openOnly(many))]
+  doAssert opening[1] < 3 * opening[0], "opening grows too fast: " & $opening
+  for header in [" 0 obj\n", " %\n0 obj"]:
+    # Small sizes first, so that quadratic work is met before it takes minutes.
+    for count in [2_500, 10_000]:
+      let half = withoutEnds(count, header)
+      let whole = withoutEnds(2 * count, header)
+      let loading = [seconds(loadAll(half, count)), seconds(loadAll(whole, 2 * count))]
+      doAssert loading[1] < 3 * loading[0], "searching grows too fast: " & $loading
+
+block countedBlanks:
+  # Seven bytes lead to endstream only when the blanks count as data.
+  checkStream(
+    pdfOf(["<</Length 7>>\nstream  \r\nabc\nendstream\nendobj\n"]),
+    "  \r\nabc",
+    "blanks that the length counts were dropped",
+    [nkStreamStart],
   )
 
 block emptyObject:

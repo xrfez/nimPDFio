@@ -4,6 +4,9 @@ import std/[algorithm, parseutils, strutils]
 import ./[lexer, limits, objects, parser]
 
 const
+  Reach* = 256
+    ## Bytes in which an object header must be complete, counted from the offset in the
+    ## table. The cap keeps many entries along one gap from each reading all of it.
   HeaderMark = "%PDF-"
   StartMark = "startxref"
   EndMark = "%%EOF"
@@ -47,7 +50,8 @@ type
     trailer*: PdfDict ## The newest trailer.
     notes*: seq[PdfNote]
     entries: seq[XrefEntry] ## One per object number, ascending.
-    positions: seq[int] ## File positions of tables and indexed objects, ascending.
+    superseded: seq[int64] ## Offsets of objects in use that a newer entry replaced.
+    tables: seq[int] ## File positions of the tables, the newest first.
 
 template bytes*(data: string): untyped =
   ## Views the bytes of a string without copying them.
@@ -61,22 +65,28 @@ func isKeyword*(token: PdfToken, word: string): bool {.inline.} =
   ## Checks for a keyword by its exact spelling.
   token.kind == tkKeyword and token.text == word
 
-proc readCount(data: string, pos: var int, limits: PdfLimits, what: string): int64 =
-  let token = nextToken(data.bytes, pos, limits)
-  if token.kind != tkInteger or token.intVal < 0:
-    raise syntaxError(token.offset, "expected " & what)
-  result = token.intVal
+proc readCount(
+    data: openArray[byte], pos: var int, limits: PdfLimits, what: string
+): PdfToken =
+  result = nextToken(data, pos, limits)
+  if result.kind != tkInteger or result.intVal < 0:
+    raise syntaxError(result.offset, "expected " & what)
 
 proc readObjectHeader*(
     data: string, pos: var int, limits: PdfLimits
-): tuple[num, gen: int64] =
-  ## Reads `num gen obj` and advances `pos` past it.
-  let num = readCount(data, pos, limits, "a PDF object number")
-  let gen = readCount(data, pos, limits, "a PDF generation number")
-  let token = nextToken(data.bytes, pos, limits)
+): tuple[start: int, num, gen: int64] =
+  ## Reads `num gen obj` and advances `pos` past it. `start` is where the number stands,
+  ## after any white space and comments. The header must end within `Reach` bytes.
+  let last = min(data.len, pos + Reach) - 1
+  template near(): untyped =
+    data.toOpenArrayByte(0, last)
+
+  let num = readCount(near, pos, limits, "a PDF object number")
+  let gen = readCount(near, pos, limits, "a PDF generation number")
+  let token = nextToken(near, pos, limits)
   if not token.isKeyword("obj"):
     raise syntaxError(token.offset, "expected the keyword obj")
-  result = (num, gen)
+  result = (num.offset, num.intVal, gen.intVal)
 
 proc filePosition*(data: string, base: int, offset: int64): int =
   ## Turns an offset that counts from the header at `base` into a position in `data`.
@@ -96,7 +106,8 @@ proc readStart(table: var XrefTable, data: string, limits: PdfLimits): int64 =
   if mark < 0:
     raise syntaxError(data.len, "no startxref in the last " & $StartWindow & " bytes")
   var pos = mark + StartMark.len
-  result = readCount(data, pos, limits, "the offset of a cross-reference table")
+  result =
+    readCount(data.bytes, pos, limits, "the offset of a cross-reference table").intVal
   let fileEnd = afterWhite(data, pos)
   if not data.continuesWith(EndMark, fileEnd) or
       afterWhite(data, fileEnd + EndMark.len) < data.len:
@@ -104,8 +115,8 @@ proc readStart(table: var XrefTable, data: string, limits: PdfLimits): int64 =
 
 proc readEntry(data: string, pos: var int, limits: PdfLimits): XrefEntry =
   # Read as tokens, because entries of 19 and 21 bytes are met besides the standard 20.
-  let offset = readCount(data, pos, limits, "an object's offset")
-  let gen = readCount(data, pos, limits, "a PDF generation number")
+  let offset = readCount(data.bytes, pos, limits, "an object's offset").intVal
+  let gen = readCount(data.bytes, pos, limits, "a PDF generation number").intVal
   let state = nextToken(data.bytes, pos, limits)
   if not (state.isKeyword("n") or state.isKeyword("f")):
     raise syntaxError(state.offset, "expected n or f in a cross-reference entry")
@@ -114,8 +125,11 @@ proc readEntry(data: string, pos: var int, limits: PdfLimits): XrefEntry =
 proc readSubsection(
     table: var XrefTable, data: string, pos: var int, section: int32, limits: PdfLimits
 ) =
-  let first = readCount(data, pos, limits, "a cross-reference subsection or trailer")
-  let count = readCount(data, pos, limits, "the size of a cross-reference subsection")
+  let first =
+    readCount(data.bytes, pos, limits, "a cross-reference subsection or trailer").intVal
+  let count = readCount(
+    data.bytes, pos, limits, "the size of a cross-reference subsection"
+  ).intVal
   let maxNum = min(int64(limits.maxObjects), int64(high(int32)))
   # The table grows only with entries that are there, whatever `count` claims.
   for i in 0'i64 ..< count:
@@ -184,9 +198,12 @@ proc keepNewest(table: var XrefTable) =
     if kept == 0 or table.entries[kept - 1].num != entry.num:
       table.entries[kept] = entry
       inc kept
-    elif table.entries[kept - 1].section == entry.section and
-        table.entries[kept - 1] != entry:
-      table.notes.add PdfNote(what: nkRepeatedEntry, num: entry.num)
+    else:
+      if table.entries[kept - 1].section == entry.section and
+          table.entries[kept - 1] != entry:
+        table.notes.add PdfNote(what: nkRepeatedEntry, num: entry.num)
+      if entry.inUse:
+        table.superseded.add entry.offset
   table.entries.setLen(kept)
 
 proc readXref*(data: string, limits = PdfLimits()): XrefTable =
@@ -220,12 +237,7 @@ proc readXref*(data: string, limits = PdfLimits()): XrefTable =
           hasNext = false
         elif visited.len > limits.maxPrevHops:
           raise limitError("maxPrevHops")
-  # A superseded object still marks a boundary in its revision.
-  result.positions = move(visited)
-  for entry in result.entries:
-    if entry.inUse and entry.offset <= data.len - result.base:
-      result.positions.add result.base + int(entry.offset)
-  result.positions.sort()
+  result.tables = move(visited)
   result.keepNewest()
 
 func entryOf*(table: XrefTable, num: int32): XrefEntry =
@@ -237,11 +249,23 @@ func entryOf*(table: XrefTable, num: int32): XrefEntry =
   else:
     result = XrefEntry()
 
-func nextOffset*(table: XrefTable, start, fileEnd: int): int =
-  ## Finds the first indexed object or table after `start`, or returns `fileEnd`.
-  let i = table.positions.upperBound(start)
-  result =
-    if i < table.positions.len:
-      table.positions[i]
-    else:
-      fileEnd
+proc addPlace(
+    places: var seq[int], data: string, base: int, offset: int64, limits: PdfLimits
+) =
+  ## Adds the position of the object header that `offset` leads to, if one stands there.
+  try:
+    var pos = filePosition(data, base, offset)
+    places.add readObjectHeader(data, pos, limits).start
+  except PdfSyntaxError, PdfLimitError:
+    discard
+
+proc listPlaces*(table: XrefTable, data: string, limits: PdfLimits): seq[int] =
+  ## Lists where the tables lie and where an entry, superseded ones included, leads to
+  ## an object header, whatever its number. The positions ascend and are never empty.
+  result = table.tables
+  for entry in table.entries:
+    if entry.inUse:
+      result.addPlace(data, table.base, entry.offset, limits)
+  for offset in table.superseded:
+    result.addPlace(data, table.base, offset, limits)
+  result.sort()

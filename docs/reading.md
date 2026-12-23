@@ -57,11 +57,26 @@ about objects appear when the object is loaded.
 | `nkPrevLoop` | Ends the chain at a table already read. |
 | `nkPrevZero` | Ends the chain when `/Prev` is the integer 0. |
 | `nkRepeatedEntry` | Takes the first of two different entries in one table. |
-| `nkStreamStart` | Starts the data after a lone CR or directly after `stream`. Skips padding before the line end when `/Length` confirms the resulting start. |
-| `nkLengthMissing`, `nkLengthWrong` | Searches only up to the next indexed object or cross-reference table. Uses an `endstream` followed by `endobj` when present, or the last candidate. Leaves out the line end before the marker. |
-| `nkStreamCut` | With no `endstream`, takes the data before `endobj` or up to the next indexed position. |
-| `nkEndobjMissing` | Takes the object as it is. |
+| `nkStreamStart` | Starts the data after a lone CR, after blanks and their line end, or directly after `stream`. `/Length` tells which it is. Without a usable `/Length`, blanks count as data. |
+| `nkLengthMissing`, `nkLengthWrong` | Searches for the end of the data, as told below. |
+| `nkStreamCut` | Finds no `endstream`, and takes the data before `endobj` or up to the next object or table. |
+| `nkEndobjMissing` | Takes the object as it is. After a stream whose `/Length` is right, `endobj` is looked for in the next 256 bytes. |
 | `nkEmptyObject` | Returns null when `endobj` appears where the object value should be. |
+
+The end of a stream is found in this order:
+
+1. `/Length` is believed when the bytes `endstream` stand after that much data and at
+   most one line end. No table entry of another object can change such a stream. A
+   `/Length` that leads to a later `endstream` is believed as well.
+2. The same is tried from an odd start of the data, with the note `nkStreamStart`.
+3. Otherwise the end is searched for, up to the next position where a table lies or
+   where the header of an object really stands at the place an entry gives. The first
+   `endstream` followed by `endobj` counts, or else the last `endstream`. The line end
+   before it is left out. Without any `endstream` the stream is cut: its data ends where
+   `/Length` says if `endobj` follows there, or else before the last `endobj`, or else at
+   that next position.
+
+A `/Length` that is a chain of more than `maxReferenceHops` references counts as missing.
 
 Entries of 19 or 21 bytes instead of 20 are read without a note. The reader gives none
 of the notes `nkOffsetBase`, `nkTableNear` and `nkTableStart`: it does not work around
@@ -72,7 +87,7 @@ those faults.
 A damaged or misplaced table raises `PdfSyntaxError` when the file is opened, also when
 offsets count from the first byte instead of the header. An entry that leads to
 anything but the object asked for raises it when that object is loaded, and the other
-objects still load. A table that numbers its first entry 1 instead of 0 does that to
+objects still load. The object's header must end within 256 bytes of that place. A table that numbers its first entry 1 instead of 0 does that to
 every object in use. A cross-reference stream, a hybrid file with `/XRefStm` and an
 encrypted file raise `PdfUnsupportedError`.
 

@@ -453,7 +453,8 @@ template streamIs(text, expected: string, faults: varargs[PdfNoteKind]) =
 block streamLengths:
   streamIs("<</Length 4>>stream\nabcd\nendstream", "abcd")
   streamIs("<</Length 4>>\nstream\nabcdendstream", "abcd")
-  streamIs("<</Length 4>>\nstream\nabcd \r\n\nendstream", "abcd")
+  # One line end may follow the data, so more than that is taken for data.
+  streamIs("<</Length 4>>\nstream\nabcd \r\n\nendstream", "abcd \r\n", nkLengthWrong)
   streamIs("<</Length 2 0 R>>\nstream\nabcd\nendstream", "abcd")
   streamIs("<</Length 3 0 R>>\nstream\nabcd\nendstream", "abcd")
   streamIs("<</Length 13>>\nstream\nabcdendstream\nendstream", "abcdendstream")
@@ -474,9 +475,8 @@ block streamLengths:
     streamIs("<<>>stream\n" & lineEnd & "endstream", "", nkLengthMissing)
   streamIs("<<>>stream\nab\n\nendstream", "ab\n", nkLengthMissing)
 
-  let circle = streamFile("<</Length 5 0 R>>\nstream\nabcd\nendstream")
-  overLimit("maxReferenceHops"):
-    discard loadOnly(circle)
+  # An object that is a reference to itself.
+  streamIs("<</Length 5 0 R>>\nstream\nabcd\nendstream", "abcd", nkLengthMissing)
   streamIs("<</Length 4>>\nstream\nabcd", "abcd", nkStreamCut)
 
   # A length that an update freed is gone, even where its old place is still given.
