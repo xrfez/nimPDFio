@@ -1,8 +1,17 @@
 ## Zlib compression for PDF streams.
+##
+## Input is cut into blocks. Each becomes tokens: a literal byte, or a match
+## (copy `length` bytes from `distance` back). A token with `distance` 0 is a
+## literal; a match has `symbol` 257 or above. Symbols 0..255 are bytes, 256
+## ends the block, 257.. are length classes; distances have their own code.
+## Extra bits pick the exact value in a class. A block is written in the
+## cheapest of three forms: stored, fixed codes, or codes fitted to it, whose
+## widths go first, run-length packed and Huffman-coded themselves
+## (`DynamicHeader`).
 
 from std/bitops import fastLog2
 from ../inflate import adler32
-include ./huffman
+import ./huffman
 
 const
   Window = 32768
@@ -44,7 +53,7 @@ type
 
   Tokens = object
     items: seq[Token]
-    literals: array[286, int]
+    symbolCounts: array[286, int] ## bytes, the end mark (256) and length classes
     distances: array[30, int]
     extraBits: int
 
@@ -98,12 +107,12 @@ proc longest(h: var History, src: openArray[byte], pos, stop, depth: int): Match
 
 proc addLiteral(tokens: var Tokens, value: byte) {.inline.} =
   tokens.items.add Token(symbol: value)
-  inc tokens.literals[value]
+  inc tokens.symbolCounts[value]
 
 proc addMatch(tokens: var Tokens, m: Match) =
   let length = LengthSymbol[m.length]
   let distance = distanceSymbol(m.distance)
-  inc tokens.literals[257 + length]
+  inc tokens.symbolCounts[257 + length]
   inc tokens.distances[distance]
   tokens.extraBits += LenExtra[length] + DistExtra[distance]
   tokens.items.add Token(
@@ -115,7 +124,7 @@ proc addMatch(tokens: var Tokens, m: Match) =
 
 proc tokenize(h: var History, src: openArray[byte], start, stop, level: int): Tokens =
   result = Tokens(items: newSeqOfCap[Token](stop - start))
-  result.literals[256] = 1 # end of block
+  result.symbolCounts[256] = 1 # end of block
   var pos = start
   while pos < stop:
     var best = h.longest(src, pos, stop, SearchDepth[level])
@@ -134,8 +143,9 @@ proc tokenize(h: var History, src: openArray[byte], start, stop, level: int): To
     pos += best.length
 
 func cost(tokens: Tokens, lit, dist: openArray[Code]): int =
+  ## Bit cost of these tokens under `lit` and `dist`, extra bits included.
   result = tokens.extraBits
-  for i, n in tokens.literals:
+  for i, n in tokens.symbolCounts:
     result += n * lit[i].width
   for i, n in tokens.distances:
     result += n * dist[i].width
@@ -161,7 +171,7 @@ proc store(w: var BitWriter, src: openArray[byte], start, stop: int) =
 proc compress(
     w: var BitWriter, src: openArray[byte], start, stop: int, tokens: Tokens
 ) =
-  let lit = buildCodes(tokens.literals, 15)
+  let lit = buildCodes(tokens.symbolCounts, 15)
   let dist = buildCodes(tokens.distances, 15)
   let header = dynamicHeader(lit, dist)
   # The final flag is already written. All three alternatives spend two
@@ -182,8 +192,9 @@ proc compress(
 proc deflate*(src: openArray[byte], level: range[0 .. 9] = 6): string =
   ## Encodes `src` as a deterministic zlib stream (RFC 1950 and 1951).
   ## Level 0 stores bytes verbatim. Levels 1 through 9 search progressively
-  ## more of the 32 KiB history for matches. Each block costs at most as
-  ## much as storing it, with up to 65535 input bytes per block.
+  ## more of the 32 KiB history for matches. More search usually, not always,
+  ## gives smaller output. Each block costs at most as much as storing it,
+  ## with up to 65535 input bytes per block.
   var w = BitWriter(data: newStringOfCap(min(src.len, BlockSize) + 11))
   w.data.add char(0x78)
   w.data.add char(Flags[level])

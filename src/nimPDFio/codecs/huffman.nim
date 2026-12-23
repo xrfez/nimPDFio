@@ -1,26 +1,34 @@
-# Included by deflate so the bit writer and code tables stay private.
+## Huffman codes and the bit writer for the deflate compressor.
+## Only what that compressor calls is exported.
+
 import std/heapqueue
 
 type
-  BitWriter = object
-    data: string
-    pending, count: int
+  BitWriter* = object
+    ## Low-bit-first sink. Emitted bytes are in `data`; `count` bits are still buffered.
+    data*: string
+    pending: int
+    count*: int
 
-  Code = object
-    bits, width: int
+  Code* = object ## One canonical Huffman code.
+    bits: int
+    width*: int ## length in bits; zero means the symbol is unused
 
   CodeRun = object
     symbol, extra, width: int
 
-  DynamicHeader = object
+  DynamicHeader* = object
+    ## Widths of a fitted block, run-length packed and Huffman-coded again.
     literals, distances, count: int
     runs: seq[CodeRun]
     codes: seq[Code]
-    cost: int
+    cost*: int ## bits to write this header
 
+# RFC 1951 section 3.2.7 order: the code-length alphabet is stored in this sequence.
 const ClOrder = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
 
-proc put(w: var BitWriter, value, width: int) {.inline.} =
+proc put*(w: var BitWriter, value, width: int) {.inline.} =
+  ## Appends the low `width` bits of `value`.
   w.pending = w.pending or (value shl w.count)
   w.count += width
   while w.count >= 8:
@@ -28,10 +36,12 @@ proc put(w: var BitWriter, value, width: int) {.inline.} =
     w.pending = w.pending shr 8
     w.count -= 8
 
-proc put(w: var BitWriter, code: Code) {.inline.} =
+proc put*(w: var BitWriter, code: Code) {.inline.} =
+  ## Appends one Huffman code.
   w.put(code.bits, code.width)
 
-proc align(w: var BitWriter) {.inline.} =
+proc align*(w: var BitWriter) {.inline.} =
+  ## Pads with zero bits out to a byte boundary.
   w.put(0, (-w.count) and 7)
 
 func canonical(widths: openArray[int]): seq[Code] =
@@ -86,7 +96,8 @@ proc treeWidths(freq: openArray[int], shift: int): seq[int] =
     for symbol in 0 ..< freq.len:
       result[symbol] = depth[symbol]
 
-proc buildCodes(freq: openArray[int], limit: int): seq[Code] =
+proc buildCodes*(freq: openArray[int], limit: int): seq[Code] =
+  ## Canonical codes for `freq`, none longer than `limit` bits.
   # Halve weights, rounding up, until the tree fits. In the worst case
   # equal weights need 9 bits for 286 symbols or 5 for the header's 19.
   var shift = 0
@@ -115,8 +126,8 @@ func fixedDistances(): seq[Code] =
   result = canonical(widths)
 
 const
-  FixedLit = fixedLiterals()
-  FixedDist = fixedDistances()
+  FixedLit* = fixedLiterals() ## RFC 1951 fixed literal and length codes.
+  FixedDist* = fixedDistances() ## RFC 1951 fixed distance codes.
 
 func used(codes: openArray[Code]): int =
   result = codes.len
@@ -144,7 +155,9 @@ proc addRun(runs: var seq[CodeRun], width, count: int) =
   for i in 0 ..< left:
     runs.add CodeRun(symbol: width)
 
-proc dynamicHeader(lit, dist: openArray[Code]): DynamicHeader =
+proc dynamicHeader*(lit, dist: openArray[Code]): DynamicHeader =
+  ## Packs code widths into runs and Huffman-codes those runs.
+  ## The run codes are at most 7 bits: each width is stored in 3 bits.
   result = DynamicHeader(literals: lit.used, distances: dist.used)
   var widths: array[316, int]
   for i in 0 ..< result.literals:
@@ -172,7 +185,8 @@ proc dynamicHeader(lit, dist: openArray[Code]): DynamicHeader =
   for run in result.runs:
     result.cost += result.codes[run.symbol].width + run.width
 
-proc writeHeader(w: var BitWriter, header: DynamicHeader) =
+proc writeHeader*(w: var BitWriter, header: DynamicHeader) =
+  ## Writes `header`: HLIT, HDIST, HCLEN, the code-length widths, then the runs.
   w.put(header.literals - 257, 5)
   w.put(header.distances - 1, 5)
   w.put(header.count - 4, 4)
