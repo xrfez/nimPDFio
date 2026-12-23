@@ -206,31 +206,62 @@ func digits(s: string, start, width: int): int =
       raise newException(PdfSyntaxError, "expected a PDF date digit at byte " & $i)
     result = result * 10 + ord(s[i]) - ord('0')
 
-func parseOffset(s: string, start: int): Option[int] =
-  case s.len - start
+const DateWhite = {'\0', '\t', '\v', '\n', '\f', '\r', ' '}
+
+func dateEnd(s: string): int =
+  result = s.len
+  while result > 0 and s[result - 1] in DateWhite:
+    dec result
+
+func parseOffset(s: string, start, finish: int): Option[int] =
+  let n = finish - start
+  case n
   of 1:
     if s[start] != 'Z':
       raise newException(PdfSyntaxError, "expected Z or signed PDF date offset")
     result = some(0)
+  of 3, 4:
+    if s[start] notin {'+', '-'}:
+      raise newException(PdfSyntaxError, "expected Z or signed PDF date offset")
+    let hours = digits(s, start + 1, 2)
+    if n == 4 and s[finish - 1] != '\'':
+      raise newException(PdfSyntaxError, "invalid signed PDF date offset")
+    let sign = if s[start] == '-': -1 else: 1
+    result = some(sign * hours * 60)
   of 6, 7:
     let hours = digits(s, start + 1, 2)
     let minutes = digits(s, start + 4, 2)
-    if s[start] notin {'+', '-'} or s[start + 3] != '\'' or
-        (s.len - start == 7 and s[^1] != '\'') or minutes > 59:
-      raise newException(PdfSyntaxError, "invalid signed PDF date offset")
-    let sign = if s[start] == '-': -1 else: 1
-    result = some(sign * (hours * 60 + minutes))
+    if s[start] == 'Z':
+      # Acrobat and macOS write Z00'00' for UTC. Any other number is another zone.
+      if s[start + 3] != '\'':
+        raise newException(PdfSyntaxError, "invalid Z PDF date offset")
+      if n == 7 and s[finish - 1] != '\'':
+        raise newException(PdfSyntaxError, "invalid Z PDF date offset")
+      if hours != 0:
+        raise newException(PdfSyntaxError, "non-zero hours after Z in PDF date")
+      if minutes != 0:
+        raise newException(PdfSyntaxError, "non-zero minutes after Z in PDF date")
+      result = some(0)
+    else:
+      if s[start] notin {'+', '-'} or s[start + 3] != '\'' or
+          (n == 7 and s[finish - 1] != '\'') or minutes > 59:
+        raise newException(PdfSyntaxError, "invalid signed PDF date offset")
+      let sign = if s[start] == '-': -1 else: 1
+      result = some(sign * (hours * 60 + minutes))
   else:
     raise newException(PdfSyntaxError, "invalid PDF date offset length")
 
 func parsePdfDate*(data: string): PdfDate =
   ## Reads a four-digit year and successive two-digit fields through seconds.
-  ## Accepts an optional D: prefix and an optional Z or signed HH'mm' offset
-  ## after seconds. The final apostrophe may be omitted. Raises PdfSyntaxError
-  ## for malformed or impossible dates.
+  ## Accepts an optional D: prefix and, after seconds, Z, Z00'00' or a signed
+  ## offset of HH, HH' or HH'mm'. The final apostrophe may be omitted. Z with any
+  ## other number is refused. A signed offset of zero is UTC. Trailing white space
+  ## and NUL bytes are ignored. Raises PdfSyntaxError for a malformed or
+  ## impossible date.
+  let finish = dateEnd(data)
   let start = if data.startsWith("D:"): 2 else: 0
   result = PdfDate(year: digits(data, start, 4))
-  let size = data.len - start
+  let size = finish - start
   if size > 4:
     result.month = digits(data, start + 4, 2)
   if size > 6:
@@ -242,7 +273,7 @@ func parsePdfDate*(data: string): PdfDate =
   if size > 12:
     result.second = digits(data, start + 12, 2)
   if size > 14:
-    result.offsetMinutes = parseOffset(data, start + 14)
+    result.offsetMinutes = parseOffset(data, start + 14, finish)
   if not result.valid:
     raise newException(PdfSyntaxError, "PDF date field out of range")
 

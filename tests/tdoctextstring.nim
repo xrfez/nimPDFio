@@ -1,6 +1,9 @@
 ## First failed with the text module missing. Removing individual byte bounds,
 ## scalar checks, mark disambiguation and escape handling breaks the cases below.
 ## Dates first failed without PdfDate, then with digit, offset and range checks removed.
+## Z00'00', hours-only offsets and trailing white space or NUL first raised PdfSyntaxError.
+## Removing a Z-zero check, a Z apostrophe check, the hours-only sign or apostrophe check,
+## or trailing-byte trimming breaks the date cases below.
 import std/[assertions, options, random, unicode]
 import nimPDFio/[limits, objects, textstring]
 
@@ -104,6 +107,67 @@ block dateShapes:
         zone
     doAssert formatPdfDate(expected) == "D:" & local & canonical
 
+block realOffsets:
+  let utc = PdfDate(year: 2020, month: 1, day: 1, hour: 12, offsetMinutes: some(0))
+  doAssert parsePdfDate("D:20200101120000Z00'00'") == utc
+  doAssert parsePdfDate("20200101120000Z00'00") == utc
+  doAssert formatPdfDate(utc) == "D:20200101120000Z"
+  let full = PdfDate(year: 2024, month: 2, day: 29, hour: 15, minute: 6, second: 7)
+  let local = "20240229150607"
+  for (zone, minutes) in [
+    ("Z00'00'", 0),
+    ("Z00'00", 0),
+    ("+02", 120),
+    ("+02'", 120),
+    ("-05", -300),
+    ("-05'", -300),
+    ("+00", 0),
+    ("-00", 0),
+    ("+00'", 0),
+    ("-00'", 0),
+    ("+00'00", 0),
+    ("-00'00", 0),
+    ("+00'00'", 0),
+    ("-00'00'", 0),
+  ]:
+    var expected = full
+    expected.offsetMinutes = some(minutes)
+    for prefix in ["", "D:"]:
+      doAssert parsePdfDate(prefix & local & zone) == expected, zone
+  doAssert formatPdfDate(parsePdfDate(local & "+02")) == "D:" & local & "+02'00'"
+  doAssert formatPdfDate(parsePdfDate(local & "-05'")) == "D:" & local & "-05'00'"
+  doAssert formatPdfDate(parsePdfDate(local & "+00'00'")) == "D:" & local & "Z"
+  let trail = " \0\t\v\n\f\r"
+  doAssert parsePdfDate("2024" & trail) == PdfDate(year: 2024)
+  doAssert parsePdfDate("D:20200101120000Z" & trail) == utc
+  doAssert parsePdfDate(local & "Z00'00'" & trail) ==
+    PdfDate(
+      year: 2024,
+      month: 2,
+      day: 29,
+      hour: 15,
+      minute: 6,
+      second: 7,
+      offsetMinutes: some(0),
+    )
+  doAssert parsePdfDate(local & "+02" & trail).offsetMinutes == some(120)
+  doAssert parsePdfDate(local & "+05'30'" & trail).offsetMinutes == some(330)
+  doAssert parsePdfDate(local & "+23'59" & trail).offsetMinutes == some(1439)
+  doAssertRaises PdfSyntaxError:
+    discard parsePdfDate("D:20200101120000Z01'00'")
+  doAssertRaises PdfSyntaxError:
+    discard parsePdfDate("D:20200101120000Z00'01'")
+  doAssertRaises PdfSyntaxError:
+    discard parsePdfDate("D:20200101120000Z00'00X")
+  doAssertRaises PdfSyntaxError:
+    discard parsePdfDate("D:20200101120000Z00X00")
+  doAssertRaises PdfSyntaxError:
+    discard parsePdfDate("D:20200101120000Z02")
+  doAssertRaises PdfSyntaxError:
+    discard parsePdfDate("D:20200101120000+02X")
+  doAssertRaises PdfSyntaxError:
+    discard parsePdfDate("D:20200101120000+01'00X")
+
 block invalidDates:
   for value in [
     "", "D:", "202", "2A24", "20240", "202400", "202413", "20240431", "19000229",
@@ -111,7 +175,12 @@ block invalidDates:
     "20240101235959X", "20240101235959Z!", "20240101235959X01'00'",
     "20240101235959+01:00'", "20240101235959+24'00'", "20240101235959-01'60'",
     "20240101235959+01'0", "20240101235959+01'00X", "20240101235959+ab'00'",
-    "20240101235959+01'00''",
+    "20240101235959+01'00''", "20240101235959Z01'00'", "20240101235959Z00'01'",
+    "20240101235959Z01'00", "20240101235959Z00'01", "20240101235959Z00'00X",
+    "20240101235959Z00X00", "20240101235959Z00'00''", "20240101235959Z02",
+    "20240101235959Z02'", "20240101235959+02X", "20240101235959+2", "20240101235959+2'",
+    "20240101235959+0200", "20240101235959+24", "20240101235959+24'",
+    "20240101235959 Z", " 20240101235959Z", "D: 20200101120000Z", "20240101235959\0Z",
   ]:
     doAssertRaises PdfSyntaxError:
       discard parsePdfDate(value)
