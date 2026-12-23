@@ -3,7 +3,7 @@
     "nimJPEGio": {
       "dir": "$deps/nimjpegio",
       "url": "https://github.com/xrfez/nimJPEGio",
-      "commit": "97f0c07e5b7a9ffd233374032d6cf3f5a2e5fb05",
+      "commit": "fd4d24fb7acde33452ab25ecf1468d789d770715",
       "version": ""
     }
   },
@@ -28,7 +28,7 @@
       "# Dependencies",
       "",
       "requires \"nim >= 2.4.2\"",
-      "requires \"https://github.com/xrfez/nimJPEGio >= 0.1.0\"",
+      "requires \"https://github.com/xrfez/nimJPEGio >= 0.1.1\"",
       ""
     ]
   }

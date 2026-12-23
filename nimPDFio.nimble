@@ -9,4 +9,4 @@ srcDir        = "src"
 # Dependencies
 
 requires "nim >= 2.4.2"
-requires "https://github.com/xrfez/nimJPEGio >= 0.1.0"
+requires "https://github.com/xrfez/nimJPEGio >= 0.1.1"
