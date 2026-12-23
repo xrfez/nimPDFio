@@ -9,8 +9,9 @@ type
 
   Edge = object
     top, bottom, x, slope: float64
-    winding: int
+    winding: int16
     clip: bool
+    ink: float32
 
   Crossing = object
     index: int
@@ -23,7 +24,8 @@ type
     active: seq[Crossing]
     area: seq[float64]
     first, last: int
-    clipped: bool
+    clipped, mixed: bool
+    ink: float32
 
 func `+`*(a, b: Vec): Vec {.inline.} =
   ## Translate a point by an offset.
@@ -103,10 +105,17 @@ proc initCoverage*(width, height: int, m: Matrix): Coverage =
     width: width,
     height: height,
     offset: Vec(x: m[4], y: m[5]),
+    ink: 1,
     area: newSeq[float64](width),
     first: width,
     last: -1,
   )
+
+proc density*(c: var Coverage, ink: float64) =
+  ## Set the coverage multiplier for subsequent contours of a thin stroke.
+  if c.edges.len > 0 and c.ink != ink.float32:
+    c.mixed = true
+  c.ink = ink.float32
 
 proc edge*(c: var Coverage, a, b: Vec, clip = false) {.inline.} =
   ## Add a directed boundary. Restrict its vertical range before indexing rows.
@@ -131,6 +140,7 @@ proc edge*(c: var Coverage, a, b: Vec, clip = false) {.inline.} =
       slope: slope,
       winding: (if down: 1 else: -1),
       clip: clip,
+      ink: c.ink,
     )
 
 proc polygon*(c: var Coverage, points: openArray[Vec], clip = false) =
@@ -143,6 +153,13 @@ proc polygon*(c: var Coverage, points: openArray[Vec], clip = false) =
 proc clipTo*(c: var Coverage, m: Matrix, b: Box) =
   ## Intersect the winding spans with the transformed rectangle itself.
   c.clipped = true
+  # A page-sized clip need only participate in rows the item reaches.
+  let first = c.edges.len
+  var top = c.height.float64
+  var bottom = 0.0
+  for e in c.edges:
+    top = min(top, e.top)
+    bottom = max(bottom, e.bottom)
   c.polygon(
     [
       m.pixel(Point(x: b.x0, y: b.y0)),
@@ -152,6 +169,12 @@ proc clipTo*(c: var Coverage, m: Matrix, b: Box) =
     ],
     true,
   )
+
+  for i in first ..< c.edges.len:
+    let y = max(c.edges[i].top, top)
+    c.edges[i].x += (y - c.edges[i].top) * c.edges[i].slope
+    c.edges[i].top = y
+    c.edges[i].bottom = min(bottom, c.edges[i].bottom)
 
 func compareTop(a, b: Edge): int =
   cmp(a.top, b.top)
@@ -211,34 +234,46 @@ proc intersections(c: var Coverage, cursor: var int, y, limit: float64): float64
       if cross > y:
         result = cross
 
-func fraction(a, b, col: float64): float64 {.inline.} =
-  # Integral of clamp(x - col, 0, 1) along the side of a trapezoid.
-  let
-    lo = min(a, b) - col
-    hi = max(a, b) - col
-  if lo >= 1:
+func fraction(lo, hi, col: float64): float64 {.inline.} =
+  # Integrate clamp(x-col,0,1) along a slanted side. Only the part
+  # crossing the column needs a quadratic term.
+  if lo >= col + 1:
     result = 1
-  elif hi <= 0:
+  elif hi <= col:
     result = 0
-  elif lo >= 0 and hi <= 1:
-    result = (lo + hi) * 0.5
+  elif lo >= col and hi <= col + 1:
+    result = (lo + hi) * 0.5 - col
   else:
-    let l = max(0.0, lo)
-    let h = min(1.0, hi)
-    result = ((h - l) * (h + l) * 0.5 + max(0.0, hi - 1)) / (hi - lo)
+    let l = max(0.0, lo - col)
+    let h = min(1.0, hi - col)
+    result = ((h - l) * (h + l) * 0.5 + max(0.0, hi - col - 1)) / (hi - lo)
 
-proc trapezoid(c: var Coverage, a, b: Crossing, dy: float64) {.inline.} =
+proc trapezoid(c: var Coverage, a, b: Crossing, dy: float64, ink = 1.0) {.inline.} =
   let
     x = a.x + a.slope * dy
     z = b.x + b.slope * dy
-    lo = clamp(min(a.x, x), 0.0, c.width.float64).int
-    hi = ceil(clamp(max(b.x, z), 0.0, c.width.float64)).int
+    left = min(a.x, x)
+    right = max(b.x, z)
+    lo = clamp(left, 0.0, c.width.float64).int
+    hi = ceil(clamp(right, 0.0, c.width.float64)).int
+    scale = dy * ink
   c.first = min(c.first, lo)
   c.last = max(c.last, hi - 1)
-  for col in lo ..< hi:
-    c.area[col] += dy * (fraction(b.x, z, col.float64) - fraction(a.x, x, col.float64))
+  if hi == lo + 1 and left >= 0 and right <= c.width.float64:
+    c.area[lo] += scale * ((b.x - a.x) + (z - x)) * 0.5
+  else:
+    let
+      leftEnd = max(a.x, x)
+      rightStart = min(b.x, z)
+    for col in lo ..< hi:
+      c.area[col] +=
+        scale * (
+          fraction(rightStart, right, col.float64) - fraction(
+            left, leftEnd, col.float64
+          )
+        )
 
-proc band(c: var Coverage, dy: float64, evenOdd: bool) =
+proc spans(c: var Coverage, dy: float64, evenOdd: bool) =
   var
     winding, clip: int
     inside = false
@@ -258,6 +293,33 @@ proc band(c: var Coverage, dy: float64, evenOdd: bool) =
       else:
         c.trapezoid(left, p, dy)
       inside = fill
+
+proc mixedBand(c: var Coverage, dy: float64) =
+  # A stretched pen can make contours of different densities. At overlaps
+  # keep the densest one, just as overlapping opaque outlines paint once.
+  var
+    levels: seq[tuple[ink: float32, winding: int]] = @[]
+    clip = 0
+    left: Crossing
+    ink = 0'f32
+  for p in c.active:
+    if ink > 0 and (not c.clipped or clip != 0):
+      c.trapezoid(left, p, dy, ink)
+    let e = c.edges[p.index]
+    if e.clip:
+      clip += e.winding
+    else:
+      var index = 0
+      while index < levels.len and levels[index].ink != e.ink:
+        inc index
+      if index == levels.len:
+        levels.add((e.ink, 0))
+      levels[index].winding += e.winding
+      ink = 0
+      for level in levels:
+        if level.winding != 0:
+          ink = max(ink, level.ink)
+    left = p
 
 proc composite(
     c: var Coverage,
@@ -279,6 +341,13 @@ proc composite(
   c.first = c.width
   c.last = -1
 
+proc clear*(c: var Coverage) =
+  ## Forget pending boundaries, including the clip.
+  c.edges.setLen(0)
+  c.clipped = false
+  c.mixed = false
+  c.ink = 1
+
 proc paint*(
     c: var Coverage,
     evenOdd: bool,
@@ -287,6 +356,11 @@ proc paint*(
     rgba: var openArray[byte],
 ) =
   ## Integrate covered areas, composite once per pixel, and forget the path.
+  let opacity =
+    if c.mixed:
+      alpha
+    else:
+      alpha * c.ink
   c.edges.order()
   var cursor = 0
   var y = 0.0
@@ -296,9 +370,13 @@ proc paint*(
     let row = y.int
     let limit = float64(row + 1)
     let bottom = c.intersections(cursor, y, limit)
-    c.band(bottom - y, evenOdd)
+    if c.mixed:
+      c.mixedBand(bottom - y)
+    elif c.active.len == 2 and not c.clipped:
+      c.trapezoid(c.active[0], c.active[1], bottom - y)
+    else:
+      c.spans(bottom - y, evenOdd)
     if bottom == limit:
-      c.composite(row, rgb, alpha, rgba)
+      c.composite(row, rgb, opacity, rgba)
     y = bottom
-  c.edges.setLen(0)
-  c.clipped = false
+  c.clear()

@@ -1,7 +1,7 @@
 ## Render a rectangle of a drawing list into memory.
 import std/options
 import ../geometry, ../draw/list
-import ./coverage
+import ./[coverage, stroke]
 
 type
   PictureView* = object
@@ -30,7 +30,7 @@ func bounds(inv: Matrix, view: PictureView, margin: float64): Box =
 
 func supported(list: DrawList, item: DrawItem, depth: int): bool =
   result =
-    depth == 0 and item.kind == dkFill and item.blend == bmNormal and
+    depth == 0 and item.kind in {dkFill, dkStroke} and item.blend == bmNormal and
     list.paints[item.paint].kind == pkColour
   var id = item.clip
   while result and id != WholePage:
@@ -41,13 +41,24 @@ func supported(list: DrawList, item: DrawItem, depth: int): bool =
 proc render(
     list: DrawList, shown: openArray[bool], view: PictureView, inv: Matrix
 ): Picture =
+  var margin = 0.0
+  for style in list.styles:
+    margin = max(
+      margin,
+      if style.join == 0:
+        max(1.0, style.miterLimit * 0.5)
+      else:
+        1.0,
+    )
   let rect = bounds(inv, view, 0)
+  let query = bounds(inv, view, margin)
   var
     c = initCoverage(view.width, view.height, view.toPixels)
     points: seq[Vec] = @[]
+    stroker: Stroker
     depth = 0
   result.rgba = newSeq[byte](view.width * view.height * 4)
-  for item in list.pick(shown, rect):
+  for item in list.pick(shown, query):
     if not list.supported(item, depth):
       inc result.skipped[item.kind]
       if item.kind == dkGroupBegin:
@@ -55,18 +66,32 @@ proc render(
       elif item.kind == dkGroupEnd:
         dec depth
     else:
+      if item.kind == dkStroke:
+        try:
+          stroker.stroke(c, list, item, view.toPixels, view.width, view.height, points)
+        except ValueError:
+          inc result.skipped[item.kind]
+          c.clear()
+      else:
+        for closed in contours(list, PathId(item.data), view.toPixels, points):
+          c.polygon(points)
       let clip = list.clips[item.clip.int].box
       if clip.x0 > rect.x0 or clip.y0 > rect.y0 or clip.x1 < rect.x1 or clip.y1 < rect.y1:
         c.clipTo(view.toPixels, clip)
-      for closed in contours(list, PathId(item.data), view.toPixels, points):
-        c.polygon(points)
-      c.paint(item.evenOdd, list.paints[item.paint].rgb, item.alpha, result.rgba)
+      c.paint(
+        item.kind == dkFill and item.evenOdd,
+        list.paints[item.paint].rgb,
+        item.alpha,
+        result.rgba,
+      )
 
 proc picture*(
     list: DrawList, shown: openArray[bool], view: PictureView, maxPixels: Natural
 ): Picture =
-  ## Draw colour fills with rectangular clips. Count unsupported operations,
+  ## Draw colour fills and strokes with rectangular clips. Count unsupported operations,
   ## including all picked members of compositing groups, in `skipped`.
+  ## Invalid pens or patterns and strokes exceeding one million dash steps
+  ## are counted as skipped. Subpixel strokes fade to preserve their ink.
   ## Only reads the list. Several threads may draw from one list at once.
   ## Pass the rule values returned by `list.shown(layerOn)`.
   ## A zero dimension gives an empty picture. Raise ValueError for negative
