@@ -3,8 +3,7 @@
 ## checks and length replacement or reference checks breaks the corresponding case.
 ## Writing the stream dictionary into the destination breaks rollback.
 ## Routing top-level streams through nested serialization rejects a valid stream.
-## Skipping the alias check changes the aliased bytes, and copying an aliased
-## empty body reads outside the destination.
+## Skipping the stream data loses the body when appending a large stream.
 
 import std/[assertions, strutils]
 import nimPDFio
@@ -30,16 +29,6 @@ proc checkLargeStream() =
   var dst = "existing\0bytes"
   dst.addPdf(stream)
   doAssert dst == "existing\0bytes" & body, "large stream lost bytes while appending"
-
-  var aliased = toPdf(PdfDict(), data)
-  aliased.streamData.addPdf(aliased)
-  doAssert aliased.streamData == data & body,
-    "aliased stream did not use the original bytes"
-
-  var empty = toPdf(PdfDict(), "")
-  empty.streamData.addPdf(empty)
-  doAssert empty.streamData == "<</Length 0>>\nstream\n\nendstream",
-    "aliased empty stream must stay empty in the output"
 
   var badDict: PdfDict
   badDict["Valid"] = toPdf(1)

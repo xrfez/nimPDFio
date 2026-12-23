@@ -27,4 +27,4 @@ value. At the sequence's last use, it moves the retained keys and values into th
 Construction takes O(n log n) time for bounded key lengths and uses O(n) temporary storage.
 The serializer derives a stream's `/Length` from its data and leaves the original dictionary
 intact. It validates and encodes the dictionary before appending the stream data directly to
-the caller's string. A `PdfValueError` leaves the destination bytes intact.
+the caller's separate destination string. A `PdfValueError` leaves the destination bytes intact.

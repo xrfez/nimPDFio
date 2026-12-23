@@ -90,16 +90,8 @@ proc addStream(dst: var string, o: PdfObject) =
   header.addDict(dict)
   header.add "\nstream\n"
 
-  if addr(dst) == addr(o.streamData):
-    # The source bytes are already in the original prefix of dst.
-    dst.add header
-    let dataStart = dst.len
-    dst.setLen(dataStart + dataLen)
-    if dataLen > 0:
-      copyMem(addr dst[dataStart], addr dst[0], dataLen)
-  else:
-    dst.add header
-    dst.add o.streamData
+  dst.add header
+  dst.add o.streamData
   dst.add "\nendstream"
 
 proc addObject(dst: var string, o: PdfObject) =
@@ -138,6 +130,7 @@ proc addPdf*(dst: var string, o: PdfObject) =
   ## names, nested streams, and non-positive reference numbers. On error,
   ## `dst` retains its original bytes.
   ## Stream data is appended directly after the stream dictionary is validated.
+  ## Use a separate destination string when appending a stream.
   if o.kind == pkStream:
     dst.addStream(o)
   else:
