@@ -14,9 +14,9 @@
 ## early writer state check validated inputs before rejecting the closed writer.
 ## Removing the minimum height check let a zero-height page be written. The error
 ## did not say which side was wrong.
-## The date was a PdfDate: now() did not compile, and its utcOffset div 60 wrote
-## -01'00' for Berlin in winter. Dropping the minus sign in pdfDate does so again.
-## Taking the clock from the date itself moves a date with an offset in seconds.
+## Keeping the original date offset wrote +01'00' for Berlin in winter.
+## Removing the initialization check in pdfDate raised AssertionDefect for an
+## unset DateTime. The year checks cover the UTC year across the date boundary.
 ## A default document wrote a file with no header. Without the early finish
 ## state check, a default document reports that it has no pages.
 
@@ -160,22 +160,32 @@ proc writtenDate(date: DateTime): string =
   let start = pdf.find("/CreationDate(") + "/CreationDate(".len
   result = pdf[start ..< pdf.find(')', start)]
 
+block unsetCreationDate:
+  var date: DateTime
+  try:
+    discard initPdfDocument(creationDate = date)
+    doAssert false, "accepted an unset creation date"
+  except PdfValueError as e:
+    doAssert e.msg == "PDF creation date is not set", e.msg
+
 block creationDateZones:
   for (seconds, expected) in [
-    (3600, "D:20261223123015+01'00'"), # Berlin in winter
-    (7200, "D:20261223123015+02'00'"),
-    (-18000, "D:20261223123015-05'00'"), # New York in winter
-    (-12600, "D:20261223123015-03'30'"),
-    (20700, "D:20261223123015+05'45'"),
+    (3600, "D:20261223113015Z"), # Berlin in winter
+    (7200, "D:20261223103015Z"),
+    (-18000, "D:20261223173015Z"), # New York in winter
+    (-12600, "D:20261223160015Z"),
+    (20700, "D:20261223064515Z"),
     (0, "D:20261223123015Z"),
-    # Amsterdam before 1937. The same instant, 19 minutes east of UTC.
-    (1172, "D:20261223122943+00'19'"),
-    (-1172, "D:20261223123047-00'19'"),
+    (1172, "D:20261223121043Z"), # Amsterdam before 1937
+    (-1172, "D:20261223124947Z"),
+    (86400, "D:20261222123015Z"),
   ]:
     let date = dateTime(2026, mDec, 23, 12, 30, 15, zone = zoneEastOfUtc(seconds))
     doAssert date.writtenDate == expected, date.writtenDate & " for " & expected
   let newYear = dateTime(2026, mDec, 31, 23, 59, 59, zone = zoneEastOfUtc(-3600))
-  doAssert newYear.writtenDate == "D:20261231235959-01'00'"
+  doAssert newYear.writtenDate == "D:20270101005959Z"
+  let lastUtcYear = dateTime(10_000, mJan, 1, zone = zoneEastOfUtc(3600))
+  doAssert lastUtcYear.writtenDate == "D:99991231230000Z"
 
 block impossibleCreationDates:
   template rejects(date: DateTime, field: string) =
@@ -188,8 +198,9 @@ block impossibleCreationDates:
   rejects(dateTime(10_000, mJan, 1, zone = utc()), "year 10000")
   rejects(dateTime(-1, mJan, 1, zone = utc()), "year -1")
   rejects(
-    dateTime(2026, mJan, 1, zone = zoneEastOfUtc(86_400)), "UTC offset in minutes 1440"
+    dateTime(9999, mDec, 31, 23, 59, 59, zone = zoneEastOfUtc(-3600)), "year 10000"
   )
+  rejects(dateTime(0, mJan, 1, zone = zoneEastOfUtc(3600)), "year -1")
 
 block titleEncoding:
   let latin = onePage(initPdfDocument("Café"))

@@ -30,19 +30,17 @@ type
     compressionLevel: int
 
 proc pdfDate(date: DateTime): PdfDate =
-  # std/times counts an offset in seconds west of UTC, a PDF in whole minutes
-  # east. Where the two differ by seconds, as in local times before standard
-  # zones, the clock time follows the written offset and the instant stays.
-  let east = -(date.utcOffset div 60)
-  let clock = (date.toTime + initDuration(minutes = east)).utc
+  if not date.isInitialized:
+    raise newException(PdfValueError, "PDF creation date is not set")
+  let at = date.utc
   result = PdfDate(
-    year: clock.year,
-    month: clock.month.ord,
-    day: clock.monthday,
-    hour: clock.hour,
-    minute: clock.minute,
-    second: clock.second,
-    offsetMinutes: some(east),
+    year: at.year,
+    month: at.month.ord,
+    day: at.monthday,
+    hour: at.hour,
+    minute: at.minute,
+    second: at.second,
+    offsetMinutes: some(0),
   )
 
 proc initDocument(title, formattedDate: string, compressionLevel: int): PdfDocument =
@@ -68,9 +66,8 @@ proc initPdfDocument*(
 ): PdfDocument =
   ## Starts a document that says when it was made, for example
   ## `initPdfDocument(creationDate = now())` with `now` from std/times.
-  ## Writes the date's clock time through seconds and its offset from UTC in
-  ## minutes. A year outside 0 to 9999, an offset of a day or more, or invalid
-  ## title text raises `PdfValueError`.
+  ## Writes the instant in UTC through seconds (`D:...Z`). An unset date, a
+  ## UTC year outside 0 to 9999, or invalid title text raises `PdfValueError`.
   ## `compressionLevel` sets how hard page content is packed with Flate, from 0
   ## (as given) through 1 (fastest, the default) to 9 (slowest, usually smallest).
   initDocument(title, formatPdfDate(pdfDate(creationDate)), compressionLevel)

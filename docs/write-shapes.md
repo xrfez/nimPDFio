@@ -36,8 +36,9 @@ import nimPDFio
 var doc = initPdfDocument(title = "Plot", creationDate = now(), compressionLevel = 6)
 ```
 
-The title is UTF-8 text. The date is a `DateTime` of std/times and is written
-with its offset from UTC. Without one the file has no date, so the same
+The title is UTF-8 text. Supply a `DateTime` from std/times to record the instant
+in UTC (`D:...Z`). An unset `DateTime` or a UTC year outside 0 to 9999 raises
+`PdfValueError`. Without the date argument the file has no date, so the same
 drawing gives the same bytes each time. `compressionLevel` sets how hard page
 content is packed, from 0 (as given) through 1 (fastest, the default) to 9
 (slowest, usually the smallest file).

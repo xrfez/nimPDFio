@@ -11,7 +11,7 @@
 ## even-odd operator swapped with its non-zero one, a curve's control points
 ## swapped, `close` doing nothing, a lost dash phase, wrong caps and joins, and a
 ## transform with its scale or turn changed.
-## pdfinfo caught a date whose offset had lost its minutes or changed its sign.
+## The date check caught writing the local clock and offset in place of UTC.
 ## Each of these passed until a point was added for it: invisible text (`3 Tr`),
 ## a clip without its non-zero `W`, a cap's number written for the join, a rule
 ## of twice its width, and `line` drawing in black whatever the stroke colour.
@@ -25,7 +25,7 @@ const
   Ticket = PageSize(width: 40, height: 20)
   Count = 3000
   Rows = ["Café", "Zürich", "Málaga"]
-  Created = "D:20261224020509+05'45'" # What `creationDate` is in a file.
+  Created = "D:20261223202009Z" # What `creationDate` is in a file.
   Black = [0, 0, 0]
   White = [255, 255, 255]
   Magenta = [255, 0, 255]
