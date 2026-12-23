@@ -37,7 +37,7 @@ the value itself, or follows it through up to `maxReferenceHops` references.
 
 A stream comes back with its data as stored in the file, still encoded. Its
 dictionary has no `/Length`, because the length of `streamData` says it. The
-writer adds the entry again.
+writer adds the entry again. "The data of a stream" below tells how to unpack it.
 
 The reader budgets parsed objects and their allocated cache slots against
 `maxCachedBytes`, which defaults to 64 MiB. It empties the cache when the next
@@ -158,6 +158,50 @@ wrong.
 
 A cross-reference stream, a hybrid file with `/XRefStm` and an encrypted file raise
 `PdfUnsupportedError`.
+
+## The data of a stream
+
+Import `nimPDFio/filters` to unpack page content, a font file or any other stream.
+`decoded` takes a stream, or a reference to one as it stands in a dictionary, and
+undoes all of its filters.
+
+```nim
+import nimPDFio/[filters, lexer, objects, reader]
+
+var r = openPdf(readFile("report.pdf"))
+let content = r.decoded(toPdf(PdfRef(num: 4)))
+var pos = 0
+echo nextToken(content, pos).kind
+```
+
+The result is a `seq[byte]`, the form in which inflated data arrives, so that no
+second copy of a large page is made. `nextToken`, `parseObject` and the decoders take
+it as it is. For text, view it with `toOpenArrayChar(0, content.high)`. `streamData`
+and the literals of a program are strings: to compare them, view the string with
+`toOpenArrayByte`, and to store unpacked bytes in a `PdfObject`, copy them into one.
+
+| Filter | Short name | |
+|---|---|---|
+| `FlateDecode` | `Fl` | With PNG and TIFF predictors. |
+| `ASCII85Decode`, `ASCIIHexDecode`, `RunLengthDecode` | `A85`, `AHx`, `RL` | |
+| `DCTDecode`, `JPXDecode`, `CCITTFaxDecode`, `JBIG2Decode` | `DCT`, `CCF` | Left to an image decoder. |
+| `LZWDecode`, `Crypt` | `LZW` | Raise `PdfUnsupportedError`. |
+
+`/Filter` can be a name or an array, and `/DecodeParms`, or `/DP` in its place, a
+dictionary, an array matched by position, or null. References are followed.
+`decodedForImage` stops at an image filter that is the last one: `imageFilter` names it,
+`imageParms` holds its parameters, and `data` is still packed for its decoder.
+`decoded` refuses such a stream.
+
+A `PdfUnsupportedError` carries the name of the filter in `feature`. It is raised before
+anything is unpacked for a filter the table does not list or that raises, for an image
+filter before another filter, and for a stream with `/F`, whose data is in another file:
+that file is never opened.
+
+Three fields of `PdfLimits` apply, and passing one raises `PdfLimitError`. `maxFilters`
+bounds the filters of one stream, `maxDecodedStreamBytes` what each of them gives, and
+`maxPredictorRowBytes` the row a predictor claims. Memory follows the data unpacked
+so far and not what the file claims. A stream without filters is copied whatever its size.
 
 ## Reading tokens
 

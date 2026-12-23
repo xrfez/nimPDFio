@@ -65,6 +65,10 @@ func trailer*(r: PdfReader): lent PdfDict =
   ## when a damaged file has neither a trailer nor a catalog.
   r.table.trailer
 
+func limits*(r: PdfReader): PdfLimits =
+  ## Returns the limits the file was opened with.
+  r.limits
+
 func notes*(r: PdfReader): seq[PdfNote] =
   ## Lists the faults worked around so far, each once, in the order they were met.
   ## Loading an object can add to the list.
