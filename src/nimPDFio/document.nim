@@ -1,0 +1,135 @@
+## Writes a PDF one page at a time from caller-supplied content streams.
+
+from std/strutils import allCharsInSet
+from std/unicode import runes, validateUtf8
+import ./[objects, serialize, filewriter]
+
+const MaxKids = 32
+
+type
+  PageSize* = object ## Page dimensions in points (1/72 inch).
+    width*, height*: float64
+
+  PageNode = object
+    id: PdfRef
+    kids: seq[PdfObject]
+    count: int
+
+  PdfDocument* = object
+    ## Owns a file writer and one unfinished page tree node per level.
+    ## Start with `initPdfDocument` and write at least one page before `finish`.
+    writer: PdfWriter
+    info: PdfRef
+    levels: seq[PageNode]
+
+proc addUnit(bytes: var string, unit: int) =
+  bytes.add char(unit shr 8)
+  bytes.add char(unit and 0xFF)
+
+proc titleBytes(title: string): string =
+  if title.allCharsInSet({'\0' .. '\x7F'}):
+    result = title
+  else:
+    if validateUtf8(title) != -1:
+      raise newException(PdfValueError, "invalid UTF-8 in PDF title")
+    result = "\xFE\xFF"
+    for rune in title.runes:
+      let code = int(rune)
+      if code in 0xD800 .. 0xDFFF or code > 0x10FFFF:
+        raise newException(PdfValueError, "invalid Unicode scalar in PDF title")
+      if code <= 0xFFFF:
+        result.addUnit(code)
+      else:
+        let pair = code - 0x10000
+        result.addUnit(0xD800 + (pair shr 10))
+        result.addUnit(0xDC00 + (pair and 0x3FF))
+
+proc initPdfDocument*(title = "", creationDate = ""): PdfDocument =
+  ## Starts a PDF 1.7 document. ASCII titles stay ASCII. Other UTF-8 titles
+  ## become UTF-16BE with a byte order mark. Invalid text raises `PdfValueError`.
+  ## Supply `creationDate` as a PDF date such as `D:20261223`. Empty fields
+  ## are omitted and the library never reads the clock.
+  result = PdfDocument(writer: initPdfWriter())
+  var info: PdfDict
+  if title.len > 0:
+    info["Title"] = toPdf(titleBytes(title))
+  if creationDate.len > 0:
+    info["CreationDate"] = toPdf(creationDate)
+  if info.len > 0:
+    result.info = result.writer.add(toPdf(info))
+
+proc writeNode(w: var PdfWriter, node: PageNode, parent = PdfRef()) =
+  var pages: PdfDict
+  pages["Type"] = toPdf(PdfName("Pages"))
+  if parent.num != 0:
+    pages["Parent"] = toPdf(parent)
+  pages["Kids"] = toPdf(node.kids)
+  pages["Count"] = toPdf(node.count)
+  w.put(node.id, toPdf(pages))
+
+proc appendChild(d: var PdfDocument, level: int, child: PdfRef, count: int): PdfRef =
+  # A full node could still be the root. Only a new sibling proves it needs
+  # a parent, which may in turn fill the next level.
+  if level == d.levels.len:
+    d.levels.add PageNode(id: d.writer.reserve())
+  elif d.levels[level].kids.len == MaxKids:
+    let full = move(d.levels[level])
+    let parent = d.appendChild(level + 1, full.id, full.count)
+    d.writer.writeNode(full, parent)
+    d.levels[level] = PageNode(id: d.writer.reserve())
+
+  d.levels[level].kids.add toPdf(child)
+  d.levels[level].count += count
+  result = d.levels[level].id
+
+proc addPage*(
+    d: var PdfDocument, size: PageSize, content: sink string, resources = PdfDict()
+) =
+  ## Writes a page and its uncompressed content bytes immediately.
+  ## The media box starts at (0, 0). Dimensions must be positive and
+  ## representable at six decimal places. Invalid dimensions or resources
+  ## raise `PdfValueError`. Adding a page after `finish` is a programming error.
+  if not (size.width >= 1e-6 and size.height >= 1e-6):
+    raise newException(
+      PdfValueError, "PDF page dimensions must be at least 0.000001 points"
+    )
+  var page: PdfDict
+  page["Type"] = toPdf(PdfName("Page"))
+  page["MediaBox"] = toPdf(@[toPdf(0), toPdf(0), toPdf(size.width), toPdf(size.height)])
+  page["Resources"] = toPdf(resources)
+  # Validate caller values before committing a stream or changing the tree.
+  var check = ""
+  check.addPdf(toPdf(page))
+
+  let stream = PdfObject(kind: pkStream, streamData: content)
+  page["Contents"] = toPdf(d.writer.add(stream))
+  let id = d.writer.reserve()
+  page["Parent"] = toPdf(d.appendChild(0, id, 1))
+  d.writer.put(id, toPdf(page))
+
+proc take*(d: var PdfDocument): string {.inline.} =
+  ## Transfers pending file bytes. Store each chunk in order, including the
+  ## last chunk returned after `finish`.
+  d.writer.take()
+
+proc finish*(d: var PdfDocument) =
+  ## Writes the remaining page tree, catalog, cross-reference table and trailer.
+  ## Raises `PdfValueError` for an empty document or an object offset exceeding
+  ## ten digits. Only `take` may follow a successful call.
+  if d.levels.len == 0:
+    raise newException(PdfValueError, "PDF document has no pages")
+  let catalog = d.writer.reserve()
+  # Attaching a last child can grow the tree, so recheck the height each time.
+  var level = 0
+  while level < d.levels.high:
+    let node = move(d.levels[level])
+    let parent = d.appendChild(level + 1, node.id, node.count)
+    d.writer.writeNode(node, parent)
+    inc level
+  let root = d.levels[^1]
+  d.writer.writeNode(root)
+  var dict: PdfDict
+  dict["Type"] = toPdf(PdfName("Catalog"))
+  dict["Pages"] = toPdf(root.id)
+  d.writer.put(catalog, toPdf(dict))
+  d.writer.finish(catalog, d.info)

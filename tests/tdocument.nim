@@ -1,0 +1,148 @@
+## Initially initPdfDocument was missing. Disabling node rollover breaks
+## the 32-child bound. Keeping a copy of each stream breaks the heap limit.
+## Metadata and input checks were removed separately.
+
+import std/[assertions, strutils]
+import nimPDFio
+
+const Sheet = PageSize(width: 612.5, height: 792)
+
+proc numberAfter(body, key: string): int =
+  let pos = body.find(key)
+  doAssert pos >= 0, "missing " & key
+  let start = pos + key.len
+  result = parseInt(body[start ..< body.find({' ', '/', '>'}, start)])
+
+proc objectsByNumber(pdf: string): seq[string] =
+  # Follow the xref rather than assuming any particular allocation order.
+  let table = pdf.rfind("\nxref\n") + 6
+  let count = parseInt(pdf[table + 2 ..< pdf.find('\n', table)])
+  result = newSeq[string](count)
+  var pos = pdf.find('\n', table) + 1
+  for i in 1 ..< count:
+    pos += 20
+    let offset = parseInt(pdf[pos ..< pos + 10])
+    let header = $i & " 0 obj\n"
+    doAssert pdf.continuesWith(header, offset)
+    result[i] = pdf.substr(offset + header.len, pdf.find("\nendobj", offset) - 1)
+
+proc walk(
+    objects: seq[string], id, parent: int, visited: var seq[bool], page: var int
+) =
+  doAssert not visited[id], "duplicate page or node"
+  visited[id] = true
+  let body = objects[id]
+  if parent == 0:
+    doAssert "/Parent" notin body, "root has a parent"
+  else:
+    doAssert body.numberAfter("/Parent ") == parent, "wrong parent"
+  if "/Type/Pages" in body:
+    let first = body.find("/Kids[") + "/Kids[".len
+    let kids = body[first ..< body.find(']', first)].splitWhitespace()
+    doAssert kids.len mod 3 == 0
+    doAssert kids.len div 3 in 1 .. 32, "invalid child count"
+    let before = page
+    for i in countup(0, kids.high, 3):
+      doAssert kids[i + 1] == "0" and kids[i + 2] == "R"
+      walk(objects, parseInt(kids[i]), id, visited, page)
+    doAssert body.numberAfter("/Count ") == page - before, "wrong descendant count"
+  else:
+    doAssert "/Type/Page" in body
+    doAssert "/MediaBox[0 0 612.5 792]" in body
+    doAssert "/Resources<<>>" in body
+    inc page
+    let stream = objects[body.numberAfter("/Contents ")]
+    doAssert "\nstream\n% page " & $page & "\nendstream" in stream, "wrong page order"
+
+block pageTrees:
+  for count in [1, 32, 33, 1024, 1025, 3000]:
+    var d = initPdfDocument()
+    var pdf = ""
+    for i in 1 .. count:
+      d.addPage(Sheet, "% page " & $i)
+      let chunk = d.take()
+      doAssert "/Type/Page/" in chunk
+      doAssert "\nstream\n% page " & $i & "\nendstream" in chunk
+      pdf.add chunk
+    d.finish()
+    pdf.add d.take()
+    doAssert d.take() == ""
+    doAssert pdf.startsWith("%PDF-1.7\n")
+    doAssert "/Info" notin pdf
+    let objects = objectsByNumber(pdf)
+    let catalog = objects[pdf.numberAfter("/Root ")]
+    doAssert "/Type/Catalog" in catalog
+    let root = catalog.numberAfter("/Pages ")
+    doAssert "/Type/Pages" in objects[root]
+    var visited = newSeq[bool](objects.len)
+    var page = 0
+    walk(objects, root, 0, visited, page)
+    doAssert page == count
+    doAssert pdf.count("/Type/Page/") == count
+
+proc onePage(title: string, creationDate = ""): string =
+  var d = initPdfDocument(title = title, creationDate = creationDate)
+  var resources: PdfDict
+  resources["ProcSet"] = toPdf(@[toPdf(PdfName("PDF"))])
+  d.addPage(Sheet, "q\nQ", resources = resources)
+  d.finish()
+  result = d.take()
+  doAssert "/Resources<</ProcSet[/PDF]>>" in result
+
+block metadata:
+  let plain = onePage("Plan (A)")
+  doAssert plain == onePage("Plan (A)")
+  doAssert "/CreationDate" notin plain
+  let info = plain.objectsByNumber()[plain.numberAfter("/Info ")]
+  doAssert "/Title(Plan \\(A\\))" in info, "missing ASCII title"
+  let unicode = onePage("Aé水😀", "D:20261223120000Z")
+  let meta = unicode.objectsByNumber()[unicode.numberAfter("/Info ")]
+  var expected = ""
+  expected.addPdf(toPdf("\xFE\xFF\x00A\x00\xE9\x6C\x34\xD8\x3D\xDE\x00"))
+  doAssert "/Title" & expected in meta, "wrong UTF-16BE title"
+  doAssert "/CreationDate(D:20261223120000Z)" in meta, "missing creation date"
+  let dated = onePage("", "D:2026")
+  doAssert "/Title" notin dated
+  doAssert "/CreationDate(D:2026)" in dated
+  doAssertRaises PdfValueError:
+    discard initPdfDocument("\xC3")
+  doAssertRaises PdfValueError:
+    discard initPdfDocument("\xED\xA0\x80")
+
+block lifecycle:
+  var d = initPdfDocument()
+  doAssertRaises PdfValueError:
+    d.finish()
+  doAssertRaises PdfValueError:
+    d.addPage(PageSize(width: 0, height: 10), "")
+  doAssertRaises PdfValueError:
+    d.addPage(PageSize(width: 10, height: NaN), "")
+  var bad: PdfDict
+  bad["bad\0key"] = toPdf()
+  doAssertRaises PdfValueError:
+    d.addPage(Sheet, "invalid", bad)
+  d.addPage(Sheet, "")
+  d.finish()
+  let pdf = d.take()
+  doAssert "invalid" notin pdf
+  doAssert "/Count 1" in pdf
+  doAssertRaises AssertionDefect:
+    d.addPage(Sheet, "")
+  doAssertRaises AssertionDefect:
+    d.finish()
+
+proc drainPage(d: var PdfDocument) =
+  d.addPage(Sheet, repeat(' ', 4096))
+  doAssert d.take().len > 4096
+
+block retainedMemory:
+  let baseline = getOccupiedMem()
+  var d = initPdfDocument()
+  var peak = 0
+  for i in 1 .. 3000:
+    d.drainPage()
+    peak = max(peak, getOccupiedMem() - baseline)
+  echo "Peak bytes retained after take: ", peak
+  doAssert peak < 512 * 1024, "retained page data"
+  d.finish()
+  doAssert d.take().endsWith("%%EOF\n")
