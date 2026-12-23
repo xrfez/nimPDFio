@@ -1,11 +1,12 @@
-## Dependency tool for nimPDFio: the stand-in for Atlas inside the devcontainer.
+## Dependency tool for nimPDFio: the stand-in for Atlas inside a development
+## container that bind-mounts sibling repositories.
 ##
 ## `atlas.lock` is the source of truth. This tool reads it and keeps `deps/`
 ## and `nim.cfg` in line with it. It only changes the lock when you run `add`
 ## or `regen`. It never runs Atlas, and it **never touches a bind-mounted
-## dependency**: in the devcontainer, `deps/<lib>`, `deps/<lib>` and
-## `deps/<lib>/deps/<lib>` are the real repositories, possibly with
-## uncommitted work in them.
+## dependency**: in a development container that bind-mounts sibling
+## repositories, `deps/<lib>` and `deps/<lib>/deps/<lib>` are the real
+## repositories, possibly with uncommitted work in them.
 ##
 ## Usage, from the repository root (or with `--root:DIR` for another Atlas
 ## project, such as `deps/<lib>`):

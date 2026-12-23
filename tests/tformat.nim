@@ -7,7 +7,9 @@ import std/[os, osproc, strutils]
 proc main*() =
   if findExe("nph").len == 0:
     # CI installs nph on Linux only; one platform is enough for a check of the text.
-    doAssert defined(windows), "nph is not installed (it is in the nim-dev image)"
+    doAssert defined(windows),
+      "nph is not installed (install nph 0.7.0 from " &
+        "https://github.com/arnetheduck/nph/releases/tag/v0.7.0)"
     echo "nph is not installed: formatting not checked here"
     return
   let root = currentSourcePath().parentDir.parentDir
