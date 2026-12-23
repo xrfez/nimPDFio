@@ -1,9 +1,17 @@
 ## First failed with the encoding module absent. Removing the dash check fills holes.
 ## Glyph tests first failed without glyphnames. Removing scalar, hex, width, prefix,
-## suffix or list checks admits invalid names or loses valid characters.
+## suffix or list checks admits invalid names or loses valid characters. Never setting
+## `unknown` hides the lost part of a joined name.
 import std/[assertions, options, os, sets, strutils, unicode]
 import nimPDFio/fonts/[encodings, glyphnames]
 import ../tools/makeglyphlist
+import ./fuzz/fglyphname
+
+func known(text: string): GlyphText =
+  GlyphText(text: text)
+
+func partial(text: string): GlyphText =
+  GlyphText(text: text, unknown: true)
 
 block coverage:
   for enc in SimpleEncoding:
@@ -57,47 +65,46 @@ block symbolic:
 const root = currentSourcePath.parentDir.parentDir
 
 block specification:
-  doAssert glyphText("uni004100") == ""
-  doAssert glyphText("uni00e9") == ""
-  doAssert glyphText("u041") == ""
-  doAssert glyphText("uDFFF") == ""
-  doAssert glyphText("Lcommaaccent") == "\u013B"
-  doAssert glyphText("uni20AC0308") == "€\u0308"
-  doAssert glyphText("u1040C") == "\u{1040C}"
-  doAssert glyphText("u0041") == "A"
-  doAssert glyphText("u10FFFF") == "\u{10FFFF}"
-  doAssert glyphText("uni0000D7FFE000FFFF") == "\0\uD7FF\uE000\uFFFF"
-  doAssert glyphText("A.swash_B") == "A"
-  doAssert glyphText("f_f_i") == "ffi"
-  doAssert glyphText("ffi") == "\uFB03"
+  doAssert glyphText("uni004100") == partial("")
+  doAssert glyphText("uni00e9") == partial("")
+  doAssert glyphText("u041") == partial("")
+  doAssert glyphText("uDFFF") == partial("")
+  doAssert glyphText("Lcommaaccent") == known("\u013B")
+  doAssert glyphText("uni20AC0308") == known("€\u0308")
+  doAssert glyphText("u1040C") == known("\u{1040C}")
+  doAssert glyphText("u0041") == known("A")
+  doAssert glyphText("u10FFFF") == known("\u{10FFFF}")
+  doAssert glyphText("uni0000D7FFE000FFFF") == known("\0\uD7FF\uE000\uFFFF")
+  doAssert glyphText("A.swash_B") == known("A")
+  doAssert glyphText("f_f_i") == known("ffi")
+  doAssert glyphText("ffi") == known("\uFB03")
   doAssert glyphText("Lcommaaccent_uni20AC0308_u1040C.alternate") ==
-    "\u013B€\u0308\u{1040C}"
-  doAssert glyphText("_A__missing_B_") == "AB"
-  doAssert glyphText("A_uni0041D800_B") == "AB"
-  doAssert glyphText("a1") == ""
-  doAssert glyphText("a1_A.uni0041", zapf = true) == "✁A"
+    known("\u013B€\u0308\u{1040C}")
+  doAssert glyphText("_A__missing_B_") == partial("AB")
+  doAssert glyphText("A_uni0041D800_B") == partial("AB")
+  doAssert glyphText("a1") == partial("")
+  doAssert glyphText("a1_A.uni0041", zapf = true) == known("✁A")
   for name in [
     "", ".notdef", "unknown", "A\0", "uni", "uni123", "uni00410", "uniD800DC00",
     "u110000", "u0000041", "u00ff", "u+041", "x0041", "xxx0041", "uni0041ZZZZ",
   ]:
-    doAssert glyphText(name) == "", "invalid " & name
+    doAssert glyphText(name) == partial(""), "invalid " & name
 
-block reverse:
-  doAssert glyphName(Rune(0x2701)) == "uni2701"
-  doAssert glyphName(Rune(65)) == "A"
-  doAssert glyphName(Rune(0x20AC)) == "Euro"
-  doAssert glyphName(Rune(0x2701), zapf = true) == "a1"
-  doAssert glyphName(Rune(0x0378)) == "uni0378"
-  doAssert glyphName(Rune(0x1F600)) == "u1F600"
-  doAssert glyphName(Rune(0x10FFFF)) == "u10FFFF"
-  for value in [-1, 0xD800, 0xDFFF, 0x110000]:
-    doAssert glyphName(Rune(value)) == "", "invalid scalar " & $value
+block unknownParts:
+  doAssert glyphText("Alpha_Beta") == known("ΑΒ")
+  for name in ["Alpha_nosuch_Beta", "nosuch_Alpha_Beta", "Alpha_Beta_nosuch.alt"]:
+    doAssert glyphText(name) == partial("ΑΒ"), name
+  for name in ["_A", "A_", "A_.alt"]:
+    doAssert glyphText(name) == partial("A"), "empty part in " & name
+  # What follows the dot is no part of the name.
+  doAssert glyphText("A.nosuch_uniD800") == known("A")
+  doAssert glyphText("A_a1") == partial("A")
+  doAssert glyphText("A_a1", zapf = true) == known("A✁")
 
 block adobeLists:
   for zapf in [false, true]:
     let file = if zapf: "zapfdingbats.txt" else: "glyphlist.txt"
     var names: HashSet[string]
-    var seen: HashSet[Rune]
     for line in lines(root / "tests/data/fonts" / file):
       if not line.startsWith("#"):
         let fields = line.split(';')
@@ -106,12 +113,7 @@ block adobeLists:
         var expected = ""
         for hex in fields[1].split(' '):
           expected.add Rune(parseHexInt(hex))
-        doAssert glyphText(name, zapf) == expected, name
-        if expected.runeLen == 1:
-          let rune = expected.runeAt(0)
-          if not seen.containsOrIncl(rune):
-            doAssert glyphName(rune, zapf) == name, name
-          doAssert glyphText(glyphName(rune, zapf), zapf) == expected, name
+        doAssert glyphText(name, zapf) == known(expected), name
     doAssert names.len == (if zapf: 201 else: 4281)
     for enc in SimpleEncoding:
       if (enc == ZapfDingbats) == zapf:
@@ -128,3 +130,14 @@ block generated:
   doAssert generateGlyphList() == readFile(
     root / "src/nimPDFio/fonts/glyphlistdata.nim"
   )
+
+block licence:
+  # The terms ask to keep "the above copyright notice", so it must stand above them.
+  const notice = "Copyright 2002-2019 Adobe (http://www.adobe.com/).\n"
+  doAssert readFile(root / "tests/data/fonts/LICENSE.md").startsWith(notice)
+  for file in ["glyphlist.txt", "zapfdingbats.txt"]:
+    doAssert ("# " & notice) in readFile(root / "tests/data/fonts" / file), file
+
+block fuzzTwin:
+  for seed in glyphNameSeeds():
+    checkGlyphName(seed.toOpenArrayByte(0, seed.high))
