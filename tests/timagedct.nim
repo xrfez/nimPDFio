@@ -5,7 +5,8 @@
 ## as the full height ("decodedRows"), damage reported as a cut (the damaged case),
 ## the headers read by a peek that stops at the frame header (a mark behind it is not
 ## seen: first pixel 19,213,116,27), a marker walk of our own in place of the decoder's
-## (stray bytes hide the mark, and a mark behind a refused table is reported),
+## (stray bytes hide the mark), facts taken by a decode into an empty buffer (a mark
+## behind a refused table was hidden: adobeTransform was none, not some(2)),
 ## `colorTransform` always 0 or always 1 ("writer /ColorTransform"), a stream without
 ## a frame header accepted ("nothing_to_show"), and with the "no picture" refusal
 ## gone as well a DivByZeroDefect (the sweep of damaged streams).
@@ -231,11 +232,13 @@ block decoder_reads_markers_through_the_first_scan:
               int(image.samples[3]),
             ]
 
+  # A decode stops at this table and never sees the mark. The peek does not
+  # check tables after the frame, so the mark is part of the facts.
   let refused =
     throughFrame(remarked(src)) & bytes("\xFF\xC4\x00\x03\x00") & src[2 ..< 18]
-  let mark = jpegInfo(refused).adobeTransform
-  if mark.isSome:
-    failures.add "jpegInfo reports a mark beyond a refused table: " & $mark
+  let info = jpegInfo(refused)
+  doAssert info.adobeTransform == some(2) and info.colorTransform == 1,
+    "mark beyond a refused table: " & $info.adobeTransform
   doAssertRaises PdfError:
     discard decode(refused)
   doAssert failures.len == 0, failures.join("\n")
