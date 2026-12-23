@@ -44,6 +44,7 @@ type
     tkWord
     tkOpen
     tkClose
+    tkDict # `<<` or `>>`
     tkOther
     tkBad # a string that does not end, or a hex string holding other bytes
 
@@ -67,7 +68,9 @@ type
     texts: seq[Entry[Slice[int]]]
     pool, useName: string
     mode: int
-    damaged, began, ended: bool
+    began, ended: bool
+    passed: bool # something of the map was not read as a part of a CMap and used
+    mended: bool # a value was read in a way the format does not give
 
 const
   Blanks = {0'u8, 9, 10, 12, 13, 32}
@@ -159,6 +162,8 @@ proc nextToken(data: openArray[byte], pos: var int): Token =
           tkOpen
         elif c == ']':
           tkClose
+        elif c in {'<', '>'} and doubled:
+          tkDict
         else:
           tkOther
       pos += (if c in {'<', '>'} and doubled: 2 else: 1)
@@ -234,14 +239,13 @@ func key(size: int, value: uint32): uint64 =
   (uint64(size) shl 32) or uint64(value)
 
 proc bytes(r: var Reader, data: openArray[byte], t: Token): string =
-  if t.kind == tkBad: # it keeps its place in an entry but gives nothing
-    r.damaged = true
-  elif t.hex:
-    var odd = false
-    result = hexBytes(data, t, odd)
-    r.damaged = r.damaged or odd
-  else:
-    result = literalBytes(data, t)
+  if t.kind != tkBad: # a bad one keeps its place in an entry but gives nothing
+    if t.hex:
+      var odd = false
+      result = hexBytes(data, t, odd)
+      r.mended = r.mended or odd
+    else:
+      result = literalBytes(data, t)
 
 proc code(r: var Reader, data: openArray[byte], t: Token): Option[CmapCode] =
   let raw = r.bytes(data, t)
@@ -254,14 +258,12 @@ proc code(r: var Reader, data: openArray[byte], t: Token): Option[CmapCode] =
 proc expect(
     r: var Reader, data: openArray[byte], kinds: set[TokenKind]
 ): Option[Token] =
-  ## Takes the next token if it is of one of `kinds`; else leaves it and notes damage.
+  ## Takes the next token if it is of one of `kinds`; else leaves it.
   var pos = r.pos
   let t = nextToken(data, pos)
   if t.kind in kinds:
     r.pos = pos
     result = some(t)
-  else:
-    r.damaged = true
 
 proc count(r: var Reader) =
   if r.entries >= r.maxEntries:
@@ -279,10 +281,11 @@ proc codeRange(
     if low.isSome and high.isSome and low.get.size == high.get.size and
         low.get.value <= high.get.value:
       result = some((low.get, high.get))
-    else:
-      r.damaged = true
 
-proc readSpace(r: var Reader, data: openArray[byte], first: Token) =
+# Each of the following readers of an entry gives true only where it has stored the
+# entry: every other way out of it tells that something was passed over.
+
+proc readSpace(r: var Reader, data: openArray[byte], first: Token): bool =
   let second = r.expect(data, {tkString, tkBad})
   if second.isSome:
     let low = r.bytes(data, first)
@@ -297,8 +300,7 @@ proc readSpace(r: var Reader, data: openArray[byte], first: Token) =
     if usable and r.spaces.len < MaxCodeSpaces:
       r.count()
       r.spaces.add space
-    else:
-      r.damaged = true
+      result = true
 
 proc number(data: openArray[byte], t: Token): int =
   ## A whole number up to `MaxCid`; anything else gives -1.
@@ -311,7 +313,7 @@ proc number(data: openArray[byte], t: Token): int =
     else:
       result = -1
 
-proc readCid(r: var Reader, data: openArray[byte], first: Token, isRange: bool) =
+proc readCid(r: var Reader, data: openArray[byte], first: Token, isRange: bool): bool =
   var span = none((CmapCode, CmapCode))
   if isRange:
     span = r.codeRange(data, first)
@@ -319,24 +321,21 @@ proc readCid(r: var Reader, data: openArray[byte], first: Token, isRange: bool) 
     let code = r.code(data, first)
     if code.isSome:
       span = some((code.get, code.get))
-    else:
-      r.damaged = true
   let value = r.expect(data, {tkNumber})
   if span.isSome and value.isSome:
     let (low, high) = span.get
     let cid = number(data, value.get)
     # A number that the data ends in may have lost digits.
-    if cid < 0 or value.get.stop == data.len:
-      r.damaged = true
-    else:
+    if cid >= 0 and value.get.stop < data.len:
       let room = uint32(MaxCid - cid)
-      r.damaged = r.damaged or high.value - low.value > room
+      r.mended = r.mended or high.value - low.value > room # the range is clipped
       let last = low.value + min(high.value - low.value, room)
       let start = key(low.size, low.value)
       r.count()
       r.cids.add Entry[int](
         low: start, high: key(low.size, last), first: start, value: cid
       )
+      result = true
 
 proc addUtf8(pool: var string, utf16: string): bool =
   ## Appends big-endian UTF-16 as UTF-8. False for a lone surrogate or an odd length.
@@ -356,12 +355,12 @@ proc addUtf8(pool: var string, utf16: string): bool =
     else:
       pool.add $Rune(scalar)
 
-proc addText(r: var Reader, data: openArray[byte], t: Token, low, high: uint64) =
+proc addText(r: var Reader, data: openArray[byte], t: Token, low, high: uint64): bool =
   ## Maps the codes `low .. high` to the string `t`, counting up from `low`.
   var utf16 = r.bytes(data, t)
   if utf16.len == 1: # some writers give one byte for a character below U+0100
     utf16 = "\0" & utf16
-    r.damaged = true
+    r.mended = true
   let start = r.pool.len
   if r.pool.addUtf8(utf16):
     if r.pool.len > r.maxTextBytes:
@@ -370,43 +369,40 @@ proc addText(r: var Reader, data: openArray[byte], t: Token, low, high: uint64) 
     r.texts.add Entry[Slice[int]](
       low: low, high: high, first: low, value: start .. r.pool.high
     )
+    result = true
   else:
     r.pool.setLen(start)
-    r.damaged = true
 
-proc readBfChar(r: var Reader, data: openArray[byte], first: Token) =
+proc readBfChar(r: var Reader, data: openArray[byte], first: Token): bool =
   let code = r.code(data, first)
   # A glyph name is allowed here by the format; it is left out.
   let target = r.expect(data, {tkString, tkName, tkBad})
   if code.isSome and target.isSome and target.get.kind == tkString:
     let at = key(code.get.size, code.get.value)
-    r.addText(data, target.get, at, at)
-  else:
-    r.damaged = true
+    result = r.addText(data, target.get, at, at)
 
-proc readTextArray(r: var Reader, data: openArray[byte], low, high: uint64) =
-  ## Reads the strings after `[`, one for each code from `low` on.
+proc readTextArray(r: var Reader, data: openArray[byte], low, high: uint64): bool =
+  ## Reads the strings after `[`, one for each code from `low` on. True when `]`
+  ## ends them and every code of the range has got its string.
   var at = low
+  var stored = 0'u64
   var open = true
   while open:
     var pos = r.pos
     let t = nextToken(data, pos)
     if t.kind in {tkWord, tkEnd}:
-      r.damaged = true
       open = false
     else:
       r.pos = pos
       if t.kind == tkClose:
         open = false
+        result = stored == at - low and at == high + 1
       else:
         if t.kind == tkString and at <= high:
-          r.addText(data, t, at, at)
-        else:
-          r.damaged = true
+          stored += uint64(ord(r.addText(data, t, at, at)))
         inc at
-  r.damaged = r.damaged or at <= high
 
-proc readBfRange(r: var Reader, data: openArray[byte], first: Token) =
+proc readBfRange(r: var Reader, data: openArray[byte], first: Token): bool =
   let span = r.codeRange(data, first)
   let target = r.expect(data, {tkString, tkOpen, tkBad})
   if target.isSome:
@@ -416,77 +412,117 @@ proc readBfRange(r: var Reader, data: openArray[byte], first: Token) =
       low = key(span.get[0].size, span.get[0].value)
       high = key(span.get[1].size, span.get[1].value)
     if target.get.kind == tkOpen:
-      r.readTextArray(data, low, high)
+      let whole = r.readTextArray(data, low, high)
+      result = whole and span.isSome
     elif span.isSome and target.get.kind == tkString:
-      r.addText(data, target.get, low, high)
-    else:
-      r.damaged = true
+      result = r.addText(data, target.get, low, high)
 
-proc readBlock(r: var Reader, data: openArray[byte], kind: Block) =
-  ## Reads entries up to the next operator, which should end the block.
+proc readEntry(r: var Reader, data: openArray[byte], kind: Block, first: Token): bool =
+  if first.kind in {tkString, tkBad}:
+    result =
+      case kind
+      of CodeSpaceBlock:
+        r.readSpace(data, first)
+      of CidCharBlock:
+        r.readCid(data, first, isRange = false)
+      of CidRangeBlock:
+        r.readCid(data, first, isRange = true)
+      of BfCharBlock:
+        r.readBfChar(data, first)
+      of BfRangeBlock:
+        r.readBfRange(data, first)
+
+proc readBlock(r: var Reader, data: openArray[byte], kind: Block): bool =
+  ## Reads the entries of a block. True when each was stored and the block's own end
+  ## word follows them; another word ends the block too and is left for the caller.
+  var entries, stored = 0
   var open = true
   while open:
     var pos = r.pos
     let first = nextToken(data, pos)
     if first.kind in {tkWord, tkEnd}:
       open = false
-      r.damaged = r.damaged or chars(data, first) != "end" & $kind
+      if chars(data, first) == "end" & $kind:
+        r.pos = pos
+        result = stored == entries
     else:
       r.pos = pos
-      if first.kind notin {tkString, tkBad}:
-        r.damaged = true
-      else:
-        case kind
-        of CodeSpaceBlock:
-          r.readSpace(data, first)
-        of CidCharBlock:
-          r.readCid(data, first, isRange = false)
-        of CidRangeBlock:
-          r.readCid(data, first, isRange = true)
-        of BfCharBlock:
-          r.readBfChar(data, first)
-        of BfRangeBlock:
-          r.readBfRange(data, first)
+      inc entries
+      stored += ord(r.readEntry(data, kind, first))
 
-proc readOperator(r: var Reader, data: openArray[byte], word: string, last: Token) =
+proc skipBlock(r: var Reader, data: openArray[byte], endWord: string): bool =
+  ## Passes over the strings and numbers of a block that is not used. True when its own
+  ## end word follows them; any other token is left for the caller.
+  var open = true
+  while open:
+    var pos = r.pos
+    let t = nextToken(data, pos)
+    open = t.kind in {tkString, tkNumber}
+    result = t.kind == tkWord and chars(data, t) == endWord
+    if open or result:
+      r.pos = pos
+
+func inside(r: Reader): bool =
+  ## Between `begincmap` and `endcmap`.
+  r.began and not r.ended
+
+proc readWord(r: var Reader, data: openArray[byte], word: string, last: Token): bool =
+  ## Reads what the operator `word` stands for. True when it is a part of a CMap and
+  ## was used whole.
   case word
   of "begincmap":
+    result = not r.began
     r.began = true
   of "endcmap":
+    result = r.inside
     r.ended = true
   of "usecmap":
     if last.kind == tkName:
-      r.useName = chars(data, last)
-    else:
-      r.damaged = true
+      let name = chars(data, last)
+      result = name.len > 0 and r.useName.len == 0 # a map has one parent: the last
+      r.useName = name
+  of "def", "dict", "dup", "begin", "end":
+    result = true # PostScript that fills the map's dictionary
+  of "CIDSystemInfo":
+    result = true # common writers leave out the slash of this name
+  of "beginnotdefchar", "beginnotdefrange": # what to show for a code without a glyph
+    result = r.skipBlock(data, "end" & word.substr(5))
   else:
+    result = not r.inside # the PostScript around a map is not judged
     for kind in Block:
       if word == "begin" & $kind:
-        r.readBlock(data, kind)
+        result = r.readBlock(data, kind)
 
-proc readWMode(r: var Reader, data: openArray[byte]) =
+proc readWMode(r: var Reader, data: openArray[byte]): bool =
   let value = r.expect(data, {tkNumber})
   if value.isSome:
     let mode = number(data, value.get)
     if mode in 0 .. 1:
       r.mode = mode
-    else:
-      r.damaged = true
+      result = true
 
 proc readAll(r: var Reader, data: openArray[byte]) =
+  ## Reads every token. The one place that notes what was passed over: a token is
+  ## either read as a part of a CMap, and used, or `passed` is set.
   var last = Token(kind: tkEnd)
   var t = nextToken(data, r.pos)
   while t.kind != tkEnd:
-    case t.kind
-    of tkName:
-      if chars(data, t) == "WMode":
-        r.readWMode(data)
-    of tkWord:
-      r.readOperator(data, chars(data, t), last)
-    of tkBad:
-      r.damaged = true
-    else:
-      discard
+    let used =
+      case t.kind
+      of tkName:
+        chars(data, t) != "WMode" or r.readWMode(data)
+      of tkWord:
+        r.readWord(data, chars(data, t), last)
+      of tkNumber, tkOpen, tkClose, tkDict: # the operands of a definition
+        true
+      of tkString: # a hex string outside a block is an entry that lost its block
+        not t.hex
+      of tkOther:
+        not r.inside
+      of tkBad, tkEnd:
+        false
+    if not used:
+      r.passed = true
     last = t
     t = nextToken(data, r.pos)
 
@@ -552,8 +588,8 @@ proc parseCmap*(data: openArray[byte], maxEntries, maxTextBytes: int): CMap =
   ## either raises `PdfLimitError`. A range counts as one entry, whatever its width.
   ## Raises `PdfSyntaxError` when the data holds nothing of a CMap.
   ##
-  ## What cannot be used is left out and `repaired` is set. Notdef mappings and
-  ## glyph names as Unicode targets are not read.
+  ## What cannot be used is left out and `repaired` is set, also for a glyph name as
+  ## Unicode target. Notdef mappings are not read, which does not set it.
   var r = Reader(maxEntries: maxEntries, maxTextBytes: maxTextBytes, mode: -1)
   r.readAll(data)
   if not r.began and r.entries == 0 and r.useName.len == 0:
@@ -561,7 +597,7 @@ proc parseCmap*(data: openArray[byte], maxEntries, maxTextBytes: int): CMap =
   result = CMap(
     useName: r.useName,
     mode: r.mode,
-    damaged: r.damaged or (r.began and not r.ended),
+    damaged: r.passed or r.mended or not r.ended,
     cids: flatten(r.cids),
     texts: flatten(r.texts),
   )
@@ -597,6 +633,9 @@ func withParent*(cmap, parent: CMap): CMap =
   for space in parent.spaces:
     if spaces.len < MaxCodeSpaces:
       spaces.add space
+    else:
+      result.damaged = true
+  result.guessed = spaces.len == 0 and result.spaces.len > 0
   if spaces.len > 0:
     result.spaces = spaces
 
@@ -614,10 +653,12 @@ func wmode*(cmap: CMap): int =
   result = max(map.mode, 0)
 
 func repaired*(cmap: CMap): bool =
-  ## Something of this map or its parents was left out, mended or guessed.
-  result =
-    cmap.damaged or (cmap.guessed and cmap.parent == nil) or
-    (cmap.parent != nil and cmap.parent.repaired)
+  ## Something of this map or its parents was left out, mended or guessed. False only
+  ## when the data runs from `begincmap` to `endcmap`, everything between them was read
+  ## as a part of a CMap and used as written, and no code space range was guessed.
+  ## Definitions under names that a CMap does not need, and notdef mappings, are passed
+  ## over without setting it.
+  result = cmap.damaged or cmap.guessed or (cmap.parent != nil and cmap.parent.repaired)
 
 func matching(space: CodeSpace, text: openArray[byte], pos: int): int =
   ## How many bytes from `pos` on fit the start of the range.
@@ -686,7 +727,10 @@ func counted(target: string, steps: uint64): Option[string] =
       result = some(target.substr(0, start - 1) & $Rune(int(scalar)))
 
 func text*(cmap: CMap, code: CmapCode): Option[string] =
-  ## The Unicode text of a code as UTF-8, or none. It may be several characters.
+  ## The Unicode text of a code as UTF-8, or none. It may be several characters. A
+  ## range counts its text up from its first code; a code whose counted text is no
+  ## Unicode character (a surrogate, or past U+10FFFF) gives none, and that does not
+  ## set `repaired`.
   let at = key(code.size, code.value)
   var map = cmap
   while map != nil:

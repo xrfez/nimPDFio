@@ -1,39 +1,66 @@
-## First failed with the module absent. Removing a guard fails the block named for its
-## rule: a range check admits a backwards or mixed-length range, a limit check lets a
-## map pass its limit, the surrogate checks give invalid UTF-8, the token checks take
-## cut or foreign bytes as content.
-## removed backwards range (cmap.nim:280): tfontcmap failed with map.repaired (test:225)
-## removed mixed-length range (cmap.nim:279): tfontcmap failed with map.repaired (test:225)
-## removed code length 1..4 (cmap.nim:248): tfontcmap failed with map.repaired (test:225)
-## removed space length 1..4 (cmap.nim:291): tfontcmap failed with index 4 not in 0 .. 3 (test:242)
-## removed space lengths equal (cmap.nim:291): tfontcmap failed with map.repaired (test:243)
-## removed space byte order (cmap.nim:296): tfontcmap failed with map.repaired (test:243)
-## removed space cap (cmap.nim:297): tfontcmap failed with map.repaired (test:268)
-## removed space cap with parent (cmap.nim:598): failed with not child.withParent (test:271)
-## removed entry limit (cmap.nim:267): tfontcmap failed with refusedBy == "maxEntries" (test:304)
-## removed text limit (cmap.nim:367): tfontcmap failed with refusedBy == "maxTextBytes" (test:307)
-## removed number cap (cmap.nim:309): tfontcmap failed with map.repaired (test:230)
-## removed number digits (cmap.nim:307): tfontcmap failed with map.repaired (test:230)
-## removed bad or cut CID (cmap.nim:329): failed with cid(code(0)).get(1234) == 1234 (test:284)
-## removed CID room (cmap.nim:334): failed with clipped.cid(code(1)) == some(65535) (test:240)
-## removed lone surrogate (cmap.nim:354): tfontcmap failed with map.repaired (test:225)
-## removed odd UTF-16 (cmap.nim:346): tfontcmap failed with map.repaired (test:225)
-## removed bad string gives nothing (cmap.nim:237): tfontcmap failed with map.repaired (test:258)
-## removed non-hex byte (cmap.nim:103): tfontcmap failed with map.repaired (test:258)
-## removed unended hex (cmap.nim:108): tfontcmap failed with map.repaired (test:258)
-## removed unended literal (cmap.nim:127): failed with read(Bytes & body).repaired (test:249)
-## removed array past range (cmap.nim:402): tfontcmap failed with map.repaired (test:235)
-## removed nothing there (cmap.nim:559): tfontcmap failed with expected PdfSyntaxError (test:289)
-## removed counted surrogate/top (cmap.nim:685): failed with text(code(1, 2)).isNone (test:142)
-## removed counted empty (cmap.nim:680): tfontcmap failed with value out of range: -1 (test:146)
-## removed entry end (cmap.nim:662): tfontcmap failed with cid(code(0x44, 2)).isNone (test:94)
-## removed string bounds (cmap.nim:634): tfontcmap failed with index -1 not in 0 .. 0 (test:75)
-## removed WMode range (cmap.nim:471): failed with odd.wmode == 0 and odd.repaired (test:157)
-## removed range target is a string (cmap.nim:420): tfontcmap failed with map.repaired (test:258)
-## removed char target is a string (cmap.nim:381): failed with text(code(5)).isNone (test:227)
-## removed usecmap name (cmap.nim:458): tfontcmap failed with read(Bytes & body).repaired (test:249)
-## removed missing endcmap (cmap.nim:564): tfontcmap failed with map.repaired (test:285)
-## removed bad range destination (cmap.nim:423): tfontcmap failed with closed.repaired (test:264)
+## The blocks passedOver, unusedBlock, oneDamage and parents first failed while the reader
+## kept a list of faults in place of telling whatever it had not used; the rest with the
+## module absent. Removing a check of cmap.nim fails as below: what it kept out is then
+## taken as content, or is lost untold.
+## removed backwards range (cmap.nim:282): failed with map.repaired (test:267)
+## removed mixed-length range (cmap.nim:281): failed with map.repaired (test:267)
+## removed code length 1..4 (cmap.nim:252): failed with map.repaired (test:267)
+## removed space length 1..4 (cmap.nim:294): failed with index 4 not in 0 .. 3 (test:286)
+## removed space lengths equal (cmap.nim:294): failed with map.repaired (test:287)
+## removed space byte order (cmap.nim:299): failed with map.repaired (test:287)
+## removed space cap (cmap.nim:300): failed with map.repaired (test:451)
+## removed space cap with parent (cmap.nim:634): failed with not full.cut(" ... (test:455)
+## removed dropped space of a parent (cmap.nim:637): failed with not child. ... (test:456)
+## removed guess with a parent (cmap.nim:638): failed with guessing.cut("A" ... (test:218)
+## removed guessed space (cmap.nim:608): failed with one.repaired (test:236)
+## removed entry limit (cmap.nim:269): failed with refusedBy(body, 1, 100) ... (test:489)
+## removed text limit (cmap.nim:366): failed with refusedBy(text, 10, 2) == ... (test:492)
+## removed number cap (cmap.nim:311): failed with map.repaired (test:272)
+## removed number digits (cmap.nim:309): failed with map.repaired (test:272)
+## removed bad CID (cmap.nim:329): failed with map.repaired (test:272)
+## removed cut CID (cmap.nim:329): failed with map.cid(code(0)).get(1234) = ... (test:469)
+## removed CID room (cmap.nim:332): failed with clipped.cid(code(1)) == som ... (test:284)
+## removed clipped range told (cmap.nim:331): failed with clipped.repaired (test:283)
+## removed odd digit told (cmap.nim:246): failed with map.repaired (test:287)
+## removed one-byte text told (cmap.nim:363): failed with child.withParent( ... (test:215)
+## removed lone surrogate (cmap.nim:353): failed with map.repaired (test:267)
+## removed odd UTF-16 (cmap.nim:345): failed with index 3 not in 0 .. 2 (test:266)
+## removed bad string gives nothing (cmap.nim:242): failed with map.repaire ... (test:303)
+## removed non-hex byte (cmap.nim:106): failed with map.repaired and map.te ... (test:303)
+## removed unended hex (cmap.nim:111): failed with read("begincmap " & Byte ... (test:304)
+## removed unended literal (cmap.nim:130): failed with read(inMap("") & " ( ... (test:294)
+## removed array past range (cmap.nim:401): failed with map.text(code(5)) = ... (test:281)
+## removed array strings stored (cmap.nim:399): failed with map.repaired (test:267)
+## removed array length (cmap.nim:399): failed with map.repaired (test:280)
+## removed array of a bad range (cmap.nim:416): failed with map.repaired (test:267)
+## removed range target is a string (cmap.nim:417): failed with map.repaire ... (test:303)
+## removed char target is a string (cmap.nim:380): failed with map.text(cod ... (test:269)
+## removed entry starts with a string (cmap.nim:421): failed with map.text( ... (test:268)
+## removed every entry stored (cmap.nim:447): failed with map.repaired (test:267)
+## removed own end word (cmap.nim:445): failed with map.repaired (test:267)
+## removed notdef end word (cmap.nim:461): failed with read(inMap(body)).re ... (test:360)
+## removed notdef stops at a name (cmap.nim:460): failed with map.wmode == ... (test:382)
+## removed second begincmap (cmap.nim:474): failed with read(inMap(body)).r ... (test:360)
+## removed endcmap inside (cmap.nim:477): failed with read(whole).repaired (test:369)
+## removed usecmap name (cmap.nim:480): failed with read(inMap(body)).repaired (test:293)
+## removed usecmap empty name (cmap.nim:482): failed with read(inMap("/ use ... (test:223)
+## removed second usecmap (cmap.nim:482): failed with two.usecmap == name a ... (test:222)
+## removed unknown word inside (cmap.nim:491): failed with read(inMap(body) ... (test:360)
+## removed word outside not judged (cmap.nim:491): failed with not read(who ... (test:340)
+## removed CIDSystemInfo word (cmap.nim:486): failed with not read(whole).r ... (test:340)
+## removed WMode range (cmap.nim:500): failed with odd.wmode == 0 and odd.r ... (test:191)
+## removed WMode value (cmap.nim:513): failed with odd.wmode == 0 and odd.r ... (test:191)
+## removed hex string outside a block (cmap.nim:519): failed with read(inMa ... (test:360)
+## removed brace or > inside (cmap.nim:520): failed with read(inMap(body)). ... (test:293)
+## removed brace outside not judged (cmap.nim:520): failed with not read(wh ... (test:340)
+## removed bad string outside a block (cmap.nim:522): failed with read(inMa ... (test:293)
+## removed passed over told (cmap.nim:600): failed with odd.wmode == 0 and ... (test:191)
+## removed missing endcmap (cmap.nim:600): failed with read(whole).repaired (test:369)
+## removed nothing there (cmap.nim:595): failed with expected PdfSyntaxError (test:465)
+## removed counted surrogate/top (cmap.nim:726): failed with map.text(code( ... (test:174)
+## removed counted empty (cmap.nim:721): failed with value out of range: -1 ... (test:179)
+## removed entry end (cmap.nim:703): failed with map.cid(code(0x44, 2)).isNone (test:125)
+## removed string bounds (cmap.nim:675): failed with index -1 not in 0 .. 0 (test:106)
 import std/[assertions, options, sequtils, strutils, unicode]
 import nimPDFio/[limits, objects]
 import nimPDFio/fonts/cmap
@@ -60,6 +87,10 @@ func spaces(body: string): string =
   "begincmap begincodespacerange " & body & " endcodespacerange endcmap"
 
 const Bytes = "1 begincodespacerange <00> <FF> endcodespacerange "
+
+func inMap(body: string): string =
+  ## A map with nothing to repair but what `body` holds.
+  "begincmap " & Bytes & body & " endcmap"
 
 block codeSpaces:
   let map = read(spaces("<00> <80> <8140> <9FFC> <E0000000> <E0FFFFFF>"))
@@ -119,10 +150,11 @@ block wideRange:
 
 block unicodeText:
   let map = read(
-    Bytes &
+    inMap(
       "beginbfchar <01> <00660069> <02> <D835DC00> <03> <> <04> (\\000A) endbfchar " &
-      "beginbfrange <10> <12> <0061> <20> <22> [<0058> <00590059> <D835DC01>] " &
-      "<30> <31> <0041D835DC00> endbfrange"
+        "beginbfrange <10> <12> <0061> <20> <22> [<0058> <00590059> <D835DC01>] " &
+        "<30> <31> <0041D835DC00> endbfrange"
+    )
   )
   doAssert not map.repaired
   doAssert map.text(code(1)) == some("fi")
@@ -141,9 +173,11 @@ block countingOutOfUnicode:
   doAssert map.text(code(0, 2)) == some("\u{D7FF}")
   doAssert map.text(code(1, 2)).isNone
   doAssert map.text(code(0x801, 2)) == some("\u{E000}")
-  let top = read("beginbfrange <00> <01> <DBFFDFFF> <10> <11> <> endbfrange")
+  let top = read(inMap("beginbfrange <00> <01> <DBFFDFFF> <10> <11> <> endbfrange"))
+  doAssert top.text(code(0)) == some("\u{10FFFF}")
   doAssert top.text(code(1)).isNone
   doAssert top.text(code(0x11)).isNone
+  doAssert not top.repaired
 
 block escapes:
   let map =
@@ -155,6 +189,7 @@ block writingMode:
   doAssert read("begincmap /WMode 1 def endcmap").wmode == 1
   let odd = read("begincmap /WMode 7 def endcmap")
   doAssert odd.wmode == 0 and odd.repaired
+  doAssert read("begincmap /WMode def endcmap").repaired
 
 block parents:
   let parent = read(
@@ -177,9 +212,15 @@ block parents:
   let wide = read("/Base usecmap begincodespacerange <8000> <80FF> endcodespacerange")
   doAssert wide.withParent(parent).cut("\x80\x01A") ==
     @[(0x8001'u32, 2, true), (0x41'u32, 1, true)]
-  doAssert child.withParent(
-    read("beginbfrange <00> <> <41> endbfrange begincmap endcmap")
-  ).repaired
+  doAssert child.withParent(read(inMap("beginbfchar <00> <41> endbfchar"))).repaired
+  # The parent has no code space either: the child still cuts by the guessed one.
+  let guessing = child.withParent(read("begincmap endcmap"))
+  doAssert guessing.cut("A")[0][2] and guessing.repaired
+  # Of two parents the last is kept.
+  for (body, name) in {"/A usecmap /B usecmap": "B", "/A usecmap / usecmap": ""}:
+    let two = read(inMap(body))
+    doAssert two.usecmap == name and two.repaired, body
+  doAssert read(inMap("/ usecmap")).repaired
 
 block identity:
   for (name, mode) in {"Identity-H": 0, "Identity-V": 1}:
@@ -191,7 +232,7 @@ block identity:
   doAssert predefinedCmap("90ms-RKSJ-H").isNone
 
 block missingCodeSpace:
-  let one = read("beginbfchar <0041> <0041> endbfchar")
+  let one = read("begincmap beginbfchar <0041> <0041> endbfchar endcmap")
   doAssert one.repaired
   doAssert one.cut("\x12\x34") == @[(0x1234'u32, 2, true)]
   let two = read("begincidrange <20> <7E> 1 <8140> <817E> 200 endcidrange")
@@ -208,6 +249,7 @@ block leftOut:
   for body in [
     "beginbfrange <05> <04> <0041>" & good & "<7A> <007A> endbfrange",
     "beginbfrange <05> <04> [<0041> <0042>]" & good & "<7A> <007A> endbfrange",
+    "beginbfrange <05> <04> []" & good & "<7A> <007A> endbfrange",
     "beginbfrange <05> <0006> <0041>" & good & "<7A> <007A> endbfrange",
     "beginbfrange <05> <05> [/a]" & good & "<7A> <007A> endbfrange",
     "beginbfchar <05> <D800>" & good & "<007A> endbfchar",
@@ -221,21 +263,23 @@ block leftOut:
     "beginbfchar" & good & "<007A> <05> endbfchar",
     "beginbfchar" & good & "<007A> endcidchar",
   ]:
-    let map = read(Bytes & body)
+    let map = read(inMap(body))
     doAssert map.repaired, body
     doAssert map.text(code(0x7A)) == some("z"), body
     doAssert map.text(code(5)).isNone, body
   for body in ["<05> 65536", "<05> -1", "<05> 1.5", "<0102030405> 1", "<05>"]:
-    let map = read(Bytes & "begincidchar " & body & good & "9 endcidchar")
+    let map = read(inMap("begincidchar " & body & good & "9 endcidchar"))
     doAssert map.repaired, body
     doAssert map.cid(code(0x7A)) == some(9), body
     doAssert map.cid(code(5)).isNone, body
-  for body in ["<05> <06> [<0041>]", "<05> <05> [<0041> <0042>]"]:
-    let map = read(Bytes & "beginbfrange " & body & " endbfrange")
+  for body in [
+    "<05> <06> [<0041>]", "<05> <05> [<0041> <0042>]", "<05> <05> [<0041>",
+    "<05> <06> [<0041> /a]",
+  ]:
+    let map = read(inMap("beginbfrange " & body & " endbfrange"))
     doAssert map.repaired, body
     doAssert map.text(code(5)) == some("A") and map.text(code(6)).isNone, body
-  doAssert not read(Bytes & "beginbfchar <7A> <007A> endbfchar").repaired
-  let clipped = read(Bytes & "begincidrange <00> <05> 65534 endcidrange")
+  let clipped = read(inMap("begincidrange <00> <05> 65534 endcidrange"))
   doAssert clipped.repaired
   doAssert clipped.cid(code(1)) == some(65535) and clipped.cid(code(2)).isNone
   for body in ["<0> <FF>", "<05> <04>", "<00> <FFFF>", "<0000000000> <FFFFFFFFFF>"]:
@@ -243,10 +287,11 @@ block leftOut:
     doAssert map.repaired, body
     doAssert map.cut("z")[0][2], body
   for body in [
-    "usecmap", "(never closed", "beginbfchar <0> <0041> endbfchar",
-    "beginbfchar <41> (A) endbfchar",
+    "usecmap", "beginbfchar <0> <0041> endbfchar", "beginbfchar <41> (A) endbfchar",
+    "beginbfrange <05> <05> <41> endbfrange", "<0G>", "{", "}", ")", ">",
   ]:
-    doAssert read(Bytes & body).repaired, body
+    doAssert read(inMap(body)).repaired, body
+  doAssert read(inMap("") & " (never closed").repaired
 
 block damagedStrings:
   ## The digits of a damaged or cut string are not taken for its content.
@@ -254,21 +299,161 @@ block damagedStrings:
     "beginbfchar <0G5> <0041> endbfchar", "beginbfchar <05> <00G41> endbfchar",
     "beginbfchar <05> <0041", "beginbfrange <05> <05> <0041",
   ]:
-    let map = read(Bytes & body)
+    let map = read(inMap(body))
     doAssert map.repaired and map.text(code(5)).isNone, body
-  # A closed bad hex destination. A missing code space would already set repaired.
-  let closed =
-    read(Bytes & "beginbfrange <41> <41> <00G41> <42> <42> <0042> endbfrange")
+  doAssert read("begincmap " & Bytes & "beginbfchar <05> <0041").text(code(5)).isNone
+  let closed = read(inMap("beginbfrange <41> <41> <00G41> <42> <42> <0042> endbfrange"))
   doAssert closed.text(code(0x41)).isNone
   doAssert closed.text(code(0x42)) == some("B")
   doAssert closed.repaired
+
+const
+  Prologue = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap "
+  Epilogue =
+    " endcmap CMapName currentdict /CMap defineresource pop end end %%EndResource"
+  TightInfo =
+    "CIDSystemInfo<</Registry (Adobe)/Ordering (UCS)/Supplement 0>> def " &
+    "/CMapName /X def /CMapType 2 def\n"
+  WideSpace = "1 begincodespacerange <0000> <FFFF> endcodespacerange "
+  TwoChars = "2 beginbfchar <0003> <0020> <0011> <002E> endbfchar"
+
+block writtenByPrograms:
+  ## Forms that programs write have nothing to repair.
+  for whole in [
+    Prologue & TightInfo & WideSpace & TwoChars & Epilogue,
+    Prologue & "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> " &
+      "def /CMapName /X def /CMapType 2 def " & WideSpace & TwoChars & Epilogue,
+    Prologue & TightInfo & WideSpace & "1 beginbfrange <0000> <FFFF> <0000> endbfrange" &
+      Epilogue,
+    "%!PS-Adobe-3.0 Resource-CMap\r%%DocumentNeededResources: ProcSet (CIDInit)\r" &
+      Prologue & "/CIDSystemInfo 3 dict dup begin /Registry (Adobe) def " &
+      "/Ordering (X) def /Supplement 1 def end def /CMapVersion 1.000 def " &
+      "/UIDOffset 0 def /XUID [1 10 25335] def /WMode 0 def\r" & WideSpace &
+      "1 beginnotdefrange <0000> <001F> 1 endnotdefrange " &
+      "1 beginnotdefchar <0020> 1 endnotdefchar " &
+      "100 begincidrange <0020> <007E> 1 endcidrange" & Epilogue,
+    "/CIDInit/ProcSet findresource begin begincmap/CMapName/X def " &
+      "begincodespacerange<00><FF>endcodespacerange " &
+      "beginbfrange<41><42>[<0041><0042>]endbfrange endcmap",
+    "{ pop } bind def " & inMap("/Base usecmap begincidchar <41> 5 endcidchar"),
+  ]:
+    doAssert not read(whole).repaired, whole
+
+block passedOver:
+  ## Each body loses an entry, a block or a parent that no entry reader ever sees.
+  const entry = " <41> <0041> "
+  for body in [
+    "1beginbfchar" & entry & "endbfchar",
+    "1 beginbfchr" & entry & "endbfchar",
+    "1 BeginBfChar" & entry & "EndBfChar",
+    "1 beginbfchar endbfchar" & entry & "endbfchar",
+    "1 beginbfchar endbfchar" & entry,
+    entry,
+    "1 beginbfchar" & entry & "endbfchar endbfchar",
+    "1 beginbfchar" & entry,
+    "1 beginnotdefchar <01> 1" & entry & "endbfchar",
+    "1 beginnotdefrange <00> <1F> 1 1 beginbfchar" & entry & "endbfchar",
+    "/Other usecmp",
+    "1 begincodespacerang <0000> <FFFF> endcodespacerange",
+    "begincmap",
+  ]:
+    doAssert read(inMap(body)).repaired, body
+  for whole in [
+    "1 beginbfchr" & entry & "endbfchar " & inMap(""),
+    inMap("") & " 1 beginbfchr" & entry & "endbfchar",
+    Bytes & "endcmap begincmap",
+    inMap("") & " endcmap",
+    Bytes & "beginbfchar" & entry & "endbfchar",
+    Bytes & "beginbfchar" & entry & "endbfchar endcmap",
+  ]:
+    doAssert read(whole).repaired, whole
+  # A name that a CMap does not need may be anybody's: a misspelt /WMode is one.
+  let misspelt = read(inMap("/WMod 1 def"))
+  doAssert misspelt.wmode == 0 and not misspelt.repaired
+
+block unusedBlock:
+  ## What a damaged notdef block runs into is still read.
+  let map = read(
+    inMap(
+      "beginnotdefrange <00> <1F> 1 /WMode 1 def /Base usecmap " &
+        "beginbfchar <41> <0041> endbfchar"
+    )
+  )
+  doAssert map.wmode == 1 and map.usecmap == "Base" and map.repaired
+  doAssert map.text(code(0x41)) == some("A")
+
+type Answers = object
+  parent, vertical: string
+  codes: seq[(uint32, int, bool)]
+  cids: seq[Option[int]]
+  texts: seq[Option[string]]
+
+func answers(map: CMap): Answers =
+  ## What a map says of itself, of a string, and of the codes near its entries.
+  result = Answers(parent: map.usecmap, vertical: $map.wmode)
+  result.codes = map.cut("\x00\x03\x00\x11\x20\x41\x81\x40\xFF\xFF")
+  for size in 1 .. 2:
+    for value in 0'u32 .. 0x50:
+      for high in [0'u32, 0x8100]:
+        result.cids.add map.cid(code(high + value, size))
+        result.texts.add map.text(code(high + value, size))
+
+iterator damages(chunks: seq[string]): tuple[fault: string, chunks: seq[string]] =
+  ## `chunks` with one of them lost, doubled, glued to the next or short of a byte, or
+  ## with the rest cut off. `fault` tells what the chunk became.
+  for i, chunk in chunks:
+    let before = chunks[0 ..< i]
+    let after = chunks[i + 1 .. ^1]
+    yield (chunk & " cut", before)
+    yield (chunk & " lost", before & after)
+    yield (chunk & " doubled", before & chunk & chunk & after)
+    if after.len > 0:
+      let glued = chunk & after[0]
+      yield (glued, before & glued & after[1 .. ^1])
+    for at in 0 .. chunk.high:
+      let short = chunk[0 ..< at] & chunk[at + 1 .. ^1]
+      yield (short, before & short & after)
+
+block oneDamage:
+  ## A sound map with one fault answers as before or says that it is repaired.
+  var tried = 0
+  var untold: seq[string]
+  for whole in [
+    Prologue & TightInfo & WideSpace & TwoChars & Epilogue,
+    Prologue & "/Base usecmap /WMode 1 def " &
+      "2 begincodespacerange <00> <80> <8140> <9FFC> endcodespacerange " &
+      "1 begincidchar <41> 500 endcidchar 1 begincidrange <8140> <817E> 633 " &
+      "endcidrange 1 beginnotdefrange <00> <1F> 1 endnotdefrange" & Epilogue,
+    Prologue & "/CMapName /X def " & WideSpace & "2 beginbfrange <0003> <0005> <0041> " &
+      "<0011> <0012> [ <0058> <00590059> ] endbfrange" & Epilogue,
+  ]:
+    let sound = read(whole)
+    doAssert not sound.repaired, whole
+    for (fault, chunks) in damages(strutils.splitWhitespace(whole)):
+      let damaged = chunks.join(" ")
+      if "begincmap" in damaged:
+        inc tried
+        let map = read(damaged)
+        if not map.repaired and map.answers != sound.answers:
+          untold.add fault
+  doAssert tried > 900
+  # What is left is a sound map too: another parent, a name that a CMap does not need,
+  # another CID.
+  doAssert untold ==
+    @[
+      "/Baseusecmap", "/ase", "/Bse", "/Bae", "/Bas", "usecmap lost", "/WMode lost",
+      "/WMode1", "/Mode", "/Wode", "/WMde", "/WMoe", "/WMod", "00", "50", "50", "33",
+      "63", "63",
+    ], $untold
 
 block tooManyCodeSpaces:
   let map = read(spaces("<01> <01> ".repeat(100) & "<02> <02>"))
   doAssert map.repaired
   doAssert not map.cut("\x02")[0][2]
   let child = read(spaces("<01> <01> ".repeat(100)))
-  doAssert not child.withParent(read(spaces("<02> <02>"))).cut("\x02")[0][2]
+  let full = child.withParent(read(spaces("<02> <02>")))
+  doAssert not full.cut("\x02")[0][2]
+  doAssert not child.repaired and full.repaired
 
 block cutMaps:
   const whole =

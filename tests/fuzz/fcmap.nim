@@ -1,5 +1,6 @@
 ## Checks that any bytes, read as a CMap and then cut by it, give progress, CIDs in
-## range and valid UTF-8, or a `PdfError`.
+## range and valid UTF-8, or a `PdfError`, and that a map is sound only when it holds
+## `begincmap` and `endcmap`.
 ##
 ## Build with Clang, --noMain:on, --panics:on, -d:noSignalHandler, -d:useMalloc,
 ## and -fsanitize=fuzzer,address,undefined in both --passC and --passL.
@@ -18,10 +19,22 @@ func cmapSeeds*(): seq[string] =
     "beginbfrange <0000> <FFFF> <0000> <10> <12> [<41> <0042> /a] endbfrange",
     "/Identity-H usecmap /WMode 1 def begincidrange <20> <7E> 1 endcidrange " &
       "begincidchar <8140> 65535 endcidchar",
+    "begincmap CIDSystemInfo<</Registry (Adobe)/Supplement 0>> def " &
+      "/CMapName /X def 1 begincodespacerange <0000> <FFFF> endcodespacerange " &
+      "1 beginnotdefrange <0000> <001F> 1 endnotdefrange " &
+      "1 beginbfrange <0000> <FFFF> <0000> endbfrange endcmap CMapName pop",
     "begincodespacerange <00> <80> <8140> <9FFC> endcodespacerange " &
       "beginbfchar (\\101\\)) <00",
     "",
   ]
+
+func holds(data: openArray[byte], word: string): bool =
+  var at = 0
+  while not result and at + word.len <= data.len:
+    result = true
+    for i, c in word:
+      result = result and data[at + i] == byte(c)
+    inc at
 
 proc checkCmap*(data: openArray[byte]) {.raises: [].} =
   ## The input serves as the map and as the string that is cut by it.
@@ -38,7 +51,8 @@ proc checkCmap*(data: openArray[byte]) {.raises: [].} =
       doAssert map.cid(code).get(0) in 0 .. 0xFFFF, "CID out of range"
       doAssert validateUtf8(map.text(code).get("")) == -1, "invalid UTF-8"
     doAssert map.wmode in 0 .. 1
-    discard map.repaired
+    if not map.repaired:
+      doAssert data.holds("begincmap") and data.holds("endcmap"), "damage untold"
   except PdfError:
     discard
 
