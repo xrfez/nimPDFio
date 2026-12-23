@@ -8,8 +8,8 @@ type
   PdfName* = distinct string ## Raw bytes of a PDF name, without its leading slash.
   PdfRef* = object
     ## An indirect reference. Object number zero represents an absent reference.
-    num*: int32
-    gen*: uint16
+    num*: int32 ## The object number.
+    gen*: uint16 ## The generation number.
 
   PdfKind* = enum
     ## The kinds of values a PDF object can hold.
@@ -34,24 +34,29 @@ type
     of pkNull:
       discard
     of pkBool:
-      boolVal*: bool
+      boolVal*: bool ## The boolean.
     of pkInt:
-      intVal*: int64
+      intVal*: int64 ## The integer.
     of pkReal:
-      realVal*: float64
+      realVal*: float64 ## The real number.
     of pkName:
-      nameVal*: PdfName
+      nameVal*: PdfName ## The name.
     of pkString:
-      strVal*: string
+      strVal*: string ## The bytes of the string, unescaped.
     of pkArray:
-      arrayVal*: seq[PdfObject]
+      arrayVal*: seq[PdfObject] ## The elements in order.
     of pkDict:
-      dictVal*: PdfDict
+      dictVal*: PdfDict ## The dictionary.
     of pkStream:
-      streamDict*: PdfDict
-      streamData*: string
+      streamDict*: PdfDict ## The dictionary of the stream.
+      streamData*: string ## The data bytes as stored, still encoded.
     of pkRef:
-      refVal*: PdfRef
+      refVal*: PdfRef ## The object referred to.
+
+func `==`*(a, b: PdfName): bool {.borrow.} ## Compares the raw bytes of two names.
+
+func `$`*(name: PdfName): string {.borrow.}
+  ## Returns the raw bytes of `name`, without a slash and unescaped.
 
 func toPdf*(): PdfObject {.inline.} =
   ## Returns a PDF null.
@@ -133,10 +138,9 @@ func initPdfDict*(entries: sink seq[tuple[key: string, value: PdfObject]]): PdfD
   ## position and its last value. Takes ownership when the caller no longer needs
   ## `entries`. Takes O(n log n) time for bounded key lengths.
   var order = toSeq(0 ..< entries.len)
+  # The sort is stable, so pairs with equal keys stay in input order.
   order.sort do(a, b: int) -> int:
-    result = cmp(entries[a].key, entries[b].key)
-    if result == 0:
-      result = cmp(a, b)
+    cmp(entries[a].key, entries[b].key)
 
   # Store one-based positions so zero marks pairs that do not survive.
   var lastPositions = newSeq[int](entries.len)
@@ -190,7 +194,7 @@ func `==`*(a, b: PdfObject): bool =
     of pkReal:
       result = a.realVal == b.realVal
     of pkName:
-      result = string(a.nameVal) == string(b.nameVal)
+      result = a.nameVal == b.nameVal
     of pkString:
       result = a.strVal == b.strVal
     of pkArray:
