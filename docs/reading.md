@@ -50,7 +50,7 @@ about objects appear when the object is loaded.
 |---|---|
 | `nkFileEnd` | Uses the last `startxref`, although `%%EOF` is missing or bytes follow it. A file whose last update was cut off opens in its state before that update. |
 | `nkPrevLoop` | Ends the chain at a table already read. |
-| `nkTableStart` | Lowers the numbers of a table that starts at 1 with the entry of object 0. |
+| `nkTableStart` | Lowers the numbers of a table that starts at 1 when a live object's header carries the number one lower and no header carries another. |
 | `nkRepeatedEntry` | Takes the first of two different entries in one table. |
 | `nkStreamStart` | Starts the data after a lone CR or directly after `stream`. Skips padding before the line end when `/Length` confirms the resulting start. |
 | `nkLengthMissing`, `nkLengthWrong` | Searches only up to the next indexed object or cross-reference table. Uses an `endstream` followed by `endobj` when present, or the last candidate. Leaves out the line end before the marker. |

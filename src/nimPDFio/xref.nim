@@ -9,7 +9,6 @@ const
   EndMark = "%%EOF"
   HeaderWindow = 1024 ## Bytes that may stand before the header.
   StartWindow = 2048 ## Bytes at the end of the file that are searched for `startxref`.
-  HeadGeneration = 65535 ## Generation of object 0, the head of the list of free objects.
   # White space of the file format. The vertical tab is not part of it.
   White = {'\0', '\t', '\n', '\f', '\r', ' '}
 
@@ -106,6 +105,32 @@ proc readEntry(data: string, pos: var int, limits: PdfLimits): XrefEntry =
     raise syntaxError(state.offset, "expected n or f in a cross-reference entry")
   result = XrefEntry(offset: offset, gen: gen, inUse: state.text == "n")
 
+proc headerNumber(data: string, base: int, offset: int64, limits: PdfLimits): int64 =
+  ## Number in the header at `offset`, or -1 when no header stands there.
+  result = -1
+  if offset >= 0 and base >= 0 and offset <= int64(data.len - base):
+    var pos = base + int(offset)
+    try:
+      result = readObjectHeader(data, pos, limits).num
+    except PdfSyntaxError, PdfLimitError:
+      result = -1
+
+proc headersConfirmShift(
+    data: string, base: int, entries: openArray[XrefEntry], limits: PdfLimits
+): bool =
+  ## True when a live header carries the number one lower and no header carries another.
+  var confirmed = false
+  var contradicted = false
+  for entry in entries:
+    if entry.inUse and not contradicted:
+      let found = headerNumber(data, base, entry.offset, limits)
+      if found >= 0:
+        if found == int64(entry.num) - 1:
+          confirmed = true
+        else:
+          contradicted = true
+  result = confirmed and not contradicted
+
 proc readSubsection(
     table: var XrefTable,
     data: string,
@@ -127,9 +152,11 @@ proc readSubsection(
     entry.section = section
     table.entries.add entry
 
-  if opensTable and first == 1 and count > 0 and not table.entries[start].inUse and
-      table.entries[start].gen == HeadGeneration:
-    # Only object 0 looks like this, so the numbers are one too high.
+  # A table that starts at 1 is object 0's table only when the objects say so.
+  if opensTable and first == 1 and count > 0 and
+      headersConfirmShift(
+        data, table.base, table.entries.toOpenArray(start, table.entries.high), limits
+      ):
     for i in start ..< table.entries.len:
       dec table.entries[i].num
     table.notes.add PdfNote(what: nkTableStart)
