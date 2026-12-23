@@ -8,6 +8,9 @@ export PdfNote, PdfNoteKind
 const
   StreamMark = "stream"
   StreamEnd = "endstream"
+  ObjectEnd = "endobj"
+  PdfWhite = {'\0', '\t', '\n', '\f', '\r', ' '}
+  TokenBoundary = PdfWhite + {'(', ')', '<', '>', '[', ']', '{', '}', '/', '%'}
 
 type
   ParsedObject = object
@@ -93,20 +96,84 @@ proc streamLength(r: PdfReader, dict: PdfDict): Option[int64] =
   else:
     result = none(int64)
 
-proc dataStart(r: var PdfReader, num: int32, afterMark: int): int =
-  ## Skips the line end between the keyword `stream` and the data.
-  if r.data.continuesWith("\r\n", afterMark):
-    result = afterMark + 2
-  elif r.data.continuesWith("\n", afterMark):
-    result = afterMark + 1
-  else:
-    r.noted.incl PdfNote(what: nkStreamStart, num: num)
-    result = afterMark + ord(r.data.continuesWith("\r", afterMark))
+func afterWhite(data: string, pos, bound: int): int =
+  result = pos
+  while result < bound and data[result] in PdfWhite:
+    inc result
 
-func endsAfter(r: PdfReader, start: int, length: int64): bool =
-  ## Checks that `endstream` follows `length` bytes of data.
-  length >= 0 and length <= r.data.len - start and
-    r.data.continuesWith(StreamEnd, afterWhite(r.data, start + int(length)))
+func afterTrivia(data: string, pos, bound: int): int =
+  result = afterWhite(data, pos, bound)
+  while result < bound and data[result] == '%':
+    let eol = data.find({'\r', '\n'}, result, bound - 1)
+    if eol < 0:
+      result = bound
+    else:
+      result = afterWhite(data, eol, bound)
+
+func keywordAt(data, word: string, pos, bound: int): bool =
+  let last = bound - word.len
+  result =
+    pos <= last and data.continuesWith(word, pos) and
+    (pos == last or data[pos + word.len] in TokenBoundary)
+
+func afterLineEnd(data: string, pos, bound: int): int =
+  result = pos
+  if result < bound and data[result] == '\r':
+    inc result
+  if result < bound and data[result] == '\n':
+    inc result
+
+func lengthMark(data: string, start, bound: int, length: Option[int64]): int =
+  result = -1
+  if length.isSome and length.get >= 0 and length.get <= bound - start:
+    result = afterWhite(data, start + int(length.get), bound)
+
+proc dataStart(
+    r: var PdfReader, num: int32, afterMark, bound: int, length: Option[int64]
+): int =
+  ## Starts after the line ending. Padding requires a length and a closing marker.
+  result = afterLineEnd(r.data, afterMark, bound)
+  if result == afterMark or r.data[result - 1] != '\n':
+    r.noted.incl PdfNote(what: nkStreamStart, num: num)
+    var padded = afterMark
+    while padded < bound and r.data[padded] in {' ', '\t'}:
+      inc padded
+    let start = afterLineEnd(r.data, padded, bound)
+    if padded > afterMark and start > padded:
+      let mark = lengthMark(r.data, start, bound, length)
+      if mark >= 0 and (
+        keywordAt(r.data, StreamEnd, mark, bound) or
+        keywordAt(r.data, ObjectEnd, mark, bound)
+      ):
+        result = start
+
+func findStreamEnd(data: string, start, bound: int): int =
+  ## Prefers a marker followed by endobj. Retains the last candidate as a fallback.
+  result = -1
+  var pos = start
+  while pos < bound:
+    let mark = data.find(StreamEnd, pos, bound - 1)
+    if mark < 0:
+      break
+    pos = mark + StreamEnd.len
+    if keywordAt(data, StreamEnd, mark, bound):
+      result = mark
+      pos = afterTrivia(data, pos, bound)
+      if keywordAt(data, ObjectEnd, pos, bound):
+        break
+
+func findObjectEnd(data: string, start, bound: int): int =
+  ## Uses the last complete endobj before the next indexed position.
+  result = -1
+  var pos = start
+  while pos < bound:
+    let mark = data.find(ObjectEnd, pos, bound - 1)
+    if mark < 0:
+      break
+    pos = mark + ObjectEnd.len
+    if (mark == start or data[mark - 1] in TokenBoundary) and
+        keywordAt(data, ObjectEnd, mark, bound):
+      result = mark
 
 func beforeLineEnd(data: string, start, stop: int): int =
   ## Leaves out one line end at the end of `data[start ..< stop]`.
@@ -116,34 +183,60 @@ func beforeLineEnd(data: string, start, stop: int): int =
   if result > start and data[result - 1] == '\r':
     dec result
 
-proc findData(r: var PdfReader, num: int32, dict: PdfDict, afterMark: int): Slice[int] =
-  ## Finds the bytes of a stream by its `/Length`, or by `endstream` if that is wrong.
-  let start = r.dataStart(num, afterMark)
+proc findData(
+    r: var PdfReader, num: int32, dict: PdfDict, afterMark, bound: int
+): Slice[int] =
+  ## Finds the stream data and records the repairs within its indexed object.
   let length = r.streamLength(dict)
-  if length.isSome and r.endsAfter(start, length.get):
-    result = start ..< start + int(length.get)
-  else:
+  let start = r.dataStart(num, afterMark, bound, length)
+  let declared = lengthMark(r.data, start, bound, length)
+  var mark = declared
+  if mark < 0 or not keywordAt(r.data, StreamEnd, mark, bound) or
+      not keywordAt(
+        r.data, ObjectEnd, afterTrivia(r.data, mark + StreamEnd.len, bound), bound
+      ):
+    mark = findStreamEnd(r.data, start, bound)
+  let cut = mark < 0
+  let closing =
+    if cut:
+      findObjectEnd(r.data, start, bound)
+    else:
+      mark
+  let confirmed = declared >= 0 and declared == closing
+  if not confirmed:
     let what = if length.isSome: nkLengthWrong else: nkLengthMissing
     r.noted.incl PdfNote(what: what, num: num)
-    let stop = r.data.find(StreamEnd, start)
-    if stop < 0:
-      raise syntaxError(start, "PDF stream without endstream")
-    result = start ..< beforeLineEnd(r.data, start, stop)
+  if cut:
+    r.noted.incl PdfNote(what: nkStreamCut, num: num)
+  if closing < 0 or (
+    not cut and
+    not keywordAt(
+      r.data, ObjectEnd, afterTrivia(r.data, closing + StreamEnd.len, bound), bound
+    )
+  ):
+    r.noted.incl PdfNote(what: nkEndobjMissing, num: num)
+  let stop =
+    if confirmed:
+      start + int(length.get)
+    elif closing >= 0:
+      beforeLineEnd(r.data, start, closing)
+    else:
+      bound
+  result = start ..< stop
 
 proc parseWhole(r: var PdfReader, at: PdfRef, entry: XrefEntry): ParsedObject =
   ## Reads an object up to its `endobj` and finds the data of a stream.
   var pos = 0
   result = ParsedObject(value: r.parseValue(at, entry, pos))
-  var token = nextToken(r.data.bytes, pos, r.limits)
+  let bound = r.table.nextOffset(r.table.base + int(entry.offset), r.data.len)
+  let token = nextToken(r.data.toOpenArrayByte(0, bound - 1), pos, r.limits)
   if result.value.kind == pkDict and token.kind == tkKeyword and
       token.text.startsWith(StreamMark):
     var dict = move(result.value.dictVal)
-    result.data = r.findData(at.num, dict, token.offset + StreamMark.len)
+    result.data = r.findData(at.num, dict, token.offset + StreamMark.len, bound)
     dict.del("Length")
     result.value = toPdf(dict, "")
-    pos = r.data.find(StreamEnd, result.data.b + 1) + StreamEnd.len
-    token = nextToken(r.data.bytes, pos, r.limits)
-  if not token.isKeyword("endobj"):
+  elif not token.isKeyword(ObjectEnd):
     r.noted.incl PdfNote(what: nkEndobjMissing, num: at.num)
 
 func memoryBytes(o: PdfObject): int {.raises: [].}
@@ -195,6 +288,8 @@ proc load*(r: var PdfReader, at: PdfRef): PdfObject =
   ## which `resolve` follows.
   ## A stream comes back with its data as stored, still encoded, and without its
   ## `/Length`: the length of `streamData` says it, even where the file's was wrong.
+  ## Stream recovery ends at the next object or cross-reference table. Notes record
+  ## any repaired length, start or missing closing marker.
   ## Parsed objects are kept up to about `maxCachedBytes`, streams without their data.
   ## Raises `PdfSyntaxError` when the file has no such object at the place its table
   ## gives, or when the object is damaged, and `PdfLimitError` when it exceeds a limit.

@@ -23,6 +23,7 @@ type
     nkLengthMissing = "the stream has no usable /Length"
     nkLengthWrong = "the stream's /Length does not lead to endstream"
     nkEndobjMissing = "the object is not followed by endobj"
+    nkStreamCut = "the stream ends without endstream"
 
   PdfNote* = object ## One fault that was worked around.
     what*: PdfNoteKind
@@ -40,6 +41,7 @@ type
     trailer*: PdfDict ## The newest trailer.
     notes*: seq[PdfNote]
     entries: seq[XrefEntry] ## One per object number, ascending.
+    positions: seq[int] ## File positions of tables and indexed objects, ascending.
 
 template bytes*(data: string): untyped =
   ## Views the bytes of a string without copying them.
@@ -218,6 +220,12 @@ proc readXref*(data: string, limits = PdfLimits()): XrefTable =
         hasNext = false
       elif visited.len > limits.maxPrevHops:
         raise limitError("maxPrevHops")
+  # A superseded object still marks a boundary in its revision.
+  result.positions = move(visited)
+  for entry in result.entries:
+    if entry.inUse and entry.offset <= data.len - result.base:
+      result.positions.add result.base + int(entry.offset)
+  result.positions.sort()
   result.keepNewest()
 
 func entryOf*(table: XrefTable, num: int32): XrefEntry =
@@ -228,3 +236,12 @@ func entryOf*(table: XrefTable, num: int32): XrefEntry =
     result = table.entries[i]
   else:
     result = XrefEntry()
+
+func nextOffset*(table: XrefTable, start, fileEnd: int): int =
+  ## Finds the first indexed object or table after `start`, or returns `fileEnd`.
+  let i = table.positions.upperBound(start)
+  result =
+    if i < table.positions.len:
+      table.positions[i]
+    else:
+      fileEnd

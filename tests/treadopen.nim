@@ -475,7 +475,7 @@ block streamLengths:
   let circle = streamFile("<</Length 5 0 R>>\nstream\nabcd\nendstream")
   overLimit("maxReferenceHops"):
     discard loadOnly(circle)
-  damaged(fileOf("<</Length 4>>\nstream\nabcd"), "without endstream")
+  streamIs("<</Length 4>>\nstream\nabcd", "abcd", nkStreamCut)
 
   # A length that an update freed is gone, even where its old place is still given.
   let old = streamFile("<</Length 2 0 R>>\nstream\nabcd\nendstream")

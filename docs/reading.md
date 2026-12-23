@@ -50,8 +50,9 @@ about objects appear when the object is loaded.
 | `nkPrevLoop` | Ends the chain at a table already read. |
 | `nkTableStart` | Lowers the numbers of a table that starts at 1 with the entry of object 0. |
 | `nkRepeatedEntry` | Takes the first of two different entries in one table. |
-| `nkStreamStart` | Starts the data after a lone CR, or directly after `stream`. |
-| `nkLengthMissing`, `nkLengthWrong` | Ends the data before the next `endstream` and the line end in front of it. |
+| `nkStreamStart` | Starts the data after a lone CR or directly after `stream`. Skips padding before the line end when `/Length` confirms the resulting start. |
+| `nkLengthMissing`, `nkLengthWrong` | Searches only up to the next indexed object or cross-reference table. Uses an `endstream` followed by `endobj` when present, or the last candidate. Leaves out the line end before the marker. |
+| `nkStreamCut` | With no `endstream`, takes the data before `endobj` or up to the next indexed position. |
 | `nkEndobjMissing` | Takes the object as it is. |
 
 Entries of 19 or 21 bytes instead of 20 are read without a note.
