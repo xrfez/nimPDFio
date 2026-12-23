@@ -9,8 +9,10 @@
 ##
 ## The glyphs can be sound without the tables name, post, OS/2 and cmap, so damage in these
 ## never raises. Of name and cmap only the damaged records and character tables are left out,
-## while a damaged post or OS/2 counts as missing. When the file was cut off, the last table
-## in it is read as far as it goes. `SfntFont.damagedTables` names every table concerned.
+## while a damaged post or OS/2 counts as missing. A character table that names a glyph the
+## font does not have is kept and listed: `glyphOf` gives 0 for that character. When the file
+## was cut off, the last table in it is read as far as it goes. `SfntFont.damagedTables`
+## names every table concerned.
 ##
 ## A damaged table that `parseSfnt` does not read is reported by `tableRange`.
 
@@ -62,6 +64,8 @@ type
     damagedTables*: seq[string]
       ## The tags of the tables that are damaged and yet did not raise. name, post, OS/2 and
       ## cmap were left out, in part or whole. Other names or characters can still be there.
+      ## cmap is also listed when a character table names a glyph the font does not have
+      ## (`glyphOf` gives 0 for that character), or its format 4 end codes do not ascend.
       ## hmtx is shorter than hhea claims or runs past the end of the file. Glyphs without a
       ## width then have the last one it holds, or 0.
     data: string
@@ -405,7 +409,7 @@ proc readPost(f: var SfntFont, table: Slice[int], cut: bool): bool =
   result = true
 
 proc readCmap(f: var SfntFont, table: Slice[int], cut: bool): bool =
-  f.cmap = parseCmap(f.data, table)
+  f.cmap = parseCmap(f.data, table, f.glyphCount)
   result = not f.cmap.damaged
 
 proc readLesser(
@@ -459,7 +463,7 @@ func glyphName*(f: SfntFont, glyph: Natural): string =
       raise unsupported("glyph names in a post table of an old format")
 
 func knownGlyph(f: SfntFont, glyph: int64): int =
-  # A stripped font can keep characters whose glyphs are gone.
+  # Listed when the font is read. A stripped font's stale glyph is not a character.
   if glyph < f.glyphCount:
     int(glyph)
   else:
@@ -467,7 +471,8 @@ func knownGlyph(f: SfntFont, glyph: int64): int =
 
 func glyphOf*(f: SfntFont, rune: Rune): int =
   ## Finds a character's glyph in the font's largest Unicode table. Returns 0 when the font
-  ## has no such character, or no Unicode table, as symbolic fonts often do.
+  ## has no such character, or no Unicode table, as symbolic fonts often do. It is 0 too when
+  ## the character's glyph is one the font does not have; `damagedTables` then lists cmap.
   ##
   ## Raises `PdfUnsupportedError` when no Unicode table has a format read here: 0, 4, 6 or 12.
   f.knownGlyph(f.cmap.unicodeGlyph(f.data, int64(rune)))
@@ -475,7 +480,8 @@ func glyphOf*(f: SfntFont, rune: Rune): int =
 func glyphOf*(f: SfntFont, platform, encoding, code: int): int =
   ## Finds the glyph of a code in the table of one platform and encoding. Symbolic fonts have
   ## (3, 0), often with codes from 0xF000 on, and (1, 0). Returns 0 when the font has no such
-  ## code or table, and raises as the search by character does.
+  ## code or table, or the glyph is one the font does not have, and raises as the search by
+  ## character does.
   f.knownGlyph(f.cmap.glyph(f.data, (platform, encoding), code))
 
 func hasCmap*(f: SfntFont, platform, encoding: int): bool =

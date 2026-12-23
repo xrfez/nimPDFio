@@ -8,7 +8,12 @@
 ## While one bad name record or character table cost the font all of them, the blocks damagedNames
 ## and damagedCmaps failed. While a table that the end of the file cuts off was not read, the
 ## blocks cutWidths, cutTables and damagedTables failed. Removing any one check of what is kept of
-## a cut table, of a name record, of a character table or of the limit on segments fails too.
+## a cut table, of a name record or of a character table fails too.
+## Removing the check that a character table's glyphs fit the font fails wideSegment first
+## (`damagedTables == @["cmap"]` @[]); glyphsPastTheFont is that check for cmap glyph 50.
+## Removing the end at the next subtable fails subtableBounds (glyphOf(3, 0, 0) is 4).
+## Removing the shorter length fails subtableBounds (a glyph is read from the gap).
+## Removing the ascending end-code check fails unsortedEnds (damagedTables stays empty).
 
 import std/[assertions, options, random, strutils]
 from std/unicode import Rune
@@ -658,7 +663,10 @@ block wideSegment:
   let wide = be16(4, 24, 0, 2, 0, 0, 0) & be16(0xFFFE, 0, 0x20, -0x1F, 0)
   glyphsAre(3, 1, wide):
     [(0x20, 1), (0x22, 3)]
-  doAssert parseSfnt(cmapFont((3, 1, wide)), NoLimit).damagedTables.len == 0
+  let wideFont = parseSfnt(cmapFont((3, 1, wide)), NoLimit)
+  doAssert wideFont.damagedTables == @["cmap"], $wideFont.damagedTables
+  doAssert wideFont.hasCmap(3, 1)
+  doAssert wideFont.glyphOf(Rune(0x20)) == 1 and wideFont.glyphOf(3, 1, 0x22) == 3
 
 block emptySegment:
   # A segment that ends before it starts has no characters whose glyphs could be missing.
@@ -670,8 +678,8 @@ block emptySegment:
   doAssert parseSfnt(cmapFont((3, 1, empty)), NoLimit).damagedTables.len == 0
 
 block overlappingSegments:
-  # Subtables laid over one another would let a small file ask for a lot of checking. In
-  # these bytes one of 20 segments starts at every fourth, and none leads outside.
+  # A start every fourth byte cannot hold the counts it claims, so it is left out. The last
+  # runs to the end of the cmap and is kept. One offset can serve any number of entries.
   proc cmap(starts: seq[int]): SfntFont =
     var table = be16(0, starts.len)
     for i, start in starts:
@@ -682,13 +690,11 @@ block overlappingSegments:
   var starts: seq[int] = @[]
   for i in 0 ..< 80:
     starts.add 4 * i
-  # The table has 1444 bytes, and may have as many segments.
   let font = cmap(starts)
   doAssert font.damagedTables == @["cmap"]
-  doAssert font.hasCmap(3, 71) and not font.hasCmap(3, 72)
-  # One subtable can serve any number of entries.
+  doAssert font.hasCmap(3, 79) and not font.hasCmap(3, 71)
   let shared = cmap(newSeq[int](100))
-  doAssert shared.damagedTables.len == 0 and shared.hasCmap(3, 99)
+  doAssert shared.damagedTables == @["cmap"] and shared.hasCmap(3, 99)
 
 block cutFonts:
   # Wherever a file ends, a font that can still be read says nothing that the whole one does
@@ -721,6 +727,122 @@ block unsortedSegments:
   let font = parseSfnt(cmapFont((3, 10, backwards)), NoLimit)
   for code in 0 .. 10:
     doAssert font.glyphOf(Rune(code)) in 0 .. 3
+
+func byteGlyph(code, glyph: int): string =
+  result = be16(0, 262, 0)
+  for i in 0 .. 255:
+    result.add(
+      if i == code:
+        char(glyph)
+      else:
+        '\0'
+    )
+
+func segmentGlyph(code, glyph: int): string =
+  be16(4, 24, 0, 2, 2, 0, 0) & be16(code, 0, code, glyph - code, 0)
+
+func runGlyph(code, glyph: int): string =
+  be16(6, 12, 0, code, 1, glyph)
+
+func groupGlyph(code, glyph: int): string =
+  be16(12, 0) & be32(28, 0, 1) & be32(code, code, glyph)
+
+block glyphsPastTheFont:
+  # A cmap glyph of 50 in a font of 4 is no glyph, and the table is listed once.
+  proc mapped(platform, encoding, code, glyph: int, bytes: string, listed: bool) =
+    let font = parseSfnt(cmapFont((platform, encoding, bytes)), NoLimit)
+    let where = "code " & $code & " " & $font.damagedTables
+    doAssert font.hasCmap(platform, encoding), where
+    doAssert font.glyphOf(platform, encoding, code) == glyph, where
+    doAssert font.glyphOf(Rune(code)) == glyph, where
+    if listed:
+      doAssert font.damagedTables == @["cmap"], where
+    else:
+      doAssert font.damagedTables.len == 0, where
+
+  mapped(3, 1, 65, 1, byteGlyph(65, 1), false)
+  mapped(3, 1, 65, 1, segmentGlyph(65, 1), false)
+  mapped(3, 1, 65, 1, runGlyph(65, 1), false)
+  mapped(3, 10, 65, 1, groupGlyph(65, 1), false)
+  mapped(3, 1, 65, 0, byteGlyph(65, 50), true)
+  mapped(3, 1, 65, 0, segmentGlyph(65, 50), true)
+  mapped(3, 1, 65, 0, runGlyph(65, 50), true)
+  mapped(3, 10, 65, 0, groupGlyph(65, 50), true)
+  let both = be16(6, 14, 0, 65, 2, 1, 50)
+  let mixed = parseSfnt(cmapFont((3, 1, both)), NoLimit)
+  doAssert mixed.glyphOf(Rune(65)) == 1 and mixed.glyphOf(3, 1, 66) == 0
+  doAssert mixed.hasCmap(3, 1) and mixed.damagedTables == @["cmap"]
+  let two =
+    parseSfnt(cmapFont((3, 0, runGlyph(1, 50)), (3, 1, cmapSegments())), NoLimit)
+  doAssert two.damagedTables == @["cmap"] and two.hasCmap(3, 0) and two.hasCmap(3, 1)
+  doAssert two.glyphOf(3, 0, 1) == 0 and two.glyphOf(Rune(0x20)) == 1
+  doAssert two.glyphOf(3, 1, 0x20) == 1
+  # A smaller listed id plus the delta can pass the font when the larger one does not.
+  let wrapped = be16(4, 24, 0, 2, 2, 0, 0) & be16(66, 0, 65, -2, 2) & be16(1, 2)
+  let font = parseSfnt(cmapFont((3, 1, wrapped)), NoLimit)
+  doAssert font.hasCmap(3, 1) and font.damagedTables == @["cmap"], $font.damagedTables
+  doAssert font.glyphOf(3, 1, 65) == 0 and font.glyphOf(Rune(66)) == 0
+
+block subtableBounds:
+  # 47 glyphs, so a cmap id of 4 or 46 is a real glyph and is not turned into 0.
+  proc opened(cmap: string): SfntFont =
+    parseSfnt(
+      fontFile(
+        requiredTables().with("maxp", bytesOf("maxp").patched(4, be16(47))).with(
+          "cmap", cmap
+        )
+      ),
+      NoLimit,
+    )
+
+  # Format 6 length 10, entryCount 3, then format 4. The count must not read the next table.
+  let short = be16(6, 10, 0, 0, 3)
+  let followed = opened(cmapTable([(3, 0, short), (3, 1, cmapSegments())]))
+  doAssert followed.glyphOf(3, 0, 0) == 0, "glyphOf(3, 0, 0) is 4"
+  doAssert followed.glyphOf(3, 0, 1) == 0
+  doAssert not followed.hasCmap(3, 0) and followed.hasCmap(3, 1)
+  doAssert followed.glyphOf(3, 1, 0x20) == 1 and followed.glyphOf(Rune(0x20)) == 1
+  doAssert followed.damagedTables == @["cmap"], $followed.damagedTables
+  # Length 100 is longer than the gap, so only the next start ends the slice.
+  let over = opened(cmapTable([(3, 0, be16(6, 100, 0, 0, 3)), (3, 1, cmapSegments())]))
+  doAssert over.glyphOf(3, 0, 0) == 0, "glyphOf(3, 0, 0) is 4"
+  doAssert not over.hasCmap(3, 0) and over.glyphOf(Rune(0x20)) == 1
+  doAssert over.damagedTables == @["cmap"]
+  # Length 10 is shorter than the gap. The gap holds glyph ids the count would read.
+  let padded = be16(6, 10, 0, 0, 3) & be16(2, 1, 3)
+  let gap = opened(cmapTable([(3, 0, padded), (3, 1, cmapSegments())]))
+  doAssert gap.glyphOf(3, 0, 0) == 0, "read a glyph from the gap"
+  doAssert not gap.hasCmap(3, 0) and gap.damagedTables == @["cmap"], $gap.damagedTables
+  doAssert gap.glyphOf(Rune(0x20)) == 1
+  # The last subtable's length is not a bound: length 10, three glyph ids, no neighbour.
+  let last = parseSfnt(cmapFont((3, 0, be16(6, 10, 0, 0, 3, 1, 2, 3))), NoLimit)
+  doAssert last.damagedTables.len == 0, $last.damagedTables
+  doAssert last.hasCmap(3, 0) and last.glyphOf(3, 0, 0) == 1
+  doAssert last.glyphOf(3, 0, 1) == 2 and last.glyphOf(3, 0, 2) == 3
+  # Two keys, one offset: the shared table stays whole.
+  let shared = parseSfnt(cmapFont((3, 1, ""), (0, 3, cmapSegments())), NoLimit)
+  doAssert shared.damagedTables.len == 0, $shared.damagedTables
+  doAssert shared.hasCmap(3, 1) and shared.hasCmap(0, 3)
+  doAssert shared.glyphOf(Rune(0x20)) == 1 and shared.glyphOf(3, 1, 0x43) == 2
+  doAssert shared.glyphOf(0, 3, 0x20) == 1
+
+block unsortedEnds:
+  # Ends 100, 30. A search misses codes 20 and 95. The table is listed and kept.
+  let backwards =
+    be16(4, 32, 0, 4, 4, 1, 0) & be16(100, 30, 0) & be16(96, 10) & be16(-95, -9) &
+    be16(0, 0)
+  let missed = parseSfnt(cmapFont((3, 1, backwards)), NoLimit)
+  doAssert missed.glyphOf(3, 1, 20) == 0 and missed.glyphOf(3, 1, 95) == 0
+  doAssert missed.glyphOf(Rune(95)) == 0 and missed.hasCmap(3, 1)
+  doAssert missed.damagedTables == @["cmap"], $missed.damagedTables
+  # Ends 45, 95, 20. A search finds 45 and 95, and misses 20. Glyphs stay in range.
+  let mixed =
+    be16(4, 40, 0, 6, 4, 1, 0) & be16(45, 95, 20, 0) & be16(45, 95, 20) &
+    be16(1 - 45, 2 - 95, 3 - 20) & be16(0, 0, 0)
+  let font = parseSfnt(cmapFont((3, 1, mixed)), NoLimit)
+  doAssert font.hasCmap(3, 1) and font.damagedTables == @["cmap"], $font.damagedTables
+  doAssert font.glyphOf(3, 1, 45) == 1 and font.glyphOf(Rune(95)) == 2
+  doAssert font.glyphOf(3, 1, 20) == 0 and font.glyphOf(Rune(45)) == 1
 
 block fuzzTwin:
   # The same checks as the fuzz target: every seed whole, cut short and with changed bytes.
