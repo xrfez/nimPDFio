@@ -97,6 +97,7 @@ block noShape:
     doAssert shown.advance == advance and not shown.incomplete, $glyph
   # A glyph without contours.
   doAssert one(be16(0, 0, 0, 0, 0, 0)) == ("", false)
+  doAssert one(be16(0, 0, 0, 0, 0)) == ("", false), "the header alone"
 
 block damagedContours:
   let two = simpleGlyph(
@@ -119,6 +120,11 @@ block damagedContours:
   var short = two
   short[12 .. 13] = be16(1)
   doAssert one(short) == ("", true), $one(short)
+  # So does one between sound ones: the last says 6 points.
+  var past =
+    simpleGlyph(@[on(0, 0), on(90, 0), on(0, 90)], @[on(1, 1)], @[on(2, 2), on(3, 3)])
+  past[12 .. 13] = be16(8)
+  doAssert one(past) == ("", true), $one(past)
   # A flag repeated past the last point.
   let repeated = be16(1, 0, 0, 0, 0) & be16(2) & be16(0) & "\x39\x09"
   doAssert one(repeated) == ("M 0 0 L 0 0 L 0 0 Z", true), $one(repeated)
@@ -160,3 +166,177 @@ block pointLimit:
   let full = be16(1, 0, 0, 0, 0) & be16(0xFFFF) & be16(0) & flags
   let shown = parseSfnt(fontFile(glyphFontTables([full])), NoLimit).outline(0)
   doAssert shown.path.verbs.len == 65537 and not shown.incomplete
+
+proc part(glyph, x, y: int, flags = 0, scale = ""): string =
+  ## A part moved by an offset of two-byte numbers. `flags` adds to what says so.
+  be16(0x0023 or flags, glyph, x, y) & scale
+
+proc last(glyph, x, y: int, flags = 0, scale = ""): string =
+  be16(0x0003 or flags, glyph, x, y) & scale
+
+proc matched(glyph, onto, laid: int, more = false): string =
+  ## A part placed by matching points, with one-byte numbers.
+  be16(if more: 0x0020 else: 0, glyph) & char(onto) & char(laid)
+
+proc composed(
+    glyphs: openArray[string], glyph = -1
+): tuple[path: string, incomplete: bool] =
+  ## Shows a glyph, by default the last, of a font that starts with the triangle.
+  var all = @[triangle]
+  all.add glyphs
+  shape(fontFile(glyphFontTables(all)), if glyph < 0: all.high else: glyph)
+
+proc twice(second: string): string =
+  Triangle & " " & second
+
+block offsets:
+  let got = composed([compositeGlyph(part(0, 0, 0), last(0, 100, -50))])
+  doAssert got == (twice("M 100 -50 L 190 -50 L 100 40 Z"), false), $got
+  # Offsets of one byte, with a sign.
+  let bytes = composed([compositeGlyph(be16(0x0002, 0) & "\x0A\xF6")])
+  doAssert bytes == ("M 10 -10 L 100 -10 L 10 80 Z", false), $bytes
+
+block scales:
+  proc check(flags: int, scale, path: string) =
+    let got = composed([compositeGlyph(last(0, 10, 20, flags, scale))])
+    doAssert got == (path, false), $got
+
+  # Half size. The offset stays as it is unless the font asks for it to be scaled.
+  check 0x0008, be16(0x2000), "M 10 20 L 55 20 L 10 65 Z"
+  check 0x0808, be16(0x2000), "M 5 10 L 50 10 L 5 55 Z"
+  check 0x1008, be16(0x2000), "M 10 20 L 55 20 L 10 65 Z"
+  check 0x1808, be16(0x2000), "M 10 20 L 55 20 L 10 65 Z"
+  check 0x0040, be16(0x2000, -0x8000), "M 10 20 L 55 20 L 10 -160 Z"
+  # x becomes xx x + xy y: the four numbers stand in the order xx, yx, xy, yy.
+  check 0x0080, be16(0x4000, 0x2000, -0x4000, 0x4000), "M 10 20 L 100 65 L -80 110 Z"
+  check 0x0880, be16(0, 0x4000, -0x4000, 0), "M -20 10 L -20 100 L -110 10 Z"
+
+block matchedPoints:
+  # Point 1 of the triangle is (90, 0), point 2 of the part (0, 90).
+  let got = composed([compositeGlyph(part(0, 0, 0), matched(0, 1, 2))])
+  doAssert got == (twice("M 90 -90 L 180 -90 L 90 0 Z"), false), $got
+  # The numbers count from the first point of the composite glyph, also inside another.
+  let inner = compositeGlyph(part(0, 0, 0), matched(0, 1, 2))
+  let outer = compositeGlyph(part(0, 500, 500), last(1, 0, 0))
+  let nested = composed([inner, outer])
+  doAssert nested.path.endsWith("M 90 -90 L 180 -90 L 90 0 Z"), $nested
+  # Words, without a sign.
+  let words = composed([compositeGlyph(part(0, 0, 0), be16(0x0001, 0, 1, 2))])
+  doAssert words == got, $words
+  for (onto, laid) in [(3, 0), (0, 3), (255, 0)]:
+    let bad = composed([compositeGlyph(part(0, 0, 0), matched(0, onto, laid))])
+    doAssert bad == (Triangle, true), $bad
+  # After a part that is missing, the numbers may name other points.
+  let gap = composed([compositeGlyph(part(9, 0, 0), part(0, 0, 0), matched(0, 1, 2))])
+  doAssert gap == (Triangle, true), $gap
+
+block metrics:
+  proc advance(glyph: string): float32 =
+    let font =
+      parseSfnt(fontFile(glyphFontTables([triangle, triangle, glyph])), NoLimit)
+    font.outline(2).advance
+
+  doAssert advance(compositeGlyph(last(1, 0, 0))) == 0.7'f32
+  doAssert advance(compositeGlyph(last(1, 0, 0, 0x0200))) == 0.6'f32
+  doAssert advance(compositeGlyph(part(1, 0, 0, 0x0200), last(0, 0, 0))) == 0.6'f32
+  # Through a part that is composite itself.
+  let font = parseSfnt(
+    fontFile(
+      glyphFontTables(
+        [
+          triangle,
+          triangle,
+          compositeGlyph(last(1, 0, 0, 0x0200)),
+          compositeGlyph(last(2, 0, 0, 0x0200)),
+        ]
+      )
+    ),
+    NoLimit,
+  )
+  doAssert font.outline(3).advance == 0.6'f32
+
+block damagedParts:
+  proc check(glyph: string) =
+    let got = composed([glyph])
+    doAssert got == (Triangle, true), $got
+
+  check compositeGlyph(part(9, 0, 0), last(0, 0, 0)) # A glyph the font does not have.
+  check compositeGlyph(part(0, 0, 0)) # Says that more follow.
+  check compositeGlyph(part(0, 0, 0), be16(3, 0, 1))
+  # A part that is damaged itself gives what it can.
+  let half = simpleGlyph(
+    @[on(0, 0), on(90, 0), on(0, 90)], @[on(100, 100), on(200, 100), on(100, 200)]
+  )[0 ..< 44]
+  let got = composed([half, compositeGlyph(part(1, 0, 0), last(0, 500, 0))])
+  doAssert got == (twice("M 500 0 L 590 0 L 500 90 Z"), true), $got
+
+block damagedPartMetrics:
+  proc advance(glyph: string): float32 =
+    let font =
+      parseSfnt(fontFile(glyphFontTables([triangle, triangle, glyph])), NoLimit)
+    font.outline(2).advance
+
+  # A glyph the font does not have gives no width.
+  doAssert advance(compositeGlyph(part(9, 0, 0, 0x0200), last(0, 0, 0))) == 0.7'f32
+  # The width stays when the parts are cut off behind the one that gave it.
+  doAssert advance(compositeGlyph(part(1, 0, 0, 0x0200))) == 0.6'f32
+
+block gapBeforeComposite:
+  # A sound composite part does not make up for the one that is missing before it.
+  let got = composed(
+    [compositeGlyph(last(0, 0, 0)), compositeGlyph(part(9, 0, 0), last(1, 0, 0))]
+  )
+  doAssert got == (Triangle, true), $got
+
+block selfContained:
+  # Glyph 1 holds itself; glyph 2 holds 3, which holds 2.
+  let own = composed([compositeGlyph(part(1, 0, 0), last(0, 0, 0))])
+  doAssert own == (Triangle, true), $own
+  let ring = composed(
+    [compositeGlyph(part(2, 0, 0), last(0, 0, 0)), compositeGlyph(last(1, 0, 0))], 1
+  )
+  doAssert ring == (Triangle, true), $ring
+  # The same part twice is no ring.
+  doAssert composed([compositeGlyph(part(0, 0, 0), last(0, 0, 0))]) ==
+    (twice(Triangle), false)
+
+block depthLimit:
+  proc nested(depth: int): tuple[path: string, incomplete: bool] =
+    var glyphs: seq[string] = @[]
+    for inner in 0 ..< depth:
+      glyphs.add compositeGlyph(last(inner, 0, 0))
+    composed(glyphs)
+
+  doAssert nested(16) == (Triangle, false)
+  doAssert nested(17) == ("", true)
+
+block partLimit:
+  proc repeated(count: int): GlyphOutline =
+    var parts: seq[string] = @[]
+    for _ in 1 ..< count:
+      parts.add part(0, 0, 0)
+    parts.add last(0, 0, 0)
+    let tables = glyphFontTables([triangle, compositeGlyph(parts)], long = true)
+    parseSfnt(fontFile(tables), NoLimit).outline(1)
+
+  doAssert repeated(1024).path.verbs.len == 4 * 1024 and not repeated(1024).incomplete
+  doAssert repeated(1025).path.verbs.len == 4 * 1024 and repeated(1025).incomplete
+
+block partsShareThePointLimit:
+  var flags = ""
+  for _ in 1 .. 256:
+    flags.add "\x39\xFF"
+  let full = be16(1, 0, 0, 0, 0) & be16(0xFFFF) & be16(0) & flags
+  proc shown(second: string): GlyphOutline =
+    let glyphs = [full, compositeGlyph(part(0, 0, 0), second), triangle]
+    parseSfnt(fontFile(glyphFontTables(glyphs, long = true)), NoLimit).outline(1)
+
+  let got = shown(last(2, 0, 0))
+  doAssert got.path.verbs.len == 65537 and got.incomplete
+  # A part that is dropped after it was read has used its points all the same.
+  let tables = glyphFontTables(
+    [full, compositeGlyph(matched(0, 0, 0, more = true), last(2, 0, 0)), triangle],
+    long = true,
+  )
+  let dropped = parseSfnt(fontFile(tables), NoLimit).outline(1)
+  doAssert dropped.path.verbs.len == 0 and dropped.incomplete

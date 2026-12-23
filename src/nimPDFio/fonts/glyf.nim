@@ -1,7 +1,8 @@
 ## Reads the shapes of TrueType glyphs from the tables loca and glyf.
 ##
-## A damaged glyph never raises: its good contours are kept and `GlyphOutline.incomplete` is
-## set. Hinting instructions are skipped.
+## A composite glyph is made of other glyphs, moved and transformed. A damaged glyph never
+## raises: its good contours and parts are kept and `GlyphOutline.incomplete` is set. Hinting
+## instructions are skipped.
 
 import ../[geometry, limits]
 import ./[outline, sfnt, sfntcmap]
@@ -9,8 +10,11 @@ import ./[outline, sfnt, sfntcmap]
 export GlyphOutline
 
 const
-  MaxPoints = 65536
-    ## Points in one outline. It is as many as one simple glyph can number.
+  # What one outline may hold. They bound the time and memory that a font can ask for.
+  MaxPoints = 65536 ## As many as one simple glyph can number.
+  MaxParts = 1024 ## Far more than a letter with its marks has.
+  MaxDepth = 16
+    ## Composite glyphs inside one another. Real fonts need a few, so this leaves room.
   # The flags of a point of a simple glyph.
   OnCurve = 0x01
   XShort = 0x02 ## x takes one byte, and `XSame` is its sign.
@@ -19,6 +23,16 @@ const
   XSame = 0x10 ## Without `XShort`: x is the one before, and takes no byte.
   YSame = 0x20
   HeaderSize = 10 ## The contour count and the glyph's box.
+  # The flags of a part of a composite glyph.
+  ArgsAreWords = 0x0001
+  ArgsAreOffsets = 0x0002 ## Else they are points to lay on one another.
+  HaveScale = 0x0008
+  MoreParts = 0x0020
+  HaveXyScale = 0x0040
+  HaveMatrix = 0x0080
+  UseMyMetrics = 0x0200
+  ScaledOffset = 0x0800
+  UnscaledOffset = 0x1000
 
 type
   ShapePoint = object
@@ -29,10 +43,20 @@ type
     points: seq[ShapePoint]
     ends: seq[int] ## For each contour, the index after its last point.
     incomplete: bool
+    chain: seq[int] ## The glyphs being read, each a part of the one before.
+    pointsLeft: int = MaxPoints
+      ## Points that may still be read, also counting those of parts that were dropped.
+    partsLeft: int = MaxParts
 
   GlyphTables = object
     loca, glyf: Slice[int]
     longOffsets: bool
+
+  Part = object ## One glyph inside a composite glyph.
+    flags, glyph: int
+    arg1, arg2: int
+      ## An offset, or a point of the glyph so far and the point of this part to lay on it.
+    xx, xy, yx, yy: float64 ## x becomes xx x + xy y, y becomes yx x + yy y.
 
 func u8At(data: string, table: Slice[int], pos: int): int =
   requireBytes(table, pos, 1)
@@ -63,13 +87,13 @@ func glyphBytes(
     start = 2 * u16At(data, tables.loca, 2 * glyph)
     stop = 2 * u16At(data, tables.loca, 2 * glyph + 2)
   result = 0 .. -1
-  if stop < start or start > tables.glyf.len:
+  if stop < start:
     incomplete = true
   else:
     if stop > tables.glyf.len:
       incomplete = true
       stop = tables.glyf.len
-    result = tables.glyf.a + int(start) ..< tables.glyf.a + int(stop)
+    result = tables.glyf.a + int(min(start, stop)) ..< tables.glyf.a + int(stop)
 
 func contourEnds(
     data: string, glyph: Slice[int], contours: int
@@ -78,8 +102,7 @@ func contourEnds(
   ## the first that does not follow the one before it are returned. `points` is what the last
   ## entry says, and places the coordinates: none are returned when another entry passes it.
   result.sound = true
-  if contours > 0:
-    result.points = u16At(data, glyph, HeaderSize + 2 * (contours - 1)) + 1
+  result.points = u16At(data, glyph, HeaderSize + 2 * (contours - 1)) + 1
   var last = 0
   for i in 0 ..< contours:
     let past = u16At(data, glyph, HeaderSize + 2 * i) + 1
@@ -141,9 +164,10 @@ func readSimple(shape: var Shape, data: string, glyph: Slice[int], contours: int
   let (ends, count, sound) = contourEnds(data, glyph, contours)
   if not sound:
     shape.incomplete = true
-  if count > MaxPoints - shape.points.len:
+  if count > shape.pointsLeft:
     shape.incomplete = true
   else:
+    shape.pointsLeft -= count
     let first = shape.points.len
     try:
       var pos = HeaderSize + 2 * contours
@@ -159,18 +183,142 @@ func readSimple(shape: var Shape, data: string, glyph: Slice[int], contours: int
         shape.ends.add kept
     shape.points.setLen(kept)
 
-func readGlyph(shape: var Shape, data: string, tables: GlyphTables, glyph: int) =
-  try:
-    let bytes = glyphBytes(data, tables, glyph, shape.incomplete)
-    if bytes.len > 0:
-      requireBytes(bytes, 0, HeaderSize)
-      let contours = i16At(data, bytes, 0)
-      if contours >= 0:
-        shape.readSimple(data, bytes, contours)
+func readScale(data: string, glyph: Slice[int], pos: var int): float64 =
+  ## Reads a number with 14 bits after the point.
+  result = float64(i16At(data, glyph, pos)) / 16384
+  pos += 2
+
+func readArg(data: string, glyph: Slice[int], pos: var int, flags: int): int =
+  ## Reads an offset, which has a sign, or a point number, which has none.
+  let signed = (flags and ArgsAreOffsets) != 0
+  if (flags and ArgsAreWords) != 0:
+    result =
+      if signed:
+        i16At(data, glyph, pos)
       else:
+        u16At(data, glyph, pos)
+    pos += 2
+  else:
+    result = u8At(data, glyph, pos)
+    if signed and result >= 0x80:
+      result -= 0x100
+    inc pos
+
+func readPart(data: string, glyph: Slice[int], pos: var int): Part =
+  result = Part(
+    flags: u16At(data, glyph, pos), glyph: u16At(data, glyph, pos + 2), xx: 1, yy: 1
+  )
+  pos += 4
+  result.arg1 = readArg(data, glyph, pos, result.flags)
+  result.arg2 = readArg(data, glyph, pos, result.flags)
+  if (result.flags and HaveScale) != 0:
+    result.xx = readScale(data, glyph, pos)
+    result.yy = result.xx
+  elif (result.flags and HaveXyScale) != 0:
+    result.xx = readScale(data, glyph, pos)
+    result.yy = readScale(data, glyph, pos)
+  elif (result.flags and HaveMatrix) != 0:
+    result.xx = readScale(data, glyph, pos)
+    result.yx = readScale(data, glyph, pos)
+    result.xy = readScale(data, glyph, pos)
+    result.yy = readScale(data, glyph, pos)
+
+func transformed(part: Part, x, y: float64): tuple[x, y: float64] =
+  (part.xx * x + part.xy * y, part.yx * x + part.yy * y)
+
+func place(shape: var Shape, part: Part, first, mark: int): bool =
+  ## Transforms the points from `mark` on, those of `part`, and moves them to their place in
+  ## the glyph whose points start at `first`. Returns false when the place is unknown.
+  for p in shape.points.toOpenArray(mark, shape.points.high).mitems:
+    (p.x, p.y) = part.transformed(p.x, p.y)
+  result = true
+  var dx, dy = 0.0
+  if (part.flags and ArgsAreOffsets) != 0:
+    (dx, dy) = (float64(part.arg1), float64(part.arg2))
+    if (part.flags and (ScaledOffset or UnscaledOffset)) == ScaledOffset:
+      (dx, dy) = part.transformed(dx, dy)
+  # Point numbers mean nothing once a point before them may be missing.
+  elif not shape.incomplete and part.arg1 < mark - first and
+      part.arg2 < shape.points.len - mark:
+    let
+      onto = shape.points[first + part.arg1]
+      laid = shape.points[mark + part.arg2]
+    (dx, dy) = (onto.x - laid.x, onto.y - laid.y)
+  else:
+    result = false
+  for i in mark ..< shape.points.len:
+    shape.points[i].x += dx
+    shape.points[i].y += dy
+
+func readGlyph(
+  shape: var Shape, f: SfntFont, tables: GlyphTables, glyph: int
+): int {.raises: [].}
+
+func addPart(
+    shape: var Shape, f: SfntFont, tables: GlyphTables, part: Part, first: int
+): int =
+  ## Appends one part of the composite glyph whose points start at `first`. Returns the glyph
+  ## whose width the part gives to the whole, or -1.
+  result = -1
+  if part.glyph >= f.glyphCount or part.glyph in shape.chain or
+      shape.chain.len > MaxDepth:
+    shape.incomplete = true
+  else:
+    let
+      mark = shape.points.len
+      contours = shape.ends.len
+      metrics = shape.readGlyph(f, tables, part.glyph)
+    if not shape.place(part, first, mark):
+      shape.points.setLen(mark)
+      shape.ends.setLen(contours)
+      shape.incomplete = true
+    elif (part.flags and UseMyMetrics) != 0:
+      result = metrics
+
+func readComposite(
+    shape: var Shape, f: SfntFont, tables: GlyphTables, glyph: Slice[int]
+): int =
+  ## Appends the parts of a composite glyph. Returns the glyph whose width it takes, or -1.
+  result = -1
+  # Until the end, `incomplete` speaks of this glyph's parts alone.
+  let before = shape.incomplete
+  shape.incomplete = false
+  try:
+    let first = shape.points.len
+    var pos = HeaderSize
+    var more = true
+    while more:
+      let part = readPart(f.data, glyph, pos)
+      if shape.partsLeft == 0:
         shape.incomplete = true
+        break
+      dec shape.partsLeft
+      let metrics = shape.addPart(f, tables, part, first)
+      if metrics >= 0:
+        result = metrics
+      more = (part.flags and MoreParts) != 0
   except PdfSyntaxError:
     shape.incomplete = true
+  shape.incomplete = shape.incomplete or before
+
+func readGlyph(shape: var Shape, f: SfntFont, tables: GlyphTables, glyph: int): int =
+  ## Appends the glyph's contours. Returns the glyph whose width is this glyph's width.
+  result = glyph
+  shape.chain.add glyph
+  try:
+    let bytes = glyphBytes(f.data, tables, glyph, shape.incomplete)
+    if bytes.len > 0:
+      requireBytes(bytes, 0, HeaderSize)
+      let contours = i16At(f.data, bytes, 0)
+      if contours > 0:
+        shape.readSimple(f.data, bytes, contours)
+      elif contours < 0:
+        let metrics = shape.readComposite(f, tables, bytes)
+        if metrics >= 0:
+          result = metrics
+  except PdfSyntaxError:
+    shape.incomplete = true
+  discard shape.chain.pop
 
 func midpoint(a, b: ShapePoint): ShapePoint =
   ShapePoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, onCurve: true)
@@ -244,14 +392,24 @@ func outline*(f: SfntFont, glyph: Natural): GlyphOutline {.raises: [].} =
   ## one the font does not have, give an empty path. A font without the tables loca and glyf
   ## gives empty, incomplete outlines.
   ##
-  ## A damaged glyph keeps the contours that could be read and is marked `incomplete`. One
-  ## outline holds at most 65536 points.
+  ## A composite glyph takes the width of a part that asks for it. The offset of a part is
+  ## scaled with the part only when the font says so.
+  ##
+  ## A damaged glyph keeps the contours and parts that could be read and is marked
+  ## `incomplete`. So does a glyph that holds itself, without that part, and one that passes
+  ## a limit: 65536 points, 1024 parts, or parts nested 16 deep. A part that is placed by
+  ## matching points is left out when an earlier part of its glyph is not whole.
   let scale = 1.0 / float64(f.unitsPerEm)
   if glyph < f.glyphCount:
-    var shape = Shape()
+    var
+      shape = Shape()
+      metrics = int(glyph)
     try:
-      result.advance = float32(float64(f.advanceWidth(glyph)) * scale)
-      shape.readGlyph(f.data, f.glyphTables, glyph)
+      metrics = shape.readGlyph(f, f.glyphTables, glyph)
+    except PdfSyntaxError:
+      shape.incomplete = true
+    try:
+      result.advance = float32(float64(f.advanceWidth(metrics)) * scale)
     except PdfSyntaxError:
       shape.incomplete = true
     result.path = shape.toPath(scale)

@@ -139,6 +139,12 @@ func simpleGlyph*(contours: varargs[seq[GlyphPoint]]): string =
     ends.add be16(count - 1)
   be16(contours.len, 0, 0, 0, 0) & ends & be16(0) & flags & xs & ys
 
+func compositeGlyph*(parts: varargs[string]): string =
+  ## Builds a composite glyph. Each part is its flags, glyph, arguments and scale.
+  result = be16(-1, 0, 0, 0, 0)
+  for part in parts:
+    result.add part
+
 func glyphFontTables*(glyphs: openArray[string], long = false): seq[FontTable] =
   ## Builds the tables of a TrueType font with these glyphs, `""` for one without a shape.
   ## Glyph n is 500 + 100 n units wide. glyf is the last table.
