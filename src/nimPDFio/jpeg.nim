@@ -1,0 +1,442 @@
+## A JPEG decoder in plain Nim, written from ITU-T T.81 (the JPEG standard), the
+## JFIF file format and the Adobe APP14 marker, for input that cannot be trusted.
+## Import `nimPDFio/jpeg` to use it with caller-owned buffers.
+##
+## What is decoded
+## ===============
+## * Sequential Huffman coding, 8-bit samples: baseline (SOF0) and extended
+##   sequential (SOF1, which may use four tables of each kind and 16-bit
+##   quantisation tables).
+## * Progressive Huffman coding (SOF2), 8-bit: any scan script that the standard
+##   allows (T.81 Annex G): DC and AC scans, spectral selection, successive
+##   approximation (first and refinement scans, with end-of-band runs and the
+##   correction bits), interleaved DC scans, restart intervals. The coefficients
+##   of the whole picture are kept until the last scan, then transformed once.
+## * 1, 3 or 4 components with sampling factors 1..4 in each direction (4:4:4,
+##   4:2:2, 4:2:0, 4:1:1 and unusual ones; ratios that are not whole numbers
+##   are decoded by replication but were not compared with another decoder);
+##   interleaved and non-interleaved scans, in any number of scans.
+## * DQT (8- and 16-bit entries), DHT, DRI and restart markers, fill bytes,
+##   byte stuffing; APPn and COM segments are skipped. The JFIF segment and
+##   the Adobe segment (its transform byte) are read for the colour model.
+## * Tables from a separate stream (`readJpegTables`): a TIFF's JPEGTables tag
+##   or a PDF's shared tables are read once and the many image streams that go
+##   with them decode against them; tables inside an image stream override.
+##
+## What is refused, each with its own status
+## =========================================
+## arithmetic coding, lossless, hierarchical (differential) frames, precision other than 8 bits
+## (12-bit), a frame height of zero that a DNL marker would define, and any
+## component count other than 1, 3 or 4.
+##
+## Progressive scan scripts
+## ========================
+## A scan header that the standard forbids is refused with `jsBadScan`, and what the
+## scans before it gave is the picture: a DC scan (Ss 0) has Se 0 and may have several
+## components, an AC scan has exactly one; Ss <= Se <= 63; Ah and Al are at most 13 and
+## a refinement has Al = Ah - 1. Each coefficient of each component is sent once (Ah 0,
+## which must not have been sent before) and then refined one bit at a time, each scan
+## of a bit following the one of the bit above it; a scan that repeats, overlaps,
+## skips a bit or refines what was never sent is refused (a corrupt file may therefore
+## show less than a decoder that only warns would show). Together with a limit of
+## `JpegOptions.maxScans` scans (default `MaxProgressiveScans`, 500; a caller may lower
+## it), this bounds the time: the worst work is `maxScans` passes over the picture, whatever
+## the stream says (a scan sent 500 times is refused at its second sending). The first
+## scan of a component needs its quantisation table (the table as first used dequantises
+## the whole component), and a scan needs the Huffman
+## tables it uses at its own place in the stream (tables may be defined again between
+## scans). A block whose DC has been decoded counts as good; the AC data refine it.
+## A script need not send everything: when whole scans are followed by the end of image
+## and the DC of every component was sent, the status is `jsOk`, and `JpegInfo.incomplete`
+## says that the script ended before every coefficient reached its last bit (the picture
+## is then coarser; libjpeg's block smoothing of such pictures is not done). A stream that
+## ends inside a scan, or with no end of image after its last scan, or before the DC of a
+## component, or that is damaged, is decoded as it stands with status `jsTruncated` (or
+## `jsDamaged`) and `mcus` counting the MCUs with their DC; a block that the cut falls
+## inside keeps what the scans before gave it.
+##
+## Hostile input
+## =============
+## Nothing here raises and nothing allocates by an unchecked number. The caller
+## sets the largest width, height and sample count (`JpegOptions`); a frame
+## above them is refused before any allocation (a 140-byte stream that claims
+## 16384 x 16384 is refused by the default limits at its frame header). Every
+## index and size is tested by an ordinary `if`, so a `-d:danger` build is as
+## safe as a debug build, with these exceptions: the bit reader, the block
+## decoders (sequential and progressive), the inverse DCT and the row kernels (upsampling, colour
+## conversion, packing) run with the compiler's overflow and bounds checks off.
+## They are safe because of invariants stated at each of them (the lengths of
+## the rows are tested before the loop, the table indices are masked or tested,
+## the arithmetic is on 64-bit values, or on 32-bit ones within the limit proved at
+## the inverse DCT threshold), and `-d:jpegChecked` turns
+## the checks back on in them, which is how the tests exercise the invariants.
+## The indexing of the per-block `done` flags, the per-MCU validity flags and
+## the planes by block coordinates (in the scan and in the output stage) is
+## not tested by an `if` of its own: it is correct by construction from the
+## frame geometry (the grids are sized from it) and is checked by the compiler
+## in debug and release builds; only `-d:danger` leaves it unchecked.
+##
+## What to allocate: a decode holds one plane per component (the picture
+## rounded up to whole MCUs, about `width * height * components` bytes, at
+## most twice `maxSamples` by a check) and the caller's output buffer of
+## `outputSize` bytes. A progressive decode also holds the coefficient store: 16 bits
+## for every sample of those planes, so twice their bytes (about `2 * width * height *
+## components` bytes, at most four times `maxSamples` by the same check: 256 MiB more
+## at the default limit, for the largest picture, whose output buffer the caller has
+## to offer first: nothing is allocated before `outputSize` bytes are given). The store is
+## cleared at the start of every progressive decode, so a decode never sees an
+## earlier picture's coefficients. The default limit `maxSamples = 2^26` (64 Mi samples:
+## an 8192 x 8192 grey or a 4096 x 5461 RGB picture) therefore costs up to
+## about 192 MiB (planes of 2x `maxSamples` at most, and the output); the
+## limit applies to the frame's samples and to the output's samples, so a grey
+## picture decoded to RGBA counts four per pixel. A caller who wants larger
+## pictures raises `maxSamples` (and `maxWidth`, `maxHeight`, up to 65535)
+## knowing that cost. Repeated decodes (tiles) can use one `JpegDecoder`,
+## which keeps its planes, coefficient store and buffers and allocates only when a
+## picture is larger than the earlier ones; assigning `JpegDecoder()` to it, or dropping
+## it, frees them. Keep one decoder per thread and per open file (it holds no
+## reference to the data it decoded, but it is not safe to share).
+##
+## A damaged scan is not all lost: the MCUs decoded before the damage are
+## kept (for a progressive stream, see the scan scripts above), the rest of the
+## picture is filled with `JpegOptions.fill`, and the status says what went wrong
+## (`jsDamaged` or `jsTruncated`) with the count of MCUs that are good in
+## `JpegResult.mcus`. The buffer is then fully written and valid as a picture. The contract for such a picture: a good MCU never
+## depends on data that was not decoded (its output is bit-identical whatever
+## the decoder's memory held before: zeros or another picture); components
+## at full size are exact in good MCUs; chroma is exact except for the samples
+## whose upsampling filter would reach a block that was not decoded, which are
+## computed with edge replication, as at the border of the picture.
+##
+## Output
+## ======
+## `decodeJpeg` writes interleaved 8-bit samples, row after row, into a buffer
+## the caller owns: the components as stored (`joStored`, chroma upsampled to
+## full size, no colour conversion), grey, RGB, RGBA (alpha 255) or CMYK.
+## In a partly decoded picture the alpha of the filled MCUs is
+## `JpegOptions.fillAlpha` (0, transparent, by default).
+##
+## Colour: the caller may state the colour model (TIFF and PDF say it
+## themselves) or leave `jcDefault`, which uses the rule of libjpeg and the
+## Adobe note: with three components a JFIF segment means YCbCr; else an Adobe
+## segment with transform 0 means RGB, otherwise YCbCr; with no marker they are
+## YCbCr unless their ids are the letters 'R', 'G', 'B' (then RGB). With four
+## components (JFIF is ignored) no Adobe segment means CMYK, Adobe transform 0
+## CMYK and any other transform YCCK.
+##
+## CMYK from Adobe-marked files (Photoshop) is stored inverted: 255 means no
+## ink. `JpegInfo.inverted` says so, `joStored` and `joCmyk` give the samples
+## as stored (a caller who wants ink amounts computes `255 - v`), and the
+## conversion to grey or RGB takes it into account. Without the Adobe segment
+## the samples are taken as ink amounts. A caller that knows better (a TIFF
+## never inverts, a PDF has its own rules) states it in `JpegOptions.inverted`;
+## `JpegInfo.inverted` always reports only what the markers say. The conversion is the simple
+## `R = (1 - C)(1 - K)` (likewise G and B) and is approximate: it knows nothing
+## of inks or profiles. YCCK is converted to CMYK as libjpeg does (the YCC part
+## to RGB, then C, M, Y = 255 minus R, G, B, K unchanged).
+##
+## The inverse DCT is the integer "accurate" form with 13-bit constants (the
+## factorisation of Loeffler, Ligtenberg and Moschytz, 12 multiplications; the
+## constants are the cosines of the factorisation times 2^13), exact to the
+## standard's tolerance for 8-bit data. Chroma is upsampled with the triangle
+## filter ("fancy") for 2:1 horizontally with 1:1 or 2:1 vertically (and 1:1
+## horizontally with 2:1 vertically), and by replication for every other
+## ratio; `JpegOptions.fancy = false` replicates everywhere. YCbCr to RGB uses
+## the JFIF equations in 16-bit fixed point.
+
+import std/importutils
+import ./jpeg/[markers, output, progressive, sequential, types]
+
+export
+  JpegStatus, JpegColour, JpegInverted, JpegOutput, JpegOptions, JpegInfo, JpegResult,
+  JpegTables, JpegDecoder, MaxProgressiveScans, readJpegTables
+
+{.push raises: [].}
+
+privateAccess(JpegDecoder)
+
+func describe*(s: JpegStatus): string =
+  ## A short phrase for a status, for a caller's message.
+  case s
+  of jsOk: "no problem"
+  of jsDamaged: "the image data is damaged"
+  of jsTruncated: "the image data ends too soon"
+  of jsNotJpeg: "not a JPEG stream"
+  of jsBadMarker: "a marker or segment is not valid"
+  of jsBadFrame: "the frame header is not valid"
+  of jsBadTable: "a quantisation or Huffman table is not valid"
+  of jsMissingTable: "a table used by the image was never defined"
+  of jsBadScan: "a scan header is not valid"
+  of jsNoScan: "the stream has no image data"
+  of jsNoFrame: "the stream has no frame header"
+  of jsArithmetic: "arithmetic coding is not supported"
+  of jsLossless: "lossless JPEG is not supported"
+  of jsHierarchical: "hierarchical JPEG is not supported"
+  of jsPrecision: "only 8-bit samples are supported"
+  of jsDnl: "a frame height defined by a DNL marker is not supported"
+  of jsComponents: "only 1, 3 or 4 components are supported"
+  of jsBadSampling: "a sampling factor is not in 1..4"
+  of jsTooLarge: "the picture is larger than the limits allow"
+  of jsBufferSize: "the buffer is smaller than the picture"
+  of jsBadColour: "the colour model or output does not fit the components"
+
+func ok*(r: JpegResult): bool {.inline.} =
+  ## True when the whole picture decoded.
+  r.status == jsOk
+
+func outputChannels*(info: JpegInfo, output: JpegOutput): int =
+  ## Samples per pixel of `output` for this stream, 0 when the combination is
+  ## impossible (`joCmyk` needs four components).
+  case output
+  of joStored:
+    info.components
+  of joGrey:
+    1
+  of joRgb:
+    3
+  of joRgba:
+    4
+  of joCmyk:
+    if info.components == 4: 4 else: 0
+
+func outputSize*(info: JpegInfo, output: JpegOutput): int =
+  ## Bytes `decodeJpeg` needs for the picture in `output`, 0 when impossible
+  ## or when the size does not fit an `int`.
+  let ch = outputChannels(info, output)
+  if ch == 0 or info.width <= 0 or info.height <= 0:
+    result = 0
+  else:
+    let n = int64(info.width) * int64(info.height) * int64(ch)
+    result =
+      if n > int64(high(int)):
+        0
+      else:
+        int(n)
+
+proc allDone(d: JpegDecoder): bool =
+  if d.info.progressive:
+    return progressiveComplete(d)
+  result = d.hasFrame
+  for i in 0 ..< d.ncomp:
+    for v in d.done[i]:
+      if not v:
+        return false
+
+proc checkOutput(info: JpegInfo, opts: JpegOptions): JpegStatus =
+  ## Whether the colour model and the output fit the stream and the output is
+  ## within the sample limit; peek and decode agree through this one test.
+  let model = if opts.colour == jcDefault: info.colour else: opts.colour
+  let need =
+    case model
+    of jcGrey: 1
+    of jcYCbCr, jcRgb: 3
+    else: 4
+  let size = outputSize(info, opts.output)
+  if need != info.components or size == 0:
+    result = jsBadColour
+  elif int64(size) > int64(opts.maxSamples):
+    result = jsTooLarge # the output counts against the sample limit too
+  else:
+    result = jsOk
+
+proc peekJpeg*(data: openArray[byte], opts: JpegOptions = JpegOptions()): JpegResult =
+  ## Reads the headers up to the frame header and reports the picture's size,
+  ## components, sampling, colour model by the default rule, and whether it is
+  ## progressive, without decoding anything. Progressive streams are peeked
+  ## successfully (status `jsOk`, `info.progressive`); the other unsupported
+  ## kinds give their status. The limits, the output and the colour model of `opts`
+  ## are checked as `decodeJpeg` checks them, so a peek that succeeds is not
+  ## followed by a refusal for those reasons. A frame refused for its size still
+  ## reports the width, height and components it claimed.
+  var d = JpegDecoder(opts: opts, peeking: true)
+  if data.len < 2 or data[0] != 0xFF or data[1] != 0xD8:
+    result.status = jsNotJpeg
+  else:
+    d.pos = 2
+    var s = walk(d, data)
+    if s == jsOk and not d.hasFrame:
+      s = jsNoFrame
+    if s == jsOk:
+      s = checkOutput(d.info, opts) # the same refusals as a decode would give
+    result.status = s
+    result.info = d.info
+    if d.hasFrame:
+      result.mcusTotal = d.mcusX * d.mcusY
+
+proc prepare(d: var JpegDecoder, dstLen: int): JpegStatus =
+  ## Colour, output and buffer checks, then the planes: before the first scan.
+  d.model = if d.opts.colour == jcDefault: d.info.colour else: d.opts.colour
+  result = checkOutput(d.info, d.opts)
+  if result != jsOk:
+    return
+  let size = outputSize(d.info, d.opts.output)
+  if dstLen < size:
+    return jsBufferSize
+  var padded = 0'i64
+  for i in 0 ..< d.ncomp:
+    padded += int64(d.comps[i].stride) * int64(d.comps[i].rows)
+  # twice the limit plus slack for the rounding up to whole MCUs, saturated
+  let room =
+    if int64(d.opts.maxSamples) > (high(int64) - (1 shl 22)) div 2:
+      high(int64)
+    else:
+      int64(d.opts.maxSamples) * 2 + (1 shl 22)
+  if padded > room or padded > int64(high(int)) div 2:
+    return jsTooLarge
+  d.inverted =
+    case d.opts.inverted
+    of jiAuto: d.info.inverted
+    of jiYes: true
+    of jiNo: false
+  for i in 0 ..< d.ncomp:
+    let c = d.comps[i]
+    d.planes[i].setLen(c.stride * c.rows)
+    let gw = c.stride div 8
+    d.done[i].setLen(gw * (c.rows div 8))
+    for y in 0 ..< c.rows div 8:
+      for x in 0 ..< gw:
+        d.done[i][y * gw + x] = x >= c.bw or y >= c.bh
+  if d.info.progressive:
+    # the coefficient store: 16 bits per padded sample of every component (twice
+    # the planes' bytes), zeroed so that nothing of an earlier picture is in it
+    for i in 0 ..< d.ncomp:
+      let n = d.comps[i].stride * d.comps[i].rows
+      d.coefs[i].setLen(n)
+      if n > 0:
+        zeroMem(addr d.coefs[i][0], n * sizeof(int16))
+      for k in 0 ..< 64:
+        d.coefAl[i][k] = -1
+      d.pquantSet[i] = false
+    d.scans = 0
+  result = jsOk
+
+proc reset(d: var JpegDecoder, tables: JpegTables, opts: JpegOptions) =
+  ## A decoder ready for a new stream, keeping its memory.
+  d.tabs = tables
+  d.info = JpegInfo()
+  d.opts = opts
+  d.pos = 0
+  d.sosA = 0
+  d.sosB = 0
+  d.hasFrame = false
+  d.eoi = false
+  d.sawEoi = false
+  d.started = false
+  d.ri = 0
+  d.ncomp = 0
+  d.hmax = 1
+  d.vmax = 1
+  d.mcusX = 0
+  d.mcusY = 0
+  d.comps = default(array[4, Comp])
+  d.model = jcGrey
+  d.peeking = false
+  d.inverted = false
+
+proc decodeImpl(
+    d: var JpegDecoder,
+    data: openArray[byte],
+    tables: JpegTables,
+    dst: var openArray[byte],
+    opts: JpegOptions,
+): JpegResult =
+  reset(d, tables, opts)
+  if data.len < 2 or data[0] != 0xFF or data[1] != 0xD8:
+    result.status = jsNotJpeg
+    return
+  d.pos = 2
+  var status = jsOk
+  var prepared = false
+  var running = true
+  while running:
+    status = walk(d, data)
+    if status != jsOk:
+      running = false
+    elif d.eoi:
+      if not d.hasFrame:
+        status = jsNoFrame
+      elif not d.started:
+        status = jsNoScan
+      running = false
+    else:
+      if not prepared:
+        status = prepare(d, dst.len)
+        prepared = true
+      if status == jsOk:
+        status =
+          if d.info.progressive:
+            runProgScan(d, data)
+          else:
+            runScan(d, data)
+      if status != jsOk or allDone(d):
+        running = false
+  result.info = d.info
+  if d.hasFrame:
+    result.mcusTotal = d.mcusX * d.mcusY
+  if d.started:
+    if d.info.progressive:
+      finishProgressive(d)
+    if d.info.progressive:
+      d.info.incomplete = not progressiveComplete(d)
+      result.info.incomplete = d.info.incomplete
+    if status == jsOk and not allDone(d):
+      # whole scans and an end of image, with every DC sent: the script stopped there
+      var dcSent = true
+      for i in 0 ..< d.ncomp:
+        dcSent = dcSent and d.coefAl[i][0] >= 0
+      if not (d.info.progressive and d.sawEoi and dcSent):
+        status = jsTruncated
+    result.mcus = emit(d, dst)
+    result.written = outputSize(d.info, d.opts.output)
+    if status == jsOk and result.mcus != result.mcusTotal:
+      status = jsDamaged
+  result.status = status
+
+proc decodeJpeg*(
+    dec: var JpegDecoder,
+    data: openArray[byte],
+    tables: JpegTables,
+    dst: var openArray[byte],
+    opts: JpegOptions = JpegOptions(),
+): JpegResult =
+  ## Decodes the image stream `data`, using `tables` for any table the stream
+  ## does not define itself, into `dst` as interleaved 8-bit samples in the
+  ## layout `opts.output`, row by row, no padding. `dst` must hold at least
+  ## `outputSize` bytes (`jsBufferSize` otherwise; nothing is written). A
+  ## picture that decodes only in part still fills the whole picture area (see
+  ## the module description); `result.written` is 0 when no picture was
+  ## started. The result's `info` is valid from the frame header on. `dec`
+  ## keeps its memory between calls, so decoding many pictures of one size
+  ## allocates only the first time.
+  decodeImpl(dec, data, tables, dst, opts)
+
+proc decodeJpeg*(
+    dec: var JpegDecoder,
+    data: openArray[byte],
+    dst: var openArray[byte],
+    opts: JpegOptions = JpegOptions(),
+): JpegResult =
+  ## Decodes a whole JPEG file or stream that carries its own tables, with the
+  ## memory of `dec`; see the overload with `tables`.
+  let none = JpegTables()
+  decodeImpl(dec, data, none, dst, opts)
+
+proc decodeJpeg*(
+    data: openArray[byte],
+    tables: JpegTables,
+    dst: var openArray[byte],
+    opts: JpegOptions = JpegOptions(),
+): JpegResult =
+  ## Decodes the image stream `data` against `tables` with a decoder of its
+  ## own (see the overload taking a `JpegDecoder` for repeated decodes).
+  var dec: JpegDecoder
+  decodeImpl(dec, data, tables, dst, opts)
+
+proc decodeJpeg*(
+    data: openArray[byte], dst: var openArray[byte], opts: JpegOptions = JpegOptions()
+): JpegResult =
+  ## Decodes a whole JPEG file or stream that carries its own tables; see the
+  ## overload with `tables`.
+  let none = JpegTables()
+  var dec: JpegDecoder
+  decodeImpl(dec, data, none, dst, opts)
