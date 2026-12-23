@@ -1,0 +1,114 @@
+## Page content is packed where that makes the file smaller. Before it was, the
+## first block failed with "page is not packed". Removing `packed.len > 0` wrote
+## empty streams at level 0; removing `+ FilterEntry.len` packed a page that the
+## filter entry made larger; removing the whole size test packed noise; keeping
+## the unpacked page alive failed the last block.
+
+import std/[assertions, strutils]
+import nimPDFio
+import nimPDFio/[inflate, codecs/deflate]
+
+const Sheet = PageSize(width: 612, height: 792)
+
+type Stream = object
+  packed: bool
+  data: string
+
+proc bytesOf(text: string): seq[byte] =
+  result = @(text.toOpenArrayByte(0, text.high))
+
+proc streams(pdf: string): seq[Stream] =
+  ## The page streams of `pdf` in file order, each as long as its /Length says.
+  var pos = pdf.find("/Length ")
+  while pos >= 0:
+    let digits = pos + "/Length ".len
+    let dictEnd = pdf.find(">>\nstream\n", digits)
+    let start = dictEnd + ">>\nstream\n".len
+    let length = parseInt(pdf[digits ..< dictEnd])
+    doAssert pdf.continuesWith("\nendstream", start + length), "wrong /Length"
+    let dictStart = pdf.rfind("obj\n", last = pos)
+    result.add Stream(
+      packed: "/Filter/FlateDecode" in pdf[dictStart ..< pos],
+      data: pdf[start ..< start + length],
+    )
+    pos = pdf.find("/Length ", start + length)
+
+proc unpack(s: Stream): string =
+  let content = inflate(s.data.bytesOf, 1 shl 24)
+  doAssert content.status == isOk, content.status.describe
+  result = newString(content.data.len)
+  for i, value in content.data:
+    result[i] = char(value)
+
+proc drawing(page: int): Content =
+  for row in 1 .. 30:
+    result.text(56, float64(750 - 20 * row), sfCourier, 12, $(page * row))
+    result.line(48, float64(745 - 20 * row), 564, float64(745 - 20 * row), 0.5)
+
+proc written(pages: openArray[string], level: range[0 .. 9]): string =
+  var doc = initPdfDocument(level = level)
+  for page in pages:
+    doc.addPage(Sheet, page)
+  doc.finish()
+  result = doc.take()
+
+block everyPageUnpacks:
+  for count in [1, 3000]:
+    var doc = initPdfDocument()
+    for i in 1 .. count:
+      doc.addPage(Sheet, drawing(i))
+    doc.finish()
+    let found = doc.take().streams
+    doAssert found.len == count
+    for i, stream in found:
+      doAssert stream.packed, "page is not packed"
+      doAssert stream.unpack == drawing(i + 1).bytes, "wrong page content"
+
+block levels:
+  let page = drawing(7).bytes
+  for level in 1 .. 9:
+    let found = written([page], level).streams
+    doAssert found[0].packed
+    doAssert found[0].data.bytesOf == deflate(page.bytesOf, level).bytesOf,
+      "level " & $level & " not used"
+  let plain = written([page], 0)
+  doAssert "/Filter" notin plain
+  doAssert plain.streams == @[Stream(data: page)], "level 0 changed the content"
+  var byDefault = initPdfDocument()
+  byDefault.addPage(Sheet, page)
+  byDefault.finish()
+  doAssert byDefault.take() == written([page], 1), "default level is not 1"
+
+block noGain:
+  var noise = ""
+  var seed = 1'u32
+  for _ in 1 .. 100_000:
+    seed = seed * 1664525 + 1013904223
+    noise.add char(seed shr 24)
+  # Packing saves a few bytes here, fewer than the filter entry takes.
+  const barely = "0 0 m 1 1 l 0 0 m 1 1 l S\n"
+  let saved = barely.len - deflate(barely.bytesOf, 1).len
+  doAssert saved in 1 .. "/Filter/FlateDecode".len, "saved " & $saved
+  for page in ["", "q\nQ\n", barely, noise]:
+    let found = written([page], 1).streams
+    doAssert found == @[Stream(data: page)], "packed for no gain"
+
+block sameBytes:
+  let page = drawing(3).bytes
+  let pdf = written([page, page], 1)
+  doAssert pdf == written([page, page], 1)
+  # Pinned, so that every platform must give these very bytes.
+  let pinned = (pdf.len, adler32(pdf.bytesOf))
+  doAssert pinned == (1370, 329124876'u32), "other bytes: " & $pinned
+
+when declared(getOccupiedMem):
+  proc addLargePage() =
+    var doc = initPdfDocument()
+    var page = repeat("12.5 40 m 90.25 41 l S\n", 200_000)
+    let size = page.len
+    let used = getOccupiedMem()
+    doc.addPage(Sheet, move(page))
+    doAssert getOccupiedMem() < used - size div 2, "unpacked page kept"
+
+  block packedPageLeaves:
+    addLargePage()
