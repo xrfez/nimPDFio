@@ -22,7 +22,8 @@ Import `nimPDFio/parser` and pass bytes and a mutable cursor to
 indirect reference and stays at its original position on a syntax or limit
 error. Arrays and dictionaries can contain other objects. A repeated
 dictionary key retains its first position and takes its last value.
-Stream data and indirect object headers can be read separately using tokens.
+Tokens read an object's header and `stream`; the data is then exactly
+/Length raw bytes after that line's end.
 A number's spelling determines its kind, except that an integer outside the
 range of `int64` becomes a real. The writer can emit an integer token for a
 whole-valued real. A reference to an object that cannot exist, because its number

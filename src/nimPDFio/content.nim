@@ -57,7 +57,8 @@ type
     csRgb
     csCmyk
 
-  PdfColor* = object ## Device colour with components in [0, 1]. The default is black.
+  PdfColor* = object
+    ## Device colour with components from 0 to 1 inclusive. The default is black.
     space: ColorSpace
     channels: array[4, float64]
 
@@ -431,11 +432,11 @@ proc select(c: var Content, color: PdfColor, operators: array[ColorSpace, string
     c.stream.add '\n'
 
 proc setFill*(c: var Content, color: PdfColor) {.inline.} =
-  ## Sets the fill and text colour inside `saved`. Components must be in [0, 1].
+  ## Sets the fill and text colour inside `saved`. Components must be from 0 to 1 inclusive.
   c.select(color, FillOperators)
 
 proc setStroke*(c: var Content, color: PdfColor) {.inline.} =
-  ## Sets the stroke colour inside `saved`. Components must be in [0, 1].
+  ## Sets the stroke colour inside `saved`. Components must be from 0 to 1 inclusive.
   c.select(color, StrokeOperators)
 
 proc alpha(n: float64, name: string): float64 =
@@ -444,7 +445,7 @@ proc alpha(n: float64, name: string): float64 =
   result = float64(int(n * 1_000_000 + 0.5)) / 1_000_000
 
 proc setOpacity*(c: var Content, fill = 1.0, stroke = 1.0) =
-  ## Sets both opacities inside `saved`. Values outside [0, 1] raise
+  ## Sets both opacities inside `saved`. Values outside the range from 0 to 1 inclusive raise
   ## `PdfValueError`. Each omitted value defaults to fully opaque.
   c.requireSaved()
   let state =
