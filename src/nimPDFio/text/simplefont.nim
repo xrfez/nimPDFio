@@ -8,12 +8,6 @@ import ../fonts/[cmap, encodings, glyphnames, std14]
 import ./[charmaps, fontparts, fontprogram]
 
 type
-  FontKind* = enum ## The kinds of fonts. `$` gives the /Subtype.
-    ftType1 = "Type1"
-    ftMmType1 = "MMType1"
-    ftTrueType = "TrueType"
-    ftType3 = "Type3"
-
   SimpleCode* = object ## What a font says about one byte.
     text*: CodeText
     glyph*: CodeGlyph
@@ -251,10 +245,9 @@ proc fillTexts(
   let toUnicode = r.loadToUnicode(state, source.dict)
   let zapf = source.standard == some(Std14Font.ZapfDingbats)
   for code, facts in codes.mpairs:
-    if toUnicode != nil:
-      let text = toUnicode.textOf(CmapCode(value: uint32(code), size: 1, valid: true))
-      if text.len > 0:
-        facts.text = CodeText(text: text, source: tsToUnicode)
+    let text = toUnicode.textOf(CmapCode(value: uint32(code), size: 1, valid: true))
+    if text.len > 0:
+      facts.text = CodeText(text: text, source: tsToUnicode)
     if facts.text.source == tsNone and code in names.stated:
       facts.text = textOfName(names.names[code], zapf)
   source.guessTexts(names, codes)

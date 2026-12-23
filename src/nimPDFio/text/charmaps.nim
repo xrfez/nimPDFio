@@ -72,7 +72,7 @@ proc loadToUnicode*(r: var PdfReader, state: var Loading, font: PdfDict): CMap =
       state.missing.incl fpToUnicode
 
 func textOf*(map: CMap, code: CmapCode): string =
-  ## The text of a code, "" when the map has none. Files write two-byte entries for
+  ## The text of a code, "" when the map has none, as a nil map. Files write two-byte entries for
   ## one-byte codes, so an entry of the same value and another length counts as well.
   result = map.text(code).get("")
   for size in 1 .. 4:

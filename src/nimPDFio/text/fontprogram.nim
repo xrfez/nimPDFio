@@ -46,20 +46,29 @@ const
 
 # Reading the program
 
+func hasCffShapes(font: SfntFont): bool =
+  ## Whether the file wraps a CFF program, whose glyphs have an order of their own.
+  try:
+    result = font.tableRange("CFF ").len > 0 or font.tableRange("CFF2").len > 0
+  except PdfSyntaxError: # it is there, and cut
+    result = true
+
 proc parsed(data: seq[byte], maxGlyphs: int): FontProgram =
   var file = newString(data.len)
   if data.len > 0:
     copyMem(addr file[0], addr data[0], data.len)
   try:
     result = FontProgram(status: gsFound, font: parseSfnt(file, maxGlyphs))
+    if result.font.hasCffShapes:
+      result.status = gsUnsupported
   except PdfUnsupportedError:
     result = FontProgram(status: gsUnsupported)
   except PdfSyntaxError:
     result = FontProgram(status: gsDamaged)
 
 proc loadProgram*(r: var PdfReader, descriptor: PdfDict): FontProgram =
-  ## Reads the font file of a descriptor. Only TrueType programs, and OpenType files with
-  ## their tables, are read.
+  ## Reads the font file of a descriptor. Only TrueType programs are read, also those in an
+  ## OpenType file.
   result = FontProgram(status: gsNotEmbedded)
   for key in ProgramKeys:
     if result.status == gsNotEmbedded:

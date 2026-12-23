@@ -6,16 +6,20 @@
 
 import ../[limits, objects, reader]
 import ../fonts/cmap
-import ./[fontparts, simplefont]
+import ./[compositefont, fontparts, simplefont]
 
-export CmapCode, CodeGlyph, CodeText, FontKind, FontPart, GlyphStatus, TextSource
+export
+  CmapCode, CodeGlyph, CodeText, FontKind, FontPart, GlyphStatus, TextSource,
+  VerticalMetrics
 
 type PdfFont* {.acyclic.} = ref object ## A font. It does not change once loaded.
   kind: FontKind
   name: string
   embedded: bool
   missing: set[FontPart]
-  codes: SimpleCodes
+  case composite: bool
+  of false: codes: SimpleCodes
+  of true: parts: CompositeFont
 
 func kind*(font: PdfFont): FontKind {.inline.} =
   font.kind
@@ -35,71 +39,145 @@ func missing*(font: PdfFont): set[FontPart] {.inline.} =
   ## a user. The faults of the streams and objects behind it are in the reader's `notes`.
   font.missing
 
-proc kindOf(r: var PdfReader, state: var Loading, dict, descriptor: PdfDict): FontKind =
-  ## The /Subtype, or what the font most likely is without a known one.
+func vertical*(font: PdfFont): bool {.inline.} =
+  ## Whether the font writes in columns: then `verticalMetrics` places a code, not `width`.
+  font.composite and font.parts.vertical
+
+# Loading
+
+proc kindOf(
+    r: var PdfReader,
+    state: var Loading,
+    dict: PdfDict,
+    kinds: Slice[FontKind],
+    likely: FontKind,
+): FontKind =
+  ## The /Subtype when it is one of `kinds`, else `likely`, which is noted.
   let subtype = r.entry(dict, "Subtype").name
-  if subtype == "Type0" or "DescendantFonts" in dict:
-    let error = newException(PdfUnsupportedError, "unsupported font feature: Type0")
-    error.feature = "Type0"
-    raise error
-  result = if "FontFile2" in descriptor: ftTrueType else: ftType1
-  if "CharProcs" in dict:
-    result = ftType3
+  result = likely
   var known = false
-  for kind in FontKind:
+  for kind in kinds:
     if $kind == subtype:
       result = kind
       known = true
   if not known:
     state.missing.incl fpSubtype
 
+proc isComposite(r: var PdfReader, dict: PdfDict): bool =
+  let subtype = r.entry(dict, "Subtype").name
+  result = subtype == "Type0"
+  if not result and "DescendantFonts" in dict:
+    result = true
+    for kind in ftType1 .. ftType3:
+      result = result and $kind != subtype
+
+proc descendantOf(r: var PdfReader, dict: PdfDict): PdfDict =
+  ## The one font below a composite font, empty when there is none.
+  var value = r.entry(dict, "DescendantFonts")
+  if value.kind == pkArray and value.arrayVal.len > 0:
+    value = r.lookUp(value.arrayVal[0]).value
+  if value.kind == pkDict: # also without the array around it
+    result = value.dictVal
+
+proc simpleFont(r: var PdfReader, state: var Loading, dict: PdfDict): PdfFont =
+  let descriptor = r.dictAt(dict, "FontDescriptor")
+  let likely =
+    if "CharProcs" in dict:
+      ftType3
+    elif "FontFile2" in descriptor:
+      ftTrueType
+    else:
+      ftType1
+  let kind = r.kindOf(state, dict, ftType1 .. ftType3, likely)
+  var name = r.entry(dict, "BaseFont").name
+  if name.len == 0:
+    name = r.entry(descriptor, "FontName").name
+  let simple = r.loadSimple(state, kind, name, dict, descriptor)
+  result = PdfFont(
+    kind: kind,
+    name: name,
+    embedded: simple.embedded,
+    composite: false,
+    codes: simple.codes,
+  )
+
+proc compositeFont(r: var PdfReader, state: var Loading, dict: PdfDict): PdfFont =
+  let descendant = r.descendantOf(dict)
+  if descendant.len == 0:
+    state.missing.incl fpWidths
+  let descriptor = r.dictAt(descendant, "FontDescriptor")
+  let likely =
+    if "FontFile" in descriptor or "FontFile3" in descriptor: ftCidType0 else: ftCidType2
+  let kind = r.kindOf(state, descendant, ftCidType0 .. ftCidType2, likely)
+  if r.entry(dict, "Subtype").name != "Type0":
+    state.missing.incl fpSubtype
+  var name = r.entry(dict, "BaseFont").name
+  if name.len == 0:
+    name = r.entry(descendant, "BaseFont").name
+  let parts = r.loadComposite(state, dict, descendant, descriptor)
+  result = PdfFont(
+    kind: kind, name: name, embedded: parts.embedded, composite: true, parts: parts
+  )
+
 proc loadFont*(r: var PdfReader, value: sink PdfObject): PdfFont =
   ## Loads the font that `value` is or refers to, as found under /Font in a page's
   ## resources. Load a font once and keep it: this reads its whole font program.
   ##
-  ## Raises `PdfValueError` when there is no dictionary, `PdfUnsupportedError` for a
-  ## composite font, and `PdfLimitError` when a part exceeds a limit.
+  ## Raises `PdfValueError` when there is no dictionary, and `PdfLimitError` when a part
+  ## exceeds a limit. A composite font whose codes cannot be told apart raises too:
+  ## `PdfUnsupportedError` for an encoding by a predefined character map other than
+  ## Identity-H and Identity-V, whose name is the `feature`, and `PdfSyntaxError` for one
+  ## that is absent or cannot be read.
   let found = r.lookUp(value).value
   if found.kind != pkDict:
     raise
       newException(PdfValueError, "expected a font dictionary, found " & $found.kind)
   var state = Loading(entriesLeft: r.limits.maxFontEntries)
-  let descriptor = r.dictAt(found.dictVal, "FontDescriptor")
-  let kind = r.kindOf(state, found.dictVal, descriptor)
-  var name = r.entry(found.dictVal, "BaseFont").name
-  if name.len == 0:
-    name = r.entry(descriptor, "FontName").name
-  let simple = r.loadSimple(state, kind, name, found.dictVal, descriptor)
-  result = PdfFont(
-    kind: kind,
-    name: name,
-    embedded: simple.embedded,
-    missing: state.missing,
-    codes: simple.codes,
-  )
+  result =
+    if r.isComposite(found.dictVal):
+      r.compositeFont(state, found.dictVal)
+    else:
+      r.simpleFont(state, found.dictVal)
+  result.missing = state.missing
 
-func nextCode*(font: PdfFont, text: openArray[byte], pos: int): CmapCode =
-  ## The code at `pos` of a shown string; the next one starts at `pos + result.size`. The
-  ## size is 0 past the end of the string and at least 1 before it.
-  if pos in 0 ..< text.len:
-    result = CmapCode(value: uint32(text[pos]), size: 1, valid: true)
+# Asking about a code
 
 func isByte(code: CmapCode): bool {.inline.} =
   code.size == 1 and code.value <= 255
 
+func nextCode*(font: PdfFont, text: openArray[byte], pos: int): CmapCode =
+  ## The code at `pos` of a shown string; the next one starts at `pos + result.size`. The
+  ## size is 0 past the end of the string and at least 1 before it. Bytes that a composite
+  ## font has no code for give one that is not `valid`.
+  if font.composite:
+    result = font.parts.nextCode(text, pos)
+  elif pos in 0 ..< text.len:
+    result = CmapCode(value: uint32(text[pos]), size: 1, valid: true)
+
 func text*(font: PdfFont, code: CmapCode): CodeText =
   ## The Unicode text of a code, and where it comes from: /ToUnicode, else the encoding by
-  ## glyph names, else a guess from the font program.
-  if code.isByte:
+  ## glyph names, else a guess, as a rule from the font program.
+  if font.composite:
+    result = font.parts.text(code)
+  elif code.isByte:
     result = font.codes[byte(code.value)].text
 
 func width*(font: PdfFont, code: CmapCode): float64 =
-  ## How far a code moves along the line of writing, as a part of the font size: 0.5 is
-  ## half an em. From the font dictionary, never from the font program.
-  if code.isByte:
+  ## How far a code moves along a horizontal line, as a part of the font size: 0.5 is half
+  ## an em. From the font dictionary, never from the font program.
+  if font.composite:
+    result = font.parts.width(code)
+  elif code.isByte:
     result = font.codes[byte(code.value)].width
+
+func verticalMetrics*(font: PdfFont, code: CmapCode): VerticalMetrics =
+  ## How a code of a composite font is set in a column. All zero for any other font.
+  if font.composite:
+    result = font.parts.verticalMetrics(code)
 
 func glyph*(font: PdfFont, code: CmapCode): CodeGlyph =
   ## The glyph of a code in the embedded TrueType program, or why there is none.
-  if code.isByte:
+  if font.composite:
+    result = font.parts.glyph(code)
+  elif code.isByte:
     result = font.codes[byte(code.value)].glyph

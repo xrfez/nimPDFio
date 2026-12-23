@@ -5,6 +5,16 @@ import std/[math, options]
 import ../[filters, limits, objects, reader]
 
 type
+  FontKind* = enum
+    ## The kinds of fonts. `$` gives the /Subtype, that of the descendant for a composite
+    ## font: the last two.
+    ftType1 = "Type1"
+    ftMmType1 = "MMType1"
+    ftTrueType = "TrueType"
+    ftType3 = "Type3"
+    ftCidType0 = "CIDFontType0"
+    ftCidType2 = "CIDFontType2"
+
   FontPart* = enum ## A part of a font that can be missing, damaged or not read here.
     fpSubtype = "kind of font"
     fpProgram = "font program"

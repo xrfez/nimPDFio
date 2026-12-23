@@ -51,6 +51,22 @@ proc fontSeeds*(): seq[string] =
     "<</Subtype/Type1/BaseFont/Symbol/Encoding<</Differences[1/a/b 9/c]>>>>",
     "<</Subtype/Type3/CharProcs<<>>/FontMatrix[.01 0 0 .01 0 0]/Widths[9]/FirstChar 1" &
       "/Encoding<</Differences[1/a]>>>>",
+    [
+      "<</Subtype/Type0/BaseFont/Map/Encoding 3 0 R/ToUnicode 3 0 R/DescendantFonts[4 0 R]>>",
+      streamOf(fontFile(requiredTables() & full)),
+      streamOf(
+        "begincmap /WMode 1 def 2 begincodespacerange <00> <7F> <8000> <FFFF> " &
+          "endcodespacerange 1 begincidrange <40> <43> 0 endcidrange endcmap"
+      ),
+      "<</Subtype/CIDFontType2/DW 900/W[1[500 600]7 9 700]/DW2[880 -1000]" &
+        "/W2[1[-500 250 700]7 9 -400 1 2]/CIDToGIDMap 5 0 R" &
+        "/FontDescriptor<</Flags 4/FontFile2 2 0 R>>>>",
+      streamOf("\0\0\0\2\0\1\0\3"),
+    ].join(Separator),
+    [
+      "<</Subtype/Type0/Encoding/Identity-V/DescendantFonts[<</Subtype/CIDFontType2" &
+        "/FontDescriptor<</FontFile2 2 0 R>>>>]>>", program,
+    ].join(Separator),
   ]
 
 proc checkCode(font: PdfFont, code: CmapCode) =
@@ -60,7 +76,9 @@ proc checkCode(font: PdfFont, code: CmapCode) =
   let glyph = font.glyph(code)
   doAssert (glyph.status == gsFound) == (glyph.number > 0), "glyph and status disagree"
   doAssert glyph.number in 0 .. 0xFFFF
-  doAssert font.width(code).classify notin {fcNan, fcInf, fcNegInf}
+  let column = font.verticalMetrics(code)
+  for number in [font.width(code), column.advance, column.originX, column.originY]:
+    doAssert number.classify notin {fcNan, fcInf, fcNegInf}
 
 proc checkString(font: PdfFont, text: openArray[byte]) =
   var pos = 0
