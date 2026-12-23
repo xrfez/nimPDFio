@@ -1,4 +1,5 @@
-## Reads the tables of TrueType and OpenType font files: metrics, widths and names.
+## Reads the tables of TrueType and OpenType font files: metrics, widths, names and the
+## glyphs of characters.
 ##
 ## Fonts taken from a PDF are often stripped, so only the tables head, maxp, hhea and hmtx
 ## are required. What a missing table would have said stays empty or zero.
@@ -9,6 +10,7 @@
 import std/[options, strutils, tables]
 from std/unicode import Rune, add, toRunes
 import ../limits
+import ./sfntcmap
 
 type
   GlyphNaming = enum
@@ -48,6 +50,7 @@ type
     advanceCount: int ## Glyphs with a width of their own. The rest repeat the last one.
     naming: GlyphNaming
     listedGlyphs: int ## Glyphs with a name number in the post table.
+    cmap: Cmap
     nameStarts: seq[int] ## The font's own glyph names: where each length byte stands.
 
 const
@@ -89,29 +92,6 @@ const
 static:
   doAssert StandardNames.len == 258
   doAssert MacRomanHigh.len == 128
-
-func requireBytes(table: Slice[int], pos, count: int64) =
-  ## Raises `PdfSyntaxError` unless `count` bytes from `pos` on lie inside the table.
-  if pos + count > table.len:
-    raise syntaxError(table.b + 1, "font table ends early")
-
-func u16At(data: string, table: Slice[int], pos: int64): int =
-  ## Reads a big-endian number at `pos` bytes into the table.
-  requireBytes(table, pos, 2)
-  let at = table.a + int(pos)
-  result = ord(data[at]) shl 8 or ord(data[at + 1])
-
-func i16At(data: string, table: Slice[int], pos: int64): int =
-  result = u16At(data, table, pos)
-  if result >= 0x8000:
-    result -= 0x10000
-
-func u32At(data: string, table: Slice[int], pos: int64): int64 =
-  result = int64(u16At(data, table, pos)) shl 16 or int64(u16At(data, table, pos + 2))
-
-func unsupported(feature: string): ref PdfUnsupportedError =
-  result = newException(PdfUnsupportedError, "unsupported font feature: " & feature)
-  result.feature = feature
 
 func data*(f: SfntFont): lent string {.inline.} =
   ## The whole font file.
@@ -356,6 +336,31 @@ func glyphName*(f: SfntFont, glyph: Natural): string =
     of gnUnsupported:
       raise unsupported("glyph names in a post table of an old format")
 
+func knownGlyph(f: SfntFont, glyph: int64): int =
+  # A stripped font can keep characters whose glyphs are gone.
+  if glyph < f.glyphCount:
+    int(glyph)
+  else:
+    0
+
+func glyphOf*(f: SfntFont, rune: Rune): int =
+  ## Finds a character's glyph in the font's largest Unicode table. Returns 0 when the font
+  ## has no such character, or no Unicode table, as symbolic fonts often do.
+  ##
+  ## Raises `PdfSyntaxError` when the table points outside itself for this character, and
+  ## `PdfUnsupportedError` when no Unicode table has a format read here: 0, 4, 6 or 12.
+  f.knownGlyph(f.cmap.unicodeGlyph(f.data, int64(rune)))
+
+func glyphOf*(f: SfntFont, platform, encoding, code: int): int =
+  ## Finds the glyph of a code in the table of one platform and encoding. Symbolic fonts have
+  ## (3, 0), often with codes from 0xF000 on, and (1, 0). Returns 0 when the font has no such
+  ## code or table, and raises as the search by character does.
+  f.knownGlyph(f.cmap.glyph(f.data, (platform, encoding), code))
+
+func hasCmap*(f: SfntFont, platform, encoding: int): bool =
+  ## Whether the font has a character table for the platform and encoding, in any format.
+  (platform, encoding) in f.cmap
+
 proc parseSfnt*(data: sink string, maxGlyphs: Natural, index: Natural = 0): SfntFont =
   ## Reads a font file and keeps `data`. `index` picks a font of a collection.
   ##
@@ -371,3 +376,4 @@ proc parseSfnt*(data: sink string, maxGlyphs: Natural, index: Natural = 0): Sfnt
   result.readNames()
   result.readPost()
   result.readOs2()
+  result.cmap = parseCmap(result.data, result.tableRange("cmap"))

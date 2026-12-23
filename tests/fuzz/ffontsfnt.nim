@@ -5,7 +5,7 @@
 ## For seed generation, use a normal Nim C build with -d:fuzzSeeds.
 ## Run the seed generator with a corpus directory.
 
-import std/assertions
+import std/[assertions, unicode]
 import nimPDFio/objects
 import nimPDFio/fonts/sfnt
 
@@ -83,6 +83,42 @@ func os2Table*(version: int): string =
     be32(0, 0, 0) & be16(0, 0, 0) & be32(0, 0, 0) & be16(0x21, 32, 255) &
     be16(740, -240, 80, 900, 210) & be32(0, 0) & be16(510, 710, 0, 32, 2)
 
+func cmapTable*(
+    subtables: openArray[tuple[platform, encoding: int, bytes: string]]
+): string =
+  result = be16(0, subtables.len)
+  var body = ""
+  for subtable in subtables:
+    result.add be16(subtable.platform, subtable.encoding)
+    result.add be32(4 + 8 * subtables.len + body.len)
+    body.add subtable.bytes
+  result.add body
+
+func cmapBytes*(): string =
+  ## Builds a subtable of format 0: "A" is glyph 1, byte 255 is glyph 3.
+  result = be16(0, 262, 0)
+  for code in 0 .. 255:
+    result.add(
+      case code
+      of 65: '\1'
+      of 255: '\3'
+      else: '\0'
+    )
+
+func cmapSegments*(): string =
+  ## Builds a subtable of format 4. Codes 0x20 to 0x22 are glyphs 1 to 3 by their delta. Codes
+  ## 0x41 to 0x43 are glyphs 3, none and 2 by the array at the end, with a delta of 1.
+  be16(4, 46, 0, 6, 4, 1, 2) & be16(0x22, 0x43, 0xFFFF) & be16(0) &
+    be16(0x20, 0x41, 0xFFFF) & be16(-0x1F, 1, 1) & be16(0, 4, 0) & be16(2, 0, 1)
+
+func cmapRun*(): string =
+  ## Builds a subtable of format 6: codes 0xF041 to 0xF043 are glyphs 2, none and 1.
+  be16(6, 16, 0, 0xF041, 3, 2, 0, 1)
+
+func cmapGroups*(): string =
+  ## Builds a subtable of format 12: "a" and "b" are glyphs 1 and 2, U+1F600 is glyph 3.
+  be16(12, 0) & be32(40, 0, 2) & be32(0x61, 0x62, 1) & be32(0x1F600, 0x1F600, 3)
+
 proc fontSeeds*(): seq[string] =
   ## Builds a corpus with each kind of table the parser reads.
   let names = nameTable(
@@ -106,6 +142,15 @@ proc fontSeeds*(): seq[string] =
     fontFile(all & (tag: "CFF ", bytes: "\1\0\4\1"), version = "OTTO"),
     collection([all, requiredTables()]),
   ]
+  let cmaps = [
+    (3, 1, cmapSegments()),
+    (1, 0, cmapBytes()),
+    (3, 0, cmapRun()),
+    (3, 10, cmapGroups()),
+  ]
+  result.add fontFile(requiredTables() & (tag: "cmap", bytes: cmapTable(cmaps)))
+  for cmap in cmaps:
+    result.add fontFile(requiredTables() & (tag: "cmap", bytes: cmapTable([cmap])))
   for format in [0x10000, 0x25000, 0x30000]:
     result.add fontFile(requiredTables() & (tag: "post", bytes: postTable(format)))
 
@@ -130,6 +175,36 @@ proc checkGlyphs(font: SfntFont) {.raises: [].} =
     except PdfError:
       discard
 
+proc checkCharacters(font: SfntFont) {.raises: [].} =
+  const Codes = [
+    low(int32).int,
+    -1,
+    0,
+    0x20,
+    0x41,
+    0x42,
+    0x61,
+    0xFF,
+    0x100,
+    0xF041,
+    0xFFFF,
+    0x10000,
+    0x1F600,
+    high(int32).int,
+  ]
+  for code in Codes:
+    try:
+      doAssert font.glyphOf(Rune(code)) in 0 ..< font.glyphCount
+    except PdfError:
+      discard
+    for (platform, encoding) in [(0, 3), (1, 0), (3, 0), (3, 1), (3, 10)]:
+      try:
+        let glyph = font.glyphOf(platform, encoding, code)
+        doAssert glyph in 0 ..< font.glyphCount
+        doAssert glyph == 0 or font.hasCmap(platform, encoding)
+      except PdfError:
+        discard
+
 proc checkFont*(data: openArray[byte]) {.raises: [].} =
   ## A font file must be refused with a PDF error or answer every question within its bounds.
   var file = newString(data.len)
@@ -143,6 +218,7 @@ proc checkFont*(data: openArray[byte]) {.raises: [].} =
       doAssert font.unitsPerEm > 0
       checkTables(font)
       checkGlyphs(font)
+      checkCharacters(font)
     except PdfError:
       discard
 

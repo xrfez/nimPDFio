@@ -1,9 +1,11 @@
 ## Reads fonts that the test builds byte by byte.
 ## Before the module existed, importing it failed. Removing any one of its checks (bytes left
 ## in a table, table inside the file, required tables, file type, font number, units per em,
-## glyph count and limit, width count) breaks a case below.
+## glyph count and limit, width count) breaks a case below. So does removing a bound of a
+## character search or a check of what a character table claims.
 
 import std/[assertions, options, random, strutils]
+from std/unicode import Rune
 import nimPDFio/limits
 import nimPDFio/fonts/sfnt
 import ./fuzz/ffontsfnt
@@ -268,6 +270,168 @@ block os2:
   let shortest = parseSfnt(fontWith("OS/2", os2Table(0)[0 ..< 68]), NoLimit).os2.get
   doAssert shortest.weightClass == 700 and shortest.typoAscent == 0
   refused("ends early", fontWith("OS/2", os2Table(4)[0 ..< 60]))
+
+proc cmapFont(
+    subtables: varargs[tuple[platform, encoding: int, bytes: string]]
+): string =
+  fontWith("cmap", cmapTable(subtables))
+
+template glyphsAre(platform, encoding: int, bytes: string, expected: untyped) =
+  ## Checks (code, glyph) pairs of one subtable.
+  block:
+    let font = parseSfnt(cmapFont((platform, encoding, bytes)), NoLimit)
+    for (code, glyph) in expected:
+      let found = font.glyphOf(platform, encoding, code)
+      doAssert found == glyph, "code " & $code & " gave glyph " & $found
+
+block byteCodes:
+  glyphsAre(1, 0, cmapBytes()):
+    [(65, 1), (255, 3), (0, 0), (66, 0), (-1, 0), (256, 0), (65 + 256, 0)]
+
+block segmentCodes:
+  glyphsAre(3, 1, cmapSegments()):
+    [
+      (0x1F, 0),
+      (0x20, 1),
+      (0x21, 2),
+      (0x22, 3), # by delta
+      (0x23, 0),
+      (0x40, 0), # between the segments
+      (0x41, 3),
+      (0x42, 0),
+      (0x43, 2), # by idRangeOffset, 0x42 without a glyph
+      (0x44, 0),
+      (0xFFFE, 0),
+      (0xFFFF, 0),
+      (0x10020, 0),
+      (-1, 0),
+    ]
+  # Without the closing segment, nothing follows the last one.
+  let single = be16(4, 24, 0, 2, 2, 0, 0) & be16(0x22, 0, 0x20, -0x1F, 0)
+  glyphsAre(3, 1, single):
+    [(0x20, 1), (0x22, 3), (0x23, 0), (0xFFFF, 0)]
+
+block runOfCodes:
+  glyphsAre(3, 0, cmapRun()):
+    [
+      (0xF040, 0),
+      (0xF041, 2),
+      (0xF042, 0),
+      (0xF043, 1),
+      (0xF044, 0),
+      (0x41, 0),
+      (-1, 0),
+    ]
+
+block groupedCodes:
+  glyphsAre(3, 10, cmapGroups()):
+    [
+      (0x60, 0),
+      (0x61, 1),
+      (0x62, 2),
+      (0x63, 0),
+      (0x1F5FF, 0),
+      (0x1F600, 3),
+      (0x1F601, 0),
+      (-1, 0),
+    ]
+  let many = block:
+    var groups = ""
+    for i in 0 ..< 1000:
+      groups.add be32(10 * i, 10 * i + 4, i mod 3)
+    parseSfnt(
+      cmapFont((3, 10, be16(12, 0) & be32(16 + groups.len, 0, 1000) & groups)), NoLimit
+    )
+  for code in 0 .. 10_010:
+    let inside = code < 10_000 and code mod 10 <= 4
+    let glyph =
+      if inside:
+        code div 10 mod 3 + code mod 10
+      else:
+        0
+    # The font has 4 glyphs, so a greater number is no glyph.
+    doAssert many.glyphOf(Rune(code)) == (if glyph < 4: glyph else: 0)
+
+block missingGlyphs:
+  # A glyph number the font does not have, up to one that needs 33 bits.
+  let groups =
+    be16(12, 0) & be32(40, 0, 2) & be32(1, 1, 4) & be32(2, 0xFFFFFFFF, 0xFFFFFFFF)
+  glyphsAre(3, 10, groups):
+    [(1, 0), (2, 0), (0x10FFFF, 0)]
+
+block unicodeTables:
+  proc glyphs(
+      subtables: varargs[tuple[platform, encoding: int, bytes: string]]
+  ): seq[int] =
+    ## The glyphs of space, "a" and "A": which one is found tells the table that was asked.
+    let font = parseSfnt(cmapFont(subtables), NoLimit)
+    for c in " aA":
+      result.add font.glyphOf(Rune(c))
+
+  let
+    segments = cmapSegments()
+    groups = cmapGroups()
+    variants = be16(14) & be32(10, 0)
+  doAssert glyphs((0, 3, segments)) == [1, 0, 3]
+  doAssert glyphs((0, 4, groups), (3, 1, segments)) == [0, 1, 0]
+  doAssert glyphs((3, 1, segments), (3, 10, groups)) == [0, 1, 0]
+  doAssert glyphs((0, 3, cmapBytes()), (3, 1, segments)) == [1, 0, 3]
+  doAssert glyphs((0, 4, segments), (3, 10, groups)) == [0, 1, 0]
+  doAssert glyphs((3, 1, segments), (3, 1, groups)) == [1, 0, 3], "the first one counts"
+  doAssert glyphs((0, 5, variants), (3, 1, segments)) == [1, 0, 3]
+  doAssert glyphs((3, 1, segments), (3, 10, be16(13))) == [1, 0, 3],
+    "format 13 is not read"
+  # None of these is a Unicode table.
+  doAssert glyphs((0, 5, variants)) == [0, 0, 0]
+  doAssert glyphs((3, 0, segments), (1, 0, cmapBytes())) == [0, 0, 0]
+  doAssert parseSfnt(fontFile(requiredTables()), NoLimit).glyphOf(Rune('A')) == 0
+
+block chosenTables:
+  let font = parseSfnt(
+    cmapFont((1, 0, cmapBytes()), (3, 0, cmapRun()), (3, 2, be16(2))), NoLimit
+  )
+  doAssert font.hasCmap(1, 0) and font.hasCmap(3, 0) and font.hasCmap(3, 2)
+  doAssert not font.hasCmap(3, 1)
+  doAssert font.glyphOf(1, 0, 65) == 1
+  doAssert font.glyphOf(3, 0, 0xF041) == 2
+  doAssert font.glyphOf(3, 1, 65) == 0
+  try:
+    discard font.glyphOf(3, 2, 65)
+    doAssert false, "expected an unsupported format"
+  except PdfUnsupportedError as error:
+    doAssert error.feature == "cmap format 2"
+  doAssertRaises PdfUnsupportedError:
+    discard parseSfnt(cmapFont((3, 10, be16(13))), NoLimit).glyphOf(Rune('A'))
+
+block damagedCmaps:
+  refused("ends early", fontWith("cmap", be16(0)))
+  refused("ends early", fontWith("cmap", be16(0, 65535, 3, 1, 0)))
+  refused("ends early", fontWith("cmap", be16(0, 1, 3, 1) & be32(12)))
+  refused("ends early", fontWith("cmap", be16(0, 1, 3, 1) & be32(0xFFFFFFFF)))
+  refused("ends early", cmapFont((1, 0, cmapBytes()[0 .. ^2])))
+  refused("ends early", cmapFont((3, 1, be16(4, 10, 0, 65535, 0))))
+  refused("ends early", cmapFont((3, 1, cmapSegments()[0 ..< 38])))
+  refused("ends early", cmapFont((3, 0, be16(6, 10, 0, 0, 65535))))
+  refused("ends early", cmapFont((3, 0, cmapRun()[0 .. ^2])))
+  refused("ends early", cmapFont((3, 10, be16(12, 0) & be32(16, 0, 65535))))
+  refused("ends early", cmapFont((3, 10, be16(12, 0) & be32(16, 0, 0xFFFFFFFF))))
+  refused("ends early", cmapFont((3, 10, cmapGroups()[0 .. ^2])))
+  # An idRangeOffset is followed only for a character of its segment.
+  let cut = parseSfnt(cmapFont((3, 1, cmapSegments()[0 .. ^3])), NoLimit)
+  doAssert cut.glyphOf(Rune(0x41)) == 3
+  syntaxError("ends early"):
+    discard cut.glyphOf(Rune(0x43))
+  # The length field says nothing: here it is 0.
+  let wrongLength =
+    parseSfnt(cmapFont((3, 1, cmapSegments().patched(2, be16(0)))), NoLimit)
+  doAssert wrongLength.glyphOf(Rune(0x20)) == 1
+
+block unsortedSegments:
+  # Searching must end, and give a glyph of the font.
+  let backwards = be16(12, 0) & be32(52, 0, 3) & be32(9, 9, 1, 5, 5, 2, 1, 1, 3)
+  let font = parseSfnt(cmapFont((3, 10, backwards)), NoLimit)
+  for code in 0 .. 10:
+    doAssert font.glyphOf(Rune(code)) in 0 .. 3
 
 block fuzzTwin:
   # The same checks as the fuzz target: every seed whole, cut short and with changed bytes.
