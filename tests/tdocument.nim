@@ -1,8 +1,10 @@
 ## Initially initPdfDocument was missing. Disabling node rollover breaks
 ## the 32-child bound. Keeping a copy of each stream breaks the heap limit.
 ## Metadata and input checks were removed separately.
+## The Content overload was missing. Disabling font reuse and empty font
+## omission separately broke the page resources. The README table was missing.
 
-import std/[assertions, strutils]
+import std/[assertions, macros, strutils]
 import nimPDFio
 
 const Sheet = PageSize(width: 612.5, height: 792)
@@ -146,3 +148,66 @@ block retainedMemory:
   doAssert peak < 512 * 1024, "retained page data"
   d.finish()
   doAssert d.take().endsWith("%%EOF\n")
+
+proc fontPages(): string =
+  var doc = initPdfDocument()
+  var regular, bold, both, drawing: Content
+  regular.text(1, 2, sfCourier, 10, "±3°")
+  bold.text(1, 2, sfCourierBold, 11, "Title")
+  both = bold
+  both.text(1, 20, sfCourier, 10, "body")
+  drawing.line(1, 2, 3, 4, 1)
+  result = doc.take()
+  for bad in [0.0, NaN, Inf, 1e13]:
+    doAssertRaises PdfValueError:
+      doc.addPage(PageSize(width: bad, height: 792), both)
+    doAssert doc.take() == "", "font written before checking page size"
+  for page in [regular, both, bold, regular, drawing, Content()]:
+    doc.addPage(Sheet, page)
+    let chunk = doc.take()
+    doAssert "\nstream\n" & page.bytes & "\nendstream" in chunk
+    doAssert "/Type/Page/" in chunk
+    result.add chunk
+  doc.finish()
+  result.add doc.take()
+  doAssertRaises AssertionDefect:
+    doc.addPage(Sheet, regular)
+
+block fontResources:
+  let pdf = fontPages()
+  doAssert pdf == fontPages()
+  doAssert pdf.count("/Type/Font/") == 2, "expected one object per font"
+  let objects = pdf.objectsByNumber()
+  var page = 0
+  const expected =
+    [{sfCourier}, {sfCourier, sfCourierBold}, {sfCourierBold}, {sfCourier}, {}, {}]
+  for body in objects:
+    if "/Type/Page/" in body:
+      if expected[page] == {}:
+        doAssert "/Resources<<>>" in body, "unexpected fonts on a text-free page"
+      else:
+        var keys = ""
+        for font in expected[page]:
+          let key = "/" & $font & " "
+          let id = body.numberAfter(key)
+          keys.add key & $id & " 0 R"
+          doAssert objects[id] ==
+            "<</Type/Font/Subtype/Type1/BaseFont/" & $font &
+            "/Encoding/WinAnsiEncoding>>"
+        doAssert "/Resources<</Font<<" & keys & ">>>>" in body, "wrong page fonts"
+      inc page
+  doAssert page == expected.len
+
+macro readmeTable(): untyped =
+  const readme = staticRead("../README.md").replace("\r\n", "\n")
+  let start = readme.find("```nim\n") + "```nim\n".len
+  let stop = readme.find("\n```", start)
+  doAssert stop > start, "missing README table"
+  result = parseStmt(readme[start ..< stop])
+
+readmeTable()
+doAssert tablePdf.count("/Type/Page/") == 2
+doAssert "(1 of 2) Tj" in tablePdf and "(2 of 2) Tj" in tablePdf
+doAssert tablePdf.count(" re f Q") == 2
+doAssert tablePdf.count(" l S Q") == 50
+doAssert tablePdf.endsWith("%%EOF\n")

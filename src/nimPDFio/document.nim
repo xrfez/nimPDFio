@@ -1,8 +1,8 @@
-## Writes a PDF one page at a time from caller-supplied content streams.
+## Writes a PDF one page at a time from drawing operations or raw streams.
 
 from std/strutils import allCharsInSet
 from std/unicode import runes, validateUtf8
-import ./[objects, serialize, filewriter]
+import ./[objects, serialize, filewriter, stdfonts, content]
 
 const MaxKids = 32
 
@@ -16,10 +16,12 @@ type
     count: int
 
   PdfDocument* = object
-    ## Owns a file writer and one unfinished page tree node per level.
+    ## Owns a file writer, standard font references and one unfinished page
+    ## tree node per level.
     ## Start with `initPdfDocument` and write at least one page before `finish`.
     writer: PdfWriter
     info: PdfRef
+    fonts: array[StandardFont, PdfRef]
     levels: seq[PageNode]
 
 proc addUnit(bytes: var string, unit: int) =
@@ -82,13 +84,27 @@ proc appendChild(d: var PdfDocument, level: int, child: PdfRef, count: int): Pdf
   d.levels[level].count += count
   result = d.levels[level].id
 
-proc addPage*(
-    d: var PdfDocument, size: PageSize, content: sink string, resources = PdfDict()
+proc fontResources(d: var PdfDocument, used: set[StandardFont]): PdfDict =
+  var fonts: PdfDict
+  for font in used:
+    if d.fonts[font].num == 0:
+      var dict: PdfDict
+      dict["Type"] = toPdf(PdfName("Font"))
+      dict["Subtype"] = toPdf(PdfName("Type1"))
+      dict["BaseFont"] = toPdf(PdfName($font))
+      dict["Encoding"] = toPdf(PdfName("WinAnsiEncoding"))
+      d.fonts[font] = d.writer.add(toPdf(dict))
+    fonts[$font] = toPdf(d.fonts[font])
+  result = PdfDict()
+  result["Font"] = toPdf(fonts)
+
+proc writePage(
+    d: var PdfDocument,
+    size: PageSize,
+    content: sink string,
+    resources: PdfDict,
+    used: set[StandardFont],
 ) =
-  ## Writes a page and its uncompressed content bytes immediately.
-  ## The media box starts at (0, 0). Dimensions must be positive and
-  ## representable at six decimal places. Invalid dimensions or resources
-  ## raise `PdfValueError`. Adding a page after `finish` is a programming error.
   if not (size.width >= 1e-6 and size.height >= 1e-6):
     raise newException(
       PdfValueError, "PDF page dimensions must be at least 0.000001 points"
@@ -97,15 +113,33 @@ proc addPage*(
   page["Type"] = toPdf(PdfName("Page"))
   page["MediaBox"] = toPdf(@[toPdf(0), toPdf(0), toPdf(size.width), toPdf(size.height)])
   page["Resources"] = toPdf(resources)
-  # Validate caller values before committing a stream or changing the tree.
+  # Validate caller values before writing even the first font object.
   var check = ""
   check.addPdf(toPdf(page))
+  if used != {}:
+    page["Resources"] = toPdf(d.fontResources(used))
 
   let stream = PdfObject(kind: pkStream, streamData: content)
   page["Contents"] = toPdf(d.writer.add(stream))
   let id = d.writer.reserve()
   page["Parent"] = toPdf(d.appendChild(0, id, 1))
   d.writer.put(id, toPdf(page))
+
+proc addPage*(
+    d: var PdfDocument, size: PageSize, content: sink string, resources = PdfDict()
+) =
+  ## Writes a page and its uncompressed content bytes immediately.
+  ## The media box starts at (0, 0). Dimensions must be positive and
+  ## representable at six decimal places. Invalid dimensions or resources
+  ## raise `PdfValueError`. Adding a page after `finish` is a programming error.
+  d.writePage(size, content, resources, {})
+
+proc addPage*(d: var PdfDocument, size: PageSize, content: Content) =
+  ## Writes a page immediately with exactly the fonts selected by `content`.
+  ## Pages in the same document share each font object. The media box starts
+  ## at (0, 0). Dimensions outside 0.000001 to 1e12 points or non-finite
+  ## dimensions raise `PdfValueError`. Adding after `finish` is a programming error.
+  d.writePage(size, content.bytes, PdfDict(), content.fonts)
 
 proc take*(d: var PdfDocument): string {.inline.} =
   ## Transfers pending file bytes. Store each chunk in order, including the
