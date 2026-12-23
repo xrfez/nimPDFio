@@ -151,6 +151,12 @@ proc fontSeeds*(): seq[string] =
   result.add fontFile(requiredTables() & (tag: "cmap", bytes: cmapTable(cmaps)))
   for cmap in cmaps:
     result.add fontFile(requiredTables() & (tag: "cmap", bytes: cmapTable([cmap])))
+  # The first subtable is longer than it says, and the second entry leads into it.
+  let long = be16(4, 32) & cmapSegments()[4 .. ^1]
+  let nested =
+    be16(0, 3, 3, 1) & be32(28) & be16(3, 0) & be32(36) & be16(1, 0) &
+    be32(28 + long.len) & long & cmapBytes()
+  result.add fontFile(requiredTables() & (tag: "cmap", bytes: nested))
   # Cut short, these end inside a table that a font can be read without.
   let required = requiredTables()
   result.add fontFile([required[0], required[1], required[3], required[2]])

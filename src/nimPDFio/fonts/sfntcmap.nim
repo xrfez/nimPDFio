@@ -2,11 +2,15 @@
 ## that all font tables share.
 ##
 ## A table is the range of its bytes in the font file. Every read takes a position in the
-## table and raises `PdfSyntaxError` when the table has no such bytes. A subtable ends at the
-## next one, or at its own length when that is shorter and another subtable follows.
+## table and raises `PdfSyntaxError` when the table has no such bytes. A subtable may use all
+## bytes from its start to the end of the cmap table: its own counts say how many it does.
 
-import std/[algorithm, options, tables]
+import std/[options, tables]
 import ../limits
+
+const MaxSubtables = 64
+  ## How many different subtables of one font are read. Each is checked code by code, and a
+  ## small file can lay thousands over one another.
 
 type
   CmapKey* = tuple[platform, encoding: int]
@@ -14,8 +18,7 @@ type
 
   Subtable = object
     format: int
-    bytes: Slice[int]
-      ## From this subtable's start to the next one, or to its length when that is shorter.
+    bytes: Slice[int] ## From this subtable's start to the end of the whole cmap table.
 
   Segment = object ## One range of codes in a subtable of format 4.
     first, last: int
@@ -25,7 +28,8 @@ type
 
   Cmap* = object ## The character tables of a font. The default value has none.
     damaged*: bool
-      ## Whether a character table was left out, or kept though it does not fit the font.
+      ## Whether a character table was left out, or kept though it is out of order or leads to
+      ## a glyph the font does not have.
     subtables: Table[CmapKey, Subtable]
     unicode: CmapKey ## The best Unicode table. Without one, a key that is not there.
 
@@ -165,63 +169,19 @@ func unicodeGlyph*(cmap: Cmap, data: string, code: int64): int64 =
   ## Finds the glyph of a Unicode character as `glyph` does, in the best Unicode table.
   cmap.glyph(data, cmap.unicode, code)
 
-func declaredLength(data: string, table: Slice[int], start: int64): int64 =
-  ## The length a subtable claims, or 0 when the field is missing or itself 0.
-  if start >= 0 and start + 4 <= table.len:
-    case u16At(data, table, start)
-    of 0, 4, 6:
-      result = u16At(data, table, start + 2)
-    of 12:
-      if start + 8 <= table.len:
-        result = u32At(data, table, start + 4)
-    else:
-      discard
-
-func subtableFinish(start, nextStart, length, tableLen: int64): int64 =
-  ## Where the subtable's bytes end. The last one runs to the end of the cmap: a length of 0,
-  ## and a format 4 length, is often shorter than the bytes that are there.
-  result = tableLen
-  if nextStart < result:
-    result = nextStart
-  if nextStart < tableLen and length > 0 and start + length < result:
-    result = start + length
-  if result < start:
-    result = start
-
-proc followingStarts(starts: seq[int64], tableLen: int64): Table[int64, int64] =
-  ## The next different offset after each subtable, or the end of the cmap.
-  var ordered = starts
-  ordered.sort()
-  var unique = newSeq[int64]()
-  var previous = low(int64)
-  for start in ordered:
-    if start != previous:
-      unique.add start
-      previous = start
-  for i, start in unique:
-    if i + 1 < unique.len:
-      result[start] = unique[i + 1]
-    else:
-      result[start] = tableLen
-
-func endsAscend(data: string, table: Slice[int]): bool =
-  ## Whether format 4 end codes are strictly ascending, as a binary search requires.
+func bytesFit(data: string, table: Slice[int], glyphCount: int): bool =
+  ## Format 0 stores a glyph in one byte, so none can pass a font of more than 255 glyphs.
   result = true
-  var previous = -1
-  for i in 0 ..< segmentCount(data, table):
-    let last = u16At(data, table, 14 + 2 * i)
-    if last <= previous:
-      return false
-    previous = last
+  if glyphCount <= 255:
+    for i in 0 .. 255:
+      if ord(data[table.a + 6 + i]) >= glyphCount:
+        return false
 
 func rangeFits(first, last, delta, glyphCount: int): bool =
   ## Whether every glyph a delta segment names is one the font has. A wrap includes 65535.
-  if first > last:
-    result = true
-  else:
-    let low = (first + delta) and 0xFFFF
-    let high = (last + delta) and 0xFFFF
-    result = high >= low and high < glyphCount
+  let low = (first + delta) and 0xFFFF
+  let high = (last + delta) and 0xFFFF
+  result = high >= low and high < glyphCount
 
 func storedFit(
     data: string, table: Slice[int], at: int64, count, delta, glyphCount: int
@@ -233,87 +193,77 @@ func storedFit(
     if glyph != 0 and ((glyph + delta) and 0xFFFF) >= glyphCount:
       return false
 
-func listedFits(
-    data: string, table: Slice[int], segment: Segment, glyphCount: int
-): bool =
-  ## Whether every listed glyph number, after its delta, is one the font has. 0 is no glyph.
-  if segment.glyphs == 0 or segment.first > segment.last:
-    result = true
-  else:
-    result = storedFit(
-      data,
-      table,
-      segment.glyphs,
-      segment.last - segment.first + 1,
-      segment.delta,
-      glyphCount,
-    )
-
-func segmentsFit(data: string, table: Slice[int], glyphCount: int): bool =
-  result = true
+func segmentsDoubtful(data: string, table: Slice[int], glyphCount: int): bool =
+  ## Format 4: whether the segments are out of order, so that a search can miss a code, or a
+  ## code leads to a glyph the font does not have.
+  ##
+  ## A search stops at the first segment that ends at the code or later, so a segment answers
+  ## only the codes above the end before it. No code is looked at twice: 65,536 at most.
+  var answered = -1 # The highest end so far.
   for i in 0 ..< segmentCount(data, table):
     let segment = segmentAt(data, table, i)
-    if segment.glyphs == 0:
-      if not rangeFits(segment.first, segment.last, segment.delta, glyphCount):
-        return false
-    elif not listedFits(data, table, segment, glyphCount):
-      return false
+    if segment.last < answered:
+      return true
+    let first = max(segment.first, answered + 1)
+    if first <= segment.last:
+      let count = segment.last - first + 1
+      let fits =
+        if segment.glyphs == 0:
+          rangeFits(first, segment.last, segment.delta, glyphCount)
+        else:
+          storedFit(
+            data,
+            table,
+            segment.glyphs + 2 * (first - segment.first),
+            count,
+            segment.delta,
+            glyphCount,
+          )
+      if not fits:
+        return true
+    answered = segment.last
 
-func bytesFit(data: string, table: Slice[int], glyphCount: int): bool =
-  ## Format 0 stores a glyph in one byte, so none can pass a font of more than 255 glyphs.
-  result = true
-  if glyphCount <= 255:
-    for i in 0 .. 255:
-      if ord(data[table.a + 6 + i]) >= glyphCount:
-        return false
-
-func runFits(data: string, table: Slice[int], glyphCount: int): bool =
-  result = storedFit(data, table, 10, u16At(data, table, 8), 0, glyphCount)
-
-func groupsFit(data: string, table: Slice[int], glyphCount: int): bool =
-  result = true
-  let limit = int64(glyphCount)
-  let groups = u32At(data, table, 12)
-  for i in 0 ..< groups:
+func groupsDoubtful(data: string, table: Slice[int], glyphCount: int): bool =
+  ## Format 12, as for format 4. A group's glyphs rise with its codes: the last is the highest.
+  var answered = -1'i64
+  for i in 0 ..< u32At(data, table, 12):
     let first = u32At(data, table, 16 + 12 * i)
     let last = u32At(data, table, 20 + 12 * i)
-    let startGlyph = u32At(data, table, 24 + 12 * i)
-    if first <= last and (startGlyph >= limit or startGlyph + last - first >= limit):
-      return false
+    if last < answered:
+      return true
+    if max(first, answered + 1) <= last:
+      if u32At(data, table, 24 + 12 * i) + (last - first) >= glyphCount:
+        return true
+    answered = last
 
-func glyphsFit(data: string, subtable: Subtable, glyphCount: int): bool =
-  ## Whether the subtable names only glyphs the font has. A format not read here is not scanned.
+func doubtful(data: string, subtable: Subtable, glyphCount: int): bool =
+  ## Whether the subtable's codes are out of order, or one leads to a glyph the font does not
+  ## have. A format not read here is not looked at.
   case subtable.format
   of 0:
-    result = bytesFit(data, subtable.bytes, glyphCount)
+    result = not bytesFit(data, subtable.bytes, glyphCount)
   of 4:
-    result = segmentsFit(data, subtable.bytes, glyphCount)
+    result = segmentsDoubtful(data, subtable.bytes, glyphCount)
   of 6:
-    result = runFits(data, subtable.bytes, glyphCount)
+    let count = u16At(data, subtable.bytes, 8)
+    result = not storedFit(data, subtable.bytes, 10, count, 0, glyphCount)
   of 12:
-    result = groupsFit(data, subtable.bytes, glyphCount)
+    result = groupsDoubtful(data, subtable.bytes, glyphCount)
   else:
-    result = true
+    result = false
 
-func readSubtable(
-    data: string, table: Slice[int], start, finish: int64, uncheckedSegments: var int
-): Subtable =
-  ## Checks that the subtable holds what its counts claim, in `start ..< finish`.
-  ##
-  ## Raises `PdfSyntaxError` also when it has more than `uncheckedSegments` segments. Else
-  ## these are taken off.
+func readSubtable(data: string, table: Slice[int], start: int64): Subtable =
+  ## Checks that what the subtable's counts claim lies between its start and the end of the
+  ## cmap. Its length field and the start of another subtable do not end it: in a sound font
+  ## the length can be too small for its 16 bits, and a damaged entry can lead anywhere.
   let format = u16At(data, table, start)
-  let bytes = table.a + int(start) .. table.a + int(finish) - 1
+  let bytes = table.a + int(start) .. table.b
   result = Subtable(format: format, bytes: bytes)
   case result.format
   of 0:
     requireBytes(bytes, 0, 6 + 256)
   of 4:
-    let segments = segmentCount(data, bytes)
-    requireBytes(bytes, 0, 16 + 8 * segments)
-    if segments > uncheckedSegments:
-      raise syntaxError(bytes.a, "too many overlapping character tables")
-    uncheckedSegments -= segments
+    requireBytes(bytes, 0, 16 + 8 * segmentCount(data, bytes))
     checkSegments(data, bytes)
   of 6:
     requireBytes(bytes, 0, 10 + 2 * u16At(data, bytes, 8))
@@ -322,12 +272,10 @@ func readSubtable(
   else:
     discard
 
-func soundSubtable(
-    data: string, table: Slice[int], start, finish: int64, uncheckedSegments: var int
-): Option[Subtable] =
+func soundSubtable(data: string, table: Slice[int], start: int64): Option[Subtable] =
   ## Reads a subtable, none when it is damaged.
   try:
-    result = some(readSubtable(data, table, start, finish, uncheckedSegments))
+    result = some(readSubtable(data, table, start))
   except PdfSyntaxError:
     result = none(Subtable)
 
@@ -350,65 +298,34 @@ func unicodeRank(key: CmapKey, format: int): int =
   if result > 0 and format in [0, 4, 6, 12]:
     result += 4
 
-func cmapEntries(
-    data: string, table: Slice[int], count: int
-): seq[tuple[key: CmapKey, start: int64]] =
-  ## The entries whose bytes are not already inside a subtable. A count can claim entries
-  ## that are really the first subtable's own bytes.
-  let claimed = min(count, max(0, (table.len - 4) div 8))
-  var earliest = int64(table.len)
-  var i = 0
-  while i < claimed and int64(4 + 8 * i) < earliest:
-    let entry = 4 + 8 * i
-    let start = u32At(data, table, entry + 4)
-    result.add ((u16At(data, table, entry), u16At(data, table, entry + 2)), start)
-    let entryEnd = int64(entry + 8)
-    if start >= entryEnd and start < earliest:
-      earliest = start
-    i += 1
-
-proc parseCmap*(data: string, table: Slice[int], glyphCount: int): Cmap =
+func parseCmap*(data: string, table: Slice[int], glyphCount: int): Cmap =
   ## Reads which character tables a font has. An empty range gives a cmap without any.
   ## `glyphCount` is how many glyphs the font has.
   ##
-  ## Leaves out a character table that is too short for the counts it claims, and says so in
-  ## `Cmap.damaged`. One that names a glyph the font does not have, or whose format 4 end
-  ## codes do not ascend, is kept and marked damaged: a search can still find some codes.
+  ## Each character table is read by its own counts, anywhere inside the cmap table. One whose
+  ## counts lead past the end, or that comes after 64 others, is left out. One whose codes are
+  ## out of order, or lead to a glyph the font does not have, is kept. `Cmap.damaged` tells of
+  ## both.
   ##
   ## Raises `PdfSyntaxError` when the cmap table ends before its number of entries.
   if table.len > 0:
     let count = u16At(data, table, 2)
-    let entries = cmapEntries(data, table, count)
-    result.damaged = entries.len < count
+    let present = min(count, (table.len - 4) div 8)
+    result.damaged = present < count
     var bestRank = 0
     var subtables = initTable[int64, Option[Subtable]]() # By where they start.
-    # Each of up to 65,535 entries can point at many segments, so their number is limited to
-    # bound the time. A table has at most one segment for 8 of its bytes: this is enough for
-    # any 8 subtables, so that a damaged one does not use up what the others need.
-    var uncheckedSegments = table.len
-    var starts = newSeq[int64]()
-    for entry in entries:
-      starts.add entry.start
-    let following = followingStarts(starts, table.len)
-    for entry in entries:
-      let key = entry.key
-      let start = entry.start
+    for i in 0 ..< present:
+      let entry = 4 + 8 * i
+      let key = (u16At(data, table, entry), u16At(data, table, entry + 2))
+      let start = u32At(data, table, entry + 4)
       if start notin subtables:
-        let finish = subtableFinish(
-          start,
-          following.getOrDefault(start, int64(table.len)),
-          declaredLength(data, table, start),
-          table.len,
-        )
-        let read = soundSubtable(data, table, start, finish, uncheckedSegments)
-        subtables[start] = read
+        var read = none(Subtable)
+        if subtables.len < MaxSubtables:
+          read = soundSubtable(data, table, start)
         if read.isSome:
-          let kept = read.get
-          if kept.format == 4:
-            if not endsAscend(data, kept.bytes):
-              result.damaged = true
-          if not glyphsFit(data, kept, glyphCount):
+          if doubtful(data, read.get, glyphCount):
             result.damaged = true
+        subtables[start] = read
       let subtable = subtables.getOrDefault(start)
       if subtable.isNone:
         result.damaged = true

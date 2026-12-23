@@ -9,10 +9,10 @@
 ##
 ## The glyphs can be sound without the tables name, post, OS/2 and cmap, so damage in these
 ## never raises. Of name and cmap only the damaged records and character tables are left out,
-## while a damaged post or OS/2 counts as missing. A character table that names a glyph the
-## font does not have is kept and listed: `glyphOf` gives 0 for that character. When the file
-## was cut off, the last table in it is read as far as it goes. `SfntFont.damagedTables`
-## names every table concerned.
+## while a damaged post or OS/2 counts as missing. A character table whose codes are out of
+## order, or lead to a glyph the font does not have, is kept and listed: `glyphOf` gives 0 for
+## a character that is not found, or has no such glyph. When the file was cut off, the last
+## table in it is read as far as it goes. `SfntFont.damagedTables` names every table concerned.
 ##
 ## A damaged table that `parseSfnt` does not read is reported by `tableRange`.
 
@@ -64,8 +64,10 @@ type
     damagedTables*: seq[string]
       ## The tags of the tables that are damaged and yet did not raise. name, post, OS/2 and
       ## cmap were left out, in part or whole. Other names or characters can still be there.
-      ## cmap is also listed when a character table names a glyph the font does not have
-      ## (`glyphOf` gives 0 for that character), or its format 4 end codes do not ascend.
+      ## cmap is also listed when a font has more than 64 different character tables (the
+      ## others are left out), when a character's glyph is one the font does not have, and when
+      ## the ranges of codes in formats 4 and 12 are out of order. `glyphOf` then gives 0 for
+      ## the characters concerned.
       ## hmtx is shorter than hhea claims or runs past the end of the file. Glyphs without a
       ## width then have the last one it holds, or 0.
     data: string
