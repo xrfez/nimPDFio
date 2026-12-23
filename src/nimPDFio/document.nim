@@ -2,7 +2,7 @@
 
 import std/[options, tables, times]
 import ./[objects, filewriter, stdfonts, content, textstring]
-import ./codecs/deflate
+import nimDeflate/deflate
 
 const
   MaxKids = 32
@@ -139,7 +139,9 @@ proc contentStream(content: sink string, compressionLevel: int): PdfObject =
   ## A page's stream, packed only where that makes the file smaller.
   var packed = ""
   if compressionLevel > 0:
-    packed = deflate(content.toOpenArrayByte(0, content.high), compressionLevel)
+    # Room for one stored block, so a small page is packed without growing.
+    packed = newStringOfCap(min(content.len, 65535) + 11)
+    packed.addDeflate(content.toOpenArrayByte(0, content.high), compressionLevel)
   if packed.len > 0 and
       packed.len + ($packed.len).len + FilterEntry.len < content.len + ($content.len).len:
     var dict: PdfDict

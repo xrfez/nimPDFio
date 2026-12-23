@@ -44,15 +44,13 @@ or names a file that is gone.
 - `src/nimPDFio/codecs/ascii.nim` decodes ASCIIHex and ASCII85 stream data.
 - `src/nimPDFio/codecs/runlength.nim` decodes run-length stream data.
 - `src/nimPDFio/codecs/predictor.nim` undoes TIFF and PNG prediction.
-- `src/nimPDFio/codecs/deflate.nim` compresses bytes into a zlib stream.
-- `src/nimPDFio/codecs/huffman.nim` builds Huffman codes and writes bits for the compressor.
-- `src/nimPDFio/inflate.nim` decodes zlib and raw deflate under an output limit.
 - `src/nimPDFio/images/raw.nim` defines a decoded picture as PDF image samples.
 - `src/nimPDFio/images/dct.nim` decodes JPEG pictures with the nimJPEGio package.
 - `src/nimPDFio/draw/list.nim` defines a page as a list of drawing items in paint order.
 - `src/nimPDFio/draw/build.nim` builds that list.
 
-`import nimPDFio` does not export `inflate.nim`, `deflate.nim` or `huffman.nim`.
+Packing and unpacking deflate data come from the nimDeflate package, as JPEG
+decoding comes from nimJPEGio.
 
 ### Writing
 

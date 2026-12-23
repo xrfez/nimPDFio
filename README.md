@@ -17,14 +17,17 @@ It needs Nim 2.4.2 or newer. Name it in your package's nimble file:
 requires "https://github.com/xrfez/nimPDFio >= 0.1.0"
 ```
 
-This also brings in [nimJPEGio](https://github.com/xrfez/nimJPEGio). Only the
-JPEG module, `nimPDFio/images/dct`, uses it.
+This also brings in [nimDeflate](https://github.com/xrfez/nimDeflate), which
+packs pages, and [nimJPEGio](https://github.com/xrfez/nimJPEGio), which only the
+JPEG module, `nimPDFio/images/dct`, uses.
 
-Or clone the repository and give the compiler its `src` folder. A program that
-uses `import nimPDFio` needs nothing else:
+Or clone this repository and nimDeflate 0.3.0 or newer, and give the compiler
+both `src` folders. A program that uses `import nimPDFio` needs no other package:
 
 ```sh
-nim c -r --path:<clone>/src program.nim
+git clone https://github.com/xrfez/nimPDFio
+git clone https://github.com/xrfez/nimDeflate
+nim c -r --path:nimPDFio/src --path:nimDeflate/src program.nim
 ```
 
 ## A two-page table
