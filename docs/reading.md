@@ -38,8 +38,10 @@ memory, whatever number of them a table claims. An object number above `maxObjec
 raises `PdfLimitError`.
 
 Up to 1,024 bytes may precede the header, and `startxref` must lie in the last
-2,048 bytes. Offsets in the file count from the header. The `offset` of a
-`PdfSyntaxError` counts from the start of the bytes given to `openPdf`.
+2,048 bytes. Offsets count from the header, or from the first byte when that is
+where the tables and objects lie. A `startxref` within 16 bytes of exactly one
+table or object header is read from there. The `offset` of a `PdfSyntaxError`
+counts from the start of the bytes given to `openPdf`.
 
 ### Faults that are worked around
 
@@ -48,8 +50,11 @@ about objects appear when the object is loaded.
 
 | Note | What the reader does |
 |---|---|
-| `nkFileEnd` | Uses the last `startxref`, although `%%EOF` is missing or bytes follow it. A file whose last update was cut off opens in its state before that update. |
+| `nkFileEnd` | Uses the last `startxref`, although `%%EOF` is missing or bytes follow it. A file cut after `startxref`, or whose last `startxref` leads nowhere, opens in its state before that update. |
 | `nkPrevLoop` | Ends the chain at a table already read. |
+| `nkPrevZero` | Ends the chain when `/Prev` is the integer 0. |
+| `nkOffsetBase` | Counts offsets from the first byte, because that is where the tables and objects lie. |
+| `nkTableNear` | Reads the one table or object header within 16 bytes of `startxref`. |
 | `nkTableStart` | Lowers the numbers of a table that starts at 1 when a live object's header carries the number one lower and no header carries another. |
 | `nkRepeatedEntry` | Takes the first of two different entries in one table. |
 | `nkStreamStart` | Starts the data after a lone CR or directly after `stream`. Skips padding before the line end when `/Length` confirms the resulting start. |
