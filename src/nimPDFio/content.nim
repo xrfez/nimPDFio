@@ -1,10 +1,11 @@
 ## Builds a page's drawing operators in call order. Coordinates are in points
 ## from the lower left of the page, with y increasing upwards. Numbers are
-## finite, at most 1e12 in magnitude and rounded to six decimal places.
+## finite, at most 1e12 in magnitude and rounded to six decimal places, except
+## for the scale and turn numbers of `transform`, which keep every digit.
 ## Invalid operands or drawing order raise `PdfValueError` without changing
 ## the path or content. Use `saved` around changes to the graphics state.
 
-import std/tables
+import std/[parseutils, strutils, tables]
 import ./[objects, stdfonts]
 
 type
@@ -143,6 +144,29 @@ proc addNumber(dst: var string, n: float64, low = -1e12, high = 1e12) {.inline.}
   dst.addDecimal(n, low, high)
   dst.add ' '
 
+proc addExact(dst: var string, n: float64) =
+  # Writes the shortest decimal that reads back as `n`. PDF numbers have no
+  # exponent, so the zeros it stands for are spelled out.
+  checkNumber(n, -1e12, 1e12)
+  var digits = ""
+  digits.addFloat(abs(n))
+  digits.removeSuffix(".0")
+  if n < 0:
+    dst.add '-'
+  let mark = digits.find('e')
+  if mark < 0:
+    dst.add digits
+  else:
+    # Within the limit only small numbers get an exponent, as in 1.5e-9.
+    var exponent = 0
+    discard digits.parseSaturatedNatural(exponent, mark + "e-".len)
+    dst.add "0."
+    for _ in 1 ..< exponent:
+      dst.add '0'
+    for i in 0 ..< mark:
+      if digits[i] != '.':
+        dst.add digits[i]
+
 proc addPoint(dst: var string, x, y: float64) {.inline.} =
   dst.addNumber(x)
   dst.addNumber(y)
@@ -274,11 +298,14 @@ proc clip*(c: var Content, p: Path, rule = frNonZero) =
 
 proc transform*(c: var Content, a, b, u, v, tx, ty: float64) =
   ## Maps (x, y) to (a*x + u*y + tx, b*x + v*y + ty) in the current
-  ## coordinate system for the rest of the `saved` block.
+  ## coordinate system for the rest of the `saved` block. The scale and turn
+  ## numbers a, b, u and v are written without rounding, so that a map far from
+  ## its origin stays in place and a tiny scale stays above zero.
   c.requireSaved()
   appendTo c.stream:
-    c.stream.addPoint(a, b)
-    c.stream.addPoint(u, v)
+    for n in [a, b, u, v]:
+      c.stream.addExact(n)
+      c.stream.add ' '
     c.stream.addPoint(tx, ty)
     c.stream.add "cm\n"
 

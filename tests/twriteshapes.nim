@@ -1,10 +1,12 @@
+## Transforms were rounded to six places: a far map moved and 1e-7 became 0.
+## Leaving out the spelled-out exponent writes 1.5e-9, which PDF cannot read.
 ## Opacity was missing. Disabling reuse gave repeated names and removing
 ## resource rollback left unused names behind.
 ## Path and saved were missing. Removing the current point, scope, number,
 ## dash or polyline checks separately admits invalid drawing operations.
 ## Disabling rollback leaves partial operators after an exception.
 
-import std/[assertions, strutils]
+import std/[assertions, math, strutils]
 import nimPDFio
 
 template rejected(target, body: untyped) =
@@ -78,6 +80,39 @@ Q
 0 0 30 40 re S
 """
 
+proc matrix(a, b, u, v, tx, ty: float64): seq[string] =
+  ## The six operands of a transform, as written.
+  var c: Content
+  c.saved:
+    c.transform(a, b, u, v, tx, ty)
+  result = c.bytes.splitLines()[1].splitWhitespace()
+  doAssert result.pop() == "cm" and result.len == 6
+
+block farMap:
+  # A metre at 1:100,000 in points, turned by 30 degrees.
+  const
+    scale = 72 / 0.0254 / 100_000
+    far = 10_000_000.0
+  let (a, b) = (scale * cos(PI / 6), scale * sin(PI / 6))
+  for (tx, ty) in [(0.0, 0.0), (-far * (a - b), -far * (b + a))]:
+    var n: seq[float64]
+    for word in matrix(a, b, -b, a, tx, ty):
+      n.add parseFloat(word)
+    for (x, y) in [(far, 0.0), (0.0, far), (far, far), (-far, far)]:
+      doAssert abs(n[0] * x + n[2] * y + n[4] - (a * x - b * y + tx)) < 0.001, "x moved"
+      doAssert abs(n[1] * x + n[3] * y + n[5] - (b * x + a * y + ty)) < 0.001, "y moved"
+
+block tinyScale:
+  doAssert matrix(1e-7, 0, -0.0, 1e-7, 0, 0) ==
+    ["0.0000001", "0", "0", "0.0000001", "0", "0"]
+  doAssert matrix(1.5e-9, -2e-10, 1e12, -0.1, 1e-7, 0.1234567) ==
+    ["0.0000000015", "-0.0000000002", "1000000000000", "-0.1", "0", "0.123457"]
+  for bits in [1'u64, 0x3C00_0000_0000_0001'u64, 0xBE12_3456_789A_BCDE'u64]:
+    let n = cast[float64](bits)
+    let word = matrix(1, n, 0, 1, 0, 0)[1]
+    doAssert parseFloat(word) == n, "not exact"
+    doAssert word.allCharsInSet({'-', '.', '0' .. '9'}), "exponent in " & word
+
 block invalidPath:
   var p: Path
   var c: Content
@@ -148,6 +183,9 @@ block invalidStyle:
       c.setDash([1.0], -1)
     rejected(c):
       c.transform(1, 2, 3, 4, 5, NaN)
+    for bad in [NaN, Inf, -1e13]:
+      rejected(c):
+        c.transform(1, 2, 3, bad, 5, 6)
     doAssertRaises PdfValueError:
       discard c.bytes.len
     var d = initPdfDocument()

@@ -67,7 +67,9 @@ only the pairs it selects, in first-use order. The document shares one
 graphics state object per distinct pair after rounding to six places.
 
 Coordinates are finite with magnitude at most 1e12, rounded to six
-decimal places. Rectangle dimensions and the width passed to `line`
+decimal places. The first four numbers of `transform`, which scale and
+turn, are written in full instead: a point 10,000,000 units from the
+origin still lands within 0.001 points. Rectangle dimensions and the width passed to `line`
 must be at least 0.000001 points. Invalid numbers, missing paths and
 state changes outside `saved` raise `PdfValueError` and leave the drawing
 unchanged.
