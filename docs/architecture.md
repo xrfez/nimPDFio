@@ -6,6 +6,7 @@
 - `src/nimPDFio/objects.nim` defines the shared object model and its errors.
 - `src/nimPDFio/serialize.nim` appends an object's PDF representation to a caller-owned string.
 - `src/nimPDFio/filewriter.nim` writes indirect objects and the classic cross-reference table.
+- `src/nimPDFio/document.nim` builds pages, their tree, the catalog and optional metadata.
 
 ## Layers and imports
 
@@ -42,3 +43,22 @@ to the caller and advances the base offset for the next chunk.
 and the catalog and optional information dictionary references are allocated. It raises
 `PdfValueError` on failure. On success it appends the table, trailer and end marker.
 Only `take` is valid thereafter. Concatenate all chunks in order, including this last one.
+
+## Page-by-page writing
+
+`initPdfDocument` creates a writer and optionally writes an information dictionary.
+ASCII titles are stored directly. Other UTF-8 titles use UTF-16BE with a byte order mark.
+The creation date is a PDF date string supplied by the caller. Omitting it leaves
+`/CreationDate` out of the file, so repeated writes with the same inputs are deterministic.
+
+`addPage` writes an uncompressed content stream and a page dictionary with its own
+media box and resources. It reserves the page's parent before writing the page.
+Calling `take` after each page releases the output bytes to the caller.
+
+Each level keeps one open node with at most 32 child references and a count of
+descendant pages. When a new sibling is needed, the full node gets a parent in the
+next level and is written immediately. This can propagate up the tree. At `finish`
+the remaining nodes are written from the bottom up. The last node has no parent
+and becomes the catalog's `/Pages` root. The document retains the writer's offset
+table and the open nodes between pages. An empty document raises `PdfValueError`
+at `finish`.
