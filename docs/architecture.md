@@ -80,5 +80,6 @@ decoding comes from nimJPEGio.
 - `src/nimPDFio/streamdata.nim` finds where the data of a stream starts and ends.
 - `src/nimPDFio/filters.nim` unpacks the streams of a file, filter by filter.
 - `src/nimPDFio/doc/catalog.nim` finds the document catalog.
+- `src/nimPDFio/doc/pages.nim` walks the page tree and reads the boxes, rotation and resources of a page.
 - `src/nimPDFio/paint/functions.nim` evaluates the functions stored in PDF files.
 - `src/nimPDFio/paint/calculator.nim` runs the calculator programs of type 4 functions.

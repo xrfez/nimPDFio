@@ -43,6 +43,20 @@ type
     nkObjectUnreadable = "the object cannot be read and counts as null"
     nkRootWrong = "/Root leads to no catalog, so this one was taken by its /Type"
     nkCatalogType = "the catalog has a missing or wrong /Type"
+    nkPageNode = "the page tree holds something that is neither a page nor a node"
+    nkPageType = "the page or page tree node has a missing or wrong /Type"
+    nkPageKids = "the page tree node has no usable /Kids"
+    nkPageCount =
+      "the page tree node's /Count is not the number of pages found below it"
+    nkPageLoop = "the page tree node is its own ancestor"
+    nkPageRepeated = "the page tree holds the object more than once"
+    nkBoxWrong =
+      "a page box is not four numbers around an area, or is off the media box"
+    nkMediaBoxMissing = "the page has no usable media box and is taken as Letter"
+    nkRotateWrong = "/Rotate is not a multiple of 90"
+    nkUserUnitWrong = "/UserUnit is not a positive number"
+    nkResourcesWrong = "/Resources is not a dictionary"
+    nkContentsWrong = "the page's /Contents holds something that is not a stream"
 
   PdfNote* = object ## One fault that was worked around.
     what*: PdfNoteKind
