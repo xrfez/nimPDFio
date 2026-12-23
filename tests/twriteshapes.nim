@@ -1,12 +1,14 @@
+## The names Path and Color were ambiguous beside std/paths and std/colors.
 ## Transforms were rounded to six places: a far map moved and 1e-7 became 0.
 ## Leaving out the spelled-out exponent writes 1.5e-9, which PDF cannot read.
 ## Opacity was missing. Disabling reuse gave repeated names and removing
 ## resource rollback left unused names behind.
-## Path and saved were missing. Removing the current point, scope, number,
+## PdfPath and saved were missing. Removing the current point, scope, number,
 ## dash or polyline checks separately admits invalid drawing operations.
 ## Disabling rollback leaves partial operators after an exception.
 
-import std/[assertions, math, strutils]
+import std/[assertions, math, paths, strutils]
+from std/colors import Color, `$`
 import nimPDFio
 
 template rejected(target, body: untyped) =
@@ -16,8 +18,20 @@ template rejected(target, body: untyped) =
       body
     doAssert target == before, "partial drawing"
 
-block paths:
-  var p: Path
+block namesBesideStd:
+  let (file, web) = (Path("plot.pdf"), Color(0xFF0000))
+  var path: PdfPath
+  path.rect(0, 0, 1, 1)
+  let ink: PdfColor = rgb(1, 0, 0)
+  var c: Content
+  c.saved:
+    c.setFill(ink)
+    c.fill(path)
+  doAssert c.bytes == "q\n1 0 0 rg\n0 0 1 1 re f\nQ\n"
+  doAssert file.string == "plot.pdf" and $web == "#FF0000"
+
+block shapes:
+  var p: PdfPath
   p.moveTo(1, 2)
   p.lineTo(3, 4)
   p.curveTo(5, 6, 7, 8, 9, 10)
@@ -34,7 +48,7 @@ block paths:
     shape & "S\n" & shape & "f\n" & shape & "f*\n" & shape & "B\n" & shape & "B*\n"
 
 block drawing:
-  var p: Path
+  var p: PdfPath
   p.rect(0, 0, 30, 40)
   var c: Content
   c.saved:
@@ -114,7 +128,7 @@ block tinyScale:
     doAssert word.allCharsInSet({'-', '.', '0' .. '9'}), "exponent in " & word
 
 block invalidPath:
-  var p: Path
+  var p: PdfPath
   var c: Content
   rejected(p):
     p.lineTo(1, 2)

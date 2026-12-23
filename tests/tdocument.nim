@@ -6,6 +6,7 @@
 ## Metadata and input checks were removed separately.
 ## The Content overload was missing. Disabling font reuse and empty font
 ## omission separately broke the page resources. The README table was missing.
+## The drawing example of docs/ was compiled by no test.
 
 import std/[assertions, macros, strutils]
 import nimPDFio
@@ -201,19 +202,24 @@ block fontResources:
       inc page
   doAssert page == expected.len
 
-macro readmeTable(): untyped =
-  const readme = staticRead("../README.md").replace("\r\n", "\n")
-  let start = readme.find("```nim\n") + "```nim\n".len
-  let stop = readme.find("\n```", start)
-  doAssert stop > start, "missing README table"
-  result = parseStmt(readme[start ..< stop])
+macro firstExample(file: static string): untyped =
+  ## Compiles the first Nim block of a document, as a reader would paste it.
+  let text = staticRead(file).replace("\r\n", "\n")
+  let start = text.find("```nim\n") + "```nim\n".len
+  let stop = text.find("\n```", start)
+  doAssert stop > start, "missing example in " & file
+  result = parseStmt(text[start ..< stop])
 
-readmeTable()
+firstExample("../README.md")
 doAssert tablePdf.count("/Type/Page/") == 2
 doAssert "(1 of 2) Tj" in tablePdf and "(2 of 2) Tj" in tablePdf
 doAssert tablePdf.count(" re f Q") == 2
 doAssert tablePdf.count(" l S Q") == 50
 doAssert tablePdf.endsWith("%%EOF\n")
+
+firstExample("../docs/write-shapes.md")
+doAssert "\n1 0 0 1 48 600 cm\nq\n0 0 200 80 re W n\n0 0.3 0.7 RG\n" in pdf
+doAssert "0 0 200 80 re S\nQ\n" in pdf and pdf.endsWith("%%EOF\n")
 
 proc opacityPages(): string =
   var doc = initPdfDocument()

@@ -8,7 +8,7 @@ with the original line style.
 import nimPDFio
 
 var c: Content
-var frame: Path
+var frame: PdfPath
 frame.rect(0, 0, 200, 80)
 c.saved:
   c.transform(1, 0, 0, 1, 48, 600)
@@ -34,7 +34,7 @@ Finish the block before reading `bytes` or passing the page to `addPage`.
 
 ## Paths and painting
 
-Start a `Path` with `moveTo(x, y)` or `rect(x, y, width, height)`.
+Start a `PdfPath` with `moveTo(x, y)` or `rect(x, y, width, height)`.
 Use `lineTo(x, y)` for a segment or `curveTo(x1, y1, x2, y2, x, y)`
 for a cubic Bézier with two control points. Use `close()` to join
 the ends. Another move or rectangle starts a subpath.

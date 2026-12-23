@@ -20,7 +20,7 @@ type
     states: seq[Opacity]
     stateIds: Table[Opacity, int]
 
-  Path* = object
+  PdfPath* = object
     ## Reusable geometry. Start with `moveTo` or `rect` before drawing a segment.
     data: string
 
@@ -46,7 +46,7 @@ type
     csRgb
     csCmyk
 
-  Color* = object ## Device colour with components in [0, 1]. The default is black.
+  PdfColor* = object ## Device colour with components in [0, 1]. The default is black.
     space: ColorSpace
     channels: array[4, float64]
 
@@ -226,24 +226,24 @@ proc fillRect*(c: var Content, x, y, w, h: float64, rgb: array[3, float64]) =
     c.stream.addRect(x, y, w, h)
     c.stream.add "f Q\n"
 
-proc requirePath(p: Path) =
+proc requirePath(p: PdfPath) =
   if p.data.len == 0:
     raise newException(PdfValueError, "start a PDF path with moveTo or rect")
 
-proc moveTo*(p: var Path, x, y: float64) =
+proc moveTo*(p: var PdfPath, x, y: float64) =
   ## Starts a new subpath at (x, y).
   appendTo p.data:
     p.data.addPoint(x, y)
     p.data.add "m "
 
-proc lineTo*(p: var Path, x, y: float64) =
+proc lineTo*(p: var PdfPath, x, y: float64) =
   ## Adds a straight segment from the current point to (x, y).
   p.requirePath()
   appendTo p.data:
     p.data.addPoint(x, y)
     p.data.add "l "
 
-proc curveTo*(p: var Path, x1, y1, x2, y2, x, y: float64) =
+proc curveTo*(p: var PdfPath, x1, y1, x2, y2, x, y: float64) =
   ## Adds a cubic Bézier to (x, y) with two control points in traversal order.
   p.requirePath()
   appendTo p.data:
@@ -252,30 +252,30 @@ proc curveTo*(p: var Path, x1, y1, x2, y2, x, y: float64) =
     p.data.addPoint(x, y)
     p.data.add "c "
 
-proc close*(p: var Path) =
+proc close*(p: var PdfPath) =
   ## Joins the current point to the start of its subpath.
   p.requirePath()
   p.data.add "h "
 
-proc rect*(p: var Path, x, y, w, h: float64) =
+proc rect*(p: var PdfPath, x, y, w, h: float64) =
   ## Adds a closed rectangle. Both dimensions must be at least 0.000001 points.
   appendTo p.data:
     p.data.addRect(x, y, w, h)
 
-proc draw(c: var Content, p: Path, op: string) =
+proc draw(c: var Content, p: PdfPath, op: string) =
   p.requirePath()
   c.stream.add p.data
   c.stream.add op
 
-proc stroke*(c: var Content, p: Path) {.inline.} =
+proc stroke*(c: var Content, p: PdfPath) {.inline.} =
   ## Outlines the path using the current line style and stroke colour.
   c.draw(p, "S\n")
 
-proc fill*(c: var Content, p: Path, rule = frNonZero) {.inline.} =
+proc fill*(c: var Content, p: PdfPath, rule = frNonZero) {.inline.} =
   ## Fills the path, implicitly closing open subpaths.
   c.draw(p, ["f\n", "f*\n"][rule.ord])
 
-proc fillStroke*(c: var Content, p: Path, rule = frNonZero) {.inline.} =
+proc fillStroke*(c: var Content, p: PdfPath, rule = frNonZero) {.inline.} =
   ## Fills and outlines the path in one drawing operation.
   c.draw(p, ["B\n", "B*\n"][rule.ord])
 
@@ -291,7 +291,7 @@ proc polyline*(c: var Content, points: openArray[tuple[x, y: float64]]) =
       c.stream.add "l "
     c.stream.add "S\n"
 
-proc clip*(c: var Content, p: Path, rule = frNonZero) =
+proc clip*(c: var Content, p: PdfPath, rule = frNonZero) =
   ## Intersects the clip with the path for the rest of the current `saved` block.
   c.requireSaved()
   c.draw(p, ["W n\n", "W* n\n"][rule.ord])
@@ -344,30 +344,30 @@ proc setDash*(c: var Content, lengths: openArray[float64], phase = 0.0) =
     c.stream.addNumber(phase, 0)
     c.stream.add "d\n"
 
-func grey*(value: float64): Color {.inline.} =
+func grey*(value: float64): PdfColor {.inline.} =
   ## Makes a grey from black (0) to white (1). Checked when selected.
-  Color(channels: [value, 0, 0, 0])
+  PdfColor(channels: [value, 0, 0, 0])
 
-func rgb*(r, g, b: float64): Color {.inline.} =
+func rgb*(r, g, b: float64): PdfColor {.inline.} =
   ## Makes a red, green, blue colour. Components are checked when selected.
-  Color(space: csRgb, channels: [r, g, b, 0])
+  PdfColor(space: csRgb, channels: [r, g, b, 0])
 
-func cmyk*(cyan, magenta, yellow, black: float64): Color {.inline.} =
+func cmyk*(cyan, magenta, yellow, black: float64): PdfColor {.inline.} =
   ## Makes a process colour. Components are checked when selected.
-  Color(space: csCmyk, channels: [cyan, magenta, yellow, black])
+  PdfColor(space: csCmyk, channels: [cyan, magenta, yellow, black])
 
-proc select(c: var Content, color: Color, operators: array[ColorSpace, string]) =
+proc select(c: var Content, color: PdfColor, operators: array[ColorSpace, string]) =
   c.requireSaved()
   appendTo c.stream:
     for i in 0 ..< [1, 3, 4][color.space.ord]:
       c.stream.addNumber(color.channels[i], 0, 1)
     c.stream.add operators[color.space]
 
-proc setFill*(c: var Content, color: Color) {.inline.} =
+proc setFill*(c: var Content, color: PdfColor) {.inline.} =
   ## Sets the fill and text colour inside `saved`. Components must be in [0, 1].
   c.select(color, ["g\n", "rg\n", "k\n"])
 
-proc setStroke*(c: var Content, color: Color) {.inline.} =
+proc setStroke*(c: var Content, color: PdfColor) {.inline.} =
   ## Sets the stroke colour inside `saved`. Components must be in [0, 1].
   c.select(color, ["G\n", "RG\n", "K\n"])
 
