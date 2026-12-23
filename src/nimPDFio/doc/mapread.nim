@@ -1,46 +1,14 @@
-## Reads where the maps on a page lie in the world, from the page's viewports.
+## Reads where the maps on a page lie in the world, from the page's viewports and its
+## `/LGIDict`.
 
-import std/[math, options, sequtils, sets]
-import ../[limits, mapposition, objects, reader]
-import ./pages
+import std/[math, options, sequtils]
+import ../[mapposition, objects, reader]
+import ./[mapterrago, mapwork, pages]
 
-type
-  Pair = array[2, float64] ## Two numbers that belong together. An unusable one is NaN.
+type Pair = array[2, float64]
+  ## Two numbers that belong together. An unusable one is NaN.
 
-  Work = object ## What reading the maps of one page has met so far.
-    bytes: int
-    nulls: HashSet[PdfRef]
-      ## References that led to nothing, so that a damaged object is parsed only once
-      ## however often a list names it.
-
-const
-  UnitSquare: seq[Pair] = @[[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]]
-  MinPoints = 3 ## An outline and a position in the world both need as many.
-  MaxPageNumber = 3.4e38 ## Just below the largest `float32`.
-
-proc lookUp(work: var Work, r: var PdfReader, value: sink PdfObject): PdfFound =
-  ## Many small viewports can name one large object, so what is looked up is limited.
-  ## A reference that leads to null keeps its own id, the first time as every later time.
-  if value.kind != pkRef:
-    result = PdfFound(value: value)
-  elif value.refVal in work.nulls:
-    result = PdfFound(id: value.refVal)
-  else:
-    let named = value.refVal
-    result = r.lookUp(value)
-    if result.value.kind == pkNull:
-      result.id = named
-      work.nulls.incl named
-    work.bytes += result.value.memoryBytes
-    if work.bytes > r.limits.maxMapBytes:
-      raise limitError("maxMapBytes")
-
-func isFinite(number: float64): bool =
-  number.classify notin {fcNan, fcInf, fcNegInf}
-
-func fitsPage(number: float64): bool =
-  ## False for NaN too.
-  abs(number) <= MaxPageNumber
+const UnitSquare: seq[Pair] = @[[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]]
 
 proc readNumber(work: var Work, r: var PdfReader, value: sink PdfObject): float64 =
   ## Returns NaN for a value that is no number.
@@ -208,29 +176,34 @@ proc readViewport(
         result = work.readMap(r, measure.get, box.get, holder)
 
 proc mapPositions*(r: var PdfReader, page: PdfPage): seq[MapPosition] =
-  ## Returns the position of every map on the page, from the viewports in `/VP` that have
-  ## a geospatial measure. `page` must come from the same reader.
+  ## Returns the position of every map on the page: first those of the viewports in
+  ## `/VP` that have a geospatial measure (`mfIso`), then those of the page's `/LGIDict`
+  ## (`mfTerraGo`), each form in the file's order. A file can state one map in both
+  ## forms, and then both are returned. `page` must come from the same reader.
   ##
-  ## The maps are in the file's order. A sheet often has an inset that lies on the main
-  ## map, and where viewports overlap, the last one that contains a point is the one
-  ## that counts there.
+  ## A sheet often has an inset that lies on the main map, and where viewports overlap,
+  ## the last one that contains a point is the one that counts there.
   ##
   ## Page points and the frame are in the page's own units, as its boxes and its
-  ## drawing are. UserUnit is not applied. World points are latitude and longitude in
-  ## degrees, even when the map's coordinate system is a projected one. Nothing is
-  ## converted, and neither the range of the degrees nor the spread of the points is
-  ## checked.
+  ## drawing are. UserUnit is not applied. `MapPosition` tells what the numbers of the
+  ## world points are in each form. Nothing is converted, and neither the range of the
+  ## numbers nor the spread of the points is checked. A key that is there and gives
+  ## nothing usable is noted.
   ##
-  ## A map needs a usable `/BBox`, `/GPTS` and `/LPTS`, with three control points at
-  ## least. Without them it is left out with a note, and nothing stands in for a list
-  ## that is missing or cannot be read. A control point without a usable partner is left
-  ## out with a note. Any other entry that is there and cannot be used is noted and
-  ## passed over. A position in the older `/LGIDict` is noted and not read.
+  ## A viewport's map needs a usable `/BBox`, `/GPTS` and `/LPTS`, with three control
+  ## points at least. Without them it is left out, and nothing stands in for a list that
+  ## is missing or cannot be read. A control point without a usable partner is left out.
+  ##
+  ## A map in `/LGIDict` has `/Neatline` as its frame, or the page's crop box when the
+  ## key is absent. A `/Neatline` that is there needs three corners at least, all usable.
+  ## With `/CTM` the control points are the corners of the frame, and the map is left
+  ## out when the CTM is not six numbers of an invertible matrix, whatever else the
+  ## dictionary holds. `/Registration` counts only when the key `/CTM` is absent, and
+  ## then needs three usable points. Numbers may be written as strings.
+  ##
   ## Raises `PdfLimitError` when an object the maps need exceeds a limit, and when all
   ## of them together exceed `maxMapBytes`.
   result = @[]
-  if page.dict.getOrDefault("LGIDict").kind != pkNull:
-    r.addNote(nkMapTerraGo, page.id.num)
   var work = Work()
   if "VP" in page.dict:
     var viewports = work.lookUp(r, page.dict.getOrDefault("VP")).value
@@ -241,3 +214,4 @@ proc mapPositions*(r: var PdfReader, page: PdfPage): seq[MapPosition] =
         var map = work.readViewport(r, move(viewport), page)
         if map.isSome:
           result.add move(map.get)
+  result.add work.terraGoPositions(r, page)

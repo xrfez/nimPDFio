@@ -388,13 +388,6 @@ block chainToNothing:
   let pdf = mapFile("/VP[4 0 R 4 0 R]", "99 0 R")
   doAssert pdf.read([note(nkViewportWrong, 4)]).len == 0
 
-block olderForm:
-  let there = [note(nkMapTerraGo)]
-  doAssert mapFile("/LGIDict[<<>>]").read(there).len == 0
-  let both = mapFile("/LGIDict<<>>/VP[" & geo(Degrees & Corners & Wgs84) & "]")
-  doAssert both.read(there).len == 1
-  doAssert mapFile("/LGIDict null").read.len == 0
-
 block largeListNamedOften:
   # 200 viewports name one list of 20,000 numbers, which takes about 1 MB each time.
   let viewport = "<<" & Box & "/Measure 4 0 R>>"

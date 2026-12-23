@@ -1,7 +1,7 @@
 # Where a map on a page lies in the world
 
 `mapPositions` in `nimPDFio/doc/mapread` returns the maps of one page. Each has points of
-the page, the same points in the world, and the name of a coordinate system. The types
+the page, the same points in the world, and what the file says of a coordinate system. The types
 are in `nimPDFio/mapposition`. A page point is `Point` from `nimPDFio/geometry`, which
 `mapposition` exports, so a program can import both.
 
@@ -96,8 +96,8 @@ for map in r.mapPositions(r.page(sheets, 0)):
 
 ## Placing a point
 
-The library reads what the file says and converts nothing. The steps from there to the
-coordinates of any point of the page:
+The library reads what the file says and converts nothing. `form` tells what the world
+points are. The steps from an `mfIso` map to the coordinates of any point of the page:
 
 1. Hand `wkt`, or `epsg` when there is no `wkt`, to a library for coordinate systems, and
    ask it for the geographic system on which that system is based. The world points are
@@ -113,7 +113,16 @@ coordinates of any point of the page:
    coordinates, do not place the map: the points or the system are not what the file says.
 5. Put any point of the page through the fit. Its coordinates are in the map's own system.
 
+For an `mfTerraGo` map, `a` is x (east) and `b` is y (north) already in the map's own
+system, so steps 1 and 2 fall away. That system is described by the `Projection.` entries
+of `params`, with no EPSG code and no well-known text; a program has to turn those names
+into a system itself. `kind` is `mkGeographic` when `/ProjectionType` is GEODETIC, and
+then `a` is the longitude and `b` the latitude in degrees.
+
 ## What is read
+
+Two forms are read. A file can state one map in both, and then both are returned, first
+the ones of ISO 32000-2.
 
 The geospatial form of ISO 32000-2 is read: the entries of the page's `/VP` whose
 `/Measure` has the `/Subtype /GEO`. Other viewports, such as a plain drawing scale, are
@@ -127,7 +136,7 @@ passed over.
 | `epsg`, `wkt`, `kind` | `/GCS` | The map's coordinate system. `epsg` is 0 and `wkt` is empty when the file gives none. `kind` is what `/Type` says: `mkGeographic`, `mkProjected`, or `mkUnstated` when it says neither. It is not checked against the other two. |
 | `display` | `/DCS` | The system in which the file asks for positions to be shown, when it has one. |
 
-**No position is made up.** A map needs a usable `/BBox`, `/GPTS` and `/LPTS`. When one of
+**No position is made up.** A viewport's map needs a usable `/BBox`, `/GPTS` and `/LPTS`. When one of
 them is missing or cannot be read, whatever the reason, the map is left out with a note, and
 no corners stand in for its control points. The other entries may be missing. One that is
 there, even as null, and cannot be used is passed over with a note.
@@ -135,7 +144,7 @@ there, even as null, and cannot be used is passed over with a note.
 The corners of a box without `/Bounds` are lower left, upper left, upper right and lower
 right. The box is the same whichever two opposite corners the file names.
 
-**World points are degrees even when the system is projected.** They belong to the geographic
+**In the ISO form, world points are degrees even when the system is projected.** They belong to the geographic
 system on which the projected one is based.
 
 **Page points and the frame are in the page's own units**, the same as its boxes and its
@@ -149,13 +158,37 @@ that ground error by the same amount. Up to 4,096 units, the error doubles.
 **A page can have several maps.** They are in the file's order. An inset often lies on the
 main map, and the last map that contains a point is the one that counts there.
 
+### TerraGo's `/LGIDict`
+
+The page's `/LGIDict` is one dictionary or an array of them, each a map. Numbers may be
+written as strings or as numbers.
+
+| Field | From | Meaning |
+|---|---|---|
+| `frame` | `/Neatline` | The map's outline on the page. Without the key, the corners of the page's crop box. |
+| `pagePoints` | `/CTM` or `/Registration` | With a CTM, the corners of the frame. |
+| `worldPoints` | `/CTM` or `/Registration` | The same points in the units of `/Projection`. |
+| `kind` | `/Projection` | By `/ProjectionType`: `mkGeographic` for GEODETIC, `mkProjected` for any other, `mkUnstated` without one. |
+| `params` | `/Projection`, `/Display` | Names and values as written, nested names joined by a dot, such as `Projection.Zone`. |
+
+`/CTM` is a PDF matrix from page points to world units, and it decides. A CTM that is
+there and unusable leaves the map out, also when there is a `/Registration`. Only when the
+key `/CTM` is absent are the entries of `/Registration` (page x, page y, world x, world y)
+the control points, three at least. With a CTM they are only compared with it, and one that
+lies more than a page unit away is noted. A `/Neatline` that is there and unusable leaves
+the map out: the crop box does not stand in for it. Parameters are followed four levels
+deep. `/Type`, `/Version` and `/Description` are not read.
+
+That the crop box is the outline of a map without a `/Neatline` follows what TerraGo's own
+programs do, as far as is remembered; it is not checked against a specification.
+
 Whether the degrees are in range, and whether the control points lie on one line, is not
 checked.
 
 ## Limits
 
-Objects looked up for the maps of one page may take up to `maxMapBytes`, 64 MiB by
-default. One that several maps name counts each time. Beyond that, `mapPositions` raises
+Objects looked up for the maps of one page, and the names built for `params`, may take up
+to `maxMapBytes`, 64 MiB by default. One that several maps name counts each time. Beyond that, `mapPositions` raises
 `PdfLimitError`.
 
 ## Faults that are worked around
@@ -168,7 +201,11 @@ or of the page when the viewport is written inside it.
 | `nkViewportWrong` | `/VP`, an entry of it, or its `/Measure` is left out. So is a measure with `/GPTS` that is not marked as `/GEO`, or one whose `/Subtype` is no name. |
 | `nkMapBox` | The map is left out, as nothing says where on the page it is. |
 | `nkMapBounds` | The viewport's box is the frame. An outline that cannot be read, has fewer than three corners, or has an unusable one is not used at all. |
-| `nkMapPairs` | The control points with a usable partner are used. The lists differ in length, or hold something that is no finite number. |
-| `nkMapPointsFew` | The map is left out, as `/GPTS` and `/LPTS` give fewer than three usable pairs. Either list may be missing, unreadable or too short. |
-| `nkMapSystem` | What could be read of `/GCS` or `/DCS` is there. `/GCS` is missing, or one of the two is no dictionary, has no known `/Type`, has neither a usable `/EPSG` nor a usable `/WKT`, or has one of them that cannot be used. |
-| `nkMapTerraGo` | The page has a position in the older `/LGIDict` form, which is not read. |
+| `nkMapPairs` | The usable control points are used. `/GPTS` and `/LPTS` differ in length or hold something that is no finite number, or a part of `/Registration` cannot be used. |
+| `nkMapPointsFew` | The map is left out, as there are fewer than three usable control points: in `/GPTS` and `/LPTS`, or, without a `/CTM`, in `/Registration`. |
+| `nkMapSystem` | What could be read of the system is there. In the ISO form, `/GCS` is missing, or `/GCS` or `/DCS` is no dictionary, has no known `/Type`, has neither a usable `/EPSG` nor a usable `/WKT`, or has one of them that cannot be used. In the TerraGo form, `/Projection` or `/Display` is no dictionary, or `/ProjectionType` is no name or string. |
+| `nkMapTerraGo` | `/LGIDict`, or an entry of it, is no dictionary and is left out. |
+| `nkMapMatrix` | The map is left out, as `/CTM` is not six numbers of a matrix with an inverse, or places a corner beyond any number. |
+| `nkMapNeatline` | The map is left out, as `/Neatline`, or without it the crop box, is not three usable corners or more. |
+| `nkMapRegistration` | `/CTM` is used. A point of `/Registration` lies elsewhere. |
+| `nkMapParams` | What is nested too deeply in `/Projection` or `/Display`, or is a stream, is not in `params`. |

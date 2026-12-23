@@ -30,7 +30,7 @@ proc mapSeeds*(): seq[string] =
     "/VP[<</BBox[0 0 100 100]/Measure<</Subtype/GEO/GPTS[1 2 3 4 5 6 7 8]" &
       "/LPTS[0 0 0 1 1 1 1 0]/GCS<</Type/GEOGCS/EPSG 4326>>>>>>]",
     [
-      "/LGIDict<<>>/UserUnit 2/VP[4 0 R 5 0 R 7 0 R 4 0 R]",
+      "/LGIDict[11 0 R 12 0 R]/UserUnit 2/VP[4 0 R 5 0 R 7 0 R 4 0 R]",
       "<</BBox[90 90 10 10]/Measure 6 0 R>>",
       "<</BBox[20 20 30 30]/Measure<</Subtype/GEO/GPTS 8 0 R/LPTS[0 0 0 1 1 1]" &
         "/DCS 9 0 R/GCS 9 0 R>>>>",
@@ -40,6 +40,10 @@ proc mapSeeds*(): seq[string] =
       "[1.5 2 3 4 5 6 null 8 9]",
       "<</Type/PROJCS/EPSG 32613/WKT(PROJCS[\"x\"])>>",
       "[0 .5 .5 1 1 .5 .5 0]",
+      "<</CTM[(2)(0)(0)(2)(100)(200)]/Neatline[(1)(1)(1)(9)(9)(9)]" &
+        "/Registration[[(0)(0)(100)(200)][(5)(5)(1)(2)]]" &
+        "/Projection<</ProjectionType(GEODETIC)/Datum<</A[1 2]>>>>/Display<<>>>>",
+      "<</Registration[[0 0 1 2][9 0 3 4][0 9 5 (6)]]/Projection 11 0 R>>",
     ].join(Separator),
   ]
 
@@ -64,7 +68,10 @@ func isFinite(number: float64): bool =
   number.classify notin {fcNan, fcInf, fcNegInf}
 
 proc checkMap(map: MapPosition) =
-  doAssert map.form == mfIso and map.params.len == 0
+  if map.form == mfIso:
+    doAssert map.params.len == 0
+  else:
+    doAssert map.epsg == 0 and map.wkt == "" and map.display.isNone
   doAssert map.frame.len >= 3 and map.pagePoints.len >= 3
   doAssert map.pagePoints.len == map.worldPoints.len
   for point in map.frame & map.pagePoints:
@@ -75,7 +82,7 @@ proc checkMap(map: MapPosition) =
 func canHoldMap(input: string): bool =
   ## Whether the input names every part without which there is no map. A name can hide
   ## its letters only behind `#`.
-  '#' in input or ["BBox", "GPTS", "LPTS"].allIt(it in input)
+  '#' in input or "LGIDict" in input or ["BBox", "GPTS", "LPTS"].allIt(it in input)
 
 proc checkFile(file: string, canHoldMap: bool) =
   ## A reader that keeps nothing must find the same maps, and no part is made up.
