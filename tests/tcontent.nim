@@ -2,6 +2,10 @@
 ## character rejection and literal escaping separately broke these cases.
 ## Lines and rectangles were absent. Removing the dimension and RGB checks
 ## separately admitted invalid operands.
+## Removing the byte checkpoint broke rollback for text, lines and fills.
+## The black line inside a coloured scope originally lacked a colour reset.
+## The default content used a thread-local value and could not run in the VM.
+## Re-exporting takeBytes made the internal transfer part of the facade.
 
 import std/[assertions, strutils, unicode]
 import nimPDFio
@@ -49,7 +53,7 @@ block ruledRow:
   c.text(10, 20, sfCourier, 8, "Row")
   doAssert c.bytes == """
 q 0 0.25 1 rg -1.5 0 1000000000000 0.000001 re f Q
-q 0.5 w 0 0.000001 m -1.5 1000000000000 l S Q
+q 0 G 0.5 w 0 0.000001 m -1.5 1000000000000 l S Q
 BT /Courier 8 Tf 10 20 Td (Row) Tj ET
 """
 
@@ -85,3 +89,35 @@ block invalidDrawing:
       doAssertRaises PdfValueError:
         c.fillRect(0, 1, 2, 3, rgb)
   doAssert c == before
+
+block decimalOperands:
+  var c: Content
+  c.line(-0.0000004, 0.9999999, 999999999999.875, -1.2345678, 1.000001)
+  doAssert c.bytes == "q 0 G 1.000001 w 0 1 m 999999999999.875 -1.234568 l S Q\n"
+  c.saved:
+    c.setStroke(rgb(0, 1, 0))
+    c.line(1, 2, 3, 4, 1)
+  doAssert c.bytes.endsWith("q 0 G 1 w 1 2 m 3 4 l S Q\nQ\n")
+
+static:
+  doAssert not declared(takeBytes), "the facade exported takeBytes"
+  var c: Content
+  doAssert c.bytes == "" and c.fonts == {} and c.opacities.len == 0
+  c.saved:
+    c.setLine()
+  doAssert c.bytes == "q\n1 w 0 J 0 j 10 M\nQ\n"
+  var pages: array[2, Content]
+  var k = 1
+  pages[0].saved:
+    doAssertRaises PdfValueError:
+      pages[k].saved:
+        k = 0
+  doAssert pages[0].bytes == "q\nQ\n"
+
+const savedLine = block:
+  var c: Content
+  c.saved:
+    c.line(1, 2, 3, 4, 1)
+  c.bytes
+
+doAssert savedLine == "q\nq 0 G 1 w 1 2 m 3 4 l S Q\nQ\n"

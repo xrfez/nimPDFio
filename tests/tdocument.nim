@@ -1,8 +1,13 @@
+## Opacity was missing. Disabling file reuse duplicated graphics states,
+## and omitting the page resource checks broke the exact dictionaries.
+## Dropping restore left unbalanced page streams.
 ## Initially initPdfDocument was missing. Disabling node rollover breaks
 ## the 32-child bound. Keeping a copy of each stream breaks the heap limit.
 ## Metadata and input checks were removed separately.
 ## The Content overload was missing. Disabling font reuse and empty font
 ## omission separately broke the page resources. The README table was missing.
+## Adding a Content copied its bytes and kept the original.
+## The drawing example of docs/ was compiled by no test.
 
 import std/[assertions, macros, strutils]
 import nimPDFio
@@ -149,6 +154,26 @@ block retainedMemory:
   d.finish()
   doAssert d.take().endsWith("%%EOF\n")
 
+when declared(getMaxMem): # Missing with -d:useMalloc, as under AddressSanitizer.
+  proc addLargePage() =
+    var doc = initPdfDocument()
+    var c: Content
+    var p: PdfPath
+    for _ in 1 .. 1000:
+      p.rect(1, 2, 3, 4)
+    while c.bytes.len < 8 * 1024 * 1024:
+      c.fill(p)
+    let size = c.bytes.len
+    let (used, peak) = (getOccupiedMem(), getMaxMem())
+    doc.addPage(Sheet, c)
+    # The writer's own bytes stay, with room to grow, and the page's are freed.
+    # Collecting them takes about four times the page. A copy adds one more.
+    doAssert getOccupiedMem() - used < size, "page kept after its last use"
+    doAssert getMaxMem() - peak < size div 2 * 9, "page copied on its way"
+
+  block movedContent:
+    addLargePage()
+
 proc fontPages(): string =
   var doc = initPdfDocument()
   var regular, bold, both, drawing: Content
@@ -198,16 +223,74 @@ block fontResources:
       inc page
   doAssert page == expected.len
 
-macro readmeTable(): untyped =
-  const readme = staticRead("../README.md").replace("\r\n", "\n")
-  let start = readme.find("```nim\n") + "```nim\n".len
-  let stop = readme.find("\n```", start)
-  doAssert stop > start, "missing README table"
-  result = parseStmt(readme[start ..< stop])
+macro firstExample(file: static string): untyped =
+  ## Compiles the first Nim block of a document, as a reader would paste it.
+  let text = staticRead(file).replace("\r\n", "\n")
+  let start = text.find("```nim\n") + "```nim\n".len
+  let stop = text.find("\n```", start)
+  doAssert stop > start, "missing example in " & file
+  result = parseStmt(text[start ..< stop])
 
-readmeTable()
+firstExample("../README.md")
 doAssert tablePdf.count("/Type/Page/") == 2
 doAssert "(1 of 2) Tj" in tablePdf and "(2 of 2) Tj" in tablePdf
 doAssert tablePdf.count(" re f Q") == 2
 doAssert tablePdf.count(" l S Q") == 50
 doAssert tablePdf.endsWith("%%EOF\n")
+
+firstExample("../docs/write-shapes.md")
+doAssert "\n1 0 0 1 48 600 cm\nq\n0 0 200 80 re W n\n0 0.3 0.7 RG\n" in pdf
+doAssert "0 0 200 80 re S\nQ\n" in pdf and pdf.endsWith("%%EOF\n")
+
+proc opacityPages(): string =
+  var doc = initPdfDocument()
+  var first, second, last: Content
+  first.saved:
+    first.setOpacity(0.25, 0.75)
+    first.text(0, 0, sfCourier, 10, "a")
+    first.saved:
+      first.setOpacity(0.75, 0.25)
+      first.line(0, 0, 1, 2, 1)
+    first.setOpacity(0.25000001, 0.75)
+  second.saved:
+    second.setOpacity(0.75, 0.25)
+    second.setOpacity(0.25, 0.75)
+  last.saved:
+    last.setOpacity(0.75, 0.25)
+  doAssert first.bytes == """
+q
+/GS1 gs
+BT /Courier 10 Tf 0 0 Td (a) Tj ET
+q
+/GS2 gs
+q 0 G 1 w 0 0 m 1 2 l S Q
+Q
+/GS1 gs
+Q
+""",
+    "unbalanced nested drawing"
+  doAssert second.bytes == "q\n/GS1 gs\n/GS2 gs\nQ\n"
+  doAssert last.bytes == "q\n/GS1 gs\nQ\n"
+  result = doc.take()
+  doAssertRaises PdfValueError:
+    doc.addPage(PageSize(width: Inf, height: 100), first)
+  doAssert doc.take() == "", "resources written before page validation"
+  for page in [first, second, last, Content()]:
+    doc.addPage(PageSize(width: 100, height: 100), page)
+    result.add doc.take()
+  doc.finish()
+  result.add doc.take()
+
+block opacityResources:
+  let pdf = opacityPages()
+  doAssert pdf == opacityPages()
+  doAssert pdf.count("/Type/ExtGState") == 2, "duplicate opacity"
+  doAssert "2 0 obj\n<</Type/ExtGState/ca 0.25/CA 0.75>>" in pdf
+  doAssert "3 0 obj\n<</Type/ExtGState/ca 0.75/CA 0.25>>" in pdf
+  doAssert "/Resources<</Font<</Courier 1 0 R>>/ExtGState<</GS1 2 0 R/GS2 3 0 R>>>>" in
+    pdf
+  doAssert "/Resources<</ExtGState<</GS1 3 0 R/GS2 2 0 R>>>>" in pdf
+  doAssert "/Resources<</ExtGState<</GS1 3 0 R>>>>" in pdf
+  doAssert pdf.count("/Resources<<>>") == 1, "unexpected resources on empty page"
+  doAssert pdf.count("/GS1 gs\n") == 4
+  doAssert pdf.count("/GS2 gs\n") == 2
