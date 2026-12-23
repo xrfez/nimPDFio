@@ -4,6 +4,14 @@
 ## the clip removed. The cases of `cubicOrder`, `exponentUnfit`, `calculatorWholeReals`,
 ## `calculatorClipped` and `calculatorStackCheck` failed while such functions were refused, or
 ## were refused only by `eval`.
+##
+## Guards, each removed alone, and the block that then failed:
+## the clip of the outputs to /Range: `exponentialRange`; the clip of the product in type 2,
+## the zero difference there, and clipping the product, not the power alone: `powerOverflow`;
+## refusing a program that no way gets through: `calculatorStackCheck`; the largest radix value,
+## the base range, the digit below the base, and for a number with an exponent the characters,
+## the full length, the finiteness and the digit before it, and the length limit of both forms:
+## `calculatorPostScriptNumbers`.
 
 import std/[assertions, math, strutils]
 import nimPDFio/[limits, objects, parser]
@@ -120,6 +128,12 @@ block powerOverflow:
   let got = f.values(1e9)
   doAssert got[0] > 1e30 and got[0] < Inf, $got
   doAssert got[1] == 1, $got
+
+  # The product is kept finite, not the power alone, which here is past `MaxNumber`.
+  let tiny = "0." & repeat('0', 38) & "1"
+  function("<</FunctionType 2/Domain[0 10]/N 40/C1[" & tiny & "]>>").gives(
+    [10.0], [10.0]
+  )
 
 block exponentUnfit:
   # A fractional power of a negative number has no value: the lower end of the range, or 0.
@@ -692,6 +706,23 @@ block calculatorSyntax:
   refused("calculator PDF function lacks /Range"):
     discard function("<</FunctionType 4/Domain[0 1]>>", "{}")
 
+block calculatorPostScriptNumbers:
+  computes("1e2 1.5e-2 1E+2 -.5e1 2.e1", 100, 0.015, 100, -5, 20)
+  computes("16#10 8#17 2#101 36#z 16#fF", 16, 15, 5, 35, 255)
+  computes("16#FFFFFFFF 16#80000000 16#7FFFFFFF", -1, -2147483648.0, 2147483647)
+  computes("1e2% note\n1e-400\v", 100, 0)
+  for word in [
+    "1e", "1e+", ".e1", "1e1.5", "1ee1", "1_0e1", "1e400", "-1e400", "16#", "#1", "1#0",
+    "37#1", "16#G", "2#2", "-16#1", "+16#1", "16#1.0", "16#100000000",
+    "99999999999999999999#1",
+  ]:
+    refused(" at byte 1"):
+      discard calculator("{" & word & "}")
+  refused("unknown operator"):
+    discard calculator("{e5}")
+  limited("maxNumberBytes"):
+    discard calculator("{1e" & repeat('0', 70) & "}")
+
 block calculatorClipped:
   # The range ends where the clipped result shows, whether it is the largest or the lowest.
   const Most = 9999999999.0
@@ -731,8 +762,8 @@ block calculatorStackCheck:
   # Refused before any run: no way through the program leaves enough on the stack.
   for program in [
     "pop pop", "pop dup", "exch", "add", "pop abs", "pop not", "pop {1} if", "pop 1 eq",
-    "pop 1 and", "1 roll pop pop", "pop index", "pop copy", "true {pop pop} if 1",
-    "true {1} {pop pop} ifelse", "true {pop} {pop} ifelse pop",
+    "pop 1 and", "1 roll pop pop", "pop index", "pop copy", "pop pop 1 1",
+    "true {pop pop} {pop pop} ifelse 1", "true {pop} {pop} ifelse pop",
     "true {1} {pop} ifelse pop pop pop",
   ]:
     refused("stack is empty"):
@@ -759,6 +790,19 @@ block calculatorStackCheck:
   computes("1 2 3 true {3} {9} ifelse 1 roll", 3, 1, 2)
   computes("1 2 1 1 add copy pop pop add", 3)
   computes("7 true {1} {5} ifelse index", 7, 0)
+  # A branch that would take too much is read, and fails only when a run takes it.
+  computes("false {pop pop} if 1", 1)
+  computes("true {1} {pop pop} ifelse", 1)
+  computes("false {pop pop} {2} ifelse", 2)
+  computes("false {5 copy} if 1", 1)
+  computes("false {pop add {1} {2} ifelse} if 3", 3)
+  computes("false {pop pop 9} {2} ifelse 1 copy", 2, 2)
+  for program in ["true {pop pop} if 1", "false {1} {pop pop} ifelse"]:
+    let f = calculator("{" & program & "}")
+    refused("stack is empty"):
+      discard f.values(0.0)
+  refused("count does not fit the stack"):
+    discard results("{true {5 copy} if 1}")
   # Each of these could double the stack, as far as reading the program can tell.
   computes(repeat("0 cvi copy ", 100), 0)
 
