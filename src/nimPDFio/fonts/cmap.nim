@@ -419,6 +419,8 @@ proc readBfRange(r: var Reader, data: openArray[byte], first: Token) =
       r.readTextArray(data, low, high)
     elif span.isSome and target.get.kind == tkString:
       r.addText(data, target.get, low, high)
+    else:
+      r.damaged = true
 
 proc readBlock(r: var Reader, data: openArray[byte], kind: Block) =
   ## Reads entries up to the next operator, which should end the block.

@@ -2,6 +2,38 @@
 ## rule: a range check admits a backwards or mixed-length range, a limit check lets a
 ## map pass its limit, the surrogate checks give invalid UTF-8, the token checks take
 ## cut or foreign bytes as content.
+## removed backwards range (cmap.nim:280): tfontcmap failed with map.repaired (test:225)
+## removed mixed-length range (cmap.nim:279): tfontcmap failed with map.repaired (test:225)
+## removed code length 1..4 (cmap.nim:248): tfontcmap failed with map.repaired (test:225)
+## removed space length 1..4 (cmap.nim:291): tfontcmap failed with index 4 not in 0 .. 3 (test:242)
+## removed space lengths equal (cmap.nim:291): tfontcmap failed with map.repaired (test:243)
+## removed space byte order (cmap.nim:296): tfontcmap failed with map.repaired (test:243)
+## removed space cap (cmap.nim:297): tfontcmap failed with map.repaired (test:268)
+## removed space cap with parent (cmap.nim:598): failed with not child.withParent (test:271)
+## removed entry limit (cmap.nim:267): tfontcmap failed with refusedBy == "maxEntries" (test:304)
+## removed text limit (cmap.nim:367): tfontcmap failed with refusedBy == "maxTextBytes" (test:307)
+## removed number cap (cmap.nim:309): tfontcmap failed with map.repaired (test:230)
+## removed number digits (cmap.nim:307): tfontcmap failed with map.repaired (test:230)
+## removed bad or cut CID (cmap.nim:329): failed with cid(code(0)).get(1234) == 1234 (test:284)
+## removed CID room (cmap.nim:334): failed with clipped.cid(code(1)) == some(65535) (test:240)
+## removed lone surrogate (cmap.nim:354): tfontcmap failed with map.repaired (test:225)
+## removed odd UTF-16 (cmap.nim:346): tfontcmap failed with map.repaired (test:225)
+## removed bad string gives nothing (cmap.nim:237): tfontcmap failed with map.repaired (test:258)
+## removed non-hex byte (cmap.nim:103): tfontcmap failed with map.repaired (test:258)
+## removed unended hex (cmap.nim:108): tfontcmap failed with map.repaired (test:258)
+## removed unended literal (cmap.nim:127): failed with read(Bytes & body).repaired (test:249)
+## removed array past range (cmap.nim:402): tfontcmap failed with map.repaired (test:235)
+## removed nothing there (cmap.nim:559): tfontcmap failed with expected PdfSyntaxError (test:289)
+## removed counted surrogate/top (cmap.nim:685): failed with text(code(1, 2)).isNone (test:142)
+## removed counted empty (cmap.nim:680): tfontcmap failed with value out of range: -1 (test:146)
+## removed entry end (cmap.nim:662): tfontcmap failed with cid(code(0x44, 2)).isNone (test:94)
+## removed string bounds (cmap.nim:634): tfontcmap failed with index -1 not in 0 .. 0 (test:75)
+## removed WMode range (cmap.nim:471): failed with odd.wmode == 0 and odd.repaired (test:157)
+## removed range target is a string (cmap.nim:420): tfontcmap failed with map.repaired (test:258)
+## removed char target is a string (cmap.nim:381): failed with text(code(5)).isNone (test:227)
+## removed usecmap name (cmap.nim:458): tfontcmap failed with read(Bytes & body).repaired (test:249)
+## removed missing endcmap (cmap.nim:564): tfontcmap failed with map.repaired (test:285)
+## removed bad range destination (cmap.nim:423): tfontcmap failed with closed.repaired (test:264)
 import std/[assertions, options, sequtils, strutils, unicode]
 import nimPDFio/[limits, objects]
 import nimPDFio/fonts/cmap
@@ -224,6 +256,12 @@ block damagedStrings:
   ]:
     let map = read(Bytes & body)
     doAssert map.repaired and map.text(code(5)).isNone, body
+  # A closed bad hex destination. A missing code space would already set repaired.
+  let closed =
+    read(Bytes & "beginbfrange <41> <41> <00G41> <42> <42> <0042> endbfrange")
+  doAssert closed.text(code(0x41)).isNone
+  doAssert closed.text(code(0x42)) == some("B")
+  doAssert closed.repaired
 
 block tooManyCodeSpaces:
   let map = read(spaces("<01> <01> ".repeat(100) & "<02> <02>"))
