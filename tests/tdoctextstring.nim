@@ -4,7 +4,8 @@
 ## Z00'00', hours-only offsets and trailing white space or NUL first raised PdfSyntaxError.
 ## Removing a Z-zero check, a Z apostrophe check, the hours-only sign or apostrophe check,
 ## or trailing-byte trimming breaks the date cases below.
-import std/[assertions, options, random, unicode]
+## The old UTF-16 escape truncation lost literal pairs, and marked UTF-8 kept language marks.
+import std/[assertions, options, random, strutils, unicode]
 import nimPDFio/[limits, objects, textstring]
 
 block annexD2:
@@ -65,6 +66,48 @@ block marks:
     let decoded = decodeTextString(utf8 & bad)
     doAssert decoded.repaired and decoded.text.runeAt(0) == Rune(0xfffd), "UTF-8 repair"
   doAssert decodeTextString(utf8 & "\xe2\x82A").text == "�A"
+
+block languageMarks:
+  for (source, expected, repaired) in [
+    ("A\eprice 100\eB", "A\eprice 100\eB", true),
+    ("A\efrCA\eB", "AB", false),
+    ("\een\eA\efrCA\eB", "AB", false),
+    ("A\een\e", "A", false),
+    ("\een\e", "", false),
+    ("A\eX\eB", "A\eX\eB", true),
+    ("A\eeng\eB", "A\eeng\eB", true),
+    ("A\eenUSA\eB", "A\eenUSA\eB", true),
+    ("A\ee1\eB", "A\ee1\eB", true),
+    ("A\eenC1\eB", "A\eenC1\eB", true),
+    ("A\eéx\eB", "A\eéx\eB", true),
+    ("A\e\eB", "A\e\eB", true),
+    ("A\een", "A\een", false),
+    ("A\e", "A\e", false),
+    ("AB\eC", "AB\eC", false),
+    ("\eB", "\eB", false),
+    ("\e!?\een\eB", "\e!?B", true),
+  ]:
+    var be = "\xfe\xff"
+    var le = "\xff\xfe"
+    for rune in source.runes:
+      let hi = char(int(rune) shr 8)
+      let lo = char(int(rune) and 255)
+      be.add hi
+      be.add lo
+      le.add lo
+      le.add hi
+    let decoded = DecodedText(text: expected, repaired: repaired)
+    for (encoding, raw) in [
+      ("UTF-16BE", be), ("UTF-16LE", le), ("UTF-8", "\xef\xbb\xbf" & source)
+    ]:
+      doAssert decodeTextString(raw) == decoded,
+        encoding & " language marks in " & source.escape
+    if expected == source:
+      doAssert decodeTextString(encodeTextString(source)) == decoded,
+        "literal ESC round trip for " & source.escape
+  doAssert decodeTextString("\xef\xbb\xbf\xff\een\e") ==
+    DecodedText(text: "�", repaired: true),
+    "language mark must preserve an earlier repair"
 
 block roundTrips:
   var rng = initRand(1234)

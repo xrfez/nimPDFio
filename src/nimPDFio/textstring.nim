@@ -1,11 +1,11 @@
 ## Converts PDF text strings and reads and writes PDF calendar dates.
-import std/[options, strutils, unicode]
+import std/[options, sequtils, strutils, unicode]
 import ./[limits, objects]
 
-type DecodedText* = object
-  ## UTF-8 text and whether decoding replaced damaged input with U+FFFD.
-  text*: string
+type DecodedText* = object ## Decoded PDF text and its repair status.
+  text*: string ## Valid UTF-8.
   repaired*: bool
+    ## A byte sequence was replaced with U+FFFD or a malformed ESC pair was kept.
 
 const
   BeMark = "\xfe\xff"
@@ -89,22 +89,36 @@ func codeUnit(s: string, pos: int, little: bool): int =
     else:
       a * 256 + b
 
+func languageMark(text: string, opening, closing: int): bool =
+  opening >= 0 and closing - opening in {3, 5} and
+    text.toOpenArray(opening + 1, closing - 1).allIt(it in Letters)
+
+func omitLanguageMarks(decoded: var DecodedText) =
+  let first = decoded.text.find('\e')
+  if first >= 0:
+    # Track the opening ESC in the compacted output so another ESC can close it.
+    var opening = -1
+    var write = first
+    for i in first ..< decoded.text.len:
+      let c = decoded.text[i]
+      if c == '\e' and decoded.text.languageMark(opening, write):
+        write = opening
+        opening = -1
+      else:
+        if c == '\e':
+          decoded.repaired = decoded.repaired or opening >= 0
+          opening = write
+        decoded.text[write] = c
+        inc write
+    decoded.text.setLen(write)
+
 func decodeUtf16(s: string, little: bool): DecodedText =
   result = DecodedText()
   var pos = 2
-  var escape = -1
   while pos < s.high:
     let unit = codeUnit(s, pos, little)
     pos += 2
     case unit
-    of 0x1b:
-      # Keep an unmatched escape and its suffix visible.
-      if escape >= 0:
-        result.text.setLen(escape)
-        escape = -1
-      else:
-        escape = result.text.len
-        result.text.add '\e'
     of 0xd800 .. 0xdbff:
       let second =
         if pos < s.high:
@@ -125,18 +139,21 @@ func decodeUtf16(s: string, little: bool): DecodedText =
 
 func decodeTextString*(data: string): DecodedText {.raises: [].} =
   ## Reads PDFDocEncoding or marked UTF-8, UTF-16BE or UTF-16LE.
-  ## Omits paired ESC language sequences in UTF-16 and flags replacements.
+  ## Omits Unicode language marks of two or four ASCII letters between ESCs.
+  ## Keeps other ESCs and flags malformed pairs and replacements.
   if data.startsWith(BeMark) or data.startsWith(LeMark):
     result = decodeUtf16(data, data.startsWith(LeMark))
+    result.omitLanguageMarks()
+  elif data.startsWith(Utf8Mark):
+    result = DecodedText()
+    var pos = Utf8Mark.len
+    while pos < data.len:
+      result.addScalar(nextUtf8(data, pos))
+    result.omitLanguageMarks()
   else:
     result = DecodedText()
-    if data.startsWith(Utf8Mark):
-      var pos = Utf8Mark.len
-      while pos < data.len:
-        result.addScalar(nextUtf8(data, pos))
-    else:
-      for c in data:
-        result.addScalar(PdfDoc[ord(c)])
+    for c in data:
+      result.addScalar(PdfDoc[ord(c)])
 
 func addUnit(data: var string, n: int) =
   data.add char(n shr 8)
@@ -154,7 +171,8 @@ func encodeUtf16(text: string): string =
 
 func encodeTextString*(text: string): string =
   ## Writes PDFDocEncoding when representable without a leading Unicode mark,
-  ## otherwise marked UTF-16BE. Paired ESCs in UTF-16 delimit language tags.
+  ## otherwise marked UTF-16BE. ESC pairs around two or four ASCII letters
+  ## are interpreted as language marks when read back.
   ## Raises PdfValueError for malformed UTF-8.
   result = ""
   var pos = 0
