@@ -522,7 +522,6 @@ block entriesThatPointElsewhere:
   damaged(
     fileOf("(one)").replace("1 0 obj", "1 1 obj"), "expected PDF object 1 0, found 1 1"
   )
-  damaged(fileOf(""), "unexpected PDF keyword")
 
 block twoObjectsWithOneNumber:
   # The table decides, not the order in the file.
@@ -556,8 +555,8 @@ block keptObjects:
 
   doAssert keptAfterAll(1_000_000) == 3
   doAssert keptAfterAll(0) == 0
-  # Room for one string and the dictionary of the stream, whose data is not kept.
-  doAssert keptAfterAll(1500) == 2
+  # Room for one string, the stream's dictionary and their cache slots.
+  doAssert keptAfterAll(1800) == 2
   doAssert keptAfterAll(500) == 1
 
   # A caller's change stays with the caller.

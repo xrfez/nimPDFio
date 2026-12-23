@@ -4,6 +4,7 @@
 
 Import `nimPDFio/reader` and pass the bytes of a whole file to `openPdf`. The
 library opens no file itself, and the reader takes ownership of the bytes.
+A `PdfReader` can be moved or passed to a proc. Copying one is a compile-time error.
 
 ```nim
 import nimPDFio/[objects, reader]
@@ -23,8 +24,9 @@ A stream comes back with its data as stored in the file, still encoded. Its
 dictionary has no `/Length`, because the length of `streamData` says it. The
 writer adds the entry again.
 
-The reader keeps parsed objects up to about `maxCachedBytes` of memory, by default
-64 MiB, and empties that store when the next object would not fit. The data of a
+The reader budgets parsed objects and their allocated cache slots against
+`maxCachedBytes`, which defaults to 64 MiB. It empties the cache when the next
+object would exceed that budget. The data of a
 stream is copied from the file at each `load`.
 
 ### Updates and tables
@@ -54,6 +56,7 @@ about objects appear when the object is loaded.
 | `nkLengthMissing`, `nkLengthWrong` | Searches only up to the next indexed object or cross-reference table. Uses an `endstream` followed by `endobj` when present, or the last candidate. Leaves out the line end before the marker. |
 | `nkStreamCut` | With no `endstream`, takes the data before `endobj` or up to the next indexed position. |
 | `nkEndobjMissing` | Takes the object as it is. |
+| `nkEmptyObject` | Returns null when `endobj` appears where the object value should be. |
 
 Entries of 19 or 21 bytes instead of 20 are read without a note.
 

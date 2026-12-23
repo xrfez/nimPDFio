@@ -1,9 +1,15 @@
 ## Without the object bound, a cut stream reads into its neighbour or table.
 ## The first-marker fallback truncates embedded text. Without the length check
 ## on a padded stream line, whitespace can be lost or included in the data.
+## Without the empty-object check, endobj is an unexpected keyword.
+## Without slot accounting, 25,000 integers overfill the cache. Removing either
+## ownership hook permits copying a reader.
 
-import std/[assertions, strutils]
-import nimPDFio/[objects, reader]
+import std/[assertions, importutils, strutils, tables]
+import nimPDFio/[limits, objects, reader]
+
+privateAccess(PdfReader)
+privateAccess(typeof(default(PdfReader).kept))
 
 const
   Head = "%PDF-1.4\n"
@@ -139,3 +145,63 @@ block paddedLine:
     "a reference did not confirm the padded line of a cut stream",
     [nkStreamStart, nkStreamCut],
   )
+
+block emptyObject:
+  var r = openPdf(pdfOf([" % empty\nendobj\n", "null\nendobj\n"]))
+  for pass in 1 .. 2:
+    doAssert r.load(PdfRef(num: 1)).kind == pkNull, "empty object did not load as null"
+    doAssert r.load(PdfRef(num: 2)).kind == pkNull
+  doAssert r.notes == @[PdfNote(what: nkEmptyObject, num: 1)], "wrong empty-object note"
+
+block emptyLengthObject:
+  var r =
+    openPdf(pdfOf(["<</Length 2 0 R>>\nstream\nabc\nendstream\nendobj\n", "endobj\n"]))
+  doAssert r.load(PdfRef(num: 1)).streamData == "abc"
+  doAssert r.notes ==
+    @[PdfNote(what: nkEmptyObject, num: 2), PdfNote(what: nkLengthMissing, num: 1)],
+    "empty length object did not get its own note"
+
+block cacheSlots:
+  const cap = 1_000_000
+  var bodies = newSeqOfCap[string](25_000)
+  for n in 1 .. 25_000:
+    bodies.add $n & "\nendobj\n"
+  var r = openPdf(pdfOf(bodies), PdfLimits(maxCachedBytes: cap))
+  for n in 1'i32 .. 25_000:
+    doAssert r.load(PdfRef(num: n)) == toPdf(n), "cache changed an integer"
+    let bytes = r.kept.data.len * sizeof(r.kept.data[0])
+    doAssert bytes <= cap, "cache slots exceeded maxCachedBytes"
+  doAssert r.keptBytes == r.kept.data.len * sizeof(r.kept.data[0]),
+    "cache accounting disagreed with allocated slots"
+  doAssert r.kept.len > 0, "cache stopped retaining small objects"
+
+block cacheBelowOneTable:
+  for cap in [1, low(int)]:
+    var r = openPdf(pdfOf(["1\nendobj\n"]), PdfLimits(maxCachedBytes: cap))
+    doAssert r.load(PdfRef(num: 1)) == toPdf(1)
+    doAssert r.kept.data.len == 0, "cache allocated slots below their minimum budget"
+
+static:
+  doAssert not compiles(
+    block:
+      var a, b: PdfReader
+      `=copy`(b, a)
+  ), "PdfReader allows a copy"
+  doAssert not compiles(
+    block:
+      var a: PdfReader
+      discard `=dup`(a)
+  ), "PdfReader allows duplication"
+
+func borrowed(r: PdfReader): seq[PdfNote] =
+  r.notes
+
+block movedReader:
+  var source = openPdf(pdfOf(["42\nendobj\n"]))
+  var target = openPdf(pdfOf(["1\nendobj\n"]))
+  discard source.load(PdfRef(num: 1))
+  discard target.load(PdfRef(num: 1))
+  doAssert borrowed(source).len == 0
+  target = move(source)
+  doAssert target.load(PdfRef(num: 1)) == toPdf(42), "moving lost the reader's data"
+  doAssert borrowed(target).len == 0

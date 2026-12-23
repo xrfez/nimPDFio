@@ -24,6 +24,7 @@ type
     nkLengthWrong = "the stream's /Length does not lead to endstream"
     nkEndobjMissing = "the object is not followed by endobj"
     nkStreamCut = "the stream ends without endstream"
+    nkEmptyObject = "the object has no value before endobj"
 
   PdfNote* = object ## One fault that was worked around.
     what*: PdfNoteKind
