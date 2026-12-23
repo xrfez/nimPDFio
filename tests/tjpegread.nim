@@ -67,9 +67,17 @@
 ## by 26"); the extra bits of an end-of-band run left out; the quantisation table taken from
 ## the wrong slot ("stored differs by 120").
 ##
-## Run it also with `-d:jpegChecked`, which turns the compiler's overflow and bounds
-## checks back on in the procs that otherwise run without them, and with `-d:danger`
-## and `-d:release`: `nim c -r [-d:jpegChecked|-d:release|-d:danger] tests/tjpegread.nim`.
+## The guards that the streams above do not reach have built streams of their own
+## (`directCases`), each seen to fail with its guard taken out: the `<= 63` test of the
+## fast AC lookup, the `k > se` test of a first AC scan, the rounding of RGB to grey, the
+## reset of the end-of-band run at a restart, and the limits of a coefficient in
+## `readCoefBlock` (the DC sum) and `dequantBlock`.
+##
+## `tjpegread.nims` always builds this file with `-d:jpegChecked`, which turns the
+## compiler's overflow and bounds checks back on in the procs that otherwise run without
+## them (the other tjpeg tests run them unchecked). Run it also with `-d:release` and
+## `-d:danger`: `nim c -r [-d:release|-d:danger] tests/tjpegread.nim`.
+## With the `<= 63` test of the fast AC lookup removed, it stops with an `IndexDefect`.
 
 import std/[os, strutils, times, sequtils]
 import nimPDFio/jpeg
@@ -258,7 +266,139 @@ proc meanDiff(a, b: openArray[byte]): float =
     t += abs(int(a[i]) - int(b[i]))
   result = t / a.len
 
+# ------------------------------------------------------------------ built streams
+
+const
+  # every code of these tables is four bits long: a symbol's code is its place
+  DcSymbols = [0x00'u8, 0x0F]
+  AcSymbols = [0x00'u8, 0xF0, 0xF1, 0x61, 0x01, 0x02, 0x10]
+  DcDiff0 = (0, 4)
+  DcDiff15 = (1, 4)
+  Eob = (0, 4)
+  ZeroRun16 = (1, 4)
+  Run15Size1 = (2, 4)
+  Run6Size1 = (3, 4)
+  Size1 = (4, 4)
+  Size2 = (5, 4)
+  EobRun1 = (6, 4)
+
+proc segment(marker: byte, body: openArray[byte]): seq[byte] =
+  let n = body.len + 2
+  result = @[0xFF'u8, marker, byte(n shr 8), byte(n and 255)]
+  result.add body
+
+proc entropy(fields: openArray[(int, int)]): seq[byte] =
+  ## Each (value, width) in turn, padded with ones, 0xFF stuffed.
+  var acc = 0'u64
+  var n = 0
+  for (value, width) in fields:
+    for i in countdown(width - 1, 0):
+      acc = (acc shl 1) or uint64((value shr i) and 1)
+      inc n
+      if n == 8:
+        result.add byte(acc and 255)
+        if result[^1] == 0xFF:
+          result.add 0
+        n = 0
+  if n > 0:
+    result.add byte(((acc shl (8 - n)) or ((1'u64 shl (8 - n)) - 1)) and 255)
+
+proc scan(ss, se: int, fields: openArray[(int, int)]): seq[byte] =
+  result = segment(0xDA, [1'u8, 1, 0, byte(ss), byte(se), 0])
+  result.add entropy(fields)
+
+proc greyStream(
+    progressive: bool, width: int, quant: int, scans: openArray[seq[byte]], restart = 0
+): seq[byte] =
+  ## A grey picture 8 high with every quantisation factor `quant` and the tables above.
+  var dqt = @[0x10'u8]
+  for k in 0 ..< 64:
+    dqt.add [byte(quant shr 8), byte(quant and 255)]
+  var dht: seq[byte]
+  for (class, symbols) in [(0x00'u8, @DcSymbols), (0x10'u8, @AcSymbols)]:
+    dht.add class
+    for length in 1 .. 16:
+      dht.add byte(if length == 4: symbols.len else: 0)
+    dht.add symbols
+  result = @[0xFF'u8, 0xD8]
+  result.add segment(0xDB, dqt)
+  result.add segment(
+    if progressive: 0xC2 else: 0xC0, [8'u8, 0, 8, 0, byte(width), 1, 1, 0x11, 0]
+  )
+  result.add segment(0xC4, dht)
+  if restart > 0:
+    result.add segment(0xDD, [0'u8, byte(restart)])
+  for s in scans:
+    result.add s
+  result.add [0xFF'u8, 0xD9]
+
+proc directCases() =
+  ## Streams built to reach one guard each.
+  block ac_run_past_63_in_the_lookahead:
+    let d = greyStream(
+      false,
+      8,
+      1,
+      [scan(0, 63, [DcDiff0, ZeroRun16, ZeroRun16, ZeroRun16, Run15Size1, (1, 1)])],
+    )
+    let (r, _) = decodeFull(d, JpegOptions())
+    doAssert r.status == jsDamaged, "a run past 63: " & $r.status
+
+  block ac_run_past_the_band:
+    let d =
+      greyStream(true, 8, 1, [scan(0, 0, [DcDiff0]), scan(1, 5, [Run6Size1, (1, 1)])])
+    let (r, _) = decodeFull(d, JpegOptions())
+    doAssert r.status == jsDamaged, "a run past Se: " & $r.status
+
+  block grey_of_rgb_is_rounded:
+    let d = fixture("ycc444_17x33_q75")
+    let (_, rgb) = decodeFull(d, JpegOptions(colour: jcRgb))
+    let (r, grey) = decodeFull(d, JpegOptions(colour: jcRgb, output: joGrey))
+    doAssert r.ok
+    var roundedUp = 0
+    for i in 0 ..< grey.len:
+      let sum =
+        77 * int(rgb[3 * i]) + 150 * int(rgb[3 * i + 1]) + 29 * int(rgb[3 * i + 2])
+      doAssert int(grey[i]) == (sum + 128) shr 8, "grey of RGB at " & $i
+      if (sum and 255) >= 128:
+        inc roundedUp
+    doAssert roundedUp > 0
+
+  block restart_ends_an_end_of_band_run:
+    # the first block's run claims two blocks more than its restart interval has
+    let dc = scan(0, 0, [DcDiff0]) & @[0xFF'u8, 0xD0] & entropy([DcDiff0])
+    let second = @[0xFF'u8, 0xD0] & entropy([Size1, (1, 1), Eob])
+    let run = greyStream(
+      true, 16, 64, [dc, scan(1, 63, [EobRun1, (1, 1)]) & second], restart = 1
+    )
+    let plain = greyStream(true, 16, 64, [dc, scan(1, 63, [Eob]) & second], restart = 1)
+    let (r, pix) = decodeFull(run, JpegOptions())
+    let (p, want) = decodeFull(plain, JpegOptions())
+    doAssert r.status == jsOk and p.status == jsOk, $r.status & " " & $p.status
+    doAssert want[8] != 128 and pix == want, "the block after the restart was skipped"
+
+  block dc_sum_is_limited:
+    # two differences of 32767 times a factor of 65535 pass what 32 bits hold
+    let big = [DcDiff15, (32767, 15), Eob]
+    let d = greyStream(false, 16, 65535, [scan(0, 63, @big & @big)])
+    let (r, pix) = decodeFull(d, JpegOptions())
+    doAssert r.status == jsOk, $r.status
+    doAssert pix.allIt(it == 255)
+
+  block progressive_coefficients_are_limited:
+    # AC 1 = 2 and AC 2 = -1, times 65535: limited, they cancel on the diagonal, as
+    # in the sequential decode of the same coefficients
+    let ac = [Size2, (2, 2), Size1, (0, 1), Eob]
+    let sequential = greyStream(false, 8, 65535, [scan(0, 63, @[DcDiff0] & @ac)])
+    let progressive =
+      greyStream(true, 8, 65535, [scan(0, 0, [DcDiff0]), scan(1, 63, ac)])
+    let (s, want) = decodeFull(sequential, JpegOptions())
+    let (r, pix) = decodeFull(progressive, JpegOptions())
+    doAssert s.status == jsOk and r.status == jsOk, $s.status & " " & $r.status
+    doAssert pix == want, "differs from the sequential decode"
+
 proc main*() =
+  directCases()
   # ---------------------------------------------------------------- the fixtures
 
   var exact = 0
@@ -651,23 +791,23 @@ proc main*() =
     doAssert r.status == jsDamaged and r.mcus == 2, $r.status & " " & $r.mcus
     o = d
     o[marks[1]] = 0xD0
-    (r, _) = decodeFull(o, JpegOptions())
+    r = decodeFull(o, JpegOptions())[0]
     doAssert r.status == jsDamaged and r.mcus == 4
     # a marker that is not a restart marker, and a missing one
     o = d
     o[marks[0]] = 0xE1
-    (r, _) = decodeFull(o, JpegOptions())
+    r = decodeFull(o, JpegOptions())[0]
     doAssert r.status == jsDamaged and r.mcus == 2
     o = d
     o = o[0 ..< marks[0] - 1] & o[marks[0] + 1 ..< o.len]
-    (r, _) = decodeFull(o, JpegOptions())
+    r = decodeFull(o, JpegOptions())[0]
     doAssert r.status != jsOk and r.written > 0
     # an interval of 3 set by a changed DRI: the markers come at the wrong places
     var dri = d
     for (m, s, e) in segments(d):
       if m == 0xDD:
         dri[s + 5] = 3
-    (r, _) = decodeFull(dri, JpegOptions())
+    r = decodeFull(dri, JpegOptions())[0]
     doAssert r.status != jsOk
 
   # ---------------------------------------------------------------- hostile input

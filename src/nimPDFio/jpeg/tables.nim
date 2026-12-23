@@ -8,6 +8,7 @@ import ./types
 privateAccess(JpegTables)
 
 func be16*(data: openArray[byte], p: int): int {.inline.} =
+  ## The big-endian 16-bit number at `p`; the caller has tested that `p + 1` is inside.
   (int(data[p]) shl 8) or int(data[p + 1])
 
 const Zigzag* = [
@@ -58,6 +59,7 @@ proc buildHuff(h: var Huff, counts: array[16, int], vals: openArray[byte]): bool
   result = true
 
 proc parseDht*(tabs: var JpegTables, data: openArray[byte], a, b: int): JpegStatus =
+  ## Builds the Huffman tables of the DHT segment body `data[a ..< b]` into `tabs`.
   var p = a
   result = jsOk
   while p < b and result == jsOk:
@@ -85,6 +87,7 @@ proc parseDht*(tabs: var JpegTables, data: openArray[byte], a, b: int): JpegStat
         p += total
 
 proc parseDqt*(tabs: var JpegTables, data: openArray[byte], a, b: int): JpegStatus =
+  ## Reads the quantisation tables of the DQT segment body `data[a ..< b]` into `tabs`.
   var p = a
   result = jsOk
   while p < b and result == jsOk:

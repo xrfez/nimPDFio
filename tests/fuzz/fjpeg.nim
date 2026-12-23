@@ -15,9 +15,17 @@ const
   MaxSide = 64
   BufferSize = MaxSide * MaxSide * 4
 
+func pickOf(data: openArray[byte]): uint32 =
+  ## A number made from the input, so that it alone says which form of the decoder
+  ## runs and a finding replays from its file.
+  for b in data:
+    result = result * 31 + uint32(b)
+
 proc probeJpeg*(data: openArray[byte]) {.raises: [].} =
+  let pick = pickOf(data)
   let opts = JpegOptions(
-    output: joRgba,
+    output: JpegOutput(pick mod 5),
+    fancy: (pick and 8) == 0,
     maxWidth: MaxSide,
     maxHeight: MaxSide,
     maxSamples: BufferSize,
@@ -29,12 +37,19 @@ proc probeJpeg*(data: openArray[byte]) {.raises: [].} =
 
   var pixels: array[BufferSize + 1, byte]
   pixels[^1] = 0xA5
-  let decoded = decodeJpeg(data, pixels.toOpenArray(0, BufferSize - 1), opts)
+  var dec: JpegDecoder
+  if (pick and 16) != 0:
+    # the decode below then reuses the memory of another one
+    discard decodeJpeg(dec, data, pixels.toOpenArray(0, BufferSize - 1))
+  let decoded =
+    if (pick and 32) != 0:
+      decodeJpeg(dec, data, tables, pixels.toOpenArray(0, BufferSize - 1), opts)
+    else:
+      decodeJpeg(dec, data, pixels.toOpenArray(0, BufferSize - 1), opts)
   doAssert pixels[^1] == 0xA5
   doAssert decoded.written in 0 .. BufferSize
   doAssert decoded.mcus in 0 .. decoded.mcusTotal
   if header.ok:
-    doAssert outputChannels(header.info, opts.output) == 4
     let size = outputSize(header.info, opts.output)
     doAssert size in 1 .. BufferSize
     doAssert decoded.mcusTotal == header.mcusTotal

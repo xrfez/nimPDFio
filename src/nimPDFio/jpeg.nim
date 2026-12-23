@@ -2,6 +2,23 @@
 ## JFIF file format and the Adobe APP14 marker, for input that cannot be trusted.
 ## Import `nimPDFio/jpeg` to use it with caller-owned buffers.
 ##
+## A caller peeks at the headers, allocates what `outputSize` says, decodes and
+## looks at the result. A status other than `jsOk` can still have written a picture
+## (`written` above 0):
+
+runnableExamples:
+  proc decodeRgb(data: openArray[byte]): seq[byte] =
+    ## The picture as RGB samples, empty when the stream is not decoded in whole.
+    let opts = JpegOptions(output: joRgb)
+    let header = peekJpeg(data, opts)
+    if header.ok:
+      var pixels = newSeq[byte](outputSize(header.info, opts.output))
+      if decodeJpeg(data, pixels, opts).ok:
+        result = pixels
+
+  doAssert decodeRgb([byte 0, 1]) == newSeq[byte]()
+
+##
 ## What is decoded
 ## ===============
 ## * Sequential Huffman coding, 8-bit samples: baseline (SOF0) and extended
@@ -69,7 +86,7 @@
 ## the rows are tested before the loop, the table indices are masked or tested,
 ## the arithmetic is on 64-bit values, or on 32-bit ones within the limit proved at
 ## the inverse DCT threshold), and `-d:jpegChecked` turns
-## the checks back on in them, which is how the tests exercise the invariants.
+## the checks back on in them, which is how `tests/tjpegread.nim` exercises the invariants.
 ## The indexing of the per-block `done` flags, the per-MCU validity flags and
 ## the planes by block coordinates (in the scan and in the output stage) is
 ## not tested by an `if` of its own: it is correct by construction from the
@@ -376,7 +393,6 @@ proc decodeImpl(
   if d.started:
     if d.info.progressive:
       finishProgressive(d)
-    if d.info.progressive:
       d.info.incomplete = not progressiveComplete(d)
       result.info.incomplete = d.info.incomplete
     if status == jsOk and not allDone(d):

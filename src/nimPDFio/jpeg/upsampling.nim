@@ -12,7 +12,7 @@ const
   KindRepeat* = 4 ## replication through a map
 
 # The middle of the triangle filters, as kernels over `openArray` rows (see the interleavers
-# below: a loop that indexes the decoder's `seq` rows stays scalar). 16-bit arithmetic
+# in output.nim: a loop that indexes the decoder's `seq` rows stays scalar). 16-bit arithmetic
 # (the sums are at most 4088) gives 16 lanes of a 256-bit vector. The ends of a row are
 # the callers'.
 when not defined(jpegChecked):
