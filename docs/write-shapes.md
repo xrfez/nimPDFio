@@ -26,6 +26,11 @@ doc.finish()
 let pdf = doc.take()
 ```
 
+Pass a UTF-8 `title` and a `creationDate` such as `PdfDate(year: 2026)`
+to `initPdfDocument` to add metadata. The date is optional and comes from
+the caller. Set `compressionLevel = 0` to keep raw page content unpacked.
+When passing a raw stream to `addPage`, supply direct objects in `resources`.
+
 Use `saved` to change graphics state. The block pairs save and restore
 even on early exit. This keeps a clip or transform from affecting later
 drawings and lets related operations share a style. Blocks nest. A

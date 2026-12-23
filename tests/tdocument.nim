@@ -10,8 +10,12 @@
 ## The drawing example of docs/ was compiled by no test.
 ## The examples of README.md and docs/ are checked in their unpacked streams.
 ## Packing at level 0 anyway failed "page copied on its way".
+## The old title encoder missed PDFDocEncoding and allowed ESC. Omitting either
+## early writer state check validated inputs before rejecting the closed writer.
+## Removing the minimum height check let a zero-height page be written.
+## The string date parameter wrote "yesterday" as a creation date.
 
-import std/[assertions, macros, strutils]
+import std/[assertions, macros, options, strutils]
 import nimPDFio
 import nimPDFio/inflate
 
@@ -102,8 +106,8 @@ block pageTrees:
     doAssert page == count
     doAssert pdf.count("/Type/Page/") == count
 
-proc onePage(title: string, creationDate = ""): string =
-  var d = initPdfDocument(title = title, creationDate = creationDate)
+proc onePage(d: sink PdfDocument): string =
+  var d = d
   var resources: PdfDict
   resources["ProcSet"] = toPdf(@[toPdf(PdfName("PDF"))])
   d.addPage(Sheet, "q\nQ", resources = resources)
@@ -112,24 +116,41 @@ proc onePage(title: string, creationDate = ""): string =
   doAssert "/Resources<</ProcSet[/PDF]>>" in result
 
 block metadata:
-  let plain = onePage("Plan (A)")
-  doAssert plain == onePage("Plan (A)")
+  let plain = onePage(initPdfDocument("Plan (A)"))
+  doAssert plain == onePage(initPdfDocument("Plan (A)"))
   doAssert "/CreationDate" notin plain
   let info = plain.objectsByNumber()[plain.numberAfter("/Info ")]
   doAssert "/Title(Plan \\(A\\))" in info, "missing ASCII title"
-  let unicode = onePage("Aé水😀", "D:20261223120000Z")
+  let unicode = onePage(
+    initPdfDocument(
+      "Aé水😀",
+      PdfDate(year: 2026, month: 12, day: 23, hour: 12, offsetMinutes: some(0)),
+    )
+  )
   let meta = unicode.objectsByNumber()[unicode.numberAfter("/Info ")]
   var expected = ""
   expected.addPdf(toPdf("\xFE\xFF\x00A\x00\xE9\x6C\x34\xD8\x3D\xDE\x00"))
   doAssert "/Title" & expected in meta, "wrong UTF-16BE title"
   doAssert "/CreationDate(D:20261223120000Z)" in meta, "missing creation date"
-  let dated = onePage("", "D:2026")
+  let dated = onePage(initPdfDocument(creationDate = PdfDate(year: 2026)))
   doAssert "/Title" notin dated
-  doAssert "/CreationDate(D:2026)" in dated
+  doAssert "/CreationDate(D:20260101000000)" in dated
+  static:
+    doAssert not compiles(initPdfDocument("", "yesterday"))
+  doAssertRaises PdfValueError:
+    discard initPdfDocument(creationDate = PdfDate(year: 2026, month: 2, day: 29))
   doAssertRaises PdfValueError:
     discard initPdfDocument("\xC3")
   doAssertRaises PdfValueError:
     discard initPdfDocument("\xED\xA0\x80")
+
+block titleEncoding:
+  let latin = onePage(initPdfDocument("Café"))
+  var encoded = ""
+  encoded.addPdf(toPdf("Caf\xE9"))
+  doAssert "/Title" & encoded in latin, "title did not use PDFDocEncoding"
+  doAssertRaises PdfValueError:
+    discard initPdfDocument("before\eafter")
 
 block lifecycle:
   var d = initPdfDocument()
@@ -137,6 +158,8 @@ block lifecycle:
     d.finish()
   doAssertRaises PdfValueError:
     d.addPage(PageSize(width: 0, height: 10), "")
+  doAssertRaises PdfValueError:
+    d.addPage(PageSize(width: 10, height: 0), "")
   doAssertRaises PdfValueError:
     d.addPage(PageSize(width: 10, height: NaN), "")
   var bad: PdfDict
@@ -151,6 +174,12 @@ block lifecycle:
   doAssertRaises AssertionDefect:
     d.addPage(Sheet, "")
   doAssertRaises AssertionDefect:
+    d.addPage(PageSize(width: 0, height: 0), "", bad)
+  var drawing: Content
+  drawing.saved:
+    doAssertRaises AssertionDefect:
+      d.addPage(Sheet, drawing)
+  doAssertRaises AssertionDefect:
     d.finish()
 
 proc drainPage(d: var PdfDocument) =
@@ -159,7 +188,7 @@ proc drainPage(d: var PdfDocument) =
 
 block retainedMemory:
   let baseline = getOccupiedMem()
-  var d = initPdfDocument(level = 0)
+  var d = initPdfDocument(compressionLevel = 0)
   var peak = 0
   for i in 1 .. 3000:
     d.drainPage()
@@ -171,7 +200,7 @@ block retainedMemory:
 
 when declared(getMaxMem): # Missing with -d:useMalloc, as under AddressSanitizer.
   proc addLargePage() =
-    var doc = initPdfDocument(level = 0)
+    var doc = initPdfDocument(compressionLevel = 0)
     var c: Content
     var p: PdfPath
     for _ in 1 .. 1000:

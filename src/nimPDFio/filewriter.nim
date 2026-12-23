@@ -19,7 +19,8 @@ func initPdfWriter*(version = "1.7"): PdfWriter =
   ## Starts a file with the supplied PDF version and a binary marker.
   PdfWriter(pending: "%PDF-" & version & "\n%\xE2\xE3\xCF\xD3\n")
 
-proc requireOpen(w: PdfWriter) =
+proc requireOpen*(w: PdfWriter) =
+  ## Checks the file writer state before validating a page or writing an object.
   doAssert not w.finished, "PDF writer already finished"
 
 func allocated(w: PdfWriter, r: PdfRef): bool {.inline.} =
