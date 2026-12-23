@@ -40,6 +40,9 @@ type
       "the zlib header or checksum of the stream's data is missing or wrong"
     nkDataCut = "the stream's packed data is incomplete"
     nkDataDamaged = "the stream's packed data is damaged"
+    nkObjectUnreadable = "the object cannot be read and counts as null"
+    nkRootWrong = "/Root leads to no catalog, so this one was taken by its /Type"
+    nkCatalogType = "the catalog has a missing or wrong /Type"
 
   PdfNote* = object ## One fault that was worked around.
     what*: PdfNoteKind
@@ -250,6 +253,13 @@ proc readXref*(data: string, limits = PdfLimits()): XrefTable =
           raise limitError("maxPrevHops")
   result.tables = move(visited)
   result.keepNewest()
+
+func refs*(table: XrefTable): seq[PdfRef] =
+  ## Lists the objects in use that a reference can name, ascending by number.
+  result = @[]
+  for entry in table.entries:
+    if entry.inUse and entry.num > 0 and entry.gen <= int64(high(uint16)):
+      result.add PdfRef(num: entry.num, gen: uint16(entry.gen))
 
 func entryOf*(table: XrefTable, num: int32): XrefEntry =
   ## Returns the entry of an object, or a free entry when no table lists it.
