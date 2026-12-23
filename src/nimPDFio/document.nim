@@ -4,8 +4,11 @@ import std/tables
 from std/strutils import allCharsInSet
 from std/unicode import runes, validateUtf8
 import ./[objects, serialize, filewriter, stdfonts, content]
+import ./codecs/deflate
 
-const MaxKids = 32
+const
+  MaxKids = 32
+  FilterEntry = "/Filter/FlateDecode" # What a packed stream adds to its dictionary.
 
 type
   PageSize* = object ## Page dimensions in points (1/72 inch).
@@ -25,6 +28,7 @@ type
     fonts: array[StandardFont, PdfRef]
     states: Table[Opacity, PdfRef]
     levels: seq[PageNode]
+    level: int
 
 proc addUnit(bytes: var string, unit: int) =
   bytes.add char(unit shr 8)
@@ -48,12 +52,18 @@ proc titleBytes(title: string): string =
         result.addUnit(0xD800 + (pair shr 10))
         result.addUnit(0xDC00 + (pair and 0x3FF))
 
-proc initPdfDocument*(title = "", creationDate = ""): PdfDocument =
+proc initPdfDocument*(
+    title = "", creationDate = "", level: range[0 .. 9] = 1
+): PdfDocument =
   ## Starts a PDF 1.7 document. ASCII titles stay ASCII. Other UTF-8 titles
   ## become UTF-16BE with a byte order mark. Invalid text raises `PdfValueError`.
   ## Supply `creationDate` as a PDF date such as `D:20261223`. Empty fields
   ## are omitted and the library never reads the clock.
-  result = PdfDocument(writer: initPdfWriter())
+  ## `level` is how hard page content is packed (/FlateDecode), from 1, the
+  ## fastest and the default, to 9. A higher level takes longer and usually gives
+  ## a smaller file.
+  ## Level 0 writes content as it is, so that the file can be read as text.
+  result = PdfDocument(writer: initPdfWriter(), level: level)
   var info: PdfDict
   if title.len > 0:
     info["Title"] = toPdf(titleBytes(title))
@@ -120,6 +130,18 @@ proc pageResources(
       graphics["GS" & $(i + 1)] = toPdf(id)
     result["ExtGState"] = toPdf(graphics)
 
+proc contentStream(content: sink string, level: int): PdfObject =
+  ## A page's stream, packed only where that makes the file smaller.
+  var packed = ""
+  if level > 0:
+    packed = deflate(content.toOpenArrayByte(0, content.high), level)
+  if packed.len > 0 and packed.len + FilterEntry.len < content.len:
+    var dict: PdfDict
+    dict["Filter"] = toPdf(PdfName("FlateDecode"))
+    result = PdfObject(kind: pkStream, streamDict: dict, streamData: packed)
+  else:
+    result = PdfObject(kind: pkStream, streamData: content)
+
 proc writePage(
     d: var PdfDocument,
     size: PageSize,
@@ -142,8 +164,7 @@ proc writePage(
   if used != {} or states.len > 0:
     page["Resources"] = toPdf(d.pageResources(used, states))
 
-  let stream = PdfObject(kind: pkStream, streamData: content)
-  page["Contents"] = toPdf(d.writer.add(stream))
+  page["Contents"] = toPdf(d.writer.add(contentStream(content, d.level)))
   let id = d.writer.reserve()
   page["Parent"] = toPdf(d.appendChild(0, id, 1))
   d.writer.put(id, toPdf(page))
@@ -151,7 +172,8 @@ proc writePage(
 proc addPage*(
     d: var PdfDocument, size: PageSize, content: sink string, resources = PdfDict()
 ) =
-  ## Writes a page and its uncompressed content bytes immediately.
+  ## Writes a page and its content immediately. `content` is given unpacked:
+  ## the document packs it at its level when that makes the file smaller.
   ## The media box starts at (0, 0). Dimensions must be positive and
   ## representable at six decimal places. Invalid dimensions or resources
   ## raise `PdfValueError`. Adding a page after `finish` is a programming error.
@@ -160,6 +182,7 @@ proc addPage*(
 proc addPage*(d: var PdfDocument, size: PageSize, content: sink Content) =
   ## Writes a page immediately with exactly the fonts and opacity pairs used
   ## by `content`. Each resource is shared across pages in this document.
+  ## The content is packed at the document's level when that makes the file smaller.
   ## Finish all `saved` blocks before calling or `PdfValueError` is raised.
   ## The media box starts at (0, 0). Non-finite dimensions or dimensions outside
   ## 0.000001 to 1e12 points raise `PdfValueError`. Adding after `finish` is a

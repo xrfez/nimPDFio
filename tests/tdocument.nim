@@ -8,9 +8,12 @@
 ## omission separately broke the page resources. The README table was missing.
 ## Adding a Content copied its bytes and kept the original.
 ## The drawing example of docs/ was compiled by no test.
+## The examples of README.md and docs/ are checked in their unpacked streams.
+## Packing at level 0 anyway failed "page copied on its way".
 
 import std/[assertions, macros, strutils]
 import nimPDFio
+import nimPDFio/inflate
 
 const Sheet = PageSize(width: 612.5, height: 792)
 
@@ -32,6 +35,18 @@ proc objectsByNumber(pdf: string): seq[string] =
     let header = $i & " 0 obj\n"
     doAssert pdf.continuesWith(header, offset)
     result[i] = pdf.substr(offset + header.len, pdf.find("\nendobj", offset) - 1)
+
+proc unpacked(pdf: string): string =
+  ## `pdf` followed by what each of its packed streams holds.
+  result = pdf
+  for body in pdf.objectsByNumber():
+    if "/Filter/FlateDecode" in body:
+      let start = body.find("\nstream\n") + "\nstream\n".len
+      let data = body[start ..< body.rfind("\nendstream")]
+      let content = inflate(data.toOpenArrayByte(0, data.high), 1 shl 20)
+      doAssert content.status == isOk
+      for value in content.data:
+        result.add char(value)
 
 proc walk(
     objects: seq[string], id, parent: int, visited: var seq[bool], page: var int
@@ -144,7 +159,7 @@ proc drainPage(d: var PdfDocument) =
 
 block retainedMemory:
   let baseline = getOccupiedMem()
-  var d = initPdfDocument()
+  var d = initPdfDocument(level = 0)
   var peak = 0
   for i in 1 .. 3000:
     d.drainPage()
@@ -156,7 +171,7 @@ block retainedMemory:
 
 when declared(getMaxMem): # Missing with -d:useMalloc, as under AddressSanitizer.
   proc addLargePage() =
-    var doc = initPdfDocument()
+    var doc = initPdfDocument(level = 0)
     var c: Content
     var p: PdfPath
     for _ in 1 .. 1000:
@@ -232,15 +247,17 @@ macro firstExample(file: static string): untyped =
   result = parseStmt(text[start ..< stop])
 
 firstExample("../README.md")
+let tableText = tablePdf.unpacked()
 doAssert tablePdf.count("/Type/Page/") == 2
-doAssert "(1 of 2) Tj" in tablePdf and "(2 of 2) Tj" in tablePdf
-doAssert tablePdf.count(" re f Q") == 2
-doAssert tablePdf.count(" l S Q") == 50
+doAssert "(1 of 2) Tj" in tableText and "(2 of 2) Tj" in tableText
+doAssert tableText.count(" re f Q") == 2
+doAssert tableText.count(" l S Q") == 50
 doAssert tablePdf.endsWith("%%EOF\n")
 
 firstExample("../docs/write-shapes.md")
-doAssert "\n1 0 0 1 48 600 cm\nq\n0 0 200 80 re W n\n0 0.3 0.7 RG\n" in pdf
-doAssert "0 0 200 80 re S\nQ\n" in pdf and pdf.endsWith("%%EOF\n")
+let shapesText = pdf.unpacked()
+doAssert "\n1 0 0 1 48 600 cm\nq\n0 0 200 80 re W n\n0 0.3 0.7 RG\n" in shapesText
+doAssert "0 0 200 80 re S\nQ\n" in shapesText and pdf.endsWith("%%EOF\n")
 
 proc opacityPages(): string =
   var doc = initPdfDocument()
