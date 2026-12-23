@@ -1,0 +1,43 @@
+## Resource limits and errors shared by PDF readers and decoders.
+
+import ./objects
+
+const
+  MaxPdfDepth* = 64 ## Maximum supported container nesting.
+  MaxPdfDictEntries* = 4096 ## Maximum input pairs in one dictionary.
+
+type
+  PdfLimits* = object ## Bounds for reading PDF data. Sizes are in bytes.
+    maxDepth*: int = MaxPdfDepth ## Array and dictionary nesting.
+    maxNameBytes*: int = 1024 ## Decoded bytes in one name.
+    maxStringBytes*: int = 16 * 1024 * 1024 ## Decoded bytes in one string.
+    maxNumberBytes*: int = 64 ## Bytes in one number token.
+    maxDictEntries*: int = MaxPdfDictEntries ## Input pairs, including repeated keys.
+    maxObjects*: int = 8_388_607
+    maxPrevHops*: int = 256
+    maxReferenceHops*: int = 32
+    maxFilters*: int = 8
+    maxDecodedStreamBytes*: int = 256 * 1024 * 1024
+    maxPredictorRowBytes*: int = 16 * 1024 * 1024
+    maxObjectStreamObjects*: int = 1_000_000
+    maxPages*: int = 1_000_000
+    maxPageTreeDepth*: int = 64
+
+  PdfSyntaxError* = object of PdfError ## Invalid PDF syntax or input offset.
+    offset*: int ## Zero-based byte offset into the input.
+
+  PdfLimitError* = object of PdfError ## A reader resource limit was exceeded.
+    limit*: string ## Name of the corresponding PdfLimits field.
+
+  PdfUnsupportedError* = object of PdfError ## A PDF feature is unsupported.
+    feature*: string ## Name of the feature.
+
+proc syntaxError*(offset: int, message: string): ref PdfSyntaxError =
+  ## Creates a syntax error at the given byte offset.
+  result = newException(PdfSyntaxError, message & " at byte " & $offset)
+  result.offset = offset
+
+proc limitError*(limit: string): ref PdfLimitError =
+  ## Creates an error naming the exceeded limit.
+  result = newException(PdfLimitError, "PDF limit exceeded: " & limit)
+  result.limit = limit
