@@ -437,3 +437,35 @@ proc rebuildXref*(data: string, limits = PdfLimits()): XrefTable =
     result.entries.add XrefEntry(
       num: found.num, inUse: true, gen: int64(found.gen), offset: found.start - base
     )
+
+proc correct*(table: var XrefTable, data: string, limits = PdfLimits()): bool =
+  ## Corrects the entries of a table that was read from `data`, by a scan of the file.
+  ## An entry in use that does not lead to its object gets the place of the last such
+  ## object. An object that is free or absent comes to life if an entry of another number
+  ## leads to it, as in a table that starts at a wrong number. All others stay.
+  ## Returns false when nothing was corrected, which includes every file that
+  ## `rebuildXref` refuses.
+  var found = XrefTable()
+  try:
+    found = rebuildXref(data, limits)
+  except PdfUnsupportedError, PdfLimitError:
+    discard # The table that could be read is all there is.
+  var corrected: seq[XrefEntry] = @[]
+  var underOtherNumbers: seq[int64] = @[]
+  for entry in table.entries:
+    if entry.inUse:
+      let there = objectAt(data, table.base, entry.offset, limits)
+      if there.num != entry.num:
+        underOtherNumbers.add there.start - table.base
+      if there.num != entry.num or there.gen != entry.gen:
+        let last = found.entryOf(entry.num)
+        if last.inUse and last.gen == entry.gen:
+          corrected.add last
+  underOtherNumbers.sort()
+  for last in found.entries:
+    if underOtherNumbers.binarySearch(last.offset) >= 0 and
+        not table.entryOf(last.num).inUse:
+      corrected.add last
+  result = corrected.len > 0
+  if result:
+    table.putFirst(corrected)

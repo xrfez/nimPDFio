@@ -1,7 +1,7 @@
 ## Opens a PDF file held in memory and loads its objects one at a time.
 
 import std/[algorithm, hashes, options, sets, strutils, tables]
-import ./[lexer, limits, objects, parser, streamdata, xref]
+import ./[lexer, limits, objects, parser, repair, streamdata, xref]
 
 export PdfNote, PdfNoteKind
 
@@ -16,6 +16,8 @@ type
     data: string
     limits: PdfLimits
     table: XrefTable
+    scanned: bool
+      ## The file was read whole in search of its objects, which is done once.
     places: seq[int] ## Where objects and tables start. Empty until a search needs it.
     kept: Table[int32, ParsedObject]
     keptBytes, keptSlots: int
@@ -24,21 +26,43 @@ type
 proc `=copy`*(dest: var PdfReader, src: PdfReader) {.error.}
 proc `=dup`*(src: PdfReader): PdfReader {.error.}
 
+proc rebuildTable(
+    r: var PdfReader, data: string, error: ref PdfError, why: PdfNoteKind
+) =
+  ## Replaces the tables that `error` made unreadable. Raises `error` when the file has
+  ## no object at all.
+  r.table = rebuildXref(data, r.limits)
+  if r.table.entries.len == 0:
+    raise error
+  r.table.notes.add PdfNote(what: why)
+  r.scanned = true
+
 proc openPdf*(data: sink string, limits = PdfLimits()): PdfReader =
   ## Opens a file from its bytes and takes ownership of them. Reads the header, the
   ## cross-reference tables and the trailers, but no object.
+  ## If these cannot be read or exceed a limit, the whole file is scanned for its objects
+  ## and its trailer, and `notes` says so. The last object of a number counts, and an
+  ## object that an update freed is there again.
   ## Up to 1,024 bytes may precede the header. Offsets in the file count from the
   ## header, while the `offset` of a `PdfSyntaxError` counts from the start of `data`.
-  ## Raises `PdfSyntaxError` for a damaged file and `PdfLimitError` for one that
-  ## exceeds `limits`. Raises `PdfUnsupportedError` for an encrypted file, a
-  ## cross-reference stream and a hybrid file with `/XRefStm`.
-  result = PdfReader(limits: limits, table: readXref(data, limits))
+  ## Raises the first error, a `PdfSyntaxError` or `PdfLimitError`, when the scan finds
+  ## no object, and `PdfLimitError` for an object number above `maxObjects`. Raises
+  ## `PdfUnsupportedError` for an encrypted file, a cross-reference stream, a hybrid file
+  ## with `/XRefStm`, and a damaged file with object streams.
+  result = PdfReader(limits: limits)
+  try:
+    result.table = readXref(data, limits)
+  except PdfSyntaxError as error:
+    result.rebuildTable(data, error, nkRebuiltUnreadable)
+  except PdfLimitError as error:
+    result.rebuildTable(data, error, nkRebuiltTooLarge)
   result.data = data
   for note in result.table.notes:
     result.noted.incl note
 
 func trailer*(r: PdfReader): lent PdfDict =
-  ## Borrows the newest trailer. Its `/Root` refers to the document catalog.
+  ## Borrows the newest trailer. Its `/Root` refers to the document catalog. It is empty
+  ## when a damaged file has neither a trailer nor a catalog.
   r.table.trailer
 
 func notes*(r: PdfReader): seq[PdfNote] =
@@ -56,19 +80,47 @@ func entryOf(r: PdfReader, at: PdfRef): XrefEntry =
     if entry.gen == int64(at.gen):
       result = entry
 
-proc parseValue(
-    r: var PdfReader, at: PdfRef, entry: XrefEntry, pos: var int
-): PdfObject =
-  ## Reads an object without the data of a stream and leaves `pos` after its value.
-  pos = filePosition(r.data, r.table.base, entry.offset)
-  let start = pos
-  let header = readObjectHeader(r.data, pos, r.limits)
+proc forgetKept(r: var PdfReader) =
+  r.kept = default(Table[int32, ParsedObject])
+  r.keptBytes = 0
+  r.keptSlots = 0
+
+proc correctTable(r: var PdfReader) =
+  ## Corrects the table by a scan of the file, unless that was done before.
+  if not r.scanned:
+    r.scanned = true
+    if r.table.correct(r.data, r.limits):
+      r.noted.incl PdfNote(what: nkRebuiltMisplaced)
+      # A stream may have been read without the object that holds its length.
+      r.forgetKept()
+      r.places.setLen(0)
+
+proc readHeader(r: PdfReader, at: PdfRef, entry: XrefEntry): int =
+  ## Returns the position after the header of an object, which must be the one asked for.
+  let start = filePosition(r.data, r.table.base, entry.offset)
+  result = start
+  let header = readObjectHeader(r.data, result, r.limits)
   if header.num != int64(at.num) or header.gen != int64(at.gen):
     raise syntaxError(
       start,
       "expected PDF object " & $at.num & " " & $at.gen & ", found " & $header.num & " " &
         $header.gen,
     )
+
+proc findBody(r: var PdfReader, at: PdfRef): int =
+  ## Returns the position after the header of an object in use. If its entry leads
+  ## elsewhere, the scan has to say where the object is.
+  try:
+    result = r.readHeader(at, r.entryOf(at))
+  except PdfSyntaxError, PdfLimitError:
+    r.correctTable()
+    # An entry that the scan could not correct raises its error again.
+    result = r.readHeader(at, r.entryOf(at))
+
+proc parseValue(r: var PdfReader, at: PdfRef, pos: var int): PdfObject =
+  ## Reads an object in use without the data of a stream, and leaves `pos` after its
+  ## value.
+  pos = r.findBody(at)
   pos = afterTrivia(r.data, pos, r.data.len)
   if keywordAt(r.data, ObjectEnd, pos, r.data.len):
     r.noted.incl PdfNote(what: nkEmptyObject, num: at.num)
@@ -83,13 +135,12 @@ proc streamLength(r: var PdfReader, dict: PdfDict): Option[int64] =
   var length = dict.getOrDefault("Length")
   var hops = 0
   while length.kind == pkRef:
-    let entry = r.entryOf(length.refVal)
     # A chain that is too long, as a circle is, gives no number either.
-    if entry.inUse and hops < r.limits.maxReferenceHops:
+    if r.entryOf(length.refVal).inUse and hops < r.limits.maxReferenceHops:
       inc hops
       var pos = 0
       try:
-        length = r.parseValue(length.refVal, entry, pos)
+        length = r.parseValue(length.refVal, pos)
       except PdfSyntaxError:
         length = toPdf()
     else:
@@ -206,10 +257,10 @@ proc findData(r: var PdfReader, num: int32, dict: PdfDict, afterMark: int): Slic
   else:
     result = r.searchData(num, afterMark, length)
 
-proc parseWhole(r: var PdfReader, at: PdfRef, entry: XrefEntry): ParsedObject =
+proc parseWhole(r: var PdfReader, at: PdfRef): ParsedObject =
   ## Reads an object up to its `endobj` and finds the data of a stream.
   var pos = 0
-  result = ParsedObject(value: r.parseValue(at, entry, pos))
+  result = ParsedObject(value: r.parseValue(at, pos))
   let token = nextToken(r.data.bytes, pos, r.limits)
   if result.value.kind == pkDict and token.kind == tkKeyword and
       token.text.startsWith(StreamMark):
@@ -269,9 +320,7 @@ proc keep(r: var PdfReader, num: int32, parsed: ParsedObject) =
     let keptPayloads = r.keptBytes - r.keptSlots * CacheSlotBytes
     if keptPayloads > cap - payload - slots * CacheSlotBytes:
       # Starting over is cheap and favours the objects in use now.
-      r.kept = default(Table[int32, ParsedObject])
-      r.keptBytes = 0
-      r.keptSlots = 0
+      r.forgetKept()
       slots = InitialCacheSlots
     if r.keptSlots == 0:
       r.kept = initTable[int32, ParsedObject](0)
@@ -297,15 +346,18 @@ proc load*(r: var PdfReader, at: PdfRef): PdfObject =
   ## repaired length, start or missing closing marker.
   ## Parsed objects and their cache slots are kept up to about `maxCachedBytes`.
   ## A cached stream holds the position of its data.
-  ## Raises `PdfSyntaxError` when the file has no such object at the place its table
-  ## gives, or when the object is damaged, and `PdfLimitError` when it exceeds a limit.
-  let entry = r.entryOf(at)
-  if not entry.inUse:
+  ## The first entry that leads to no object, or to another one, has the whole file
+  ## scanned for its objects, once. The entries that are wrong then lead to the last
+  ## object of their number, and `notes` says so. An object that was null because its
+  ## table starts at a wrong number can be loaded from then on.
+  ## Raises `PdfSyntaxError` when the scan does not find the object either, or when the
+  ## object is damaged, and `PdfLimitError` when it exceeds a limit.
+  if not r.entryOf(at).inUse:
     result = toPdf()
   elif at.num in r.kept:
     result = r.withData(r.kept.getOrDefault(at.num))
   else:
-    let parsed = r.parseWhole(at, entry)
+    let parsed = r.parseWhole(at)
     r.keep(at.num, parsed)
     result = r.withData(parsed)
 

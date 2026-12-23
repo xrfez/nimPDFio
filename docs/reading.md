@@ -7,7 +7,12 @@ library opens no file itself, and the reader takes ownership of the bytes.
 A `PdfReader` can be moved or passed to a proc. Copying one is a compile-time error.
 
 ```nim
-import nimPDFio/[objects, reader]
+import nimPDFio/[document, objects, reader]
+
+var d = initPdfDocument("Report")
+d.addPage(PageSize(width: 200, height: 100), "20 20 m 180 80 l S")
+d.finish()
+writeFile("report.pdf", d.take())
 
 var r = openPdf(readFile("report.pdf"))
 let catalog = r.resolve(r.trailer["Root"])
@@ -15,7 +20,9 @@ for note in r.notes:
   echo note.num, ": ", note.what
 ```
 
-`openPdf` reads the header, the cross-reference tables and the trailers.
+`openPdf` reads the header, the cross-reference tables and the trailers. Only when
+these are damaged does it read the whole file, as told under
+[Damaged files](#damaged-files).
 `trailer` borrows the newest trailer. `load(ref)` returns one object, or null for
 an object that is free or absent or has another generation. `resolve(value)` returns
 the value itself, or follows it through up to `maxReferenceHops` references.
@@ -34,8 +41,7 @@ stream is copied from the file at each `load`.
 The `/Prev` chain is followed through up to `maxPrevHops` older tables. The newest
 entry of an object wins, and within one table the first. Linearized files are read
 the same way. `/Size` is not consulted. Only entries that are in the file take
-memory, whatever number of them a table claims. An object number above `maxObjects`
-raises `PdfLimitError`.
+memory, whatever number of them a table claims.
 
 Up to 1,024 bytes may precede the header, and offsets in the file count from the
 header. The `offset` of a `PdfSyntaxError` counts from the start of the bytes given
@@ -44,7 +50,40 @@ to `openPdf`.
 Tables are read as written. The last `startxref` must lie in the last 2,048 bytes.
 It and each `/Prev` must lead to the keyword `xref`, with at most 16 bytes of white
 space or comments before it, and entries keep the numbers their table gives them. A
-table is never looked for in another place.
+table is never looked for in another place. A file whose tables cannot be read so is a
+damaged file.
+
+### Damaged files
+
+The table of a damaged file is rebuilt from the objects themselves. One scan over the
+whole file finds every object by its header, `n g obj`, and every trailer. It takes time
+and memory in step with the size of the file. A sound file is never scanned. The scan has
+two causes:
+
+- The tables cannot be read when the file is opened, or exceed a limit. All of them are
+  then left aside. Every object counts, also one that an update had freed.
+- An entry leads to no object, or to another one, when an object is loaded. This has the
+  file scanned once. Only wrong entries are corrected, and the trailer stays. An object
+  that is free or absent in the table can be loaded from then on if an entry of another
+  number leads to it, as in a table that numbers its first entry 1 instead of 0. Before
+  the scan it is null.
+
+What the scan takes from the file:
+
+- The last object of a number counts. One that the end of the file cuts does not replace
+  a whole one.
+- Headers inside strings, comments and streams do not count. A stream ends where its
+  `/Length` leads to `endstream`. Otherwise it ends at the `endstream` that a search
+  finds before the next stream starts. The objects of a PDF file embedded in a stream
+  are left out even when the stream has no usable `/Length`.
+- The trailer is the last one whose `/Root` leads to a dictionary of the type `Catalog`.
+  If none does, `/Root` is set to the last catalog in the file. In a file without a
+  catalog the last trailer stays as it is, or is empty.
+
+An object number above `maxObjects` raises `PdfLimitError` in the scan as in a table.
+Damaged files with cross-reference streams or object streams are not rebuilt, because the
+scan does not look for the objects inside. They raise `PdfUnsupportedError`, and so do
+encrypted ones.
 
 ### Faults that are worked around
 
@@ -62,6 +101,8 @@ about objects appear when the object is loaded.
 | `nkStreamCut` | Finds no `endstream`, and takes the data before `endobj` or up to the next object or table. |
 | `nkEndobjMissing` | Takes the object as it is. After a stream whose `/Length` is right, `endobj` is looked for in the next 256 bytes. |
 | `nkEmptyObject` | Returns null when `endobj` appears where the object value should be. |
+| `nkRebuiltUnreadable`, `nkRebuiltTooLarge` | Finds the objects by a scan, because the tables cannot be read or exceed a limit. |
+| `nkRebuiltMisplaced` | Corrects the table by a scan, because an entry does not lead to its object. |
 
 The end of a stream is found in this order:
 
@@ -78,20 +119,19 @@ The end of a stream is found in this order:
 
 A `/Length` that is a chain of more than `maxReferenceHops` references counts as missing.
 
-Entries of 19 or 21 bytes instead of 20 are read without a note. The reader gives none
-of the notes `nkOffsetBase`, `nkTableNear` and `nkTableStart`: it does not work around
-those faults.
+Entries of 19 or 21 bytes instead of 20 are read without a note. A file gets at most one
+of the `nkRebuilt` notes. Objects that stand in it twice are not noted.
 
 ### Errors
 
-A damaged or misplaced table raises `PdfSyntaxError` when the file is opened, also when
-offsets count from the first byte instead of the header. An entry that leads to
-anything but the object asked for raises it when that object is loaded. A table that
-numbers its first entry 1 instead of 0 does that to every object in use. An object's
-header must end within 256 bytes of the place its entry gives.
+Opening a file without a single object raises the error met first: `PdfSyntaxError`, or
+`PdfLimitError` when a limit was passed. Loading an object raises `PdfSyntaxError` when
+its entry leads to anything else and the scan does not find it either, or when the object
+itself is damaged. An object's header must end within 256 bytes of the place its entry
+gives.
 
-The other objects still load. One wrong entry in a sound file changes no other object
-and adds no note, wherever it leads.
+The other objects still load. As long as the object of a wrong entry is not loaded, that
+entry changes no other object and adds no note, wherever it leads.
 
 A cross-reference stream, a hybrid file with `/XRefStm` and an encrypted file raise
 `PdfUnsupportedError`.

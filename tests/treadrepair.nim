@@ -1,10 +1,14 @@
 ## Runs alone: compares how the times of two sizes grow.
 ##
-## Before the scan existed, importing it failed. Each guard was removed alone, and the
-## case named for it failed.
+## Before the scan existed, importing it failed, and each damaged file here was refused.
+## Each guard was removed alone, and the case named for it failed. Without the count of
+## bytes read again, strings that are not closed take quadratic time (growth). Without the
+## bound at the next stream, a stream that lacks its end takes the objects after it
+## (markersThatAreMissing). Without the check of the bytes after a string, one far away
+## closes it (stringsThatAreNotClosed).
 
-import std/[assertions, strutils, times]
-import nimPDFio/[limits, objects, repair, xref]
+import std/[assertions, importutils, strutils, times]
+import nimPDFio/[limits, objects, reader, repair, xref]
 
 const Head = "%PDF-1.4\n"
 
@@ -251,6 +255,230 @@ block positions:
   doAssert rebuildXref("").entries.len == 0
   doAssert rebuildXref(Head & "no object").entries.len == 0
 
+func closed(body: string, listed: openArray[(string, int)], rest = ""): string =
+  ## Adds a table with the header lines and offsets given, and a trailer.
+  result = body & "xref\n0 1\n0000000000 65535 f \n"
+  for (first, offset) in listed:
+    result.add first & " 1\n" & align($offset, 10, '0') & " 00000 n \n"
+  result.add "trailer\n<</Size 9/Root 1 0 R" & rest & ">>\nstartxref\n" & $body.len &
+    "\n%%EOF\n"
+
+func soundFile(): string =
+  ## A catalog, a string, streams with a direct and a later length, and an update.
+  let body =
+    Head & obj(1, "<</Type/Catalog/Pages 2 0 R>>") & obj(2, "(old\n1 0 obj)") &
+    obj(3, stream("some data")) & obj(4, stream("more\n5 0 obj\ndata", "5 0 R")) &
+    obj(5, "17")
+  var listed: seq[(string, int)] = @[]
+  for num in 1 .. 5:
+    listed.add ($num, body.find("\n" & $num & " 0 obj\n<<") + 1)
+  listed[1][1] = body.find("2 0 obj")
+  listed[4][1] = body.rfind("5 0 obj")
+  let one = closed(body, listed)
+  let changed = one & obj(2, "(new)")
+  closed(changed, {"2": one.len}, "/Prev " & $body.len)
+
+proc checkWhole(pdf: string, notes: openArray[PdfNote], lineEnd = "\n") =
+  ## Loads all that `soundFile` holds.
+  var r = openPdf(pdf)
+  doAssert r.resolve(r.trailer["Root"]).dictVal["Pages"] == toPdf(PdfRef(num: 2))
+  doAssert r.load(PdfRef(num: 2)) == toPdf("new")
+  doAssert r.load(PdfRef(num: 3)).streamData == "some data"
+  let more = r.load(PdfRef(num: 4)).streamData
+  doAssert more == "more\n5 0 obj\ndata".replace("\n", lineEnd), more.escape
+  doAssert r.load(PdfRef(num: 5)) == toPdf(17)
+  doAssert r.load(PdfRef(num: 6)).kind == pkNull
+  doAssert r.notes == @notes, $r.notes
+
+const
+  Unreadable = PdfNote(what: nkRebuiltUnreadable)
+  Misplaced = PdfNote(what: nkRebuiltMisplaced)
+
+block soundFileIsNotScanned:
+  checkWhole(soundFile(), [])
+  privateAccess(PdfReader)
+  var r = openPdf(soundFile())
+  for num in 0'i32 .. 6:
+    discard r.load(PdfRef(num: num))
+  doAssert not r.scanned
+
+block lineEndsChanged:
+  # Every offset is wrong, and so is the length of the stream that holds a line end.
+  checkWhole(
+    soundFile().replace("\n", "\r\n"),
+    [Unreadable, PdfNote(what: nkLengthWrong, num: 4)],
+    "\r\n",
+  )
+
+block mailBeforeTheHeader:
+  let mail = "From: a@example.org\r\nSubject: 3 0 obj (\r\n" & repeat("x: y\r\n", 76)
+  let pdf = soundFile()
+  doAssert mail.len in 495 .. 505
+  # Offsets that count from the header are right as they are.
+  checkWhole(mail & pdf, [])
+  # They count from the first byte when the file was written with the mail.
+  var shifted = pdf
+  for keyword in ["startxref\n", "/Prev "]:
+    var pos = shifted.find(keyword)
+    while pos >= 0:
+      let first = pos + keyword.len
+      var last = first
+      while shifted[last] in {'0' .. '9'}:
+        inc last
+      let moved = parseInt(shifted[first ..< last]) + mail.len
+      shifted = shifted[0 ..< first] & $moved & shifted[last .. ^1]
+      pos = shifted.find(keyword, first)
+  checkWhole(mail & shifted, [Unreadable])
+  # More than a kilobyte hides the header.
+  checkWhole(mail & mail & mail & pdf, [Unreadable])
+
+block lastKilobyteMissing:
+  var body = Head & obj(1, Catalog)
+  var listed = @{"1": Head.len}
+  for num in 2 .. 200:
+    listed.add ($num, body.len)
+    body.add obj(num, "(text " & $num & ")")
+  let pdf = closed(body, listed)
+  for lost in [1024, 9_000]:
+    let cut = pdf[0 .. ^(lost + 1)]
+    var r = openPdf(cut)
+    doAssert r.trailer["Root"] == toPdf(PdfRef(num: 1))
+    var whole = 0
+    for num in 2 .. 200:
+      if cut.contains("(text " & $num & ")\nendobj"):
+        inc whole
+        doAssert r.load(PdfRef(num: int32(num))) == toPdf("text " & $num)
+    doAssert whole == (if lost == 1024: 199 else: whole) and whole > 50
+    doAssert r.notes == @[Unreadable]
+
+block newerTableIsGarbage:
+  let pdf = soundFile()
+  let table = pdf.rfind("\nxref\n") + 1
+  let trailer = pdf.rfind("trailer")
+  for garbage in ["\x01\xFE(((\x00%", "xref\n0 9\n("]:
+    checkWhole(pdf[0 ..< table] & garbage & "\n" & pdf[trailer .. ^1], [Unreadable])
+  # So long a number passes a limit.
+  checkWhole(
+    pdf[0 ..< table] & repeat('9', 90) & "\n" & pdf[trailer .. ^1],
+    [PdfNote(what: nkRebuiltTooLarge)],
+  )
+  # The trailer is gone as well, and the older one leads to the same catalog.
+  let mark = pdf.rfind("startxref")
+  checkWhole(pdf[0 ..< table] & "garbage\n" & pdf[mark .. ^1], [Unreadable])
+
+block hiddenHeaders:
+  # In a string, a comment and an embedded file, whose own length is lost in one.
+  let hidden =
+    obj(6, "(1 0 obj\n(x)\nendobj\n)") & "% 1 0 obj (x) endobj\n" &
+    obj(7, stream(Embedded)) & obj(8, stream(Embedded, "3"))
+  var r = openPdf(Head & obj(1, Catalog) & hidden)
+  doAssert r.load(PdfRef(num: 1)).dictVal.len == 1
+  doAssert r.load(PdfRef(num: 7)).streamData == Embedded
+  doAssert r.load(PdfRef(num: 9)).kind == pkNull
+  doAssert r.notes == @[Unreadable]
+
+func withPlace(pdf: string, num, offset: int): string =
+  ## Another offset in the first entry of an object.
+  let line = pdf.find("\n" & $num & " 1\n") + 1 + len($num & " 1\n")
+  pdf[0 ..< line] & align($offset, 10, '0') & pdf[line + 10 .. ^1]
+
+block oneEntryLies:
+  let pdf = soundFile()
+  for place in [3, pdf.find("3 0 obj"), 99_999]:
+    checkWhole(pdf.withPlace(1, place), [Misplaced])
+  # So long a number is no object header either, though it passes a limit.
+  let body = Head & obj(1, Catalog) & "% " & repeat('9', 90) & "\n"
+  var long = openPdf(closed(body, {"1": body.find("99")}))
+  doAssert long.load(PdfRef(num: 1)).kind == pkDict
+  doAssert long.notes == @[Misplaced]
+  # The entry of an object that only holds the length of a stream.
+  var r = openPdf(pdf.withPlace(5, 3))
+  doAssert r.load(PdfRef(num: 4)).streamData == "more\n5 0 obj\ndata"
+  doAssert r.notes == @[Misplaced]
+
+block correctionLeavesTheOthers:
+  let body =
+    Head & obj(1, Catalog) & obj(2, "(first)") & obj(3, "(freed)") & obj(2, "(second)") &
+    "4 1 obj\n(four)\nendobj\n"
+  let pdf = closed(
+    body,
+    {
+      "1": 3,
+      "2": body.find("2 0 obj"),
+      "4": body.find("4 1 obj"),
+      "5": 3,
+      "7": 3,
+      "8": body.rfind("2 0 obj"),
+    },
+  )
+  var r = openPdf(pdf)
+  proc checkOthers(r: var PdfReader) =
+    doAssert r.load(PdfRef(num: 2)) == toPdf("first"), "the table chose this one"
+    doAssert r.load(PdfRef(num: 3)).kind == pkNull, "no entry leads to it"
+
+  r.checkOthers()
+  doAssert r.load(PdfRef(num: 1)).kind == pkDict
+  r.checkOthers()
+  # The file has these with another generation or not at all.
+  for num in [4'i32, 5, 7]:
+    for pass in 1 .. 2:
+      doAssertRaises PdfSyntaxError:
+        discard r.load(PdfRef(num: num))
+  doAssert r.load(PdfRef(num: 4, gen: 1)).kind == pkNull
+  doAssert r.notes == @[Misplaced]
+
+block nothingToCorrect:
+  # A scan that finds nothing better, or refuses the file, leaves the first error.
+  let body = Head & obj(1, Catalog) & obj(2, "(two)")
+  let streams = body & obj(3, stream("x").replace("<<", "<</Type/ObjStm"))
+  for (text, num) in [(body, 5), (streams, 2)]:
+    var r = openPdf(closed(text, {$num: 3}))
+    for pass in 1 .. 2:
+      try:
+        discard r.load(PdfRef(num: int32(num)))
+        doAssert false, "loaded"
+      except PdfSyntaxError as error:
+        doAssert "expected a PDF object number" in error.msg, error.msg
+    doAssert r.notes.len == 0
+
+block streamReadBeforeTheCorrection:
+  # What was kept from before is read again: object 1 comes to life and gives a length.
+  let data = "a\nendstream\nendobj"
+  let body = Head & obj(1, $data.len) & obj(3, stream(data, "1 0 R"))
+  for limits in [PdfLimits(), PdfLimits(maxCachedBytes: 0)]:
+    var r = openPdf(closed(body, {"2": Head.len, "3": body.find("3 0 obj")}), limits)
+    doAssert r.load(PdfRef(num: 3)).streamData == "a"
+    doAssertRaises PdfSyntaxError:
+      discard r.load(PdfRef(num: 2))
+    doAssert r.load(PdfRef(num: 3)).streamData == data
+
+block boundsAfterTheCorrection:
+  # The end of a cut stream is searched for up to the objects that the scan has found.
+  let body = Head & "3 0 obj\n<<>>\nstream\nabc\n" & obj(4, "(four)")
+  for limits in [PdfLimits(), PdfLimits(maxCachedBytes: 0)]:
+    var r = openPdf(closed(body, {"3": Head.len, "4": 3}), limits)
+    doAssert r.load(PdfRef(num: 3)).streamData == "abc\n4 0 obj\n(four)"
+    doAssert r.load(PdfRef(num: 4)) == toPdf("four")
+    doAssert r.load(PdfRef(num: 3)).streamData == "abc\n"
+
+block filesWithoutAnObject:
+  template refused(pdf, message: string) =
+    try:
+      discard openPdf(pdf)
+      doAssert false, "opened"
+    except PdfSyntaxError as error:
+      doAssert message in error.msg, error.msg
+
+  refused("", "no PDF header")
+  refused(Head & "1 0 R trailer <</Root 1 0 R>>", "no startxref")
+  refused(Head & "startxref\n99999\n%%EOF", "lies outside the file")
+  # Object streams are refused by name when the table is damaged.
+  try:
+    discard openPdf(Head & obj(1, stream("x").replace("<<", "<</Type/XRef")))
+    doAssert false, "opened"
+  except PdfUnsupportedError as error:
+    doAssert error.feature == "cross-reference stream"
+
 proc seconds(pdf: string): float =
   ## The shortest of three scans.
   result = Inf
@@ -280,6 +508,26 @@ block growth:
     for count in [1_000, 8_000]:
       let times = [seconds(repeat(part, count)), seconds(repeat(part, 2 * count))]
       doAssert times[1] < 3 * times[0] + 0.001, name & " grow too fast: " & $times
+
+block oneScanForAFile:
+  # Many entries that lead nowhere have the file scanned once.
+  proc loadAll(count: int): float =
+    var table = "xref\n1 " & $count & "\n"
+    for num in 1 .. count:
+      table.add "0000000003 00000 n \n"
+    let body = Head & obj(count + 1, Catalog)
+    let pdf = body & table & "trailer\n<<>>\nstartxref\n" & $body.len & "\n%%EOF\n"
+    result = Inf
+    for run in 1 .. 3:
+      var r = openPdf(pdf)
+      let start = cpuTime()
+      for num in 1 .. count:
+        doAssertRaises PdfSyntaxError:
+          discard r.load(PdfRef(num: int32(num)))
+      result = min(result, cpuTime() - start)
+
+  let times = [loadAll(300), loadAll(600)]
+  doAssert times[1] < 3 * times[0] + 0.001, "scanned more than once: " & $times
 
 block memoryInStepWithTheFile:
   let before = getMaxMem()

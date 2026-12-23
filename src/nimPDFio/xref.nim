@@ -18,11 +18,10 @@ const
 
 type
   PdfNoteKind* = enum
-    ## The faults a reader works around instead of refusing the file. It gives none of
-    ## `nkTableStart`, `nkOffsetBase` and `nkTableNear`, whose files raise an error.
+    ## The faults a reader works around instead of refusing the file. The text of each
+    ## says to a user what is wrong. At most one `nkRebuilt` note is given for a file.
     nkFileEnd = "the file does not end with startxref, an offset and %%EOF"
     nkPrevLoop = "/Prev leads back to a cross-reference table already read"
-    nkTableStart = "a cross-reference table numbers its first entry 1 instead of 0"
     nkRepeatedEntry = "one cross-reference table gives the object two places"
     nkStreamStart = "the stream keyword is not followed by CR LF or LF"
     nkLengthMissing = "the stream has no usable /Length"
@@ -30,9 +29,13 @@ type
     nkEndobjMissing = "the object is not followed by endobj"
     nkStreamCut = "the stream ends without endstream"
     nkEmptyObject = "the object has no value before endobj"
-    nkOffsetBase = "offsets count from the first byte rather than the header"
-    nkTableNear = "startxref is a few bytes away from the cross-reference table"
     nkPrevZero = "/Prev 0 ends the chain of cross-reference tables"
+    nkRebuiltUnreadable =
+      "the file's table of objects cannot be read, so it was rebuilt from the objects"
+    nkRebuiltTooLarge =
+      "the file's table of objects exceeds a limit, so it was rebuilt from the objects"
+    nkRebuiltMisplaced =
+      "the file's table gives a wrong place for an object, so it was rebuilt from the objects"
 
   PdfNote* = object ## One fault that was worked around.
     what*: PdfNoteKind
@@ -40,7 +43,7 @@ type
 
   XrefEntry* = object ## Where one object lies. The default value is a free entry.
     num*: int32
-    section: int32 ## The table it was read from. 0 is the newest.
+    section: int32 ## The table it was read from. 0 is the newest, but for `putFirst`.
     inUse*: bool
     gen*: int64 ## As written, so it can exceed every generation a `PdfRef` can hold.
     offset*: int64 ## As written. Added to `XrefTable.base` to reach the object.
@@ -255,15 +258,33 @@ func entryOf*(table: XrefTable, num: int32): XrefEntry =
   else:
     result = XrefEntry()
 
+proc putFirst*(table: var XrefTable, entries: seq[XrefEntry]) =
+  ## Adds entries that count before those the table has for the same objects.
+  var all = newSeqOfCap[XrefEntry](entries.len + table.entries.len)
+  for entry in entries:
+    all.add entry
+    all[^1].section = -1
+  all.add table.entries
+  table.entries = move(all)
+  table.keepNewest()
+
+proc objectAt*(
+    data: string, base: int, offset: int64, limits: PdfLimits
+): tuple[start: int, num, gen: int64] =
+  ## Reads the object header that `offset` leads to. `start` is -1 when none is there.
+  try:
+    var pos = filePosition(data, base, offset)
+    result = readObjectHeader(data, pos, limits)
+  except PdfSyntaxError, PdfLimitError:
+    result = (-1, -1'i64, -1'i64)
+
 proc addPlace(
     places: var seq[int], data: string, base: int, offset: int64, limits: PdfLimits
 ) =
   ## Adds the position of the object header that `offset` leads to, if one stands there.
-  try:
-    var pos = filePosition(data, base, offset)
-    places.add readObjectHeader(data, pos, limits).start
-  except PdfSyntaxError, PdfLimitError:
-    discard
+  let start = objectAt(data, base, offset, limits).start
+  if start >= 0:
+    places.add start
 
 proc listPlaces*(table: XrefTable, data: string, limits: PdfLimits): seq[int] =
   ## Lists where the tables lie and where an entry, superseded ones included, leads to

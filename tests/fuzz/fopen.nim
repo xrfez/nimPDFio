@@ -105,18 +105,29 @@ proc checkOpen*(data: string) {.raises: [].} =
   doAssert opened.isSome == forgetful.isSome
   if opened.isSome:
     var notesOnce = 0
-    for pass in 1 .. 2:
-      for entry in opened.get.table.entries:
+    # The first pass can meet an entry that has the table corrected. Then all is settled.
+    var settled: seq[Option[PdfObject]] = @[]
+    for pass in 1 .. 3:
+      var i = 0
+      # A copy, as loading can correct the table.
+      let entries = opened.get.table.entries
+      for entry in entries:
         for follow in [false, true]:
           let at = PdfRef(num: entry.num, gen: uint16(entry.gen and 0xFFFF))
           let value = opened.get.tryLoad(at, follow)
           doAssert same(value, forgetful.get.tryLoad(at, follow)),
             "cache changed a value"
-      if pass == 1:
+          if pass == 2:
+            settled.add value
+          elif pass == 3:
+            doAssert same(value, settled[i]), "loading again changed a value"
+          inc i
+      if pass == 2:
         notesOnce = opened.get.notes.len
     doAssert opened.get.notes.len == notesOnce, "loading again added a note"
     doAssert opened.get.notes == forgetful.get.notes
-    if notesOnce == 0:
+    # With an entry that leads nowhere, one more can change what the scan makes of it.
+    if notesOnce == 0 and not opened.get.scanned:
       checkExtraEntry(data, opened.get)
 
 func pointedAtLastTable*(data: string): string =

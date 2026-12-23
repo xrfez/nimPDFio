@@ -2,9 +2,9 @@
 ## offsets from the header. Each guard was removed alone, and its case failed:
 ## the 16 bytes allowed before `xref` (tableAfterAGap), the end at `/Prev 0`
 ## (prevZeroEndsTheChain), the choice of the last `startxref` (cutAfterStartxref).
-## A file that needs its objects to say where things lie is refused. Such files stay here
-## as cases that expect the error. The comment `Rebuilt:` in each says what a scan over
-## the whole file has to give for it, so that no such file is ever read as something else.
+## A file that needs its objects to say where things lie is refused by `readXref`. `openPdf`
+## and `load` then find the objects by a scan over the whole file. Without that scan every
+## `rebuilt` and `corrected` case failed with the error it names.
 
 import std/[assertions, strutils]
 import nimPDFio/[limits, objects, reader, xref]
@@ -41,7 +41,7 @@ block updateFreesOneAndRewritesTwo:
   var r = openPdf(pdf)
   doAssert r.load(PdfRef(num: 2)) == toPdf("new two")
   doAssert r.load(PdfRef(num: 1)).kind == pkNull
-  doAssert PdfNote(what: nkTableStart) notin r.notes
+  doAssert r.notes.len == 0
 
 block freeListHeadWithoutAHeader:
   # No live header confirms a shift, so object 1 stays freed.
@@ -65,31 +65,51 @@ func startingAt(pdf: string, start: int): string =
   ## `pdf` with another offset after its last `startxref`.
   pdf[0 ..< pdf.rfind("startxref")] & "startxref\n" & $start & "\n%%EOF\n"
 
-template refused(pdf: string, message: string) =
-  ## Opening must fail with a syntax error that says this.
+proc checkObjects(r: var PdfReader, texts: openArray[string]) =
+  ## The objects from 1 on are these strings, and there is no further one.
+  for i, text in texts:
+    doAssert r.load(PdfRef(num: int32(i + 1))) == toPdf(text), text
+
+template rebuilt(pdf: string, message: string, texts: openArray[string]) =
+  ## Reading the tables must fail with a syntax error that says this, and opening must
+  ## find these objects without them.
   block:
     try:
-      discard openPdf(pdf)
-      doAssert false, "opened, expected: " & message
+      discard readXref(pdf)
+      doAssert false, "read, expected: " & message
     except PdfSyntaxError as error:
       doAssert message in error.msg, error.msg
+    var r = openPdf(pdf)
+    r.checkObjects(texts)
+    doAssert r.load(PdfRef(num: int32(texts.len + 1))).kind == pkNull
+    doAssert r.notes == @[PdfNote(what: nkRebuiltUnreadable)]
 
-template misplaced(pdf: string, wanted: int32) =
-  ## Opening must work, and loading the object must fail rather than give another one.
+template corrected(
+    pdf: string, first: int32, texts: openArray[string], missing: varargs[int32]
+) =
+  ## Opening must work without a note. Loading the object `first` has the file scanned,
+  ## which finds these objects and not the missing ones.
   block:
     var r = openPdf(pdf)
-    doAssertRaises PdfSyntaxError:
-      discard r.load(PdfRef(num: wanted))
     doAssert r.notes.len == 0
+    try:
+      discard r.load(PdfRef(num: first))
+    except PdfSyntaxError:
+      doAssert first in missing
+    doAssert r.notes == @[PdfNote(what: nkRebuiltMisplaced)]
+    r.checkObjects(texts)
+    for num in missing:
+      for pass in 1 .. 2:
+        doAssertRaises PdfSyntaxError:
+          discard r.load(PdfRef(num: num))
+    doAssert r.notes.len == 1
 
 block tableFromOne:
-  # Rebuilt: object 1 is (one), and there is no object 2.
   let body = Head & "1 0 obj\n(one)\nendobj\n"
   let pdf = closed(body, "1 2\n" & FreeHead & body.entry("1 0 obj"), "<</Size 2>>")
-  misplaced(pdf, 2)
+  corrected(pdf, 2, ["one"], 2)
 
 block tableFromOneWithALyingEntry:
-  # Rebuilt: objects 1 and 2 are (one) and (two), and there is no object 3 or 4.
   let body = Head & "1 0 obj\n(one)\nendobj\n2 0 obj\n(two)\nendobj\n"
   let pdf = closed(
     body,
@@ -97,24 +117,16 @@ block tableFromOneWithALyingEntry:
       body.entry("1 0 obj"),
     "<</Size 4>>",
   )
-  for num in 2'i32 .. 4:
-    misplaced(pdf, num)
+  for first in 2'i32 .. 4:
+    corrected(pdf, first, ["one", "two"], 3, 4)
 
 block offsetsCountFromTheFirstByte:
-  # Rebuilt: object 1 is (one).
   let junk = "   "
   let body = junk & Head & "1 0 obj\n(one)\nendobj\n"
-  refused(
-    closed(body, "1 1\n" & body.entry("1 0 obj"), "<</Size 2>>"),
-    "expected a cross-reference table",
-  )
-  # Even where the table is found, no object is taken from another place.
-  misplaced(
-    closed(body, "1 1\n" & body.entry("1 0 obj"), "<</Size 2>>").startingAt(
-      body.len - junk.len
-    ),
-    1,
-  )
+  let pdf = closed(body, "1 1\n" & body.entry("1 0 obj"), "<</Size 2>>")
+  rebuilt(pdf, "expected a cross-reference table", ["one"])
+  # The table can also be found where only its entries are wrong.
+  corrected(pdf.startingAt(body.len - junk.len), 1, ["one"])
 
 block bytesBeforeTheHeaderStillCountFromIt:
   let junk = "   "
@@ -136,28 +148,33 @@ block tableAfterAGap:
   let apart = pdf[0 ..< table] & gap & pdf[table .. ^1]
   doAssert readXref(apart.startingAt(table + 40 - 16)).entryOf(1).inUse
   doAssert readXref(apart.startingAt(table + 40 - 16)).notes.len == 0
-  refused(apart.startingAt(table + 40 - 17), "expected a cross-reference table")
+  rebuilt(
+    apart.startingAt(table + 40 - 17), "expected a cross-reference table", ["one"]
+  )
 
 block startxrefALittleOff:
-  # Rebuilt: object 1 is (one).
   let pdf = plainFile()
   for shift in [2, 17]:
-    refused(pdf.startingAt(pdf.tableOf + shift), "expected")
+    rebuilt(pdf.startingAt(pdf.tableOf + shift), "expected", ["one"])
 
 block startxrefOnALongName:
-  # Rebuilt: object 1 is (one), although a limit stops the search for a table here.
-  let pdf = plainFile() & "/" & repeat('n', 2000) & "\n"
+  # A limit, not the syntax, stops the search for a table here.
+  let pdf =
+    plainFile() & "/" & repeat('n', 2000) & "\nstartxref\n" & $plainFile().len &
+    "\n%%EOF\n"
   try:
-    discard openPdf(pdf & "startxref\n" & $plainFile().len & "\n%%EOF\n")
-    doAssert false, "opened at a name"
+    discard readXref(pdf)
+    doAssert false, "read a table at a name"
   except PdfLimitError as error:
     doAssert error.limit == "maxNameBytes"
+  var r = openPdf(pdf)
+  r.checkObjects(["one"])
+  doAssert r.notes == @[PdfNote(what: nkRebuiltTooLarge)]
 
 block startxrefBetweenTwoKeywords:
-  # Rebuilt: object 1 is (one).
   let body = Head & "1 0 obj\n(one)\nendobj\n"
   let pdf = closed(body, "xref\n1 1\n" & body.entry("1 0 obj"), "<</Size 2>>")
-  refused(pdf.startingAt(body.len + 8), "expected a cross-reference table")
+  rebuilt(pdf.startingAt(body.len + 8), "expected a cross-reference table", ["one"])
 
 block prevZeroEndsTheChain:
   let one = withObjects("(one)", "(two)")
@@ -174,26 +191,29 @@ func updated(): string =
   closed(body, "2 1\n" & body.entry("2 0 obj"), "<</Size 3/Prev " & $one.tableOf & ">>")
 
 block cutAfterStartxref:
-  # Rebuilt: object 1 is (one) and object 2 is (new two), which the cut left whole.
+  # The cut left object 2 of the update whole.
   let whole = updated()
   let mark = whole.rfind("startxref")
-  refused(whole[0 ..< mark + "startxref".len], "expected the offset")
+  rebuilt(
+    whole[0 ..< mark + "startxref".len], "expected the offset", ["one", "new two"]
+  )
   # Cut before the keyword, the file ends as it did before the update.
   var r = openPdf(whole[0 ..< mark])
   doAssert r.load(PdfRef(num: 2)) == toPdf("two")
   doAssert r.notes == @[PdfNote(what: nkFileEnd)]
 
 block lastStartxrefLeadsNowhere:
-  # Rebuilt: objects 1 and 2 are (one) and (two).
-  refused(
-    withObjects("(one)", "(two)") & "startxref\n99999\n%%EOF\n", "lies outside the file"
+  rebuilt(
+    withObjects("(one)", "(two)") & "startxref\n99999\n%%EOF\n",
+    "lies outside the file",
+    ["one", "two"],
   )
 
 block prevALittleOff:
-  # Rebuilt: object 1 is (one) and object 2 is (new two).
   let whole = updated()
   let prev = withObjects("(one)", "(two)").tableOf
-  refused(
+  rebuilt(
     whole.replace("/Prev " & $prev, "/Prev " & $(prev + 2)),
     "expected a cross-reference table",
+    ["one", "new two"],
   )

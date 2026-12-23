@@ -514,14 +514,23 @@ block entriesThatPointElsewhere:
 
   doAssert loadOnly(pointing(Head.len)) == toPdf("one")
   let second = body.find("2 0 obj")
-  damaged(pointing(second), "expected PDF object 1 0, found 2 0", second)
-  damaged(pointing(second + 1), "expected a PDF generation number")
-  damaged(pointing(Head.len + 9), "expected a PDF object number")
-  # Its own line in the table.
-  damaged(pointing(body.len + "xref\n1 1\n".len), "expected the keyword obj")
-  damaged(pointing(9_999_999_999), "lies outside the file")
-  damaged(pointing(high(int64)), "lies outside the file")
-  damaged(pointing(closed(body, body.entry("1 0 obj")).len + 4), "expected")
+  let elsewhere = {
+    second.int64: "expected PDF object 1 0, found 2 0",
+    second.int64 + 1: "expected a PDF generation number",
+    Head.len.int64 + 9: "expected a PDF object number",
+    # Its own line in the table.
+    int64(body.len + "xref\n1 1\n".len): "expected the keyword obj",
+    9_999_999_999: "lies outside the file",
+    high(int64): "lies outside the file",
+    int64(closed(body, body.entry("1 0 obj")).len + 4): "expected",
+  }
+  for (offset, message) in elsewhere:
+    # A scan finds the object. Where the file has none, the first error stays.
+    var r = openPdf(pointing(offset))
+    for pass in 1 .. 2:
+      doAssert r.load(PdfRef(num: 1)) == toPdf("one")
+    doAssert r.notes == @[PdfNote(what: nkRebuiltMisplaced)]
+    damaged(pointing(offset).replace("1 0 obj\n(one)", "7 0 obj\n(one)"), message)
   damaged(
     fileOf("(one)").replace("1 0 obj", "1 1 obj"), "expected PDF object 1 0, found 1 1"
   )
@@ -629,40 +638,44 @@ block oneMoreEntryAtEveryByte:
   )
 
 block cutAtEveryByte:
-  # Opens after a cut before the update's `startxref`, with a note, or not at all.
+  # Every object that is whole stays, and only a cut before the first one is refused.
   let one = fileOf("(one)", "<</Length 3>>stream\nabc\nendstream", "[1 0 R 2 0 R]")
   let changed = "1 0 obj\n(new)\nendobj\n"
   let two = update(one, changed, "1 1\n" & (one & changed).entry("1 0 obj"))
-  var opened = 0
+  let firstStart = Head.len + "1 0 obj".len
+  let firstEnd = one.find("endobj")
+  let secondEnd = one.find("endstream") + "endstream".len
   for size in 0 .. two.len:
     let cut = two[0 ..< size]
     checkOpen(cut)
-    try:
+    if size < firstStart:
+      doAssertRaises PdfSyntaxError:
+        discard openPdf(cut)
+    else:
       var r = openPdf(cut)
-      inc opened
-      let mark = two.rfind("startxref")
-      doAssert size notin mark + 9 .. mark + 10, "opened without an offset"
-      let expected = if size > mark + 10: "new" else: "one"
-      doAssert r.load(PdfRef(num: 1)) == toPdf(expected)
-      doAssert r.load(PdfRef(num: 2)).streamData == "abc"
-      # An update cut off is not passed over in silence.
+      if size >= firstEnd:
+        # Until the keyword of the update stands there, the file reads as before it.
+        let isNew = size >= two.rfind("startxref") + "startxref".len
+        doAssert r.load(PdfRef(num: 1)) == toPdf(if isNew: "new" else: "one"), $size
+      if size >= secondEnd:
+        doAssert r.load(PdfRef(num: 2)).streamData == "abc", $size
+      # A file that was cut is not passed over in silence.
       let isWhole = size in [one.len - 1, one.len, two.len - 1, two.len]
       doAssert (r.notes.len == 0) == isWhole, $size
-    except PdfSyntaxError:
-      discard
-  doAssert opened > 100
 
 block cutLinearizedFile:
   # The table at the front is not taken for the file's newest without the end of the file.
   let whole = linearized()
-  for size in 0 .. whole.rfind("startxref") + "startxref\n".len:
+  let last = whole.find("(one)\nendobj")
+  for size in Head.len + "4 0 obj".len .. whole.rfind("startxref") + "startxref\n".len:
     let cut = whole[0 ..< size]
     checkOpen(cut)
-    try:
-      discard openPdf(cut)
-      doAssert false, "opened at " & $size
-    except PdfSyntaxError:
-      discard
+    var r = openPdf(cut)
+    doAssert r.notes[0] == PdfNote(what: nkRebuiltUnreadable), $size
+    if size >= last + "(one)".len:
+      doAssert r.load(PdfRef(num: 1)) == toPdf("one")
+      let catalog = r.resolve(r.trailer["Root"])
+      doAssert catalog.dictVal["Type"] == toPdf(PdfName("Catalog"))
 
 block changedBytes:
   for seed in openSeeds() & linearized():

@@ -240,15 +240,12 @@ block entryBeforeItsObject:
   var r = openPdf(body.withEntry([Head.len], Head.len + 1))
   doAssert r.load(PdfRef(num: 1)) == toPdf("one"), "two entries on one object"
   doAssert r.notes.len == 0
-  # The header must be complete within 256 bytes.
+  # The header must be complete within 256 bytes. Farther away, a scan finds it.
   for gap in [249, 250]:
     let far = Head & repeat(' ', gap) & "1 0 obj\n(one)\nendobj\n"
     r = openPdf(far.withEntry([Head.len], Head.len))
-    if gap == 249:
-      doAssert r.load(PdfRef(num: 1)) == toPdf("one")
-    else:
-      doAssertRaises PdfSyntaxError:
-        discard r.load(PdfRef(num: 1))
+    doAssert r.load(PdfRef(num: 1)) == toPdf("one")
+    doAssert (r.notes.len == 0) == (gap == 249)
 
 func atOneGap(count: int): string =
   ## Entries of object 1 that all lead to one run of blanks as long as the table.
