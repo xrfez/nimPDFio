@@ -22,8 +22,11 @@ type
     pkStream
     pkRef
 
+  DictEntry = tuple[key: string, value: PdfObject]
+  KeyGroup = tuple[first, past, depth: int]
+
   PdfDict* = object ## A dictionary of raw name keys and PDF values in insertion order.
-    entries: seq[tuple[key: string, value: PdfObject]]
+    entries: seq[DictEntry]
 
   PdfObject* = object ## A PDF object with value semantics. The default value is null.
     case kind*: PdfKind
@@ -123,6 +126,70 @@ proc `[]=`*(d: var PdfDict, key: string, value: sink PdfObject) =
     d.entries[i].value = value
   else:
     d.entries.add (key, value)
+
+func keyDigit(key: string, depth: int): int {.inline.} =
+  # Keep the end of a key distinct from all bytes, including NUL.
+  if depth == key.len:
+    0
+  else:
+    ord(key[depth]) + 1
+
+func groupByDigit(
+    entries: openArray[DictEntry], order, scratch: var seq[int], group: KeyGroup
+): array[258, int] =
+  # Keep one extra boundary after the 257 buckets.
+  for i in group.first ..< group.past:
+    inc result[keyDigit(entries[order[i]].key, group.depth)]
+
+  var past = group.first
+  for boundary in result.mitems:
+    past += boundary
+    boundary = past
+
+  # Filling from the end keeps equal keys in input order.
+  for i in countdown(group.past - 1, group.first):
+    let index = order[i]
+    let digit = keyDigit(entries[index].key, group.depth)
+    dec result[digit]
+    scratch[result[digit]] = index
+  for i in group.first ..< group.past:
+    order[i] = scratch[i]
+
+func lastEntryPositions(entries: openArray[DictEntry]): seq[int] =
+  var order = newSeq[int](entries.len)
+  var scratch = newSeq[int](entries.len)
+  result = newSeq[int](entries.len)
+  for i in 0 ..< entries.len:
+    order[i] = i
+    result[i] = i
+
+  # Use a work list so key length does not determine call stack depth.
+  var pending = @[(first: 0, past: entries.len, depth: 0)]
+  while pending.len > 0:
+    let group = pending.pop()
+    let starts = groupByDigit(entries, order, scratch, group)
+    # Every entry in bucket zero has the same complete key.
+    for i in starts[0] + 1 ..< starts[1]:
+      result[order[starts[0]]] = order[i]
+      result[order[i]] = -1
+    for digit in 1 ..< starts.high:
+      let first = starts[digit]
+      let past = starts[digit + 1]
+      if past - first > 1:
+        pending.add (first, past, group.depth + 1)
+
+func initPdfDict*(entries: openArray[tuple[key: string, value: PdfObject]]): PdfDict =
+  ## Builds a dictionary from raw keys and values. A key keeps its first position
+  ## and its last value. Grouping takes time linear in the number of pairs and
+  ## the total key bytes. The dictionary owns copies of the retained entries.
+  let lastPositions = lastEntryPositions(entries)
+  var count = 0
+  for last in lastPositions:
+    count += ord(last >= 0)
+  result.entries = newSeqOfCap[DictEntry](count)
+  for first, last in lastPositions:
+    if last >= 0:
+      result.entries.add (entries[first].key, entries[last].value)
 
 func getOrDefault*(d: PdfDict, key: string, default = PdfObject()): PdfObject =
   ## Returns the value for `key`, or `default` if it is absent.

@@ -1,9 +1,13 @@
+## Runs alone: measures dictionary construction growth using the monotonic clock.
 ## With the object model absent, the public `toPdf` overloads fail to compile.
 ## Disabling key matching, membership, lookup, replacement, fallback, deletion,
 ## or the kind check breaks the corresponding dictionary or equality assertions.
 ## Restoring borrowed constructor parameters breaks the corresponding storage checks.
+## Building the bulk dictionary with repeated `[]=` breaks the growth check.
+## Treating NUL as the end of a key, ignoring the last duplicate, retaining
+## duplicate rows, or queuing empty buckets breaks bulk construction.
 
-import std/assertions
+import std/[algorithm, assertions, monotimes, times]
 import nimPDFio
 
 proc checkMoves() =
@@ -45,8 +49,46 @@ proc checkMoves() =
     doAssert addr(obj.streamData[0]) == storage, "toPdf copied the stream data"
     doAssert addr(obj.streamDict["Key"]) == entry, "toPdf copied the stream dictionary"
 
+proc checkBulkDict() =
+  let entries = [
+    ("B", toPdf("first")),
+    ("", toPdf(1)),
+    ("B\0", toPdf(2)),
+    ("B", toPdf("second")),
+    ("B\0\xFF", toPdf(3)),
+    ("A", toPdf(4)),
+    ("", toPdf(5)),
+    ("B", toPdf("last")),
+    ("B\0", toPdf(6)),
+  ]
+  let dict = initPdfDict(entries)
+  var scanned: PdfDict
+  for key, value in entries.items:
+    scanned[key] = value
+  doAssert toPdf(dict) == toPdf(scanned), "bulk dictionary changed key order or values"
+  doAssert initPdfDict([]).len == 0, "no pairs must produce an empty dictionary"
+  doAssert initPdfDict([("", toPdf(1))])[""] == toPdf(1), "a single key must be kept"
+
+proc bulkTime(size: int): int64 =
+  var entries = newSeq[tuple[key: string, value: PdfObject]](size)
+  for i in 0 ..< size:
+    entries[i] = ("Key" & $i, toPdf(i))
+  var samples: array[3, int64]
+  for sample in samples.mitems:
+    let start = getMonoTime()
+    let dict = initPdfDict(entries)
+    sample = (getMonoTime() - start).inNanoseconds
+    doAssert dict.len == size, "bulk dictionary dropped distinct keys"
+  samples.sort()
+  result = samples[1]
+
 proc main*() =
   checkMoves()
+  checkBulkDict()
+  let small = bulkTime(4_000)
+  let large = bulkTime(16_000)
+  doAssert large < 10 * small,
+    "bulk dictionary grew too quickly (4x input): " & $small & " ns vs " & $large & " ns"
   block conversions:
     doAssert toPdf() == PdfObject(kind: pkNull)
     doAssert toPdf(true) == PdfObject(kind: pkBool, boolVal: true)

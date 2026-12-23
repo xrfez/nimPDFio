@@ -22,6 +22,9 @@ The `toPdf` conversions can take ownership of names, strings, arrays, dictionari
 data at their last use.
 
 Dictionaries keep keys in insertion order. Replacing a value preserves its position.
+`initPdfDict` groups raw key bytes with temporary storage to build a dictionary in bulk.
+Each key keeps its first position and its last value. Grouping takes time linear in the
+number of pairs and the total key bytes. The dictionary stores only the ordered entries.
 The serializer derives a stream's `/Length` from its data and leaves the original dictionary
 intact. It validates and encodes the dictionary before appending the stream data directly to
 the caller's string. A `PdfValueError` leaves the destination bytes intact.
