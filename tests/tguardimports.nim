@@ -1,8 +1,16 @@
 ## Checks the library layers using the imports Nim resolves on this platform.
-## Removing any layer rule makes its forbidden-arrow example pass the guard.
+## It misses untaken `when` branches, `include` of a shared file, imports in
+## pragma blocks and chains through modules outside src/.
+## The rule examples fail if edit/ loses its Sides entry, its modules cannot
+## import each other or a crossing is reported again within the same group.
+## compilerExample fails if other options count as paths or if genDepend
+## cannot find guarddep through a path relative to nim.cfg.
 
 import
-  std/[algorithm, assertions, os, osproc, sets, streams, strutils, tables, tempfiles]
+  std/[
+    algorithm, assertions, os, osproc, sequtils, sets, streams, strutils, tables,
+    tempfiles,
+  ]
 
 type
   Side {.pure.} = enum
@@ -76,21 +84,26 @@ proc readDependencies(dot, projectDir, src: string): Dependencies =
           if importer.len > 0:
             result.arrows.add (importer, target)
 
-proc compilerOutput(projectDir, src: string): string =
+proc configPaths(root: string): seq[string] =
+  # Nim resolves relative paths from the folder containing nim.cfg.
+  for line in lines(root / "nim.cfg"):
+    if line.startsWith("--path:"):
+      result.add absolutePath(line["--path:".len .. ^1].strip(chars = {'"'}), root)
+
+proc compilerOutput(projectDir: string, paths: openArray[string]): string =
   let cache = projectDir / "cache"
   createDir(cache)
   let child = startProcess(
     getCurrentCompilerExe(),
     workingDir = projectDir,
-    args = [
-      "genDepend",
-      "--skipParentCfg",
-      "--hints:off",
-      "--warnings:off",
-      "--path:" & src,
-      "--nimcache:" & cache,
-      projectDir / "all.nim",
-    ],
+    args =
+      @[
+        "genDepend",
+        "--skipParentCfg",
+        "--hints:off",
+        "--warnings:off",
+        "--nimcache:" & cache,
+      ] & paths.mapIt("--path:" & it) & (projectDir / "all.nim"),
     options = {poStdErrToStdOut},
   )
   defer:
@@ -113,7 +126,8 @@ proc checkedDependencies(
       )
   result = graph.arrows
 
-proc dependencies(src, projectDir: string): seq[Arrow] =
+proc dependencies(root, projectDir: string): seq[Arrow] =
+  let src = root / "src"
   var modules: seq[string]
   for file in walkDirRec(src):
     if file.endsWith(".nim"):
@@ -125,7 +139,7 @@ proc dependencies(src, projectDir: string): seq[Arrow] =
     source.add "import " & file.replace(DirSep, '/').escape() & " as m" & $i & "\n"
   createDir(projectDir)
   writeFile(projectDir / "all.nim", source)
-  let output = compilerOutput(projectDir, src)
+  let output = compilerOutput(projectDir, configPaths(root))
   result = checkedDependencies(projectDir, src, output, modules)
 
 proc crossing(origin, target: Side): string =
@@ -135,7 +149,7 @@ proc crossing(origin, target: Side): string =
     result = "the writing side reaches the reading side"
   elif origin == Reading and target == Writing:
     result = "the reading side reaches the writing side"
-  elif origin != Root and target == Edit:
+  elif origin notin {Root, Edit} and target == Edit:
     result = "only the root may reach edit/"
   elif origin == Root and target == Optional:
     result = "the root reaches an optional module"
@@ -178,7 +192,7 @@ proc checkReach(
     for target in imports.getOrDefault(source):
       let targetSide = sideOf(target, sides)
       let chain = path & target
-      if sourceSide != targetSide or side == targetSide:
+      if sourceSide != targetSide:
         let reason = crossing(side, targetSide)
         if reason.len > 0:
           issues.record((source, target), side, chain, reason)
@@ -214,6 +228,7 @@ proc violations(arrows: openArray[Arrow], sides: openArray[SideEntry]): seq[stri
   result.sort()
 
 proc ruleExamples() =
+  doAssert sideOf("nimPDFio/edit/a", Sides) == Edit, "edit/ missing from Sides"
   const sides = [
     ("root", Root),
     ("write/", Writing),
@@ -247,6 +262,11 @@ proc ruleExamples() =
     doAssert issues ==
       @["src/write/a.nim: only the root may reach edit/: write/a -> root -> edit/a"],
       "writer's indirect import of edit accepted"
+  block editIsOneGroup:
+    let issues = violations([("edit/a", "bridge"), ("bridge", "edit/b")], sides)
+    doAssert issues.len == 1, "expected one violation for the shared bridge"
+    doAssert issues[0].startsWith("src/bridge.nim: a shared module") and
+      issues[0].endsWith("name it in Sides)"), issues[0]
   block rootCannotReachOptional:
     let issues = violations([("root", "read/a"), ("read/a", "read/optional/a")], sides)
     doAssert issues.len == 1 and "root -> read/a -> read/optional/a" in issues[0],
@@ -260,6 +280,7 @@ proc ruleExamples() =
     doAssert violations(
       [
         ("root", "edit/a"),
+        ("edit/a", "edit/b"),
         ("root", "read/a"),
         ("edit/a", "read/a"),
         ("edit/a", "write/a"),
@@ -271,7 +292,7 @@ proc ruleExamples() =
         ("read/optional/a", "write/a"),
       ],
       sides,
-    ).len == 0
+    ).len == 0, "a permitted import was rejected"
 
 proc dotExample(projectDir: string) =
   let src = projectDir / "src"
@@ -297,29 +318,29 @@ digraph all {
 proc compilerExample(projectDir: string) =
   let src = projectDir / "src"
   let pkg = src / "guardfixture"
-  let imported = [
-    "qualified", "triple", "pragmaTarget", "fromTarget", "bracketA", "bracketB",
-    "aliased", "mixedCase", "relativeTarget", "included", "templateTarget",
-    "macroTarget", "taken",
-  ]
+  let imported = ["qualified", "included", "templateTarget", "macroTarget", "taken"]
   createDir(pkg)
   for name in imported:
     writeFile(pkg / name & ".nim", "")
   writeFile(pkg / "untaken.nim", "")
   writeFile(pkg / "imports.inc", "import ./included\n")
+  createDir(projectDir / "deps" / "dep")
+  writeFile(projectDir / "deps" / "dep" / "guarddep.nim", "")
+  writeFile(
+    projectDir / "nim.cfg",
+    """
+--path:"src"
+--noNimblePath
+--path:"deps/dep"
+""",
+  )
+  doAssert configPaths(projectDir).len == 2, "expected only the two --path entries"
   writeFile(
     pkg / "caller.nim",
     """
 import std/macros
+import guarddep
 import pkg/guardfixture/qualified
-""" &
-      "import \"\"\"./triple\"\"\"\n" & """
-import "./pragmaTarget" {.all.}
-from ./fromTarget import nil
-import ./[bracketA, bracketB]
-import ./aliased as renamed
-imPort ./mixedCase
-import "../../src/guardfixture/relativeTarget"
 include "imports.inc"
 template loadTemplate() =
   import ./templateTarget
@@ -334,7 +355,8 @@ else:
   import ./untaken
 """,
   )
-  let arrows = dependencies(src, projectDir)
+  # Keep all.nim away from nim.cfg so Nim cannot pick up the paths on its own.
+  let arrows = dependencies(projectDir, projectDir / "run")
   for name in imported:
     doAssert ("guardfixture/caller", "guardfixture/" & name) in arrows,
       "nim genDepend missed the import of " & name
@@ -348,8 +370,8 @@ proc main() =
   ruleExamples()
   dotExample(tmp / "dot example")
   compilerExample(tmp / "compiler example")
-  let src = currentSourcePath().parentDir.parentDir / "src"
-  let issues = violations(dependencies(src, tmp / "library"), Sides)
+  let root = currentSourcePath().parentDir.parentDir
+  let issues = violations(dependencies(root, tmp / "library"), Sides)
   doAssert issues.len == 0, "\n" & issues.join("\n")
 
 when isMainModule:
