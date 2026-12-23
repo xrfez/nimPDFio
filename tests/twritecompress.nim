@@ -3,7 +3,8 @@
 ## empty streams at level 0; removing `+ FilterEntry.len` packed a page that the
 ## filter entry made larger; removing the whole size test packed noise; keeping
 ## the unpacked page alive failed the last block. Ignoring decimal length
-## widths kept the one-byte saving in lengthDigits from packing.
+## widths kept the one-byte saving in lengthDigits from packing. Capping
+## compression at 7 made level 8 fail with the distinct-level fixture.
 
 import std/[assertions, strutils]
 import nimPDFio
@@ -66,12 +67,19 @@ block everyPageUnpacks:
       doAssert stream.unpack == drawing(i + 1).bytes, "wrong page content"
 
 block levels:
-  let page = drawing(7).bytes
+  var page = ""
+  for i in 1 .. 1500:
+    page.add $i & " 0 m " & $(i mod 100) & " 42 l S\n"
+  let bytes = page.bytesOf
+  var packed: array[1 .. 9, string]
   for level in 1 .. 9:
     let found = written([page], level).streams
     doAssert found[0].packed
-    doAssert found[0].data.bytesOf == deflate(page.bytesOf, level).bytesOf,
-      "level " & $level & " not used"
+    packed[level] = deflate(bytes, level)
+    doAssert found[0].data == packed[level], "level " & $level & " not used"
+    for earlier in 1 ..< level:
+      doAssert packed[level] != packed[earlier],
+        "fixture does not distinguish levels " & $earlier & " and " & $level
   let plain = written([page], 0)
   doAssert "/Filter" notin plain
   doAssert plain.streams == @[Stream(data: page)], "level 0 changed the content"

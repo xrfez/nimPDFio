@@ -12,6 +12,8 @@
 ## Catching every CatchableError widened the effects and discarded drawings.
 ## Painting an empty path raised. Removing its no-op check emitted a bare
 ## paint operator. The number check was missing for magnitudes below 1e-38.
+## The old messages did not name the changed saved target or the open saved block.
+## Closing on a copy must finish that copy and leave the original unfinished.
 
 import std/[assertions, math, paths, strutils]
 from std/colors import Color, `$`
@@ -24,6 +26,16 @@ template rejected(target, body: untyped) =
     doAssertRaises PdfValueError:
       body
     doAssert target == before, "partial drawing"
+
+template rejectsOpenBlock(body: untyped) =
+  block:
+    var message = ""
+    try:
+      body
+    except PdfValueError as e:
+      message = e.msg
+    doAssert message == "unfinished PDF graphics state: a saved block is still open",
+      "wrong unfinished saved block result: " & message
 
 block namesBesideStd:
   let (file, web) = (Path("plot.pdf"), Color(0xFF0000))
@@ -211,10 +223,10 @@ block invalidStyle:
     for bad in [NaN, Inf, -1e13]:
       rejected(c):
         c.transform(1, 2, 3, bad, 5, 6)
-    doAssertRaises PdfValueError:
+    rejectsOpenBlock:
       discard c.bytes.len
     var d = initPdfDocument()
-    doAssertRaises PdfValueError:
+    rejectsOpenBlock:
       d.addPage(PageSize(width: 10, height: 10), c)
   rejected(c):
     c.saved:
@@ -290,7 +302,8 @@ block otherExits:
 
 const Line = "q 0 G 1 w 1 2 m 3 4 l S Q\n"
 
-const ChangedTarget = "a saved block ended on another Content than it began on"
+const ChangedTarget =
+  "the target of saved changed inside the block: it ended on another Content than it began on"
 
 template rejectsTarget(body: untyped) =
   var message = ""
@@ -399,12 +412,23 @@ block copies:
   doAssert c.bytes == "q\n/GS1 gs\nQ\n" and c.opacities.len == 1, "shared drawing"
   doAssert other.bytes == c.bytes & "q\n/GS2 gs\nQ\n" & Line
 
+block endingOnCopy:
+  var pages = @[Content()]
+  pages[^1].saved:
+    pages.add pages[^1]
+    pages[^1].line(1, 2, 3, 4, 1)
+  doAssert pages[^1].bytes == "q\n" & Line & "Q\n", "copied block did not close"
+  rejectsOpenBlock:
+    discard pages[0].bytes
+
 block takenBytes:
   var c: Content
   c.saved:
     c.setOpacity(0.5)
-    rejected(c):
+    let before = c
+    rejectsOpenBlock:
       discard c.takeBytes()
+    doAssert c == before, "taking an unfinished stream changed it"
   let at = c.bytes[0].addr
   let bytes = c.takeBytes()
   doAssert bytes == "q\n/GS1 gs\nQ\n" and bytes[0].addr == at, "copied"

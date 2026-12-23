@@ -12,7 +12,9 @@ type
   Opacity* = object ## Fill and stroke alpha values from transparent (0) to opaque (1).
     fill*, stroke*: float64
 
-  ScopeId = ref object # Distinguishes blocks opened at the same byte offset.
+  ScopeId = ref object
+    # Tells apart blocks that two Contents opened at the same offset.
+    # Copies of a Content share it.
 
   Scope = object # An open `saved` block and what to restore if discarded.
     id: ScopeId
@@ -65,7 +67,9 @@ func `==`*(a, b: Content): bool =
 
 func requireFinished(c: Content) =
   if c.open.len != 0:
-    raise newException(PdfValueError, "unfinished PDF graphics state")
+    raise newException(
+      PdfValueError, "unfinished PDF graphics state: a saved block is still open"
+    )
 
 func bytes*(c: Content): lent string {.inline.} =
   ## Borrows the uncompressed PDF content stream. Raises `PdfValueError`
@@ -109,7 +113,8 @@ proc enter(c: var Content): ScopeId =
 proc leave(c: var Content, id: ScopeId, keep: bool) =
   if c.open.len == 0 or c.open[^1].id != id:
     raise newException(
-      PdfValueError, "a saved block ended on another Content than it began on"
+      PdfValueError,
+      "the target of saved changed inside the block: it ended on another Content than it began on",
     )
   let scope = c.open.pop()
   if keep:
@@ -128,8 +133,9 @@ template saved*(c: var Content, body: untyped) =
   ## `c` is worked out on entering and on leaving, as in every call inside the
   ## block. Keep that expression on the same `Content` throughout. A
   ## target missing the matching open block raises `PdfValueError` and leaves
-  ## the original unfinished. The exit error takes precedence over an exception
-  ## from the body.
+  ## the original unfinished. A copy made inside the block has the same block
+  ## open, so ending on the copy succeeds and leaves the original unfinished.
+  ## The exit error takes precedence over an exception from the body.
   let id = enter(c)
   var keep = true
   try:
@@ -310,20 +316,17 @@ proc fillStroke*(c: var Content, p: PdfPath, rule = frNonZero) {.inline.} =
   ## nothing.
   c.draw(p, ["B\n", "B*\n"][rule.ord])
 
-proc addPolyline(dst: var string, points: openArray[tuple[x, y: float64]]) =
-  appendTo dst:
-    dst.addPoint(points[0].x, points[0].y)
-    dst.add "m "
-    for i in 1 ..< points.len:
-      dst.addPoint(points[i].x, points[i].y)
-      dst.add "l "
-    dst.add "S\n"
-
 proc polyline*(c: var Content, points: openArray[tuple[x, y: float64]]) =
   ## Strokes at least two points, writing directly into the stream in one pass.
   if points.len < 2:
     raise newException(PdfValueError, "PDF polyline needs at least two points")
-  c.stream.addPolyline(points)
+  appendTo c.stream:
+    c.stream.addPoint(points[0].x, points[0].y)
+    c.stream.add "m "
+    for i in 1 ..< points.len:
+      c.stream.addPoint(points[i].x, points[i].y)
+      c.stream.add "l "
+    c.stream.add "S\n"
 
 proc clip*(c: var Content, p: PdfPath, rule = frNonZero) =
   ## Intersects the clip with the path for the rest of the current `saved` block.

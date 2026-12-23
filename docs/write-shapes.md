@@ -42,7 +42,9 @@ A fixed index stays on the same page when `pages` grows. A changing index,
 such as `^1` when a page is added, can select a different page. If the target
 has no matching open block, cleanup raises `PdfValueError`, leaves that
 target untouched, and leaves the original page unfinished. This error takes
-precedence over an exception already leaving the block.
+precedence over an exception already leaving the block. A copy made inside
+the block has the same block open. Ending on the copy succeeds and leaves
+the original unfinished.
 Finish the block before reading `bytes` or passing the page to `addPage`.
 
 ## Paths and painting

@@ -56,7 +56,7 @@ type
 func `==`*(a, b: PdfName): bool {.borrow.} ## Compares the raw bytes of two names.
 
 func `$`*(name: PdfName): string {.borrow.}
-  ## Returns the raw bytes of `name`, without a slash and unescaped.
+  ## Returns the stored bytes verbatim, without adding a slash or decoding `#` escapes.
 
 func toPdf*(): PdfObject {.inline.} =
   ## Returns a PDF null.
