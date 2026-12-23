@@ -1,14 +1,33 @@
+## Writes documents and has qpdf, Poppler and MuPDF check, read and draw them; a
+## program that is not installed is skipped, except on Linux with CI set, where
+## that fails.
+##
 ## qpdf caught a shortened /Length. Removing the clip's Q hid the green square,
 ## and swapping red and blue changed the background in both renderers.
 ## Swapping the first two cities broke the pdftotext comparison.
+## pdfinfo caught a missing /Info and a title with its byte pairs swapped.
+## The sampled points caught `stroke`, `polyline` or `line` painting nothing, a
+## line width of 0, a CMYK stroke written as `k`, `B*` written as `f*`, each
+## even-odd operator swapped with its non-zero one, a curve's control points
+## swapped, `close` doing nothing, a lost dash phase, wrong caps and joins, and a
+## transform with its scale or turn changed.
+## Not checked: `addPage` with a `resources` dictionary.
 import std/[assertions, os, osproc, strutils, tempfiles]
 import nimPDFio
 
 const
   Sheet = PageSize(width: 160, height: 128)
+  Shapes = PageSize(width: 300, height: 220)
   Ticket = PageSize(width: 40, height: 20)
   Count = 3000
   Rows = ["Café", "Zürich", "Málaga"]
+  Created = "D:20261223"
+  Black = [0, 0, 0]
+  White = [255, 255, 255]
+
+type Picture = object ## A rendered page. At 72 dpi one point is one pixel.
+  path, data: string
+  width, height, start: int
 
 proc table(c: var Content) =
   c.text(8, 114, sfCourierBold, 10, "City")
@@ -17,7 +36,7 @@ proc table(c: var Content) =
     let
       y = float64(100 - 14 * i)
       number = $(i + 1)
-    c.line(8, y + 10, 148, y + 10, 0.5)
+    c.line(8, y + 10, 148, y + 10, 8)
     c.text(8, y, sfCourier, 10, city)
     c.text(138 - sfCourier.textWidth(10, number), y, sfCourier, 10, number)
 
@@ -43,20 +62,65 @@ proc plot(c: var Content) =
     c.setOpacity(fill = 0.5, stroke = 0.75)
     c.setFill(rgb(0, 0, 1))
     c.setStroke(grey(0.25))
+    c.setLine(12)
     c.fillStroke(curve, frEvenOdd)
-    c.setLine(2, capRound, joinRound)
-    c.setDash([4.0, 2.0])
+
+proc ring(x: float64): PdfPath =
+  # Both rectangles run the same way round: only the even-odd rule leaves a hole.
+  result = PdfPath()
+  result.rect(x, 6, 40, 40)
+  result.rect(x + 14, 20, 12, 12)
+
+proc rings(c: var Content) =
+  var x = 6.0
+  for rule in FillRule:
+    var wash: PdfPath
+    wash.rect(x + 96, 6, 40, 40)
+    c.fill(ring(x), rule)
+    c.saved:
+      c.setLine(6)
+      c.setStroke(grey(0.5))
+      c.fillStroke(ring(x + 48), rule)
+    c.saved:
+      c.clip(ring(x + 96), rule)
+      c.fill(wash)
+    x += 144
+
+proc shapes(c: var Content) =
+  c.rings()
+  for i, (cap, join) in [
+    (capButt, joinMitre), (capRound, joinRound), (capSquare, joinBevel)
+  ]:
+    let x = float64(24 + 72 * i)
+    c.saved:
+      c.setLine(40, cap, join)
+      c.polyline([(x, 70.0), (x, 100.0), (x + 30, 100.0)])
+  var dashes, curve, tile: PdfPath
+  dashes.moveTo(10, 135)
+  dashes.lineTo(230, 135)
+  curve.moveTo(20, 155)
+  curve.curveTo(20, 275, 50, 155, 110, 155)
+  curve.close()
+  tile.rect(0, 0, 20, 10)
+  c.saved:
+    c.setLine(10)
+    c.stroke(curve)
+    c.setDash([20.0, 10.0], phase = 10)
     c.setStroke(cmyk(1, 0, 0, 0))
-    c.stroke(marker)
-    c.polyline([(65.0, 40.0), (80.0, 50.0), (95.0, 40.0)])
+    c.stroke(dashes)
+    # Twice as long, three times as high, turned by the angle of a 3-4-5 triangle.
+    c.transform(1.6, 1.2, -1.8, 2.4, 170, 165)
+    c.fill(tile)
 
 proc report(path, title: string, level: range[0 .. 9]) =
   var
-    doc = initPdfDocument(title, "D:20261223", level)
-    c: Content
-  c.table()
-  c.plot()
-  doc.addPage(Sheet, c)
+    doc = initPdfDocument(title, Created, level)
+    sheet, drawing: Content
+  sheet.table()
+  sheet.plot()
+  doc.addPage(Sheet, sheet)
+  drawing.shapes()
+  doc.addPage(Shapes, drawing)
   doc.finish()
   writeFile(path, doc.take())
 
@@ -93,31 +157,81 @@ proc checkText(tool, pdf: string, many: bool) =
     doAssert words == @["City", "Index", "Café", "1", "Zürich", "2", "Málaga", "3"],
       $words
 
-proc checkPage(path: string, size: PageSize, page: int) =
-  # At 72 dpi one point is one pixel. PPM rows start at the top.
+proc checkInfo(tool, pdf, title, created: string) =
+  # Raw dates do not depend on the time zone or the language of the machine.
+  let (output, status) =
+    execCmdEx(quoteShellCommand([tool, "-rawdates", "-enc", "UTF-8", pdf]), {poUsePath})
+  doAssert status == 0, tool & " failed on " & pdf & ": " & output
+  var foundTitle, foundDate: string
+  for line in output.splitLines():
+    if line.startsWith("Title:"):
+      foundTitle = line.substr(len("Title:")).strip()
+    elif line.startsWith("CreationDate:"):
+      foundDate = line.substr(len("CreationDate:")).strip()
+  doAssert foundTitle == title, pdf & " has the title " & foundTitle
+  doAssert foundDate == created, pdf & " has the date " & foundDate
+
+proc readPicture(path: string, size: PageSize): Picture =
   let
     width = int(size.width)
     height = int(size.height)
     header = "P6\n" & $width & " " & $height & "\n255\n"
-    data = readFile(path)
-  doAssert data.startsWith(header) and data.len == header.len + width * height * 3, path
-  proc pixel(x, y: int, expected: array[3, int]) =
-    let offset = header.len + 3 * ((height - 1 - y) * width + x)
-    for i, value in expected:
-      let actual = ord(data[offset + i])
-      doAssert abs(actual - value) <= 8,
-        path & " at " & $(x, y) & " channel " & $i & " expected " & $value & " got " &
-          $actual
+  result = Picture(
+    path: path, data: readFile(path), width: width, height: height, start: header.len
+  )
+  doAssert result.data.startsWith(header) and
+    result.data.len == header.len + width * height * 3, path
 
-  if size == Sheet:
-    pixel(55, 25, [255, 0, 0])
-    pixel(25, 25, [0, 0, 255])
-    pixel(70, 20, [0, 255, 0])
-    pixel(130, 25, [128, 0, 128])
-  elif page == Count:
-    pixel(35, 15, [0, 0, 255])
-  else:
-    pixel(35, 15, [0, 255, 0])
+proc pixel(p: Picture, x, y: int, expected: array[3, int], tolerance = 8) =
+  # PPM rows start at the top.
+  let offset = p.start + 3 * ((p.height - 1 - y) * p.width + x)
+  for i, value in expected:
+    let actual = ord(p.data[offset + i])
+    doAssert abs(actual - value) <= tolerance,
+      p.path & " at " & $(x, y) & " channel " & $i & " expected " & $value & " got " &
+        $actual
+
+proc checkSheet(p: Picture) =
+  p.pixel(80, 111, Black) # A table rule, away from its middle: a hairline misses it.
+  p.pixel(55, 25, [255, 0, 0])
+  p.pixel(25, 25, [0, 0, 255])
+  p.pixel(70, 20, [0, 255, 0])
+  p.pixel(130, 25, [128, 0, 128])
+  p.pixel(130, 50, [112, 48, 48]) # The curve's edge, on the half outside the fill.
+
+proc checkShapes(p: Picture) =
+  for rule in FillRule:
+    let left = 6 + 144 * rule.ord
+    for x in [left, left + 48, left + 96]: # fill, fillStroke, clip
+      p.pixel(x + 8, 26, Black)
+      p.pixel(x + 20, 26, if rule == frEvenOdd: White else: Black)
+    p.pixel(left + 48, 26, [128, 128, 128])
+
+  # Butt and mitre, then round and round, then square and bevel.
+  for i, (capMiddle, capCorner, joinInner, joinCorner) in [
+    (White, White, Black, Black),
+    (Black, White, Black, White),
+    (Black, Black, White, White),
+  ]:
+    let x = 24 + 72 * i
+    p.pixel(x, 85, Black)
+    p.pixel(x, 60, capMiddle)
+    p.pixel(x - 18, 52, capCorner)
+    p.pixel(x - 13, 111, joinInner)
+    p.pixel(x - 18, 117, joinCorner)
+
+  # Without the phase the gap and the dash change places.
+  p.pixel(25, 135, White)
+  p.pixel(35, 135, [0, 200, 245], tolerance = 60) # Each renderer has its own cyan.
+
+  p.pixel(22, 194, Black) # The curve. With its control points swapped it is at x = 40.
+  p.pixel(65, 155, Black) # The edge drawn by `close`.
+  p.pixel(45, 170, White)
+
+  # Two opposite corners of the turned tile and a point beyond its end.
+  p.pixel(193, 190, Black)
+  p.pixel(158, 186, Black)
+  p.pixel(199, 205, White)
 
 proc render(tool, pdf: string, pages: int, poppler: bool) =
   let prefix = pdf & (if poppler: ".poppler" else: ".mupdf")
@@ -132,7 +246,17 @@ proc render(tool, pdf: string, pages: int, poppler: bool) =
       1
   for page in 1 .. pages:
     let path = prefix & "-" & align($page, digits, '0') & ".ppm"
-    checkPage(path, if pages == 1: Sheet else: Ticket, page)
+    if pages == Count:
+      let color =
+        if page == Count:
+          [0, 0, 255]
+        else:
+          [0, 255, 0]
+      readPicture(path, Ticket).pixel(35, 15, color)
+    elif page == 1:
+      readPicture(path, Sheet).checkSheet()
+    else:
+      readPicture(path, Shapes).checkShapes()
 
 proc checkDocuments() =
   let dir = createTempDir("pdf-", "")
@@ -141,24 +265,30 @@ proc checkDocuments() =
   report(dir / "plain.pdf", "Cities", 0)
   report(dir / "packed.pdf", "Cités 東京", 1)
   tickets(dir / "tickets.pdf")
-  for name in ["qpdf", "pdftotext", "pdftoppm", "mutool"]:
+  for name in ["qpdf", "pdfinfo", "pdftotext", "pdftoppm", "mutool"]:
     let tool = findExe(name)
     if tool.len == 0:
       when defined(linux):
         doAssert not existsEnv("CI"), name & " missing on Linux CI"
       echo "Skipping ", name, " (not installed)"
     else:
-      for file in ["plain.pdf", "packed.pdf", "tickets.pdf"]:
+      for (file, title, created) in [
+        ("plain.pdf", "Cities", Created),
+        ("packed.pdf", "Cités 東京", Created),
+        ("tickets.pdf", "", ""),
+      ]:
         let
           pdf = dir / file
           many = file == "tickets.pdf"
         case name
         of "qpdf":
           run(tool, "--check", pdf)
+        of "pdfinfo":
+          checkInfo(tool, pdf, title, created)
         of "pdftotext":
           checkText(tool, pdf, many)
         else:
-          render(tool, pdf, if many: Count else: 1, name == "pdftoppm")
+          render(tool, pdf, if many: Count else: 2, name == "pdftoppm")
 
 block outside:
   checkDocuments()
