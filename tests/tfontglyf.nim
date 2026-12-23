@@ -1,5 +1,8 @@
 ## Reads the shapes of glyphs that the test builds byte by byte.
 ## Before the module existed, importing it failed.
+## A letter sat one font unit left of its left side bearing, and a scaled offset was
+## rotated with the part: both failed before the bearing was applied once, after the
+## transforms, and the offset was scaled by the lengths of the matrix rows.
 
 import std/[assertions, math, strutils]
 import nimPDFio/geometry
@@ -201,7 +204,8 @@ block scales:
     let got = composed([compositeGlyph(last(0, 10, 20, flags, scale))])
     doAssert got == (path, false), $got
 
-  # Half size. The offset stays as it is unless the font asks for it to be scaled.
+  # Half size. The offset stays as it is unless only the scaled-offset flag is set.
+  # Unscaled wins when both flags are set. Neither flag stays unscaled.
   check 0x0008, be16(0x2000), "M 10 20 L 55 20 L 10 65 Z"
   check 0x0808, be16(0x2000), "M 5 10 L 50 10 L 5 55 Z"
   check 0x1008, be16(0x2000), "M 10 20 L 55 20 L 10 65 Z"
@@ -209,7 +213,10 @@ block scales:
   check 0x0040, be16(0x2000, -0x8000), "M 10 20 L 55 20 L 10 -160 Z"
   # x becomes xx x + xy y: the four numbers stand in the order xx, yx, xy, yy.
   check 0x0080, be16(0x4000, 0x2000, -0x4000, 0x4000), "M 10 20 L 100 65 L -80 110 Z"
-  check 0x0880, be16(0, 0x4000, -0x4000, 0), "M -20 10 L -20 100 L -110 10 Z"
+  # A rotation must not move a scaled offset: the point stays at 10, 20.
+  check 0x0880, be16(0, 0x4000, -0x4000, 0), "M 10 20 L 10 110 L -80 20 Z"
+  # A negative scale must not flip the offset.
+  check 0x0808, be16(-0x4000), "M 10 20 L -80 20 L 10 -70 Z"
 
 block matchedPoints:
   # Point 1 of the triangle is (90, 0), point 2 of the part (0, 90).
@@ -340,3 +347,102 @@ block partsShareThePointLimit:
   )
   let dropped = parseSfnt(fontFile(tables), NoLimit).outline(1)
   doAssert dropped.path.verbs.len == 0 and dropped.incomplete
+
+proc boxed(glyph: string, xmin, ymin, xmax, ymax: int): string =
+  ## Replaces the glyph's box. The header's xMin, not the least point, is the bearing's mark.
+  result = glyph
+  result[2 .. 9] = be16(xmin, ymin, xmax, ymax)
+
+proc fontOf(glyphs: openArray[string], hmtx: string, metrics: int): string =
+  ## A font whose hmtx and number of long metrics are the ones given.
+  var tables = glyphFontTables(glyphs)
+  for table in tables.mitems:
+    if table.tag == "hhea":
+      table.bytes[34 .. 35] = be16(metrics)
+    elif table.tag == "hmtx":
+      table.bytes = hmtx
+  fontFile(tables)
+
+block leftEdgeAtTheBearing:
+  # DejaVu Sans glyph 2600: header xMin -80, bearing -79. The left edge stands at -79.
+  let glyph = boxed(simpleGlyph(@[on(-80, 0), on(10, 0), on(-80, 90)]), -80, 0, 10, 90)
+  let got = shape(fontOf([glyph], be16(600, -79), 1), 0)
+  doAssert got == ("M -79 0 L 11 0 L -79 90 Z", false), $got
+
+block bearingBelowTheBox:
+  let glyph =
+    boxed(simpleGlyph(@[on(100, 0), on(190, 0), on(100, 90)]), 100, 0, 190, 90)
+  let got = shape(fontOf([glyph], be16(600, 40), 1), 0)
+  doAssert got == ("M 40 0 L 130 0 L 40 90 Z", false), $got
+
+block headerNotThePoints:
+  # The box in the header moves the glyph, not the least x of the points.
+  let glyph = boxed(simpleGlyph(@[on(0, 0), on(90, 0), on(0, 90)]), -80, 0, 90, 90)
+  let got = shape(fontOf([glyph], be16(600, -79), 1), 0)
+  doAssert got == ("M 1 0 L 91 0 L 1 90 Z", false), $got
+
+block compositeKeepsItsOwnBearing:
+  # A part is not shifted by its own bearing. The whole glyph moves by its own, once.
+  let partGlyph = simpleGlyph(@[on(0, 0), on(90, 0), on(0, 90)])
+  let whole = compositeGlyph(last(0, 10, 20))
+  let got = shape(fontOf([partGlyph, whole], be16(500, 30, 700, 5), 2), 1)
+  doAssert got == ("M 15 20 L 105 20 L 15 110 Z", false), $got
+
+block useMyMetricsBearing:
+  let partGlyph = simpleGlyph(@[on(0, 0), on(90, 0), on(0, 90)])
+  let whole = compositeGlyph(last(0, 10, 20, 0x0200))
+  let font = parseSfnt(fontOf([partGlyph, whole], be16(500, 30, 700, 5), 2), NoLimit)
+  let shown = font.outline(1)
+  doAssert drawn(shown.path) == "M 40 20 L 130 20 L 40 110 Z", drawn(shown.path)
+  doAssert shown.advance == 0.5'f32 and not shown.incomplete
+
+block usemyScale2:
+  # Scale 1.5 and a shift of +50. The point at 100, bearing equal to xMin, lands at 200,
+  # not at 150, which is that point with the shift left out.
+  let partGlyph =
+    boxed(simpleGlyph(@[on(100, 0), on(190, 0), on(100, 90)]), 100, 0, 190, 90)
+  let whole = compositeGlyph(last(0, 50, 0, 0x0208, be16(0x6000)))
+  let got = shape(fontOf([partGlyph, whole], be16(500, 100, 700, 5), 2), 1)
+  doAssert got == ("M 200 0 L 335 0 L 200 135 Z", false), $got
+
+block bearingAfterTheScale:
+  # The move of -100 is applied after the scale, in the parent's space: 200 - 100 = 100.
+  # Before the scale the same point would land at 50.
+  let partGlyph =
+    boxed(simpleGlyph(@[on(100, 0), on(190, 0), on(100, 90)]), 100, 0, 190, 90)
+  let whole = compositeGlyph(last(0, 50, 0, 0x0208, be16(0x6000)))
+  let got = shape(fontOf([partGlyph, whole], be16(500, 0, 700, 5), 2), 1)
+  doAssert got == ("M 100 0 L 235 0 L 100 135 Z", false), $got
+
+block chainedMetrics:
+  let
+    g0 = boxed(simpleGlyph(@[on(10, 0), on(20, 0)]), 10, 0, 20, 0)
+    g1 = compositeGlyph(last(0, 5, 0, 0x0200))
+    g2 = compositeGlyph(last(1, 7, 0, 0x0200))
+  let got = shape(fontOf([g0, g1, g2], be16(100, 1, 200, 2, 300, 3), 3), 2)
+  doAssert got == ("M 13 0 L 23 0 Z", false), $got
+
+block sideBearingArray:
+  # Glyph 1 has only a left side bearing, past the long metrics.
+  let
+    g0 = simpleGlyph(@[on(0, 0), on(1, 0)])
+    g1 = simpleGlyph(@[on(0, 0), on(1, 0)])
+  let got = shape(fontOf([g0, g1], be16(500, 3) & be16(-7), 1), 1)
+  doAssert got == ("M -7 0 L -6 0 Z", false), $got
+
+block cutHmtx:
+  # A missing bearing moves nothing and marks the outline incomplete. The path stays.
+  let glyph = boxed(simpleGlyph(@[on(0, 0), on(90, 0), on(0, 90)]), -80, 0, 90, 90)
+  let got = shape(fontOf([glyph], be16(600), 1), 0)
+  doAssert got == ("M 0 0 L 90 0 L 0 90 Z", true), $got
+
+block shearScaled:
+  # xx = 1, xy = 0.5: 10 scales to 11, and y is not sheared into the offset.
+  let mat = be16(0x4000, 0, 0x2000, 0x4000)
+  let got = composed([compositeGlyph(last(0, 10, 20, 0x0880, mat))])
+  doAssert got == ("M 11 20 L 101 20 L 56 110 Z", false), $got
+
+block roundHalfAway:
+  # 1 * 0.5 and -1 * 0.5 round to 1 and -1, away from zero.
+  let got = composed([compositeGlyph(last(0, 1, -1, 0x0808, be16(0x2000)))])
+  doAssert got == ("M 1 -1 L 46 -1 L 1 44 Z", false), $got

@@ -1,9 +1,11 @@
 ## Reads the shapes of TrueType glyphs from the tables loca and glyf.
 ##
-## A composite glyph is made of other glyphs, moved and transformed. A damaged glyph never
+## A composite glyph is made of other glyphs, moved and transformed. The finished outline
+## stands with its metrics glyph's left edge at the left side bearing. A damaged glyph never
 ## raises: its good contours and parts are kept and `GlyphOutline.incomplete` is set. Hinting
 ## instructions are skipped.
 
+import std/math
 import ../[geometry, limits]
 import ./[outline, sfnt, sfntcmap]
 
@@ -226,6 +228,20 @@ func readPart(data: string, glyph: Slice[int], pos: var int): Part =
 func transformed(part: Part, x, y: float64): tuple[x, y: float64] =
   (part.xx * x + part.xy * y, part.yx * x + part.yy * y)
 
+func wholeUnits(x: float64): float64 =
+  ## Rounds to a whole font unit, half away from zero.
+  if x >= 0:
+    floor(x + 0.5)
+  else:
+    ceil(x - 0.5)
+
+func scaledOffset(part: Part): tuple[x, y: float64] =
+  ## Scales an offset by the lengths of the matrix rows, then rounds.
+  (
+    wholeUnits(float64(part.arg1) * hypot(part.xx, part.xy)),
+    wholeUnits(float64(part.arg2) * hypot(part.yx, part.yy)),
+  )
+
 func place(shape: var Shape, part: Part, first, mark: int): bool =
   ## Transforms the points from `mark` on, those of `part`, and moves them to their place in
   ## the glyph whose points start at `first`. Returns false when the place is unknown.
@@ -236,7 +252,7 @@ func place(shape: var Shape, part: Part, first, mark: int): bool =
   if (part.flags and ArgsAreOffsets) != 0:
     (dx, dy) = (float64(part.arg1), float64(part.arg2))
     if (part.flags and (ScaledOffset or UnscaledOffset)) == ScaledOffset:
-      (dx, dy) = part.transformed(dx, dy)
+      (dx, dy) = part.scaledOffset()
   # Point numbers mean nothing once a point before them may be missing.
   elif not shape.incomplete and part.arg1 < mark - first and
       part.arg2 < shape.points.len - mark:
@@ -387,18 +403,37 @@ func toPath(shape: Shape, scale: float64): Path =
       result.addContour(shape.points.toOpenArray(first, past - 1), scale)
     first = past
 
+func bearingMove(
+    f: SfntFont, metrics: int, incomplete: var bool
+): float64 {.raises: [].} =
+  ## How far the metrics glyph's header xMin stands from its left side bearing. Missing
+  ## bytes move nothing and mark the outline incomplete.
+  try:
+    let lsb = f.leftSideBearing(metrics)
+    var bad = false
+    let bytes = glyphBytes(f.data, f.glyphTables, metrics, bad)
+    if bytes.len < 4:
+      incomplete = true
+    else:
+      result = float64(lsb - i16At(f.data, bytes, 2))
+  except PdfSyntaxError:
+    incomplete = true
+
 func outline*(f: SfntFont, glyph: Natural): GlyphOutline {.raises: [].} =
   ## Returns the shape and width of a glyph of a TrueType font. A glyph without a shape, and
   ## one the font does not have, give an empty path. A font without the tables loca and glyf
   ## gives empty, incomplete outlines.
   ##
-  ## A composite glyph takes the width of a part that asks for it. The offset of a part is
-  ## scaled with the part only when the font says so.
+  ## A composite glyph takes the width and the left side bearing of a part that asks for
+  ## them. After every part is placed, the glyph moves so the left edge of that bearing's
+  ## glyph stands at the bearing. The offset of a part is scaled by the lengths of its
+  ## matrix rows only when the font says so, and that scale does not rotate the offset.
   ##
   ## A damaged glyph keeps the contours and parts that could be read and is marked
   ## `incomplete`. So does a glyph that holds itself, without that part, and one that passes
   ## a limit: 65536 points, 1024 parts, or parts nested 16 deep. A part that is placed by
-  ## matching points is left out when an earlier part of its glyph is not whole.
+  ## matching points is left out when an earlier part of its glyph is not whole. A missing
+  ## left side bearing, or a metrics glyph without its box, moves nothing and is incomplete.
   let scale = 1.0 / float64(f.unitsPerEm)
   if glyph < f.glyphCount:
     var
@@ -412,5 +447,9 @@ func outline*(f: SfntFont, glyph: Natural): GlyphOutline {.raises: [].} =
       result.advance = float32(float64(f.advanceWidth(metrics)) * scale)
     except PdfSyntaxError:
       shape.incomplete = true
+    if shape.points.len > 0:
+      let move = f.bearingMove(metrics, shape.incomplete)
+      for p in shape.points.mitems:
+        p.x += move
     result.path = shape.toPath(scale)
     result.incomplete = shape.incomplete
