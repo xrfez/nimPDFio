@@ -11,8 +11,12 @@
 ## even-odd operator swapped with its non-zero one, a curve's control points
 ## swapped, `close` doing nothing, a lost dash phase, wrong caps and joins, and a
 ## transform with its scale or turn changed.
-## Not checked: `addPage` with a `resources` dictionary.
-import std/[assertions, os, osproc, strutils, tempfiles]
+## The date check caught writing the local clock and offset in place of UTC.
+## Each of these passed until a point was added for it: invisible text (`3 Tr`),
+## a clip without its non-zero `W`, a cap's number written for the join, a rule
+## of twice its width, and `line` drawing in black whatever the stroke colour.
+## Raw pages have no resources. qpdf and the blue ticket check that page.
+import std/[assertions, os, osproc, strutils, tempfiles, times]
 import nimPDFio
 
 const
@@ -21,13 +25,28 @@ const
   Ticket = PageSize(width: 40, height: 20)
   Count = 3000
   Rows = ["Café", "Zürich", "Málaga"]
-  Created = "D:20261223"
+  Created = "D:20261223202009Z" # What `creationDate` is in a file.
   Black = [0, 0, 0]
   White = [255, 255, 255]
+  Magenta = [255, 0, 255]
 
 type Picture = object ## A rendered page. At 72 dpi one point is one pixel.
   path, data: string
   width, height, start: int
+
+proc creationDate(): DateTime =
+  # The zone has a fixed offset, whatever zone the machine is in. It is still the
+  # day before in UTC.
+  const East = initDuration(hours = 5, minutes = 45)
+
+  proc fromTime(time: Time): ZonedTime {.tags: [], raises: [], gcsafe.} =
+    ZonedTime(time: time, utcOffset: -int(East.inSeconds), isDst: false)
+
+  proc fromClock(clock: Time): ZonedTime {.tags: [], raises: [], gcsafe.} =
+    fromTime(clock - East)
+
+  let zone = newTimezone("five and three quarter hours east", fromTime, fromClock)
+  result = dateTime(2026, mDec, 24, 2, 5, 9, zone = zone)
 
 proc table(c: var Content) =
   c.text(8, 114, sfCourierBold, 10, "City")
@@ -36,12 +55,15 @@ proc table(c: var Content) =
     let
       y = float64(100 - 14 * i)
       number = $(i + 1)
-    c.line(8, y + 10, 148, y + 10, 8)
+    c.saved:
+      if i == 1:
+        c.setStroke(rgb(1, 0, 1))
+      c.line(8, y + 10, 148, y + 10, 8)
     c.text(8, y, sfCourier, 10, city)
     c.text(138 - sfCourier.textWidth(10, number), y, sfCourier, 10, number)
 
 proc plot(c: var Content) =
-  c.fillRect(0, 0, 160, 60, [1.0, 0.0, 0.0])
+  c.fillRect(0, 0, 160, 60, rgb(1, 0, 0))
   var frame, wash, marker, curve: PdfPath
   frame.rect(0, 0, 40, 40)
   wash.rect(-10, -10, 60, 60)
@@ -75,7 +97,7 @@ proc rings(c: var Content) =
   var x = 6.0
   for rule in FillRule:
     var wash: PdfPath
-    wash.rect(x + 96, 6, 40, 40)
+    wash.rect(x + 96, 6, 40, 50) # Reaches above the clip.
     c.fill(ring(x), rule)
     c.saved:
       c.setLine(6)
@@ -89,7 +111,7 @@ proc rings(c: var Content) =
 proc shapes(c: var Content) =
   c.rings()
   for i, (cap, join) in [
-    (capButt, joinMitre), (capRound, joinRound), (capSquare, joinBevel)
+    (capButt, joinMitre), (capRound, joinBevel), (capSquare, joinRound)
   ]:
     let x = float64(24 + 72 * i)
     c.saved:
@@ -114,7 +136,7 @@ proc shapes(c: var Content) =
 
 proc report(path, title: string, level: range[0 .. 9]) =
   var
-    doc = initPdfDocument(title, Created, level)
+    doc = initPdfDocument(title, creationDate(), level)
     sheet, drawing: Content
   sheet.table()
   sheet.plot()
@@ -125,13 +147,13 @@ proc report(path, title: string, level: range[0 .. 9]) =
   writeFile(path, doc.take())
 
 proc tickets(path: string) =
-  var doc = initPdfDocument(level = 0)
+  var doc = initPdfDocument(compressionLevel = 0)
   let file = open(path, fmWrite)
   defer:
     file.close()
   for page in 1 ..< Count:
     var c: Content
-    c.fillRect(30, 10, 10, 10, [0.0, 1.0, 0.0])
+    c.fillRect(30, 10, 10, 10, rgb(0, 1, 0))
     c.text(2, 5, sfCourier, 8, $page)
     doc.addPage(Ticket, c)
     file.write(doc.take())
@@ -182,17 +204,41 @@ proc readPicture(path: string, size: PageSize): Picture =
   doAssert result.data.startsWith(header) and
     result.data.len == header.len + width * height * 3, path
 
-proc pixel(p: Picture, x, y: int, expected: array[3, int], tolerance = 8) =
+func offset(p: Picture, x, y: int): int =
   # PPM rows start at the top.
-  let offset = p.start + 3 * ((p.height - 1 - y) * p.width + x)
+  p.start + 3 * ((p.height - 1 - y) * p.width + x)
+
+proc pixel(p: Picture, x, y: int, expected: array[3, int], tolerance = 8) =
+  let offset = p.offset(x, y)
   for i, value in expected:
     let actual = ord(p.data[offset + i])
     doAssert abs(actual - value) <= tolerance,
       p.path & " at " & $(x, y) & " channel " & $i & " expected " & $value & " got " &
         $actual
 
+proc checkLabel(p: Picture, label: string, x, y: int) =
+  # Each renderer has its own glyph shapes, so any dark pixel will do. The rows
+  # looked at run from the baseline to just below the table rule over the label.
+  var darkest = 255
+  for row in y .. y + 4:
+    for column in x ..< x + int(sfCourier.textWidth(10, label)):
+      let offset = p.offset(column, row)
+      darkest = min(darkest, ord(max(p.data.toOpenArray(offset, offset + 2))))
+  doAssert darkest < 128,
+    p.path & " has no dark pixel in " & label & " at " & $(x, y) & ", only " & $darkest
+
+proc checkTable(p: Picture) =
+  p.checkLabel("City", 8, 114)
+  p.checkLabel("Index", 108, 114)
+  for i, color in [Black, Magenta, Black]:
+    let y = 100 - 14 * i
+    p.pixel(80, y + 11, color) # Away from the rule's middle: a hairline misses it.
+    p.checkLabel(Rows[i], 8, y)
+    p.checkLabel($(i + 1), 132, y)
+  p.pixel(80, 116, White) # Above the first rule: one twice as wide covers it.
+
 proc checkSheet(p: Picture) =
-  p.pixel(80, 111, Black) # A table rule, away from its middle: a hairline misses it.
+  p.checkTable()
   p.pixel(55, 25, [255, 0, 0])
   p.pixel(25, 25, [0, 0, 255])
   p.pixel(70, 20, [0, 255, 0])
@@ -206,12 +252,13 @@ proc checkShapes(p: Picture) =
       p.pixel(x + 8, 26, Black)
       p.pixel(x + 20, 26, if rule == frEvenOdd: White else: Black)
     p.pixel(left + 48, 26, [128, 128, 128])
+    p.pixel(left + 116, 50, White) # Outside the clip, within the wash.
 
-  # Butt and mitre, then round and round, then square and bevel.
+  # Butt and mitre, then round and bevel, then square and round.
   for i, (capMiddle, capCorner, joinInner, joinCorner) in [
     (White, White, Black, Black),
-    (Black, White, Black, White),
-    (Black, Black, White, White),
+    (Black, White, White, White),
+    (Black, Black, Black, White),
   ]:
     let x = 24 + 72 * i
     p.pixel(x, 85, Black)

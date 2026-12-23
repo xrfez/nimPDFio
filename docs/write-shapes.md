@@ -26,6 +26,28 @@ doc.finish()
 let pdf = doc.take()
 ```
 
+Use `initPdfDocument` to start a PDF 1.7 file before adding pages.
+A title, a creation date and a compression level are optional:
+
+```nim
+import std/times
+import nimPDFio
+
+var doc = initPdfDocument(title = "Plot", creationDate = now(), compressionLevel = 6)
+```
+
+The title is UTF-8 text. Supply a `DateTime` from std/times to record the instant
+in UTC (`D:...Z`). The zone is not kept. An unset `DateTime` or a UTC year
+outside 0 to 9999 raises `PdfValueError`. Without the date argument the file has
+no date, so the same drawing gives the same bytes each time. `compressionLevel`
+sets how hard page content is packed, from 0 (as given) through 1 (fastest, the
+default) to 9 (slowest, usually the smallest file).
+
+`addPage` also takes a string of PDF content operators, such as
+`0 0 m 72 72 l S`, in place of a `Content`. The page has no resources, so the
+string can use only operators that need none; text and opacity need a Content.
+The string is not checked, so plain text gives a page that viewers cannot draw.
+
 Use `saved` to change graphics state. The block pairs save and restore
 even on early exit. This keeps a clip or transform from affecting later
 drawings and lets related operations share a style. Blocks nest. A
@@ -36,7 +58,9 @@ A fixed index stays on the same page when `pages` grows. A changing index,
 such as `^1` when a page is added, can select a different page. If the target
 has no matching open block, cleanup raises `PdfValueError`, leaves that
 target untouched, and leaves the original page unfinished. This error takes
-precedence over an exception already leaving the block.
+precedence over an exception already leaving the block. A copy made inside
+the block has the same block open. Ending on the copy succeeds and leaves
+the original unfinished.
 Finish the block before reading `bytes` or passing the page to `addPage`.
 
 ## Paths and painting
@@ -60,9 +84,10 @@ For a long open stroke, pass an array or sequence of pairs of floats to
 ## Styles and limits
 
 Use `grey`, `rgb` or `cmyk` with components from 0 to 1 for `setStroke`
-and `setFill`. Text uses the fill colour. The `line` shortcut always
-selects black and takes its own width. It keeps the dashes, caps and stroke
-opacity in force. `fillRect` selects its own RGB fill.
+and `setFill`. Text uses the fill colour. `stroke`, `polyline` and `line` use
+the stroke colour. Both colours are black until you set them. `line` takes its
+own width and keeps the dashes, caps and stroke opacity in force. `fillRect`
+takes its own colour and leaves the fill colour as it was.
 
 The default stroke is solid, one point wide, with butt caps, mitre joins
 and a mitre limit of 10. `setLine` accepts zero for a device hairline.
@@ -82,4 +107,5 @@ origin still lands within 0.001 points. Those four numbers accept zero and
 nonzero magnitudes from 1e-38 to 1e12. Rectangle dimensions and the
 width passed to `line` must be at least 0.000001 points. Invalid numbers,
 segments without a starting point and state changes outside `saved` raise
-`PdfValueError` and leave the drawing unchanged.
+`PdfValueError` and leave the drawing unchanged. The message names the number,
+for example `dash length 3`.

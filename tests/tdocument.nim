@@ -10,8 +10,18 @@
 ## The drawing example of docs/ was compiled by no test.
 ## The examples of README.md and docs/ are checked in their unpacked streams.
 ## Packing at level 0 anyway failed "page copied on its way".
+## The old title encoder missed PDFDocEncoding and allowed ESC. Omitting either
+## early writer state check validated inputs before rejecting the closed writer.
+## Removing the minimum height check let a zero-height page be written. The error
+## did not say which side was wrong.
+## Keeping the original date offset wrote +01'00' for Berlin in winter.
+## Removing the initialization check in pdfDate raised AssertionDefect for an
+## unset DateTime. The year checks cover the UTC year across the date boundary.
+## A default document wrote a file with no header. Without the early finish
+## state check, a default document reports that it has no pages.
+## Restoring the raw addPage resources parameter accepts a missing font reference.
 
-import std/[assertions, macros, strutils]
+import std/[assertions, importutils, macros, strutils, times]
 import nimPDFio
 import nimPDFio/inflate
 
@@ -102,47 +112,123 @@ block pageTrees:
     doAssert page == count
     doAssert pdf.count("/Type/Page/") == count
 
-proc onePage(title: string, creationDate = ""): string =
-  var d = initPdfDocument(title = title, creationDate = creationDate)
-  var resources: PdfDict
-  resources["ProcSet"] = toPdf(@[toPdf(PdfName("PDF"))])
-  d.addPage(Sheet, "q\nQ", resources = resources)
+static:
+  var d: PdfDocument
+  var fonts, resources: PdfDict
+  fonts["F"] = toPdf(PdfRef(num: 77))
+  resources["Font"] = toPdf(fonts)
+  doAssert not compiles(d.addPage(Sheet, "BT /F 10 Tf ET", resources = resources)),
+    "raw addPage accepted a named resource dictionary"
+  doAssert not compiles(d.addPage(Sheet, "BT /F 10 Tf ET", resources)),
+    "raw addPage accepted a positional resource dictionary"
+
+proc onePage(d: sink PdfDocument): string =
+  var d = d
+  d.addPage(Sheet, "q\nQ")
   d.finish()
   result = d.take()
-  doAssert "/Resources<</ProcSet[/PDF]>>" in result
+  doAssert "/Resources<<>>" in result
 
 block metadata:
-  let plain = onePage("Plan (A)")
-  doAssert plain == onePage("Plan (A)")
+  let plain = onePage(initPdfDocument("Plan (A)"))
+  doAssert plain == onePage(initPdfDocument("Plan (A)"))
   doAssert "/CreationDate" notin plain
   let info = plain.objectsByNumber()[plain.numberAfter("/Info ")]
   doAssert "/Title(Plan \\(A\\))" in info, "missing ASCII title"
-  let unicode = onePage("Aé水😀", "D:20261223120000Z")
+  let unicode =
+    onePage(initPdfDocument("Aé水😀", dateTime(2026, mDec, 23, 12, zone = utc())))
   let meta = unicode.objectsByNumber()[unicode.numberAfter("/Info ")]
   var expected = ""
   expected.addPdf(toPdf("\xFE\xFF\x00A\x00\xE9\x6C\x34\xD8\x3D\xDE\x00"))
   doAssert "/Title" & expected in meta, "wrong UTF-16BE title"
   doAssert "/CreationDate(D:20261223120000Z)" in meta, "missing creation date"
-  let dated = onePage("", "D:2026")
+  let dated =
+    onePage(initPdfDocument(creationDate = dateTime(2026, mJan, 1, zone = utc())))
   doAssert "/Title" notin dated
-  doAssert "/CreationDate(D:2026)" in dated
+  doAssert "/CreationDate(D:20260101000000Z)" in dated
+  static:
+    doAssert not compiles(initPdfDocument("", "yesterday"))
+    doAssert not declared(PdfDate), "the facade exported PdfDate"
   doAssertRaises PdfValueError:
     discard initPdfDocument("\xC3")
   doAssertRaises PdfValueError:
     discard initPdfDocument("\xED\xA0\x80")
+
+proc zoneEastOfUtc(seconds: int): Timezone =
+  ## A zone of one fixed offset, whatever zone the machine is in.
+  proc fromTime(time: Time): ZonedTime {.tags: [], raises: [], gcsafe.} =
+    ZonedTime(time: time, utcOffset: -seconds, isDst: false)
+
+  proc fromClock(clock: Time): ZonedTime {.tags: [], raises: [], gcsafe.} =
+    fromTime(clock - initDuration(seconds = seconds))
+
+  result = newTimezone("fixed " & $seconds, fromTime, fromClock)
+
+proc writtenDate(date: DateTime): string =
+  let pdf = onePage(initPdfDocument(creationDate = date))
+  let start = pdf.find("/CreationDate(") + "/CreationDate(".len
+  result = pdf[start ..< pdf.find(')', start)]
+
+block unsetCreationDate:
+  var date: DateTime
+  try:
+    discard initPdfDocument(creationDate = date)
+    doAssert false, "accepted an unset creation date"
+  except PdfValueError as e:
+    doAssert e.msg == "PDF creation date is not set", e.msg
+
+block creationDateZones:
+  for (seconds, expected) in [
+    (3600, "D:20261223113015Z"), # Berlin in winter
+    (7200, "D:20261223103015Z"),
+    (-18000, "D:20261223173015Z"), # New York in winter
+    (-12600, "D:20261223160015Z"),
+    (20700, "D:20261223064515Z"),
+    (0, "D:20261223123015Z"),
+    (1172, "D:20261223121043Z"), # Amsterdam before 1937
+    (-1172, "D:20261223124947Z"),
+    (86400, "D:20261222123015Z"),
+  ]:
+    let date = dateTime(2026, mDec, 23, 12, 30, 15, zone = zoneEastOfUtc(seconds))
+    doAssert date.writtenDate == expected, date.writtenDate & " for " & expected
+  let newYear = dateTime(2026, mDec, 31, 23, 59, 59, zone = zoneEastOfUtc(-3600))
+  doAssert newYear.writtenDate == "D:20270101005959Z"
+  let lastUtcYear = dateTime(10_000, mJan, 1, zone = zoneEastOfUtc(3600))
+  doAssert lastUtcYear.writtenDate == "D:99991231230000Z"
+
+block impossibleCreationDates:
+  template rejects(date: DateTime, field: string) =
+    try:
+      discard initPdfDocument(creationDate = date)
+      doAssert false, "accepted " & field
+    except PdfValueError as e:
+      doAssert e.msg == "PDF date out of range: " & field, e.msg
+
+  rejects(dateTime(10_000, mJan, 1, zone = utc()), "year 10000")
+  rejects(dateTime(-1, mJan, 1, zone = utc()), "year -1")
+  rejects(
+    dateTime(9999, mDec, 31, 23, 59, 59, zone = zoneEastOfUtc(-3600)), "year 10000"
+  )
+  rejects(dateTime(0, mJan, 1, zone = zoneEastOfUtc(3600)), "year -1")
+
+block titleEncoding:
+  let latin = onePage(initPdfDocument("Café"))
+  var encoded = ""
+  encoded.addPdf(toPdf("Caf\xE9"))
+  doAssert "/Title" & encoded in latin, "title did not use PDFDocEncoding"
+  doAssertRaises PdfValueError:
+    discard initPdfDocument("before\eafter")
 
 block lifecycle:
   var d = initPdfDocument()
   doAssertRaises PdfValueError:
     d.finish()
   doAssertRaises PdfValueError:
-    d.addPage(PageSize(width: 0, height: 10), "")
+    d.addPage(PageSize(width: 0, height: 10), "invalid")
+  doAssertRaises PdfValueError:
+    d.addPage(PageSize(width: 10, height: 0), "")
   doAssertRaises PdfValueError:
     d.addPage(PageSize(width: 10, height: NaN), "")
-  var bad: PdfDict
-  bad["bad\0key"] = toPdf()
-  doAssertRaises PdfValueError:
-    d.addPage(Sheet, "invalid", bad)
   d.addPage(Sheet, "")
   d.finish()
   let pdf = d.take()
@@ -150,6 +236,36 @@ block lifecycle:
   doAssert "/Count 1" in pdf
   doAssertRaises AssertionDefect:
     d.addPage(Sheet, "")
+  doAssertRaises AssertionDefect:
+    d.addPage(PageSize(width: 0, height: 0), "")
+  var drawing: Content
+  drawing.saved:
+    doAssertRaises AssertionDefect:
+      d.addPage(Sheet, drawing)
+  doAssertRaises AssertionDefect:
+    d.finish()
+
+block useWithoutInit:
+  var d: PdfDocument
+  doAssertRaises AssertionDefect:
+    d.addPage(Sheet, "")
+  var drawing: Content
+  doAssertRaises AssertionDefect:
+    d.addPage(Sheet, drawing)
+  doAssertRaises AssertionDefect:
+    d.finish()
+  doAssertRaises AssertionDefect:
+    discard d.take()
+
+block finalOffsetError:
+  privateAccess(PdfDocument)
+  privateAccess(PdfWriter)
+  var d = initPdfDocument()
+  d.addPage(Sheet, "")
+  discard d.take()
+  d.writer.taken = 10_000_000_000'i64
+  doAssertRaises PdfValueError:
+    d.finish()
   doAssertRaises AssertionDefect:
     d.finish()
 
@@ -159,7 +275,7 @@ proc drainPage(d: var PdfDocument) =
 
 block retainedMemory:
   let baseline = getOccupiedMem()
-  var d = initPdfDocument(level = 0)
+  var d = initPdfDocument(compressionLevel = 0)
   var peak = 0
   for i in 1 .. 3000:
     d.drainPage()
@@ -171,7 +287,7 @@ block retainedMemory:
 
 when declared(getMaxMem): # Missing with -d:useMalloc, as under AddressSanitizer.
   proc addLargePage() =
-    var doc = initPdfDocument(level = 0)
+    var doc = initPdfDocument(compressionLevel = 0)
     var c: Content
     var p: PdfPath
     for _ in 1 .. 1000:
@@ -181,10 +297,10 @@ when declared(getMaxMem): # Missing with -d:useMalloc, as under AddressSanitizer
     let size = c.bytes.len
     let (used, peak) = (getOccupiedMem(), getMaxMem())
     doc.addPage(Sheet, c)
-    # The writer's own bytes stay, with room to grow, and the page's are freed.
-    # Collecting them takes about four times the page. A copy adds one more.
+    # The writer's own bytes stay and the page's are freed. Collecting them
+    # takes the page once more beside the caller's. A copy adds another.
     doAssert getOccupiedMem() - used < size, "page kept after its last use"
-    doAssert getMaxMem() - peak < size div 2 * 9, "page copied on its way"
+    doAssert getMaxMem() - peak < size div 2 * 3, "page copied on its way"
 
   block movedContent:
     addLargePage()
@@ -199,8 +315,16 @@ proc fontPages(): string =
   drawing.line(1, 2, 3, 4, 1)
   result = doc.take()
   for bad in [0.0, NaN, Inf, 1e13]:
-    doAssertRaises PdfValueError:
-      doc.addPage(PageSize(width: bad, height: 792), both)
+    for (name, size) in [
+      ("width", PageSize(width: bad, height: 792)),
+      ("height", PageSize(width: 612, height: bad)),
+    ]:
+      try:
+        doc.addPage(size, both)
+        doAssert false, "accepted " & name
+      except PdfValueError as e:
+        doAssert e.msg == "PDF page " & name & " outside 0.000001..1e12 points: " & $bad,
+          e.msg
     doAssert doc.take() == "", "font written before checking page size"
   for page in [regular, both, bold, regular, drawing, Content()]:
     doc.addPage(Sheet, page)
@@ -280,7 +404,7 @@ q
 BT /Courier 10 Tf 0 0 Td (a) Tj ET
 q
 /GS2 gs
-q 0 G 1 w 0 0 m 1 2 l S Q
+q 1 w 0 0 m 1 2 l S Q
 Q
 /GS1 gs
 Q

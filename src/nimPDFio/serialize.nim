@@ -145,6 +145,7 @@ proc addPdf*(dst: var string, o: PdfObject) =
   ## Raises `PdfValueError` for out-of-range or non-finite reals, NUL bytes in
   ## names, nested streams, and non-positive reference numbers. On error,
   ## `dst` retains its original bytes.
+  ## A stream's `/Length` is written from its data.
   ## Stream data is appended directly after the stream dictionary is validated.
   ## Use a separate destination string when appending a stream.
   if o.kind == pkStream:

@@ -1,9 +1,7 @@
 ## Writes a PDF one page at a time from drawing operations or raw streams.
 
-import std/tables
-from std/strutils import allCharsInSet
-from std/unicode import runes, validateUtf8
-import ./[objects, serialize, filewriter, stdfonts, content]
+import std/[options, tables, times]
+import ./[objects, filewriter, stdfonts, content, textstring]
 import ./codecs/deflate
 
 const
@@ -23,54 +21,57 @@ type
     ## Owns a file writer, shared resource references and one unfinished page
     ## tree node per level.
     ## Start with `initPdfDocument` and write at least one page before `finish`.
+    ## Using a document before initialization raises `AssertionDefect`.
     writer: PdfWriter
     info: PdfRef
     fonts: array[StandardFont, PdfRef]
     states: Table[Opacity, PdfRef]
     levels: seq[PageNode]
-    level: int
+    compressionLevel: int
 
-proc addUnit(bytes: var string, unit: int) =
-  bytes.add char(unit shr 8)
-  bytes.add char(unit and 0xFF)
+proc pdfDate(date: DateTime): PdfDate =
+  if not date.isInitialized:
+    raise newException(PdfValueError, "PDF creation date is not set")
+  let at = date.utc
+  result = PdfDate(
+    year: at.year,
+    month: at.month.ord,
+    day: at.monthday,
+    hour: at.hour,
+    minute: at.minute,
+    second: at.second,
+    offsetMinutes: some(0),
+  )
 
-proc titleBytes(title: string): string =
-  if title.allCharsInSet({'\0' .. '\x7F'}):
-    result = title
-  else:
-    if validateUtf8(title) != -1:
-      raise newException(PdfValueError, "invalid UTF-8 in PDF title")
-    result = "\xFE\xFF"
-    for rune in title.runes:
-      let code = int(rune)
-      if code in 0xD800 .. 0xDFFF or code > 0x10FFFF:
-        raise newException(PdfValueError, "invalid Unicode scalar in PDF title")
-      if code <= 0xFFFF:
-        result.addUnit(code)
-      else:
-        let pair = code - 0x10000
-        result.addUnit(0xD800 + (pair shr 10))
-        result.addUnit(0xDC00 + (pair and 0x3FF))
-
-proc initPdfDocument*(
-    title = "", creationDate = "", level: range[0 .. 9] = 1
-): PdfDocument =
-  ## Starts a PDF 1.7 document. ASCII titles stay ASCII. Other UTF-8 titles
-  ## become UTF-16BE with a byte order mark. Invalid text raises `PdfValueError`.
-  ## Supply `creationDate` as a PDF date such as `D:20261223`. Empty fields
-  ## are omitted and the library never reads the clock.
-  ## `level` is how hard page content is packed (/FlateDecode), from 1, the
-  ## fastest and the default, to 9. A higher level takes longer and usually gives
-  ## a smaller file.
-  ## Level 0 writes content as it is, so that the file can be read as text.
-  result = PdfDocument(writer: initPdfWriter(), level: level)
+proc initDocument(title, formattedDate: string, compressionLevel: int): PdfDocument =
+  result = PdfDocument(writer: initPdfWriter(), compressionLevel: compressionLevel)
   var info: PdfDict
   if title.len > 0:
-    info["Title"] = toPdf(titleBytes(title))
-  if creationDate.len > 0:
-    info["CreationDate"] = toPdf(creationDate)
+    info["Title"] = toPdf(encodeTextString(title))
+  if formattedDate.len > 0:
+    info["CreationDate"] = toPdf(formattedDate)
   if info.len > 0:
     result.info = result.writer.add(toPdf(info))
+
+proc initPdfDocument*(title = "", compressionLevel: range[0 .. 9] = 1): PdfDocument =
+  ## Starts a PDF 1.7 document. Encodes a nonempty UTF-8 title as PDFDocEncoding
+  ## or UTF-16BE. Malformed UTF-8 or U+001B raises `PdfValueError`.
+  ## `compressionLevel` controls how hard page content is packed with Flate.
+  ## Level 0 writes content as given. Level 1 is the fastest compression and
+  ## the default. Higher levels take longer and usually give a smaller file.
+  initDocument(title, "", compressionLevel)
+
+proc initPdfDocument*(
+    title = "", creationDate: DateTime, compressionLevel: range[0 .. 9] = 1
+): PdfDocument =
+  ## Starts a document that says when it was made, for example
+  ## `initPdfDocument(creationDate = now())` with `now` from std/times.
+  ## Writes the instant in UTC through seconds (`D:...Z`). The zone is not kept.
+  ## An unset date, a UTC year outside 0 to 9999, or invalid title text raises
+  ## `PdfValueError`.
+  ## `compressionLevel` sets how hard page content is packed with Flate, from 0
+  ## (as given) through 1 (fastest, the default) to 9 (slowest, usually smallest).
+  initDocument(title, formatPdfDate(pdfDate(creationDate)), compressionLevel)
 
 proc writeNode(w: var PdfWriter, node: PageNode, parent = PdfRef()) =
   var pages: PdfDict
@@ -81,6 +82,10 @@ proc writeNode(w: var PdfWriter, node: PageNode, parent = PdfRef()) =
   pages["Count"] = toPdf(node.count)
   w.put(node.id, toPdf(pages))
 
+# Each level keeps one open node with at most `MaxKids` children and a count of the
+# pages below it. A full node is written once a new sibling gives it a parent in the
+# next level, which can propagate up the tree. `finish` writes the remaining nodes from
+# the bottom up. The last one has no parent and is the catalog's `/Pages` root.
 proc appendChild(d: var PdfDocument, level: int, child: PdfRef, count: int): PdfRef =
   # A full node could still be the root. Only a new sibling proves it needs
   # a parent, which may in turn fill the next level.
@@ -130,12 +135,13 @@ proc pageResources(
       graphics["GS" & $(i + 1)] = toPdf(id)
     result["ExtGState"] = toPdf(graphics)
 
-proc contentStream(content: sink string, level: int): PdfObject =
+proc contentStream(content: sink string, compressionLevel: int): PdfObject =
   ## A page's stream, packed only where that makes the file smaller.
   var packed = ""
-  if level > 0:
-    packed = deflate(content.toOpenArrayByte(0, content.high), level)
-  if packed.len > 0 and packed.len + FilterEntry.len < content.len:
+  if compressionLevel > 0:
+    packed = deflate(content.toOpenArrayByte(0, content.high), compressionLevel)
+  if packed.len > 0 and
+      packed.len + ($packed.len).len + FilterEntry.len < content.len + ($content.len).len:
     var dict: PdfDict
     dict["Filter"] = toPdf(PdfName("FlateDecode"))
     result = PdfObject(kind: pkStream, streamDict: dict, streamData: packed)
@@ -146,50 +152,48 @@ proc writePage(
     d: var PdfDocument,
     size: PageSize,
     content: sink string,
-    resources: PdfDict,
     used: set[StandardFont],
     states: openArray[Opacity] = [],
 ) =
-  if not (size.width >= 1e-6 and size.height >= 1e-6):
-    raise newException(
-      PdfValueError, "PDF page dimensions must be at least 0.000001 points"
-    )
+  for (name, side) in [("width", size.width), ("height", size.height)]:
+    if not (side >= 1e-6 and side <= 1e12):
+      raise newException(
+        PdfValueError, "PDF page " & name & " outside 0.000001..1e12 points: " & $side
+      )
   var page: PdfDict
   page["Type"] = toPdf(PdfName("Page"))
   page["MediaBox"] = toPdf(@[toPdf(0), toPdf(0), toPdf(size.width), toPdf(size.height)])
-  page["Resources"] = toPdf(resources)
-  # Validate caller values before writing even the first shared resource.
-  var check = ""
-  check.addPdf(toPdf(page))
-  if used != {} or states.len > 0:
-    page["Resources"] = toPdf(d.pageResources(used, states))
-
-  page["Contents"] = toPdf(d.writer.add(contentStream(content, d.level)))
+  page["Resources"] = toPdf(d.pageResources(used, states))
+  page["Contents"] = toPdf(d.writer.add(contentStream(content, d.compressionLevel)))
   let id = d.writer.reserve()
   page["Parent"] = toPdf(d.appendChild(0, id, 1))
   d.writer.put(id, toPdf(page))
 
-proc addPage*(
-    d: var PdfDocument, size: PageSize, content: sink string, resources = PdfDict()
-) =
-  ## Writes a page and its content immediately. `content` is given unpacked:
-  ## the document packs it at its level when that makes the file smaller.
-  ## The media box starts at (0, 0). Dimensions must be positive and
-  ## representable at six decimal places. Invalid dimensions or resources
-  ## raise `PdfValueError`. Adding a page after `finish` is a programming error.
-  d.writePage(size, content, resources, {})
+proc addPage*(d: var PdfDocument, size: PageSize, content: sink string) =
+  ## Writes a page and its content immediately. `content` holds PDF content
+  ## operators such as `0 0 m 72 72 l S`, not text to show, and is not checked.
+  ## It is given unpacked: the document packs it at its compression level when
+  ## that makes the file smaller.
+  ## The page has no resources, so `content` can use only operators that need
+  ## none; text and opacity need a Content.
+  ## The media box starts at (0, 0). Non-finite dimensions or dimensions outside
+  ## 0.000001 to 1e12 points raise `PdfValueError`. Adding a page after
+  ## `finish` is a programming error.
+  d.writer.requireOpen()
+  d.writePage(size, content, {})
 
 proc addPage*(d: var PdfDocument, size: PageSize, content: sink Content) =
   ## Writes a page immediately with exactly the fonts and opacity pairs used
   ## by `content`. Each resource is shared across pages in this document.
-  ## The content is packed at the document's level when that makes the file smaller.
+  ## The content is packed at the document's compression level if the file shrinks.
   ## Finish all `saved` blocks before calling or `PdfValueError` is raised.
   ## The media box starts at (0, 0). Non-finite dimensions or dimensions outside
   ## 0.000001 to 1e12 points raise `PdfValueError`. Adding after `finish` is a
   ## programming error. A last use of `content` transfers its bytes to the writer.
+  d.writer.requireOpen()
   var page = content
   let bytes = page.takeBytes()
-  d.writePage(size, bytes, PdfDict(), page.fonts, page.opacities)
+  d.writePage(size, bytes, page.fonts, page.opacities)
 
 proc take*(d: var PdfDocument): string {.inline.} =
   ## Transfers pending file bytes. Store each chunk in order, including the
@@ -199,7 +203,9 @@ proc take*(d: var PdfDocument): string {.inline.} =
 proc finish*(d: var PdfDocument) =
   ## Writes the remaining page tree, catalog, cross-reference table and trailer.
   ## Raises `PdfValueError` for an empty document or an object offset exceeding
-  ## ten digits. Only `take` may follow a successful call.
+  ## ten digits. An offset error is final and the document cannot be completed.
+  ## Only `take` may follow a successful call.
+  d.writer.requireOpen()
   if d.levels.len == 0:
     raise newException(PdfValueError, "PDF document has no pages")
   let catalog = d.writer.reserve()

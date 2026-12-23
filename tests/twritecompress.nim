@@ -2,7 +2,9 @@
 ## first block failed with "page is not packed". Removing `packed.len > 0` wrote
 ## empty streams at level 0; removing `+ FilterEntry.len` packed a page that the
 ## filter entry made larger; removing the whole size test packed noise; keeping
-## the unpacked page alive failed the last block.
+## the unpacked page alive failed the last block. Ignoring decimal length
+## widths kept the one-byte saving in lengthDigits from packing. Capping
+## compression at 7 made level 8 fail with the distinct-level fixture.
 
 import std/[assertions, strutils]
 import nimPDFio
@@ -46,7 +48,7 @@ proc drawing(page: int): Content =
     result.line(48, float64(745 - 20 * row), 564, float64(745 - 20 * row), 0.5)
 
 proc written(pages: openArray[string], level: range[0 .. 9]): string =
-  var doc = initPdfDocument(level = level)
+  var doc = initPdfDocument(compressionLevel = level)
   for page in pages:
     doc.addPage(Sheet, page)
   doc.finish()
@@ -65,12 +67,19 @@ block everyPageUnpacks:
       doAssert stream.unpack == drawing(i + 1).bytes, "wrong page content"
 
 block levels:
-  let page = drawing(7).bytes
+  var page = ""
+  for i in 1 .. 1500:
+    page.add $i & " 0 m " & $(i mod 100) & " 42 l S\n"
+  let bytes = page.bytesOf
+  var packed: array[1 .. 9, string]
   for level in 1 .. 9:
     let found = written([page], level).streams
     doAssert found[0].packed
-    doAssert found[0].data.bytesOf == deflate(page.bytesOf, level).bytesOf,
-      "level " & $level & " not used"
+    packed[level] = deflate(bytes, level)
+    doAssert found[0].data == packed[level], "level " & $level & " not used"
+    for earlier in 1 ..< level:
+      doAssert packed[level] != packed[earlier],
+        "fixture does not distinguish levels " & $earlier & " and " & $level
   let plain = written([page], 0)
   doAssert "/Filter" notin plain
   doAssert plain.streams == @[Stream(data: page)], "level 0 changed the content"
@@ -93,13 +102,24 @@ block noGain:
     let found = written([page], 1).streams
     doAssert found == @[Stream(data: page)], "packed for no gain"
 
+block lengthDigits:
+  var page = repeat(' ', 100)
+  var seed = 1'u32
+  for i in 0 ..< 71:
+    seed = seed * 1664525 + 1013904223
+    page[i] = char(ord(' ') + int(seed shr 24) mod 95)
+  let packed = deflate(page.bytesOf, 1)
+  doAssert packed.len == 81, "fixture must save one byte after accounting for /Length"
+  doAssert written([page], 1).streams == @[Stream(packed: true, data: packed)],
+    "ignored smaller /Length field"
+
 block sameBytes:
   let page = drawing(3).bytes
   let pdf = written([page, page], 1)
   doAssert pdf == written([page, page], 1)
   # Pinned, so that every platform must give these very bytes.
   let pinned = (pdf.len, adler32(pdf.bytesOf))
-  doAssert pinned == (1370, 329124876'u32), "other bytes: " & $pinned
+  doAssert pinned == (1364, 3538033225'u32), "other bytes: " & $pinned
 
 when declared(getOccupiedMem):
   proc addLargePage() =

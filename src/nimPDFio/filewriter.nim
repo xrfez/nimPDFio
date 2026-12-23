@@ -6,20 +6,27 @@ import ./[objects, serialize]
 const
   Reserved = -1'i64
   MaxOffset = 9_999_999_999'i64
+  StreamMargin = 1024 # For a stream's dictionary and the small objects after it.
 
 type PdfWriter* = object
   ## Owns the pending bytes and one absolute offset per indirect object.
   ## Construct with `initPdfWriter` and append each chunk in order.
+  ## An operation on a writer that has not been initialized raises `AssertionDefect`.
   pending: string
   taken: int64
   offsets: seq[int64]
   finished: bool
 
-func initPdfWriter*(version = "1.7"): PdfWriter =
-  ## Starts a file with the supplied PDF version and a binary marker.
-  PdfWriter(pending: "%PDF-" & version & "\n%\xE2\xE3\xCF\xD3\n")
+func initPdfWriter*(): PdfWriter =
+  ## Starts a PDF 1.7 file with a binary marker.
+  PdfWriter(pending: "%PDF-1.7\n%\xE2\xE3\xCF\xD3\n")
 
-proc requireOpen(w: PdfWriter) =
+proc requireInitialized(w: PdfWriter) {.inline.} =
+  doAssert w.taken != 0 or w.pending.len != 0, "PDF writer not initialized"
+
+proc requireOpen*(w: PdfWriter) {.inline.} =
+  ## Checks the file writer state before validating a page or writing an object.
+  w.requireInitialized()
   doAssert not w.finished, "PDF writer already finished"
 
 func allocated(w: PdfWriter, r: PdfRef): bool {.inline.} =
@@ -32,19 +39,39 @@ proc reserve*(w: var PdfWriter): PdfRef =
   w.offsets.add Reserved
   result = PdfRef(num: int32(w.offsets.len))
 
+proc makeRoom(dst: var string, extra: int) =
+  # Moves the bytes in `dst` at most once for `extra` more. A string that is too
+  # short grows by half at least, as `add` does, so that many large streams kept
+  # in one string do not each move all that came before.
+  let needed = dst.len + extra
+  if needed > dst.capacity:
+    var roomy = newStringOfCap(max(needed, dst.len + dst.len div 2))
+    roomy.add dst
+    dst = move(roomy)
+
 proc put*(w: var PdfWriter, at: PdfRef, o: PdfObject) =
   ## Writes a reserved object. An invalid or reused reservation or writing
   ## after `finish` is a programming error. A `PdfValueError` from serialization
-  ## leaves the reservation open.
+  ## leaves the reservation open. For every stream, room for its data and
+  ## 1,024 bytes is set aside first, so writing it needs memory for one copy
+  ## of the stream if its dictionary fits in them. Pending bytes grow by half.
+  # Keep the writer-state diagnostics even if the reservation is invalid.
   w.requireOpen()
   doAssert w.allocated(at), "unreserved PDF object"
   let index = at.num - 1
   doAssert w.offsets[index] == Reserved, "PDF object already written"
-  var body = $at.num & " 0 obj\n"
-  body.addPdf(o)
-  w.offsets[index] = w.taken + w.pending.len
-  w.pending.add body
+  let start = w.pending.len
+  if o.kind == pkStream:
+    w.pending.makeRoom(o.streamData.len + StreamMargin)
+  w.pending.add $at.num & " 0 obj\n"
+  try:
+    # addPdf validates a stream's header before appending its data to pending.
+    w.pending.addPdf(o)
+  except PdfValueError:
+    w.pending.setLen(start)
+    raise
   w.pending.add "\nendobj\n"
+  w.offsets[index] = w.taken + start
 
 proc add*(w: var PdfWriter, o: PdfObject): PdfRef =
   ## Reserves and writes an object. On `PdfValueError` the number remains
@@ -59,6 +86,7 @@ proc add*(w: var PdfWriter, o: PdfObject): PdfRef =
 proc take*(w: var PdfWriter): string =
   ## Transfers all bytes since the previous call, including the header on
   ## the first call. Take once more after `finish` to collect the trailer.
+  w.requireInitialized()
   w.taken += w.pending.len
   result = move(w.pending)
 

@@ -210,7 +210,8 @@ type PdfDate* = object
     ## Signed minutes east of UTC from -1439 through 1439.
     ## An absent offset leaves the local time's relation to UTC unspecified.
 
-func valid(date: PdfDate): bool =
+func invalidField(date: PdfDate): string =
+  ## Names the first field out of range and its value. Empty for a valid date.
   let leap = date.year mod 4 == 0 and (date.year mod 100 != 0 or date.year mod 400 == 0)
   let days =
     case date.month
@@ -220,10 +221,18 @@ func valid(date: PdfDate): bool =
       30
     else:
       31
-  result =
-    date.year in 0 .. 9999 and date.month in 1 .. 12 and date.day in 1 .. days and
-    date.hour in 0 .. 23 and date.minute in 0 .. 59 and date.second in 0 .. 59 and
-    date.offsetMinutes.get(0) in -1439 .. 1439
+  result = ""
+  for (name, value, allowed) in [
+    ("year", date.year, 0 .. 9999),
+    ("month", date.month, 1 .. 12),
+    ("day", date.day, 1 .. days),
+    ("hour", date.hour, 0 .. 23),
+    ("minute", date.minute, 0 .. 59),
+    ("second", date.second, 0 .. 59),
+    ("UTC offset in minutes", date.offsetMinutes.get(0), -1439 .. 1439),
+  ]:
+    if value notin allowed:
+      return name & " " & $value
 
 func digits(s: string, start, width: int): int =
   result = 0
@@ -308,15 +317,17 @@ func parsePdfDate*(data: string): PdfDate =
     result.second = digits(data, start + 12, 2)
   if size > 14:
     result.offsetMinutes = parseOffset(data, start + 14, finish)
-  if not result.valid:
-    raise newException(PdfSyntaxError, "PDF date field out of range")
+  let invalid = result.invalidField
+  if invalid.len > 0:
+    raise newException(PdfSyntaxError, "PDF date out of range: " & invalid)
 
 func formatPdfDate*(date: PdfDate): string =
   ## Writes D: and all fields through seconds. A known offset is written as
   ## Z for UTC or signed HH'mm' otherwise. Omits an absent offset.
   ## Raises PdfValueError for invalid fields.
-  if not date.valid:
-    raise newException(PdfValueError, "cannot write PDF date with field out of range")
+  let invalid = date.invalidField
+  if invalid.len > 0:
+    raise newException(PdfValueError, "PDF date out of range: " & invalid)
   result = "D:" & align($date.year, 4, '0')
   for n in [date.month, date.day, date.hour, date.minute, date.second]:
     result.add align($n, 2, '0')
