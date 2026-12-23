@@ -19,11 +19,10 @@ type DctInfo* = object ## What the headers of a JPEG stream say.
     ## for YCbCr and YCCK, 0 for RGB and CMYK. 0 for grey, which needs no entry.
 
 proc scanHeaders(src: openArray[byte]): JpegInfo =
-  ## What the decoder itself has read when it reaches the first scan: a buffer with
-  ## no room stops it there, before it takes memory for the picture. The facts of a
-  ## stream that is cut or damaged after its frame header are still returned.
-  var empty: array[0, byte]
-  let res = decodeJpeg(src, empty, JpegOptions(maxSamples: high(int)))
+  ## Facts a decode uses, read through the first scan header. A cut or damaged
+  ## stream after an accepted frame still returns them: the peek is sound there,
+  ## and it does not check a table that follows the frame.
+  let res = peekJpeg(src, JpegOptions(maxSamples: high(int)))
   if res.mcusTotal == 0:
     raise newException(PdfError, "JPEG: " & describe(res.status))
   result = res.info
@@ -51,8 +50,10 @@ func colourModel(info: JpegInfo, colorTransform: Option[int]): JpegColour =
 
 proc jpegInfo*(src: openArray[byte]): DctInfo =
   ## Reads the headers of a JPEG stream up to its first scan, without decoding it,
-  ## for a writer that stores the stream as it is. A stream that is cut or damaged
-  ## after its frame header gives what was read before that place.
+  ## for a writer that stores the stream as it is. A stream cut or damaged after
+  ## its frame header still gives the frame and any Adobe mark read on the way to
+  ## the first scan. A table after the frame is not checked, so a mark after a
+  ## table a decode would refuse is still reported.
   ##
   ## Raises `PdfError` when there is no frame header, or one of a kind of JPEG that
   ## is not supported.
