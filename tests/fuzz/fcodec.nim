@@ -1,5 +1,6 @@
 ## Checks the stream decoders on arbitrary bytes: only the errors they document, output within
-## the cap, and a decoded result that survives being encoded again.
+## the cap, a status that agrees with the input, and a decoded result that survives being
+## encoded again.
 ##
 ## Build with Clang, --noMain:on, --panics:on, -d:noSignalHandler, -d:useMalloc,
 ## and -fsanitize=fuzzer,address,undefined in both --passC and --passL.
@@ -8,13 +9,13 @@
 
 import std/[assertions, sequtils, strutils]
 import nimPDFio/limits
-import nimPDFio/codecs/[ascii, predictor, runlength]
+import nimPDFio/codecs/[ascii, decoded, predictor, runlength]
 
 const OutputCap = 1 shl 16
 
 type
-  Decoder* = proc(src: openArray[byte], maxOut: Natural): string {.
-    nimcall, raises: [PdfSyntaxError, PdfLimitError]
+  Decoder* = proc(src: openArray[byte], maxOut: Natural): Decoded {.
+    nimcall, raises: [PdfLimitError]
   .}
   Encoder* = proc(data: string): string {.nimcall, raises: [].}
   Codec* = object
@@ -73,12 +74,23 @@ const Codecs* = [
 template bytes*(s: string): openArray[byte] =
   s.toOpenArrayByte(0, s.high)
 
+proc checkFault*(output: Decoded, size: int) {.raises: [].} =
+  ## The offset fits the status, for an input of `size` bytes.
+  case output.status
+  of dsWhole:
+    doAssert output.offset == 0
+  of dsCut:
+    doAssert output.offset == size
+  of dsDamaged:
+    doAssert output.offset in 0 .. size
+
 proc checkRoundTrip*(codec: Codec, data: string) {.raises: [].} =
   ## Encoded data decodes to itself with exactly the room it needs and not with a byte less.
   let encoded = codec.encode(data)
   try:
-    doAssert codec.decode(encoded.bytes, data.len) == data, codec.name & " round trip"
-  except PdfSyntaxError, PdfLimitError:
+    doAssert codec.decode(encoded.bytes, data.len) == Decoded(data: data),
+      codec.name & " round trip"
+  except PdfLimitError:
     doAssert false, codec.name & ": " & getCurrentExceptionMsg()
   if data.len > 0:
     try:
@@ -86,16 +98,15 @@ proc checkRoundTrip*(codec: Codec, data: string) {.raises: [].} =
       doAssert false, codec.name & " passed its cap"
     except PdfLimitError:
       discard
-    except PdfSyntaxError as error:
-      doAssert false, codec.name & ": " & error.msg
 
 proc checkDecoder(codec: Codec, src: openArray[byte]) {.raises: [].} =
-  ## Any input gives a documented error or output that is within the cap.
+  ## Any input gives output within the cap, or the error that says it would pass it.
   try:
     let output = codec.decode(src, OutputCap)
-    doAssert output.len <= OutputCap, codec.name & " passed its cap"
-    codec.checkRoundTrip(output)
-  except PdfSyntaxError, PdfLimitError:
+    doAssert output.data.len <= OutputCap, codec.name & " passed its cap"
+    output.checkFault(src.len)
+    codec.checkRoundTrip(output.data)
+  except PdfLimitError:
     discard
 
 func rowBytes*(p: Predictor): int =
@@ -158,7 +169,7 @@ proc tiffPredicted*(raw: string, p: Predictor): string =
 
 proc sameAfterPredicting(data: openArray[byte], p: Predictor, output: string): bool =
   ## Predicting the output again gives the input.
-  if p.predictor == 1:
+  if p.predictor in 0 .. 1:
     result = output.bytes == data
   elif p.predictor == 2:
     let again = tiffPredicted(output, p)
@@ -177,23 +188,38 @@ proc sameAfterPredicting(data: openArray[byte], p: Predictor, output: string): b
     result =
       data.len - again.len in 0 .. 1 and again.bytes == data.toOpenArray(0, again.high)
 
+func possible(p: Predictor): bool =
+  ## The layout of `p` has rows, or is not used.
+  result =
+    p.predictor in 0 .. 1 or
+    p.colors > 0 and p.columns > 0 and p.bitsPerComponent in [1, 2, 4, 8, 16] and
+    p.colors * p.bitsPerComponent <= (high(int) - 8) div p.columns
+
 proc checkPredictor*(data: openArray[byte], p: Predictor) {.raises: [].} =
-  ## Any input gives a documented error or output that leads back to the input and needs
-  ## exactly the room it takes.
-  var output = ""
+  ## Any input gives output that leads back to the input, up to the fault if there is one, and
+  ## needs exactly the room it takes. Only an unknown predictor is an error.
+  var output = Decoded()
   try:
     output = unpredict(data, p, data.len)
-  except PdfSyntaxError, PdfLimitError, PdfUnsupportedError:
+  except PdfUnsupportedError:
+    doAssert p.predictor notin [0, 1, 2, 10, 11, 12, 13, 14, 15], $p
     return
-  doAssert sameAfterPredicting(data, p, output), $p
+  except PdfLimitError:
+    doAssert false, "more output than input: " & $p
+  output.checkFault(data.len)
+  if p.possible:
+    let used = if output.status == dsDamaged: output.offset else: data.len
+    doAssert sameAfterPredicting(data.toOpenArray(0, used - 1), p, output.data), $p
+  else:
+    doAssert output == Decoded(status: dsDamaged), $p
   try:
-    doAssert unpredict(data, p, output.len) == output, $p
-    if output.len > 0:
-      discard unpredict(data, p, output.len - 1)
+    doAssert unpredict(data, p, output.data.len) == output, $p
+    if output.data.len > 0:
+      discard unpredict(data, p, output.data.len - 1)
       doAssert false, "passed its cap: " & $p
   except PdfLimitError:
-    doAssert output.len > 0, $p
-  except PdfSyntaxError, PdfUnsupportedError:
+    doAssert output.data.len > 0, $p
+  except PdfUnsupportedError:
     doAssert false, getCurrentExceptionMsg()
 
 proc fuzzedPredictor(choice: array[4, byte]): Predictor =

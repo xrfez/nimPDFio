@@ -1,10 +1,11 @@
 ## Decodes stream data written as text: ASCIIHexDecode and ASCII85Decode.
 ##
 ## Both skip PDF white space (NUL, TAB, LF, FF, CR and SP) and ignore what follows the end
-## mark. A vertical tab is not white space, so it is an invalid character. The end mark may
-## be missing: the data then ends where the input does.
+## mark. A vertical tab is not white space, so it is an invalid character. Data without its
+## end mark is cut: it ends where the input does.
 
 import ../limits
+import ./decoded
 
 const
   White = {'\0', '\t', '\n', '\f', '\r', ' '}
@@ -22,54 +23,83 @@ func hexValue(c: char): int =
   else:
     result = -1
 
+proc settle(output: var Decoded, status: DecodeStatus, offset: int) =
+  output.status = status
+  output.offset = offset
+
 proc addByte(output: var string, value, maxOut: int) =
   if output.len >= maxOut:
     raise limitError("maxDecodedStreamBytes")
   output.add char(value)
 
-proc asciiHexDecode*(src: openArray[byte], maxOut: Natural): string =
-  ## Decodes pairs of hexadecimal digits up to `>`. A last digit without a partner counts as
-  ## the high half of a byte.
+proc asciiHexDecode*(src: openArray[byte], maxOut: Natural): Decoded =
+  ## Decodes pairs of hexadecimal digits up to `>`. A last digit without a partner before `>`
+  ## counts as the high half of a byte. Before a fault or the end of cut data it is left out,
+  ## as the other half is not known.
   ##
-  ## Raises `PdfSyntaxError` at any other character, and `PdfLimitError` when the output would
-  ## pass `maxOut` bytes.
-  result = ""
+  ## Any other character is damage. Raises `PdfLimitError` when the output would pass `maxOut`
+  ## bytes.
+  result = Decoded(status: dsCut, offset: src.len) # until an end mark or a fault is met
   var high = -1
   for pos, value in src:
     let c = char(value)
-    if c == '>':
-      break
-    if c notin White:
-      let digit = hexValue(c)
-      if digit < 0:
-        raise syntaxError(pos, "invalid ASCIIHex digit")
+    let digit = hexValue(c)
+    if digit >= 0:
       if high < 0:
         high = digit
       else:
-        result.addByte(high * 16 + digit, maxOut)
+        result.data.addByte(high * 16 + digit, maxOut)
         high = -1
-  if high >= 0:
-    result.addByte(high * 16, maxOut)
+    elif c == '>':
+      if high >= 0:
+        result.data.addByte(high * 16, maxOut)
+      result.settle(dsWhole, 0)
+      break
+    elif c notin White:
+      result.settle(dsDamaged, pos)
+      break
 
-proc addGroup(output: var string, group: int64, count, maxOut: int) =
+proc addGroup(output: var string, group: int64, count, maxOut: int) {.inline.} =
   ## Appends the first `count` of the four bytes in `group`.
   if count > maxOut - output.len:
     raise limitError("maxDecodedStreamBytes")
   for i in 0 ..< count:
     output.add char((group shr (24 - 8 * i)) and 0xff)
 
-proc addShortGroup(output: var string, digits: int64, count, pos, maxOut: int) =
-  ## Appends the `count - 1` bytes that a last group of `count` digits holds.
+func possibleValues(digits: int64, count: int): Slice[int64] =
+  ## The values of the groups whose first `count` digits are `digits`. Empty when all of them
+  ## need more than 32 bits.
   var lowest = digits
   var highest = digits
   for _ in count ..< 5:
     lowest = lowest * 85
     highest = highest * 85 + 84
-  if lowest > MaxGroup:
-    raise syntaxError(pos, "ASCII85 group out of range")
-  # The encoder dropped digits, so the bytes are those of the highest value they allow. In data
-  # cut inside a group of large bytes, that value alone can be out of range.
-  output.addGroup(min(highest, MaxGroup), count - 1, maxOut)
+  result = lowest .. min(highest, MaxGroup)
+
+func sureBytes(values: Slice[int64], count: int): int =
+  ## How many of the first `count` bytes of a group are the same in all of `values`.
+  result = 0
+  while result < count and
+      values.a shr (24 - 8 * result) == values.b shr (24 - 8 * result):
+    inc result
+
+proc addShortGroup(
+    output: var Decoded, digits: int64, count: int, ended: bool, pos, maxOut: int
+) =
+  ## Appends what a last group of `count` digits, one to four, holds. `ended` says that an end
+  ## mark at `pos` closed it. Otherwise the input ends or is damaged there.
+  let values = possibleValues(digits, count)
+  if values.a > values.b or (ended and count == 1):
+    output.settle(dsDamaged, pos)
+  else:
+    # An encoder that shortens a group leaves out digits, and its bytes, one fewer than its
+    # digits, are those of the highest value. Where digits are lost, any value is possible.
+    let known =
+      if ended:
+        count - 1
+      else:
+        values.sureBytes(count - 1)
+    output.data.addGroup(values.b, known, maxOut)
 
 func skipStartMark(src: openArray[byte]): int =
   ## Skips leading white space and one `<~`, which some programs write before the digits.
@@ -81,26 +111,32 @@ func skipStartMark(src: openArray[byte]): int =
   else:
     result = pos
 
-proc checkEndMark(src: openArray[byte], start: int) =
-  ## Accepts `~>`, also with white space inside or cut after the `~`.
+proc readEndMark(output: var Decoded, src: openArray[byte], start: int) =
+  ## Settles how the data ends from the `~` at `start`. White space may come before its `>`.
+  ## Input that ends before the `>` leaves the output cut.
   var pos = start + 1
   while pos < src.len and char(src[pos]) in White:
     inc pos
-  if pos < src.len and char(src[pos]) != '>':
-    raise syntaxError(start, "invalid ASCII85 end mark")
+  if pos < src.len:
+    if char(src[pos]) == '>':
+      output.settle(dsWhole, 0)
+    else:
+      output.settle(dsDamaged, start)
 
-proc ascii85Decode*(src: openArray[byte], maxOut: Natural): string =
+proc ascii85Decode*(src: openArray[byte], maxOut: Natural): Decoded =
   ## Decodes groups of five base-85 digits up to `~>`. `z` stands for four zero bytes, and a
-  ## last group of two to four digits for one byte fewer than it has digits. A single digit at
-  ## the end of input without an end mark is dropped, as it holds no whole byte. A leading
-  ## `<~`, after white space, is skipped.
+  ## last group of two to four digits for one byte fewer than it has digits. A leading `<~`,
+  ## after white space, is skipped. A `~` closes the last group even when its `>` is missing or
+  ## wrong. Of a group that a cut or a fault breaks off, only the bytes that no missing digit
+  ## can change are kept.
   ##
-  ## Raises `PdfSyntaxError` at any other character, at a `z` inside a group, at a group whose
-  ## value needs more than 32 bits and at a single digit before `~>`. Raises `PdfLimitError`
-  ## when the output would pass `maxOut` bytes.
-  result = ""
+  ## Damage is any other character, a `z` inside a group, a group whose value needs more than
+  ## 32 bits, a single digit before `~` and a `~` followed by anything but `>`. Raises
+  ## `PdfLimitError` when the output would pass `maxOut` bytes.
+  result = Decoded(status: dsCut, offset: src.len) # until an end mark or a fault is met
   var digits = 0'i64
   var count = 0
+  var ended = false
   var pos = skipStartMark(src)
   while pos < src.len:
     let c = char(src[pos])
@@ -110,23 +146,25 @@ proc ascii85Decode*(src: openArray[byte], maxOut: Natural): string =
       inc count
       if count == 5:
         if digits > MaxGroup:
-          raise syntaxError(pos, "ASCII85 group out of range")
-        result.addGroup(digits, 4, maxOut)
+          result.settle(dsDamaged, pos)
+          break
+        result.data.addGroup(digits, 4, maxOut)
         digits = 0
         count = 0
     of 'z':
       if count > 0:
-        raise syntaxError(pos, "ASCII85 z inside a group")
-      result.addGroup(0, 4, maxOut)
+        result.settle(dsDamaged, pos)
+        break
+      result.data.addGroup(0, 4, maxOut)
     of '~':
-      checkEndMark(src, pos)
-      if count == 1:
-        raise syntaxError(pos, "single digit in the last ASCII85 group")
+      result.readEndMark(src, pos)
+      ended = true
       break
     of White:
       discard
     else:
-      raise syntaxError(pos, "invalid ASCII85 digit")
+      result.settle(dsDamaged, pos)
+      break
     inc pos
-  if count > 1:
-    result.addShortGroup(digits, count, pos, maxOut)
+  if count in 1 .. 4:
+    result.addShortGroup(digits, count, ended, pos, maxOut)

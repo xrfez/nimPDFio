@@ -1,31 +1,37 @@
 ## Before `unpredict` existed, importing it failed. Removing the check of the colors, bits,
 ## columns or their product, of a PNG row's filter, or of either cap breaks these cases.
+## An unknown filter and an impossible layout used to raise, a cut row went unsaid and predictor
+## 0 was refused: the `damaged`, `cut` and predictor 0 cases fail without those rules.
 
 import std/[assertions, random, strutils]
 import nimPDFio/limits
-import nimPDFio/codecs/predictor
+import nimPDFio/codecs/[decoded, predictor]
 import ./fuzz/fcodec
 
 const Room = 1 shl 20
 
-proc undone(data: string, p: Predictor): string =
+proc decoded(data: string, p: Predictor): Decoded =
   unpredict(data.bytes, p, Room)
 
-template syntaxAt(data: string, p: Predictor, expected: int, reason: string) =
-  block:
-    try:
-      discard undone(data, p)
-      doAssert false, "expected a syntax error for " & $p
-    except PdfSyntaxError as error:
-      doAssert error.offset == expected and reason in error.msg, error.msg
+proc undone(data: string, p: Predictor): string =
+  ## The output of data that is whole.
+  let output = decoded(data, p)
+  doAssert output.status == dsWhole and output.offset == 0, $output
+  result = output.data
 
-template limitIs(data: string, p: Predictor, room: int, expected: string) =
+proc cut(data: string, offset: int): Decoded =
+  Decoded(data: data, status: dsCut, offset: offset)
+
+proc damaged(data: string, offset: int): Decoded =
+  Decoded(data: data, status: dsDamaged, offset: offset)
+
+template limitAt(data: string, p: Predictor, room: int) =
   block:
     try:
       discard unpredict(data.bytes, p, room)
       doAssert false, "expected a limit error for " & $p
     except PdfLimitError as error:
-      doAssert error.limit == expected, error.msg
+      doAssert error.limit == "maxDecodedStreamBytes", error.msg
 
 proc randomBytes(rng: var Rand, size: int): string =
   result = newString(size)
@@ -35,7 +41,9 @@ proc randomBytes(rng: var Rand, size: int): string =
 block noPrediction:
   doAssert undone("", Predictor()) == ""
   doAssert undone("abc", Predictor(predictor: 1, columns: -4)) == "abc"
-  limitIs("abc", Predictor(), 2, "maxDecodedStreamBytes")
+  doAssert undone("abc", Predictor(predictor: 0, columns: 0)) == "abc"
+  limitAt("abc", Predictor(), 2)
+  limitAt("abc", Predictor(predictor: 0), 2)
 
 block pngByHand:
   # One byte a pixel, three a row; the predictor's number names another filter than the rows.
@@ -66,15 +74,27 @@ block pngWidePixels:
   let bilevel = Predictor(predictor: 15, bitsPerComponent: 1, columns: 9)
   doAssert undone("\1\1\2", bilevel) == "\1\3"
 
+block pngCut:
+  let p = Predictor(predictor: 12, columns: 3)
+  doAssert decoded("\2\1\2\3\2\1", p) == cut("\1\2\3\2", 6), "a cut row is kept"
+  doAssert decoded("\2\1\2\3\2", p) == cut("\1\2\3", 5)
+  doAssert decoded("\2", p) == cut("", 1)
+  let wide = Predictor(predictor: 15, columns: high(int) div 16)
+  doAssert decoded("\4\1", wide) == cut("\1", 2)
+  limitAt("\2\1\2\3\2\1\1\1", p, 5)
+  limitAt("\2\1\2\3\2\1", p, 3)
+  doAssert unpredict("\2\1\2\3\2\1\1\1".bytes, p, 6).data == "\1\2\3\2\3\4"
+
 block pngDamaged:
   let p = Predictor(predictor: 12, columns: 3)
-  doAssert undone("\2\1\2\3\2\1", p) == "\1\2\3\2", "a cut row is kept"
-  doAssert undone("\2\1\2\3\2", p) == "\1\2\3"
-  doAssert undone("\2", p) == ""
-  doAssert undone("\4\1", Predictor(predictor: 15, columns: high(int) div 16)) == "\1"
-  syntaxAt("\2\1\2\3\5\1\2\3", p, 4, "row filter 5")
-  limitIs("\2\1\2\3\2\1\1\1", p, 5, "maxDecodedStreamBytes")
-  doAssert unpredict("\2\1\2\3\2\1\1\1".bytes, p, 6) == "\1\2\3\2\3\4"
+  const Good = "\2\1\2\3\2\1\1\1"
+  doAssert decoded(Good & "\n", p) == damaged("\1\2\3\2\3\4", 8)
+  doAssert decoded(Good & "\r\n", p) == damaged("\1\2\3\2\3\4", 8)
+  doAssert decoded(Good & "\5\1\2\3" & Good, p) == damaged("\1\2\3\2\3\4", 8)
+  doAssert decoded("\xff\1\2\3", p) == damaged("", 0)
+  # Only the rows before the fault need room.
+  doAssert unpredict("\2\1\2\3\5\1\2\3".bytes, p, 3) == damaged("\1\2\3", 4)
+  limitAt("\2\1\2\3\5\1\2\3", p, 2)
 
 block tiffByHand:
   proc tiff(bits, colors, columns: int): Predictor =
@@ -90,9 +110,10 @@ block tiffByHand:
   doAssert undone("\x6d\x40", tiff(2, 2, 3)) == "\x63\x70"
   # 4 bits: 9 8 3 sums to 9 1 4.
   doAssert undone("\x98\x30", tiff(4, 1, 3)) == "\x91\x40"
-  doAssert undone("\1\2\3\1\1", tiff(8, 1, 3)) == "\1\3\6\1\2", "a cut row is kept"
-  doAssert undone("\1\2\3", tiff(16, 1, 2)) == "\1\2\4", "a cut sample is kept"
-  limitIs("\1\2\3", tiff(8, 1, 3), 2, "maxDecodedStreamBytes")
+  doAssert decoded("\1\2\3\1\1", tiff(8, 1, 3)) == cut("\1\3\6\1\2", 5),
+    "a cut row is kept"
+  doAssert decoded("\1\2\3", tiff(16, 1, 2)) == cut("\1\2\4", 3), "a cut sample is kept"
+  limitAt("\1\2\3", tiff(8, 1, 3), 2)
 
 block impossibleLayouts:
   for number in [2, 10, 15]:
@@ -101,24 +122,27 @@ block impossibleLayouts:
         predictor: number, colors: colors, bitsPerComponent: bits, columns: columns
       )
 
+    proc refused(p: Predictor): bool =
+      decoded("", p) == damaged("", 0) and decoded("\0\1\2", p) == damaged("", 0)
+
     for bad in [0, -1, low(int)]:
-      syntaxAt("", layout(bad, 8, 1), 0, "/Colors")
-      syntaxAt("", layout(1, bad, 1), 0, "/BitsPerComponent")
-      syntaxAt("", layout(1, 8, bad), 0, "/Columns")
+      doAssert refused(layout(bad, 8, 1)) and refused(layout(1, bad, 1)) and
+        refused(layout(1, 8, bad)), $bad
     for bad in [3, 12, 32, high(int)]:
-      syntaxAt("", layout(1, bad, 1), 0, "/BitsPerComponent")
+      doAssert refused(layout(1, bad, 1)), $bad
     for huge in [
       layout(1, 1, high(int)),
       layout(high(int), 16, 1),
       layout(high(int), 16, high(int)),
       layout(high(int) div 4, 8, high(int) div 4),
     ]:
-      limitIs("", huge, Room, "maxPredictorRowBytes")
+      doAssert refused(huge), $huge
     # The largest layout that fits, on data that holds a small part of one row.
-    doAssert undone("\0\1", layout(1, 1, high(int) - 8)).len in 1 .. 2
+    let small = decoded("\0\1", layout(1, 1, high(int) - 8))
+    doAssert small == cut(small.data, 2) and small.data.len in 1 .. 2
 
 block unknownPredictors:
-  for number in [low(int), -1, 0, 3, 9, 16, high(int)]:
+  for number in [low(int), -1, 3, 9, 16, high(int)]:
     try:
       discard undone("\0a", Predictor(predictor: number))
       doAssert false, "expected predictor " & $number & " to be refused"
@@ -150,7 +174,9 @@ block everyCut:
     for stop in 0 .. data.len:
       let output = unpredict(data.toOpenArrayByte(0, stop - 1), png, Room)
       let rows = (stop + png.rowBytes) div (png.rowBytes + 1)
-      doAssert output.len == stop - rows and raw.startsWith(output), $png
+      doAssert output.data.len == stop - rows and raw.startsWith(output.data), $png
+      doAssert (output.status == dsWhole) == (stop mod (png.rowBytes + 1) == 0), $png
+      output.checkFault(stop)
     var tiff = png
     tiff.predictor = 2
     let whole = undone(raw, tiff)
@@ -161,7 +187,10 @@ block everyCut:
           stop - stop mod 2
         else:
           stop
-      doAssert output.len == stop and whole.startsWith(output[0 ..< sure]), $tiff
+      doAssert output.data.len == stop and whole.startsWith(output.data[0 ..< sure]),
+        $tiff
+      doAssert (output.status == dsWhole) == (stop mod tiff.rowBytes == 0), $tiff
+      output.checkFault(stop)
 
 block fuzzTwin:
   var rng = initRand(4)

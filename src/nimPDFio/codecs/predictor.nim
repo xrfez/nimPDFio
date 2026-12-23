@@ -3,29 +3,29 @@
 
 from std/strbasics import add
 import ../limits
+import ./decoded
 
 type Predictor* = object
   ## The prediction part of a stream's /DecodeParms. The defaults are the PDF standard's.
   ## `unpredict` checks the values.
-  predictor*: int = 1 ## 1 for none, 2 for TIFF, 10 to 15 for PNG.
+  predictor*: int = 1 ## 0 or 1 for none, 2 for TIFF, 10 to 15 for PNG.
   colors*: int = 1 ## Components in a pixel.
   bitsPerComponent*: int = 8 ## 1, 2, 4, 8 or 16.
   columns*: int = 1 ## Pixels in a row.
 
+type RowFilter = range[0'u8 .. 4'u8] ## The filters a PNG row's first byte can name.
+
 const WholeByte = 8 ## Bits.
 
-proc rowSize(p: Predictor): int =
-  ## Checks the layout and returns the bytes in a row, without a PNG row's filter byte.
-  if p.colors < 1:
-    raise syntaxError(0, "invalid predictor /Colors " & $p.colors)
-  if p.bitsPerComponent notin [1, 2, 4, 8, 16]:
-    raise syntaxError(0, "invalid predictor /BitsPerComponent " & $p.bitsPerComponent)
-  if p.columns < 1:
-    raise syntaxError(0, "invalid predictor /Columns " & $p.columns)
-  # Dividing the largest size keeps the check itself from overflowing.
-  if p.colors > (high(int) - WholeByte) div p.bitsPerComponent div p.columns:
-    raise limitError("maxPredictorRowBytes")
-  result = (p.colors * p.bitsPerComponent * p.columns + WholeByte - 1) div WholeByte
+func rowSize(p: Predictor): int =
+  ## The bytes in a row, without a PNG row's filter byte, or 0 for a layout that cannot be.
+  if p.colors < 1 or p.columns < 1 or p.bitsPerComponent notin [1, 2, 4, 8, 16]:
+    result = 0
+  elif p.colors > (high(int) - WholeByte) div p.bitsPerComponent div p.columns:
+    # The size does not fit an `int`. Dividing the largest one keeps the check from overflowing.
+    result = 0
+  else:
+    result = (p.colors * p.bitsPerComponent * p.columns + WholeByte - 1) div WholeByte
 
 # The loops over a row's bytes run without index checks, which would keep them from using
 # vector instructions: `undoRow` and `undoTiff` pass slices of one length, and every index is
@@ -34,6 +34,8 @@ proc rowSize(p: Predictor): int =
 
 func paeth(left, above, corner: byte): byte {.inline.} =
   ## The neighbour nearest to `left + above - corner`; a tie goes to the first of the three.
+  # With guess = left + above - corner, the distances need no guess: guess - left is
+  # above - corner, and guess - above is left - corner.
   let toLeft = abs(int32(above) - int32(corner))
   let toAbove = abs(int32(left) - int32(corner))
   let toCorner = abs(int32(left) + int32(above) - 2 * int32(corner))
@@ -102,13 +104,10 @@ proc undoTiffPacked(
 {.pop.}
 
 proc undoRow(
-    row: var openArray[byte],
-    src, above: openArray[byte],
-    filter: byte,
-    step, offset: int,
+    row: var openArray[byte], src, above: openArray[byte], filter: RowFilter, step: int
 ) =
-  ## Undoes the filter of the PNG row `src`, whose filter byte is at `offset`. `above` is the
-  ## row before it, undone, and `step` the distance to the same byte of the pixel on the left.
+  ## Undoes the filter of the PNG row `src`. `above` is the row before it, undone, and `step`
+  ## the distance to the same byte of the pixel on the left.
   assert src.len == row.len and above.len == row.len
   case filter
   of 0:
@@ -121,44 +120,60 @@ proc undoRow(
     row.undoAverage(src, above, step)
   of 4:
     row.undoPaeth(src, above, step)
-  else:
-    raise syntaxError(offset, "invalid PNG row filter " & $filter)
 
-proc undoPng(data: openArray[byte], rowBytes, step, maxOut: int): string =
+func readableLen(data: openArray[byte], stride: int): int =
+  ## The bytes of `data` before the first PNG row whose filter byte names no filter.
+  result = data.len
+  for offset in countup(0, data.high, stride):
+    if data[offset] > high(RowFilter):
+      return offset
+
+proc checkLastRow(output: var Decoded, size, rowBytes: int) =
+  ## Marks the output as cut when the `size` bytes of input end inside a row.
+  if size mod rowBytes > 0:
+    output.status = dsCut
+    output.offset = size
+
+proc undoPng(data: openArray[byte], rowBytes, step, maxOut: int): Decoded =
   let stride = rowBytes + 1
-  let rows = data.len div stride + ord(data.len mod stride > 0)
-  let size = data.len - rows
+  let readable = data.readableLen(stride)
+  let rows = readable div stride + ord(readable mod stride > 0)
+  let size = readable - rows
   if size > maxOut:
     raise limitError("maxDecodedStreamBytes")
-  result = newString(size)
+  result = Decoded(data: newString(size))
   let noRow = newSeq[byte](min(rowBytes, size)) # what lies above the first row
   var start = 0
-  for offset in countup(0, data.high, stride):
+  for offset in countup(0, readable - 1, stride):
     let last = min(start + rowBytes, size) - 1
     template undo(above: openArray[byte]) =
       undoRow(
-        result.toOpenArrayByte(start, last),
+        result.data.toOpenArrayByte(start, last),
         data.toOpenArray(offset + 1, offset + 1 + last - start),
         above,
         data[offset],
         step,
-        offset,
       )
 
     if start == 0:
       undo(noRow)
     else:
-      undo(result.toOpenArrayByte(start - rowBytes, last - rowBytes))
+      undo(result.data.toOpenArrayByte(start - rowBytes, last - rowBytes))
     start = last + 1
+  if readable < data.len:
+    result.status = dsDamaged
+    result.offset = readable
+  else:
+    result.checkLastRow(data.len, stride)
 
-proc undoTiff(data: openArray[byte], p: Predictor, rowBytes, maxOut: int): string =
+proc undoTiff(data: openArray[byte], p: Predictor, rowBytes, maxOut: int): Decoded =
   if data.len > maxOut:
     raise limitError("maxDecodedStreamBytes")
-  result = newString(data.len)
+  result = Decoded(data: newString(data.len))
   for start in countup(0, data.high, rowBytes):
     let last = start + min(rowBytes, data.len - start) - 1
     template row(): untyped =
-      result.toOpenArrayByte(start, last)
+      result.data.toOpenArrayByte(start, last)
 
     template src(): untyped =
       data.toOpenArray(start, last)
@@ -170,28 +185,35 @@ proc undoTiff(data: openArray[byte], p: Predictor, rowBytes, maxOut: int): strin
       row.undoTiff16(src, p.colors)
     else:
       row.undoTiffPacked(src, p.colors, p.bitsPerComponent, p.columns)
+  result.checkLastRow(data.len, rowBytes)
 
-proc unpredict*(data: openArray[byte], p: Predictor, maxOut: Natural): string =
+proc unpredict*(data: openArray[byte], p: Predictor, maxOut: Natural): Decoded =
   ## Returns the bytes that prediction `p` turned into `data`, rows padded to whole bytes. With
   ## any PNG predictor each row's own first byte names its filter, whatever `p.predictor` says.
-  ## A last row that is cut short is kept as far as it goes.
+  ## A last row that is cut short is kept as far as it goes, and the result is then cut.
   ##
-  ## Raises `PdfUnsupportedError` for an unknown predictor, `PdfSyntaxError` for an impossible
-  ## layout or PNG filter, and `PdfLimitError` when a row's size does not fit an `int` or the
-  ## output would pass `maxOut` bytes. Nothing is allocated for a row that `p` claims but
-  ## `data` does not hold. Without prediction (1) the layout is not looked at.
+  ## A PNG row with an unknown filter is damage: the output ends before it. A layout that
+  ## cannot be, or whose row size does not fit an `int`, gives no bytes and is damage at offset
+  ## 0. Without prediction (0 or 1) the layout is not looked at. Nothing is allocated for a row
+  ## that `p` claims but `data` does not hold.
+  ##
+  ## Raises `PdfUnsupportedError` for any other predictor, and `PdfLimitError` when the output
+  ## would pass `maxOut` bytes.
   case p.predictor
-  of 1:
+  of 0, 1:
     if data.len > maxOut:
       raise limitError("maxDecodedStreamBytes")
-    result = ""
-    result.add data.toOpenArrayChar(0, data.high)
-  of 2:
-    result = undoTiff(data, p, p.rowSize, maxOut)
-  of 10 .. 15:
+    result = Decoded()
+    result.data.add data.toOpenArrayChar(0, data.high)
+  of 2, 10 .. 15:
     let rowBytes = p.rowSize
-    let step = (p.colors * p.bitsPerComponent + WholeByte - 1) div WholeByte
-    result = undoPng(data, rowBytes, step, maxOut)
+    if rowBytes == 0:
+      result = Decoded(status: dsDamaged)
+    elif p.predictor == 2:
+      result = undoTiff(data, p, rowBytes, maxOut)
+    else:
+      let step = (p.colors * p.bitsPerComponent + WholeByte - 1) div WholeByte
+      result = undoPng(data, rowBytes, step, maxOut)
   else:
     let error = newException(
       PdfUnsupportedError, "unsupported PDF feature: predictor " & $p.predictor
