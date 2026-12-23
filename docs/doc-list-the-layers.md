@@ -68,9 +68,10 @@ the panel and the radio groups are those of the file's default configuration.
 | `entry` | Index of its line in `panel`, or -1 when the file does not show it there. |
 
 `panel` holds the lines of the layer panel from top to bottom. The `parent` of a line is
-the index of an earlier one, or -1. A line whose `layer` is `NoLayer` is a label: some files
-gather their layers under a text that cannot be switched. `configs` has the names of the
-other configurations, whose contents are not read.
+the index of an earlier one, or -1. Nesting in the panel is for show only: a parent that
+is off does not hide its children. A line whose `layer` is `NoLayer` is a label: some
+files gather their layers under a text that cannot be switched. `configs` has the names
+of the other configurations, whose contents are not read.
 
 `states` returns which layers are on by default, one `bool` per layer.
 
@@ -118,9 +119,13 @@ rules, such as the rules of a drawing list.
 
 ## What is not applied
 
-A file can ask that layers switch themselves by zoom, or for print and export (`/Usage`
-and `/AS`). These states are not applied, and the note `nkLayerAutomatic` tells that the
-file has them. `/Intent` and `/ListMode` are not read.
+A file can ask that layers switch themselves by zoom, or for print and export. An entry
+of `/AS` names categories, and a viewer applies that category of `/Usage` to the groups
+named in the entry's `/OCGs`, or to every layer when `/OCGs` is absent. These states are
+not applied. The note `nkLayerAutomatic` tells that the entry names `View`, `Print`,
+`Export`, `Zoom`, `Language` or `User` and one of those groups has it, so a viewer would
+change a state that is left alone. `/CreatorInfo` and `/PageElement` never count.
+`/Intent` and `/ListMode` are not read.
 
 ## Limits and faults
 

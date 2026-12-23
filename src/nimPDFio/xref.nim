@@ -81,7 +81,8 @@ type
     nkLayerRepeated = "the lists of layers hold the object more than once"
     nkLayerOnAndOff = "the layer is both in /ON and in /OFF"
     nkLayerUnlisted = "pages use layers that /OCProperties does not list"
-    nkLayerAutomatic = "/Usage or /AS changes layers by itself, which is not applied"
+    nkLayerAutomatic =
+      "a viewer would change a layer by /AS and /Usage, which is left alone"
     nkLayerSearchCut = "the search for unlisted layers left something out at a limit"
     nkLayerRuleWrong = "an /OC value holds something unusable, or no listed layer"
     nkLayerRuleLoop = "the visibility expression is a part of itself"

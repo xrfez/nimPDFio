@@ -52,7 +52,9 @@ type
       ## What other references in the lists led to, or `NoLayer`, so that a long list of
       ## one large object costs little.
     textBytes: int
-    automatic: bool ## Something asks for states that a viewer changes by itself.
+    automatic: bool ## An /AS entry would change a state that is left alone.
+    usage: seq[seq[string]]
+      ## Keys of each layer's /Usage, in list order, so /AS does not look them up again.
 
   Found = object ## A value and, for notes, the number of the object it stands in.
     value: PdfObject
@@ -109,6 +111,20 @@ proc takeText(list: var Listing, r: var PdfReader, bytes: string, num: int32): s
     r.addNote(nkLayerName, num)
   result = move(decoded.text)
 
+const StateCategories = ["View", "Print", "Export", "Zoom", "Language", "User"]
+
+func isStateCategory(name: string): bool =
+  ## A viewer applies these. CreatorInfo and PageElement never change a state.
+  name in StateCategories
+
+proc usageKeys(r: var PdfReader, dict: PdfDict): seq[string] =
+  ## Keys of /Usage, or none when it is absent or not a dictionary.
+  result = @[]
+  let usage = r.peek(dict.getOrDefault("Usage")).value
+  if usage.kind == pkDict:
+    for key, _ in usage.dictVal.pairs:
+      result.add key
+
 proc add(list: var Listing, r: var PdfReader, id: PdfRef, dict: PdfDict) =
   ## Adds a layer that is on and not in the panel.
   if list.layers.list.len >= r.limits.maxLayers:
@@ -119,8 +135,7 @@ proc add(list: var Listing, r: var PdfReader, id: PdfRef, dict: PdfDict) =
     layer.name = list.takeText(r, name.strVal, id.num)
   else:
     r.addNote(nkLayerName, id.num)
-  if dict.getOrDefault("Usage").kind != pkNull:
-    list.automatic = true
+  list.usage.add r.usageKeys(dict)
   list.layers.ids[id] = LayerId(list.layers.list.len)
   list.layers.list.add layer
 
@@ -342,6 +357,58 @@ proc readConfigNames(
   elif configs.value.kind != pkNull:
     r.addNote(nkLayerConfig, configs.num)
 
+proc anyLayerHas(list: var Listing, name: string): bool =
+  result = false
+  for cats in list.usage:
+    if name in cats:
+      result = true
+      break
+
+proc namedLayerHas(
+    list: var Listing, r: var PdfReader, groups: PdfObject, name: string
+): bool =
+  result = false
+  if groups.kind == pkArray:
+    for item in groups.arrayVal:
+      let id = r.layerOf(list.layers.ids, list.known, item)
+      if id != NoLayer:
+        if name in list.usage[id.int]:
+          result = true
+          break
+
+proc categoryPresent(
+    list: var Listing, r: var PdfReader, app: PdfDict, name: string
+): bool =
+  ## Every listed layer when /OCGs is absent, else only the groups it names.
+  if "OCGs" notin app:
+    result = list.anyLayerHas(name)
+  else:
+    let groups = r.peek(app.getOrDefault("OCGs")).value
+    result = list.namedLayerHas(r, groups, name)
+
+proc categoryNames(r: var PdfReader, value: PdfObject): seq[string] =
+  result = @[]
+  if value.kind == pkArray:
+    for item in value.arrayVal:
+      result.add r.nameIn(item)
+  elif value.kind == pkName or value.kind == pkRef:
+    result.add r.nameIn(value)
+
+proc readAutomatic(list: var Listing, r: var PdfReader, config: PdfDict) =
+  ## An /AS entry that names a category a group has would change a state we leave.
+  let apps = r.peek(config.getOrDefault("AS")).value
+  if apps.kind == pkArray:
+    for item in apps.arrayVal:
+      if not list.automatic:
+        let found = r.peek(item)
+        if found.value.kind == pkDict:
+          let category = r.peek(found.value.dictVal.getOrDefault("Category")).value
+          for name in r.categoryNames(category):
+            if not list.automatic:
+              if isStateCategory(name):
+                if list.categoryPresent(r, found.value.dictVal, name):
+                  list.automatic = true
+
 proc readProperties(list: var Listing, r: var PdfReader, catalog: PdfCatalog) =
   ## Reads what `/OCProperties` lists. A file without that entry has no such list.
   let properties = r.entry(catalog.dict, "OCProperties", catalog.id.num)
@@ -356,8 +423,7 @@ proc readProperties(list: var Listing, r: var PdfReader, catalog: PdfCatalog) =
       list.readStates(r, config.value.dictVal, config.num)
       list.readRadioGroups(r, config.value.dictVal, config.num)
       list.readPanel(r, config.value.dictVal, config.num)
-      if config.value.dictVal.getOrDefault("AS").kind != pkNull:
-        list.automatic = true
+      list.readAutomatic(r, config.value.dictVal)
     else:
       r.addNote(nkLayerConfig, config.num)
     list.readConfigNames(r, properties.value.dictVal, properties.num)
@@ -505,7 +571,9 @@ proc layers*(r: var PdfReader, pages: PdfPages, look: openArray[int]): PdfLayers
   ## locked and not in the panel, and there is one note for all of them. No content is
   ## read. With an empty `look` nothing is searched.
   ## States, locks, panel and radio groups are those of the default configuration.
-  ## Automatic states by zoom, print or export (`/Usage`, `/AS`) are noted, not applied.
+  ## When `/AS` names `View`, `Print`, `Export`, `Zoom`, `Language` or `User` and a
+  ## group it applies to has that category in `/Usage`, a viewer would change that
+  ## state. It is noted, not applied.
   ## What cannot be used is left out with a note. `pages` must come from the same reader.
   ## Raises `PdfSyntaxError` when the file has no catalog, `PdfError` when there is no
   ## such page, and `PdfLimitError` beyond `maxLayers`, `maxLayerDepth` levels of
