@@ -5,8 +5,12 @@
 ## Removing a Z-zero check, a Z apostrophe check, the hours-only sign or apostrophe check,
 ## or trailing-byte trimming breaks the date cases below.
 ## The old UTF-16 escape truncation lost literal pairs, and marked UTF-8 kept language marks.
+## Compact and colon offsets first raised PdfSyntaxError. Removing the upper low-surrogate
+## bound consumes U+E000 after an unpaired high surrogate.
+## Dropping signed-offset separator or minute checks accepts malformed dates.
 import std/[assertions, options, random, strutils, unicode]
 import nimPDFio/[limits, objects, textstring]
+import ./fuzz/fdoctext
 
 block annexD2:
   # ISO 32000-1, Annex D.2. Outside these rows the byte equals the scalar.
@@ -67,6 +71,13 @@ block marks:
     doAssert decoded.repaired and decoded.text.runeAt(0) == Rune(0xfffd), "UTF-8 repair"
   doAssert decodeTextString(utf8 & "\xe2\x82A").text == "�A"
 
+block highSurrogateBeforeBmp:
+  for (encoding, raw) in [
+    ("UTF-16BE", "\xfe\xff\xd8\0\xe0\0"), ("UTF-16LE", "\xff\xfe\0\xd8\0\xe0")
+  ]:
+    doAssert decodeTextString(raw) == DecodedText(text: "�\ue000", repaired: true),
+      encoding & " must keep U+E000 after an unpaired high surrogate"
+
 block languageMarks:
   for (source, expected, repaired) in [
     ("A\eprice 100\eB", "A\eprice 100\eB", true),
@@ -118,6 +129,10 @@ block roundTrips:
       if n notin 0xd800 .. 0xdfff:
         s.add Rune(n)
     doAssert decodeTextString(encodeTextString(s)) == DecodedText(text: s)
+
+block fuzzSeeds:
+  for seed in DocTextSeeds:
+    checkDocText(seed)
 
 block dateShapes:
   let full = PdfDate(year: 2024, month: 2, day: 29, hour: 15, minute: 6, second: 7)
@@ -211,6 +226,27 @@ block realOffsets:
   doAssertRaises PdfSyntaxError:
     discard parsePdfDate("D:20200101120000+01'00X")
 
+block compactAndColonOffsets:
+  let local = "20240229150607"
+  let trail = " \0\t"
+  for (zone, minutes, canonical) in [
+    ("+05:30", 330, "+05'30'"),
+    ("+0530", 330, "+05'30'"),
+    ("+0200", 120, "+02'00'"),
+    ("-00:45", -45, "-00'45'"),
+    ("-0045", -45, "-00'45'"),
+    ("+00:00", 0, "Z"),
+    ("-0000", 0, "Z"),
+    ("+23:59", 1439, "+23'59'"),
+    ("-2359", -1439, "-23'59'"),
+  ]:
+    for prefix in ["", "D:"]:
+      for suffix in ["", trail]:
+        let date = parsePdfDate(prefix & local & zone & suffix)
+        doAssert date.offsetMinutes == some(minutes), zone
+        doAssert formatPdfDate(date) == "D:" & local & canonical, zone
+        doAssert parsePdfDate(formatPdfDate(date)) == date, zone
+
 block invalidDates:
   for value in [
     "", "D:", "202", "2A24", "20240", "202400", "202413", "20240431", "19000229",
@@ -222,11 +258,17 @@ block invalidDates:
     "20240101235959Z01'00", "20240101235959Z00'01", "20240101235959Z00'00X",
     "20240101235959Z00X00", "20240101235959Z00'00''", "20240101235959Z02",
     "20240101235959Z02'", "20240101235959+02X", "20240101235959+2", "20240101235959+2'",
-    "20240101235959+0200", "20240101235959+24", "20240101235959+24'",
-    "20240101235959 Z", " 20240101235959Z", "D: 20200101120000Z", "20240101235959\0Z",
+    "20240101235959+24", "20240101235959+24'", "20240101235959 Z", " 20240101235959Z",
+    "D: 20200101120000Z", "20240101235959\0Z",
   ]:
     doAssertRaises PdfSyntaxError:
       discard parsePdfDate(value)
+  for zone in [
+    "X0530", "X05:30", "Z0000", "Z00:00", "+05X30", "+05:3", "+053X", "+2400", "+24:00",
+    "+2360", "-23:60",
+  ]:
+    doAssertRaises PdfSyntaxError:
+      discard parsePdfDate("D:20240229150607" & zone)
   for date in [
     PdfDate(year: 10000),
     PdfDate(year: -1),

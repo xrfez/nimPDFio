@@ -197,10 +197,15 @@ func encodeTextString*(text: string): string =
 type PdfDate* = object
   ## Local calendar fields with an optional signed offset east of UTC in minutes.
   ## Missing month and day default to one. Missing time fields default to zero.
-  year*: int
-  month*, day*: int = 1
-  hour*, minute*, second*: int
+  year*: int ## Four-digit year from 0 through 9999.
+  month*: int = 1 ## Month from 1 through 12.
+  day*: int = 1 ## Day from 1 through the number of days in the month.
+  hour*: int ## Hour from 0 through 23.
+  minute*: int ## Minute from 0 through 59.
+  second*: int ## Second from 0 through 59.
   offsetMinutes*: Option[int]
+    ## Signed minutes east of UTC from -1439 through 1439.
+    ## An absent offset leaves the local time's relation to UTC unspecified.
 
 func valid(date: PdfDate): bool =
   let leap = date.year mod 4 == 0 and (date.year mod 100 != 0 or date.year mod 400 == 0)
@@ -246,9 +251,10 @@ func parseOffset(s: string, start, finish: int): Option[int] =
       raise newException(PdfSyntaxError, "invalid signed PDF date offset")
     let sign = if s[start] == '-': -1 else: 1
     result = some(sign * hours * 60)
-  of 6, 7:
+  of 5, 6, 7:
     let hours = digits(s, start + 1, 2)
-    let minutes = digits(s, start + 4, 2)
+    let minuteStart = finish - (if n == 7: 3 else: 2)
+    let minutes = digits(s, minuteStart, 2)
     if s[start] == 'Z':
       # Acrobat and macOS write Z00'00' for UTC. Any other number is another zone.
       if s[start + 3] != '\'':
@@ -261,8 +267,15 @@ func parseOffset(s: string, start, finish: int): Option[int] =
         raise newException(PdfSyntaxError, "non-zero minutes after Z in PDF date")
       result = some(0)
     else:
-      if s[start] notin {'+', '-'} or s[start + 3] != '\'' or
-          (n == 7 and s[finish - 1] != '\'') or minutes > 59:
+      let validSeparator =
+        case n
+        of 5:
+          true
+        of 6:
+          s[start + 3] in {'\'', ':'}
+        else:
+          s[start + 3] == '\'' and s[finish - 1] == '\''
+      if s[start] notin {'+', '-'} or not validSeparator or minutes > 59:
         raise newException(PdfSyntaxError, "invalid signed PDF date offset")
       let sign = if s[start] == '-': -1 else: 1
       result = some(sign * (hours * 60 + minutes))
@@ -272,9 +285,9 @@ func parseOffset(s: string, start, finish: int): Option[int] =
 func parsePdfDate*(data: string): PdfDate =
   ## Reads a four-digit year and successive two-digit fields through seconds.
   ## Accepts an optional D: prefix and, after seconds, Z, Z00'00' or a signed
-  ## offset of HH, HH' or HH'mm'. The final apostrophe may be omitted. Z with any
-  ## other number is refused. A signed offset of zero is UTC. Trailing white space
-  ## and NUL bytes are ignored. Raises PdfSyntaxError for a malformed or
+  ## offset of HH, HH', HH'mm', HH:mm or HHmm. The final apostrophe in HH'mm'
+  ## and Z00'00' is optional. A signed offset of zero is UTC. Trailing white
+  ## space and NUL bytes are ignored. Raises PdfSyntaxError for a malformed or
   ## impossible date.
   let finish = dateEnd(data)
   let start = if data.startsWith("D:"): 2 else: 0
@@ -297,7 +310,8 @@ func parsePdfDate*(data: string): PdfDate =
 
 func formatPdfDate*(date: PdfDate): string =
   ## Writes D: and all fields through seconds. A known offset is written as
-  ## Z for UTC or signed HH'mm' otherwise. Raises PdfValueError for invalid fields.
+  ## Z for UTC or signed HH'mm' otherwise. Omits an absent offset.
+  ## Raises PdfValueError for invalid fields.
   if not date.valid:
     raise newException(PdfValueError, "cannot write PDF date with field out of range")
   result = "D:" & align($date.year, 4, '0')
