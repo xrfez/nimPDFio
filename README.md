@@ -1,9 +1,29 @@
 # nimPDFio
 
-A complete PDF library for Nim: reads, writes and changes PDF files
+nimPDFio is in early development and has no usable PDF features yet.
 
-## Build
+The goal is a Nim library that reads, writes, and edits PDF files, with support
+for layers, georeferenced maps, and page drawing.
 
-    nim test           # the test suite
+## Requirements
 
-Dependencies are pinned in `atlas.lock`; fetch them with `atlas rep atlas.lock`.
+Nim 2.4.2 or newer. The formatting test also requires `nph` on your `PATH`.
+
+## Tests and documentation
+
+From the repository root, pass a test name to run that test alone. The following
+command runs the formatting test.
+
+```sh
+nim test tformat
+```
+
+This command generates the HTML documentation in `htmldocs/`.
+
+```sh
+nim docs
+```
+
+## Licence
+
+[MIT](LICENSE)
