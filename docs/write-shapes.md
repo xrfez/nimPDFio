@@ -42,7 +42,10 @@ drawing gives the same bytes each time. `compressionLevel` sets how hard page
 content is packed, from 0 (as given) through 1 (fastest, the default) to 9
 (slowest, usually the smallest file).
 
-When passing a raw stream to `addPage`, supply direct objects in `resources`.
+`addPage` also takes a string of PDF content operators, such as
+`0 0 m 72 72 l S`, in place of a `Content`. The string is not checked, so plain
+text gives a page that viewers cannot draw. Supply direct objects in
+`resources`: a reference there cannot work, as the document hands none out.
 
 Use `saved` to change graphics state. The block pairs save and restore
 even on early exit. This keeps a clip or transform from affecting later
@@ -103,4 +106,5 @@ origin still lands within 0.001 points. Those four numbers accept zero and
 nonzero magnitudes from 1e-38 to 1e12. Rectangle dimensions and the
 width passed to `line` must be at least 0.000001 points. Invalid numbers,
 segments without a starting point and state changes outside `saved` raise
-`PdfValueError` and leave the drawing unchanged.
+`PdfValueError` and leave the drawing unchanged. The message names the number,
+for example `dash length 3`.

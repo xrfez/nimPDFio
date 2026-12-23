@@ -3,7 +3,8 @@
 ## finite, at most 1e12 in magnitude and rounded to six decimal places, except
 ## for the scale and turn numbers of `transform`, which keep every digit.
 ## Invalid operands or drawing order raise `PdfValueError` without changing
-## the path or content. Use `saved` around changes to the graphics state.
+## the path or content. The message names the number that was refused, and counts
+## dashes and polyline points from 1. Use `saved` around changes to the graphics state.
 
 import std/[parseutils, strutils, tables]
 import ./[objects, stdfonts]
@@ -63,6 +64,11 @@ type
 const
   FillOperators: array[ColorSpace, string] = ["g", "rg", "k"]
   StrokeOperators: array[ColorSpace, string] = ["G", "RG", "K"]
+  ChannelNames: array[ColorSpace, array[4, string]] = [
+    ["grey", "", "", ""],
+    ["red", "green", "blue", ""],
+    ["cyan", "magenta", "yellow", "black"],
+  ]
 
 func `==`*(a, b: Content): bool =
   ## Compares operators, resources and open scopes independently of cache layout.
@@ -150,14 +156,18 @@ template saved*(c: var Content, body: untyped) =
   finally:
     leave(c, id, keep)
 
-proc checkNumber(n, low, high: float64) {.inline.} =
-  if not (n >= low and n <= high):
-    raise newException(
-      PdfValueError, "PDF operand outside " & $low & ".." & $high & ": " & $n
-    )
+proc refuse(name: string, n, low, high: float64) {.noinline, noreturn.} =
+  raise newException(
+    PdfValueError, "PDF " & name & " outside " & $low & ".." & $high & ": " & $n
+  )
 
-proc addDecimal(dst: var string, n: float64, low = -1e12, high = 1e12) =
-  checkNumber(n, low, high)
+template checkNumber(n: float64, name: string, low, high: float64) =
+  # A template, so that `name` is put together only for an error.
+  if not (n >= low and n <= high):
+    refuse(name, n, low, high)
+
+proc addDecimal(dst: var string, n: float64) =
+  # `n` has passed `checkNumber`.
   # Split before scaling to retain low digits even near the coordinate limit.
   let whole = int64(abs(n))
   let fraction = int((abs(n) - float64(whole)) * 1_000_000 + 0.5)
@@ -173,18 +183,21 @@ proc addDecimal(dst: var string, n: float64, low = -1e12, high = 1e12) =
       remaining = remaining mod place
       place = place div 10
 
-proc addNumber(dst: var string, n: float64, low = -1e12, high = 1e12) {.inline.} =
-  dst.addDecimal(n, low, high)
+template addNumber(
+    dst: var string, n: float64, name: string, low = -1e12, high = 1e12
+) =
+  let value = n
+  checkNumber(value, name, low, high)
+  dst.addDecimal(value)
   dst.add ' '
 
-proc addExact(dst: var string, n: float64) =
+proc addExact(dst: var string, n: float64, name: string) =
   # Writes the shortest decimal that reads back as `n`. PDF numbers have no
   # exponent, so the zeros it stands for are spelled out.
-  checkNumber(n, -1e12, 1e12)
+  checkNumber(n, name, -1e12, 1e12)
   let magnitude = abs(n)
   if magnitude != 0 and magnitude < 1e-38:
-    raise
-      newException(PdfValueError, "PDF transform operand magnitude below 1e-38: " & $n)
+    raise newException(PdfValueError, "PDF " & name & " magnitude below 1e-38: " & $n)
   var digits = ""
   digits.addFloat(magnitude)
   digits.removeSuffix(".0")
@@ -204,19 +217,19 @@ proc addExact(dst: var string, n: float64) =
       if digits[i] != '.':
         dst.add digits[i]
 
-proc addPoint(dst: var string, x, y: float64) {.inline.} =
-  dst.addNumber(x)
-  dst.addNumber(y)
+template addPoint(dst: var string, x, y: float64, name: string) =
+  dst.addNumber(x, "x of " & name)
+  dst.addNumber(y, "y of " & name)
 
 proc addRect(dst: var string, x, y, w, h: float64) =
-  dst.addPoint(x, y)
-  dst.addNumber(w, 1e-6)
-  dst.addNumber(h, 1e-6)
+  dst.addPoint(x, y, "the rectangle's corner")
+  dst.addNumber(w, "rectangle width", 1e-6)
+  dst.addNumber(h, "rectangle height", 1e-6)
   dst.add "re "
 
 proc addColor(dst: var string, color: PdfColor, operators: array[ColorSpace, string]) =
   for i in 0 ..< [1, 3, 4][color.space.ord]:
-    dst.addNumber(color.channels[i], 0, 1)
+    dst.addNumber(color.channels[i], ChannelNames[color.space][i] & " component", 0, 1)
   dst.add operators[color.space]
 
 proc text*(
@@ -231,9 +244,9 @@ proc text*(
     c.stream.add "BT /"
     c.stream.add $font
     c.stream.add ' '
-    c.stream.addNumber(size)
+    c.stream.addNumber(size, "font size")
     c.stream.add "Tf "
-    c.stream.addPoint(x, y)
+    c.stream.addPoint(x, y, "the text")
     c.stream.add "Td ("
     for b in font.winAnsiBytes(s):
       if b in {'(', ')', '\\'}:
@@ -251,11 +264,11 @@ proc line*(c: var Content, x0, y0, x1, y1, width: float64) =
   ## magnitudes above 1e12 or a width below 0.000001 points.
   appendTo c.stream:
     c.stream.add "q "
-    c.stream.addNumber(width, 1e-6)
+    c.stream.addNumber(width, "line width", 1e-6)
     c.stream.add "w "
-    c.stream.addPoint(x0, y0)
+    c.stream.addPoint(x0, y0, "the line's start")
     c.stream.add "m "
-    c.stream.addPoint(x1, y1)
+    c.stream.addPoint(x1, y1, "the line's end")
     c.stream.add "l S Q\n"
 
 proc fillRect*(c: var Content, x, y, w, h: float64, color: PdfColor) =
@@ -278,23 +291,23 @@ proc requirePath(p: PdfPath) =
 proc moveTo*(p: var PdfPath, x, y: float64) =
   ## Starts a new subpath at (x, y).
   appendTo p.data:
-    p.data.addPoint(x, y)
+    p.data.addPoint(x, y, "moveTo")
     p.data.add "m "
 
 proc lineTo*(p: var PdfPath, x, y: float64) =
   ## Adds a straight segment from the current point to (x, y).
   p.requirePath()
   appendTo p.data:
-    p.data.addPoint(x, y)
+    p.data.addPoint(x, y, "lineTo")
     p.data.add "l "
 
 proc curveTo*(p: var PdfPath, x1, y1, x2, y2, x, y: float64) =
   ## Adds a cubic Bézier to (x, y) with two control points in traversal order.
   p.requirePath()
   appendTo p.data:
-    p.data.addPoint(x1, y1)
-    p.data.addPoint(x2, y2)
-    p.data.addPoint(x, y)
+    p.data.addPoint(x1, y1, "curveTo's first control point")
+    p.data.addPoint(x2, y2, "curveTo's second control point")
+    p.data.addPoint(x, y, "curveTo's end")
     p.data.add "c "
 
 proc close*(p: var PdfPath) =
@@ -332,10 +345,10 @@ proc polyline*(c: var Content, points: openArray[tuple[x, y: float64]]) =
   if points.len < 2:
     raise newException(PdfValueError, "PDF polyline needs at least two points")
   appendTo c.stream:
-    c.stream.addPoint(points[0].x, points[0].y)
+    c.stream.addPoint(points[0].x, points[0].y, "polyline point 1")
     c.stream.add "m "
     for i in 1 ..< points.len:
-      c.stream.addPoint(points[i].x, points[i].y)
+      c.stream.addPoint(points[i].x, points[i].y, "polyline point " & $(i + 1))
       c.stream.add "l "
     c.stream.add "S\n"
 
@@ -354,10 +367,13 @@ proc transform*(c: var Content, a, b, u, v, tx, ty: float64) =
   ## magnitudes below 1e-38 among those four numbers raise `PdfValueError`.
   c.requireSaved()
   appendTo c.stream:
-    for n in [a, b, u, v]:
-      c.stream.addExact(n)
+    for (n, name) in [
+      (a, "transform a"), (b, "transform b"), (u, "transform u"), (v, "transform v")
+    ]:
+      c.stream.addExact(n, name)
       c.stream.add ' '
-    c.stream.addPoint(tx, ty)
+    c.stream.addNumber(tx, "transform tx")
+    c.stream.addNumber(ty, "transform ty")
     c.stream.add "cm\n"
 
 proc setLine*(
@@ -367,13 +383,13 @@ proc setLine*(
   ## The mitre limit is a ratio of at least one.
   c.requireSaved()
   appendTo c.stream:
-    c.stream.addNumber(width, 0)
+    c.stream.addNumber(width, "line width", 0)
     c.stream.add "w "
     c.stream.addInt(cap.ord)
     c.stream.add " J "
     c.stream.addInt(join.ord)
     c.stream.add " j "
-    c.stream.addNumber(mitreLimit, 1)
+    c.stream.addNumber(mitreLimit, "mitre limit", 1)
     c.stream.add "M\n"
 
 proc setDash*(c: var Content, lengths: openArray[float64], phase = 0.0) =
@@ -387,12 +403,13 @@ proc setDash*(c: var Content, lengths: openArray[float64], phase = 0.0) =
     for i, length in lengths:
       if i != 0:
         c.stream.add ' '
-      c.stream.addDecimal(length, 0)
+      checkNumber(length, "dash length " & $(i + 1), 0, 1e12)
+      c.stream.addDecimal(length)
       longest = max(longest, length)
     if lengths.len > 0 and longest < 0.5e-6:
       raise newException(PdfValueError, "PDF dash lengths all round to zero")
     c.stream.add "] "
-    c.stream.addNumber(phase, 0)
+    c.stream.addNumber(phase, "dash phase", 0)
     c.stream.add "d\n"
 
 func grey*(value: float64): PdfColor {.inline.} =
@@ -421,16 +438,17 @@ proc setStroke*(c: var Content, color: PdfColor) {.inline.} =
   ## Sets the stroke colour inside `saved`. Components must be in [0, 1].
   c.select(color, StrokeOperators)
 
-proc alpha(n: float64): float64 =
+proc alpha(n: float64, name: string): float64 =
   # Intern the value that will appear in the file, including rounded endpoints.
-  checkNumber(n, 0, 1)
+  checkNumber(n, name, 0, 1)
   result = float64(int(n * 1_000_000 + 0.5)) / 1_000_000
 
 proc setOpacity*(c: var Content, fill = 1.0, stroke = 1.0) =
   ## Sets both opacities inside `saved`. Values outside [0, 1] raise
   ## `PdfValueError`. Each omitted value defaults to fully opaque.
   c.requireSaved()
-  let state = Opacity(fill: alpha(fill), stroke: alpha(stroke))
+  let state =
+    Opacity(fill: alpha(fill, "fill opacity"), stroke: alpha(stroke, "stroke opacity"))
   let id = c.stateIds.mgetOrPut(state, c.states.len + 1)
   if id > c.states.len:
     c.states.add state

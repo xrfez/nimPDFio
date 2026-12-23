@@ -6,6 +6,8 @@ import ./[objects, serialize]
 const
   Reserved = -1'i64
   MaxOffset = 9_999_999_999'i64
+  LargeStream = 64 * 1024 # Smaller ones are not worth a margin in every chunk.
+  StreamMargin = 4096 # For a large stream's dictionary and the small objects after it.
 
 type PdfWriter* = object
   ## Owns the pending bytes and one absolute offset per indirect object.
@@ -38,16 +40,30 @@ proc reserve*(w: var PdfWriter): PdfRef =
   w.offsets.add Reserved
   result = PdfRef(num: int32(w.offsets.len))
 
+proc makeRoom(dst: var string, extra: int) =
+  # Moves the bytes in `dst` at most once for `extra` more. A string that is too
+  # short grows by half at least, as `add` does, so that many large streams kept
+  # in one string do not each move all that came before.
+  let needed = dst.len + extra
+  if needed > dst.capacity:
+    var roomy = newStringOfCap(max(needed, dst.len + dst.len div 2))
+    roomy.add dst
+    dst = move(roomy)
+
 proc put*(w: var PdfWriter, at: PdfRef, o: PdfObject) =
   ## Writes a reserved object. An invalid or reused reservation or writing
   ## after `finish` is a programming error. A `PdfValueError` from serialization
-  ## leaves the reservation open.
+  ## leaves the reservation open. For a stream of 64 KiB or more with a
+  ## dictionary under 4 KB, room for the whole object is set aside first, so that
+  ## writing it needs memory for one copy of the stream.
   # Keep the writer-state diagnostics even if the reservation is invalid.
   w.requireOpen()
   doAssert w.allocated(at), "unreserved PDF object"
   let index = at.num - 1
   doAssert w.offsets[index] == Reserved, "PDF object already written"
   let start = w.pending.len
+  if o.kind == pkStream and o.streamData.len >= LargeStream:
+    w.pending.makeRoom(o.streamData.len + StreamMargin)
   w.pending.add $at.num & " 0 obj\n"
   try:
     # addPdf validates a stream's header before appending its data to pending.

@@ -6,6 +6,7 @@
 ## Setting black in line again draws a black line inside a red scope. fillRect took
 ## only an array, and one that sets the fill colour outside q and Q leaks it.
 ## The default content used a thread-local value and could not run in the VM.
+## A refused number was only "PDF operand", without saying which one it was.
 ## Re-exporting takeBytes made the internal transfer part of the facade.
 
 import std/[assertions, strutils, unicode]
@@ -95,6 +96,99 @@ block invalidDrawing:
       doAssertRaises PdfValueError:
         c.fillRect(0, 1, 2, 3, color)
   doAssert c == before
+
+template refuses(expected: string, body: untyped) =
+  block:
+    var message = ""
+    try:
+      body
+    except PdfValueError as e:
+      message = e.msg
+    doAssert message.startsWith("PDF " & expected & " outside ") or
+      message == "PDF " & expected, "expected " & expected & ", got: " & message
+
+block refusedNumbersAreNamed:
+  var c: Content
+  var p: PdfPath
+  p.moveTo(0, 0)
+  refuses("line width outside 0.000001..1000000000000.0: 0.0"):
+    c.line(0, 0, 1, 1, 0)
+  refuses("x of the line's start"):
+    c.line(NaN, 0, 1, 1, 1)
+  refuses("y of the line's start"):
+    c.line(0, NaN, 1, 1, 1)
+  refuses("x of the line's end"):
+    c.line(0, 0, NaN, 1, 1)
+  refuses("y of the line's end"):
+    c.line(0, 0, 1, NaN, 1)
+  refuses("x of the text"):
+    c.text(Inf, 0, sfCourier, 8, "x")
+  refuses("y of the text"):
+    c.text(0, Inf, sfCourier, 8, "x")
+  refuses("x of the rectangle's corner"):
+    c.fillRect(NaN, 0, 1, 1, grey(0))
+  refuses("y of the rectangle's corner"):
+    p.rect(0, NaN, 1, 1)
+  refuses("rectangle width"):
+    c.fillRect(0, 0, 0, 1, grey(0))
+  refuses("rectangle height"):
+    p.rect(0, 0, 1, -1)
+  refuses("y of moveTo"):
+    p.moveTo(0, 1e13)
+  refuses("x of lineTo"):
+    p.lineTo(1e13, 0)
+  refuses("y of curveTo's first control point"):
+    p.curveTo(0, NaN, 0, 0, 0, 0)
+  refuses("x of curveTo's second control point"):
+    p.curveTo(0, 0, NaN, 0, 0, 0)
+  refuses("y of curveTo's end"):
+    p.curveTo(0, 0, 0, 0, 0, NaN)
+  refuses("x of polyline point 1"):
+    c.polyline([(NaN, 0.0), (0.0, 0.0)])
+  refuses("y of polyline point 3"):
+    c.polyline([(0.0, 0.0), (0.0, 0.0), (0.0, NaN)])
+  c.saved:
+    refuses("line width"):
+      c.setLine(-1)
+    refuses("mitre limit"):
+      c.setLine(mitreLimit = 0.5)
+    refuses("dash length 3 outside 0.0..1000000000000.0: -1.0"):
+      c.setDash([1.0, 2.0, -1.0])
+    refuses("dash phase"):
+      c.setDash([1.0], -1)
+    refuses("transform a"):
+      c.transform(NaN, 0, 0, 1, 0, 0)
+    refuses("transform b"):
+      c.transform(1, NaN, 0, 1, 0, 0)
+    refuses("transform u"):
+      c.transform(1, 0, NaN, 1, 0, 0)
+    refuses("transform v magnitude below 1e-38: 1e-39"):
+      c.transform(1, 0, 0, 1e-39, 0, 0)
+    refuses("transform tx"):
+      c.transform(1, 0, 0, 1, NaN, 0)
+    refuses("transform ty"):
+      c.transform(1, 0, 0, 1, 0, NaN)
+    refuses("grey component"):
+      c.setFill(grey(2))
+    refuses("red component"):
+      c.setStroke(rgb(-1, 0, 0))
+    refuses("green component"):
+      c.setFill(rgb(0, 2, 0))
+    refuses("blue component"):
+      c.fillRect(0, 0, 1, 1, rgb(0, 0, 2))
+    refuses("cyan component"):
+      c.setFill(cmyk(2, 0, 0, 0))
+    refuses("magenta component"):
+      c.setFill(cmyk(0, 2, 0, 0))
+    refuses("yellow component"):
+      c.setFill(cmyk(0, 0, 2, 0))
+    refuses("black component"):
+      c.setFill(cmyk(0, 0, 0, 2))
+    refuses("fill opacity"):
+      c.setOpacity(fill = 2)
+    refuses("stroke opacity"):
+      c.setOpacity(stroke = NaN)
+  doAssert c.bytes == "q\nQ\n"
 
 block decimalOperands:
   var c: Content

@@ -12,7 +12,8 @@
 ## Packing at level 0 anyway failed "page copied on its way".
 ## The old title encoder missed PDFDocEncoding and allowed ESC. Omitting either
 ## early writer state check validated inputs before rejecting the closed writer.
-## Removing the minimum height check let a zero-height page be written.
+## Removing the minimum height check let a zero-height page be written. The error
+## did not say which side was wrong.
 ## The date was a PdfDate: now() did not compile, and its utcOffset div 60 wrote
 ## -01'00' for Berlin in winter. Dropping the minus sign in pdfDate does so again.
 ## Taking the clock from the date itself moves a date with an offset in seconds.
@@ -177,13 +178,18 @@ block creationDateZones:
   doAssert newYear.writtenDate == "D:20261231235959-01'00'"
 
 block impossibleCreationDates:
-  for date in [
-    dateTime(10_000, mJan, 1, zone = utc()),
-    dateTime(-1, mJan, 1, zone = utc()),
-    dateTime(2026, mJan, 1, zone = zoneEastOfUtc(86_400)),
-  ]:
-    doAssertRaises PdfValueError:
+  template rejects(date: DateTime, field: string) =
+    try:
       discard initPdfDocument(creationDate = date)
+      doAssert false, "accepted " & field
+    except PdfValueError as e:
+      doAssert e.msg == "PDF date out of range: " & field, e.msg
+
+  rejects(dateTime(10_000, mJan, 1, zone = utc()), "year 10000")
+  rejects(dateTime(-1, mJan, 1, zone = utc()), "year -1")
+  rejects(
+    dateTime(2026, mJan, 1, zone = zoneEastOfUtc(86_400)), "UTC offset in minutes 1440"
+  )
 
 block titleEncoding:
   let latin = onePage(initPdfDocument("Café"))
@@ -275,10 +281,10 @@ when declared(getMaxMem): # Missing with -d:useMalloc, as under AddressSanitizer
     let size = c.bytes.len
     let (used, peak) = (getOccupiedMem(), getMaxMem())
     doc.addPage(Sheet, c)
-    # The writer's own bytes stay, with room to grow, and the page's are freed.
-    # Collecting them takes about four times the page. A copy adds one more.
+    # The writer's own bytes stay and the page's are freed. Collecting them
+    # takes the page once more beside the caller's. A copy adds another.
     doAssert getOccupiedMem() - used < size, "page kept after its last use"
-    doAssert getMaxMem() - peak < size div 2 * 9, "page copied on its way"
+    doAssert getMaxMem() - peak < size div 2 * 3, "page copied on its way"
 
   block movedContent:
     addLargePage()
@@ -293,8 +299,16 @@ proc fontPages(): string =
   drawing.line(1, 2, 3, 4, 1)
   result = doc.take()
   for bad in [0.0, NaN, Inf, 1e13]:
-    doAssertRaises PdfValueError:
-      doc.addPage(PageSize(width: bad, height: 792), both)
+    for (name, size) in [
+      ("width", PageSize(width: bad, height: 792)),
+      ("height", PageSize(width: 612, height: bad)),
+    ]:
+      try:
+        doc.addPage(size, both)
+        doAssert false, "accepted " & name
+      except PdfValueError as e:
+        doAssert e.msg == "PDF page " & name & " outside 0.000001..1e12 points: " & $bad,
+          e.msg
     doAssert doc.take() == "", "font written before checking page size"
   for page in [regular, both, bold, regular, drawing, Content()]:
     doc.addPage(Sheet, page)

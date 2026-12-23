@@ -154,10 +154,11 @@ proc writePage(
     used: set[StandardFont],
     states: openArray[Opacity] = [],
 ) =
-  if not (size.width >= 1e-6 and size.height >= 1e-6):
-    raise newException(
-      PdfValueError, "PDF page dimensions must be at least 0.000001 points"
-    )
+  for (name, side) in [("width", size.width), ("height", size.height)]:
+    if not (side >= 1e-6 and side <= 1e12):
+      raise newException(
+        PdfValueError, "PDF page " & name & " outside 0.000001..1e12 points: " & $side
+      )
   var page: PdfDict
   page["Type"] = toPdf(PdfName("Page"))
   page["MediaBox"] = toPdf(@[toPdf(0), toPdf(0), toPdf(size.width), toPdf(size.height)])
@@ -176,12 +177,16 @@ proc writePage(
 proc addPage*(
     d: var PdfDocument, size: PageSize, content: sink string, resources = PdfDict()
 ) =
-  ## Writes a page and its content immediately. `content` is given unpacked:
-  ## the document packs it at its compression level when that makes the file smaller.
-  ## Supply direct objects in `resources`.
-  ## The media box starts at (0, 0). Dimensions must be positive and
-  ## representable at six decimal places. Invalid dimensions or resources
-  ## raise `PdfValueError`. Adding a page after `finish` is a programming error.
+  ## Writes a page and its content immediately. `content` holds PDF content
+  ## operators such as `0 0 m 72 72 l S`, not text to show, and is not checked.
+  ## It is given unpacked: the document packs it at its compression level when
+  ## that makes the file smaller.
+  ## `resources` can hold only direct objects. A document hands out no
+  ## references, so a `PdfRef` in it cannot work: it is written without an
+  ## error and names a missing or unrelated object.
+  ## The media box starts at (0, 0). Non-finite dimensions, dimensions outside
+  ## 0.000001 to 1e12 points and invalid resources raise
+  ## `PdfValueError`. Adding a page after `finish` is a programming error.
   d.writer.requireOpen()
   d.writePage(size, content, resources, {})
 

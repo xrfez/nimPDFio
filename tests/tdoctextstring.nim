@@ -1,6 +1,7 @@
 ## First failed with the text module missing. Removing individual byte bounds,
 ## scalar checks or mark disambiguation breaks the cases below.
 ## Dates first failed without PdfDate, then with digit, offset and range checks removed.
+## An impossible date did not say which field was wrong.
 ## Z00'00', hours-only offsets and trailing white space or NUL first raised PdfSyntaxError.
 ## Removing a Z-zero check, a Z apostrophe check, the hours-only sign or apostrophe check,
 ## or trailing-byte trimming breaks the date cases below.
@@ -304,6 +305,34 @@ block invalidDates:
   ]:
     doAssertRaises PdfSyntaxError:
       discard parsePdfDate("D:20240229150607" & zone)
+  for (value, field) in [
+    ("20241301", "month 13"),
+    ("20230229", "day 29"),
+    ("20260230", "day 30"),
+    ("2024010124", "hour 24"),
+    ("202401012360", "minute 60"),
+    ("20240101235960", "second 60"),
+    ("20240101235959+24'00'", "UTC offset in minutes 1440"),
+  ]:
+    try:
+      discard parsePdfDate(value)
+      doAssert false, "accepted " & value
+    except PdfSyntaxError as e:
+      doAssert e.msg == "PDF date out of range: " & field, e.msg
+  for (date, field) in [
+    (PdfDate(year: 10000), "year 10000"),
+    (PdfDate(year: 2026, month: 0), "month 0"),
+    (PdfDate(year: 2026, month: 2, day: 30), "day 30"),
+    (PdfDate(year: 1, hour: -1), "hour -1"),
+    (PdfDate(year: 1, minute: 60), "minute 60"),
+    (PdfDate(year: 1, second: 60), "second 60"),
+    (PdfDate(year: 1, offsetMinutes: some(-1440)), "UTC offset in minutes -1440"),
+  ]:
+    try:
+      discard formatPdfDate(date)
+      doAssert false, "accepted " & field
+    except PdfValueError as e:
+      doAssert e.msg == "PDF date out of range: " & field, e.msg
   for date in [
     PdfDate(year: 10000),
     PdfDate(year: -1),

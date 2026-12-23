@@ -3,6 +3,10 @@
 ## A default writer had no header. Removing the initialization assertion gave
 ## operation-specific errors or returned bytes. Omitting put's state check
 ## changed its error message. With the old temporary body the peak test fails.
+## Without room set aside for the whole object it fails too. Growing that room by
+## no more than the object, or moving to new room when the old has enough, fails
+## roomGrowsByHalf.
+## Giving every stream that room fails smallChunksStaySmall.
 ## Omitting rollback leaves an object prefix after a rejected stream dictionary.
 
 import std/[assertions, importutils, strutils]
@@ -143,14 +147,32 @@ when declared(getMaxMem):
     let baseline = getOccupiedMem()
     discard w.add(stream)
     let peak = getMaxMem() - baseline
-    # The pending string can grow again for its suffix. A separate serialized
-    # object body adds another full-sized allocation to that peak.
-    doAssert peak < 3 * size,
-      "temporary serialized stream raised peak bytes to " & $peak
+    # One copy, in the pending string. Growing that string again for the object's
+    # end needs 2.5 times the stream, a separate serialized body more still.
+    doAssert peak < size div 2 * 3, "a large stream was held twice: " & $peak
     doAssert w.take().len > size
 
   block streamPeak:
     writeLargeStream()
+
+block roomGrowsByHalf:
+  # Room for exactly one more object would move every earlier stream each time.
+  privateAccess(PdfWriter)
+  var w = initPdfWriter()
+  discard w.add(toPdf(PdfDict(), repeat('x', 4 * 1024 * 1024)))
+  let before = w.pending.len
+  discard w.add(toPdf(PdfDict(), repeat('y', 128 * 1024)))
+  doAssert w.pending.capacity >= before div 2 * 3, "room grew by one object only"
+  let start = addr w.pending[0]
+  discard w.add(toPdf(PdfDict(), repeat('z', 128 * 1024)))
+  doAssert addr(w.pending[0]) == start, "pending bytes moved though there was room"
+
+block smallChunksStaySmall:
+  # A program may keep the chunk of each of many small pages.
+  var w = initPdfWriter()
+  discard w.take()
+  discard w.add(toPdf(PdfDict(), "q\nQ"))
+  doAssert w.take().capacity < 1024, "a small stream got a large stream's margin"
 
 block largeOffsets:
   # Simulate an already drained prefix without allocating ten gigabytes.
