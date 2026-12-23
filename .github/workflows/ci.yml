@@ -44,6 +44,10 @@ jobs:
           echo "1a01337e704e18471cf5d584547ff82ce92cb54df1e44b25c5027c73cc67479f  $RUNNER_TEMP/nph.tar.gz" | sha256sum --check --strict -
           mkdir -p "$HOME/.local/bin" && tar -xzf "$RUNNER_TEMP/nph.tar.gz" -C "$HOME/.local/bin" nph
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install PDF checkers and renderers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qpdf poppler-utils mupdf-tools
       - name: Tests (the format guard included)
         run: nim test
       - run: nim nimPortable
