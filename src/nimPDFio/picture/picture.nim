@@ -70,13 +70,9 @@ proc render(
         dec depth
     else:
       c.begin(item.box, list.clips[item.clip.int].box)
-      var alpha = item.alpha.float64
       if item.kind == dkStroke:
         try:
-          let ink = stroker.stroke(
-            c, list, item, view.toPixels, view.width, view.height, points
-          )
-          alpha = min(alpha, 1.0) * ink
+          stroker.stroke(c, list, item, view.toPixels, view.width, view.height, points)
         except ValueError:
           inc result.skipped[item.kind]
           c.clear()
@@ -86,7 +82,7 @@ proc render(
       c.paint(
         item.kind == dkFill and item.evenOdd,
         list.paints[item.paint].rgb,
-        alpha,
+        item.alpha,
         result.rgba,
       )
 
@@ -97,10 +93,11 @@ proc picture*(
   ## including all picked members of compositing groups, in `skipped`.
   ## Invalid pens or dash patterns are counted as skipped. Strokes under a pixel
   ## wide fade to preserve their ink, and their caps and joins keep only their area.
-  ## When the transformed dash and gap lengths average under half a pixel in every
-  ## direction, the stroke is drawn solid with opacity scaled by its share of ink,
-  ## including the caps. This choice depends on the stroke and scale for the whole
-  ## picture and its tiles.
+  ## A dashed stroke is drawn dash by dash. Square caps, and round caps of a pen under
+  ## a pixel wide, close a gap no longer than they reach; a dash without length shows
+  ## its round or square cap. When dashes and gaps average under a quarter of a pixel
+  ## where the pen makes them shortest, the stroke is drawn solid at full opacity. This
+  ## depends on the stroke and the scale, never on the tile.
   ## Each item is smoothed by itself, so fills that share an edge can show a faint
   ## seam. Coverage is exact to a few bytes except where outlines cross or coincide
   ## within a pixel. A stroke that turns tighter than its pen is wide can gain up

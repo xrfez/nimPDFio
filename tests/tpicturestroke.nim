@@ -7,8 +7,12 @@
 ## Inflating a thin pen changes the smooth ring. Inflating a wide pen by two
 ## pixels pushes tight turns past the width bound.
 ## Restoring the dash budget skips a 1024-pixel line and a finely digitised path.
-## Stepping a fine pattern lets its phase affect the pixels. Treating coincident
-## points as dash segments loses the round dot.
+## Treating coincident points as dash segments loses the round dot.
+## A dashed stroke fails below when a pattern too fine to see is stepped, or is
+## judged where the pen stretches it most; when a gap under square or thin round caps
+## is opened, a hairline's caps are measured in the page's units, or an open end keeps
+## the gap after its last dash; when a square dot is left out or takes the direction of
+## another line; and when a run is broken while a dash of it is in sight.
 import std/[assertions, math, random]
 import nimPDFio/[geometry, draw/list, draw/build, picture/picture]
 import nimPDFio/picture/[coverage, stroke]
@@ -17,19 +21,14 @@ const
   Page = Box(x0: -100, y0: -100, x1: 100, y1: 100)
   View = PictureView(toPixels: IdentityMatrix, width: 16, height: 16)
 
-proc stroke(
-    b: var DrawBuilder,
-    style: StrokeStyle,
-    dashes: openArray[float32] = [],
-    alpha = 1'f32,
-) =
+proc stroke(b: var DrawBuilder, style: StrokeStyle, dashes: openArray[float32] = []) =
   b.addItem(
     DrawItem(
       kind: dkStroke,
       data: b.endPath().int32,
       paint: b.addPaint(Paint(rgb: [255'u8, 255, 255])),
       style: b.addStyle(style, dashes),
-      alpha: alpha,
+      alpha: 1,
     )
   )
 
@@ -38,13 +37,12 @@ proc chain(
     style: StrokeStyle,
     dashes: openArray[float32] = [],
     page = Page,
-    alpha = 1'f32,
 ): DrawList =
   var b = initDrawBuilder(page)
   b.moveTo(points[0])
   for i in 1 ..< points.len:
     b.lineTo(points[i])
-  b.stroke(style, dashes, alpha)
+  b.stroke(style, dashes)
   result = b.finish()
 
 proc render(list: DrawList, view = View): seq[byte] =
@@ -188,9 +186,8 @@ block subpixelDashes:
     view = PictureView(toPixels: IdentityMatrix, width: 1024, height: 8)
     img = picture(list, list.shown([]), view, 1024 * 8)
     solid = chain(Points, Style, page = WidePage).render(view)
-    ratio = img.rgba.alphaArea / solid.alphaArea
-  doAssert img.skipped[dkStroke] == 0 and abs(ratio - 0.5) <= 0.02,
-    "fine dashes paint half of the solid stroke's ink"
+  doAssert img.skipped[dkStroke] == 0 and img.rgba == solid,
+    "dashes too fine to see are the solid stroke"
   for x in [0, 512]:
     var tile = view
     tile.width = 512
@@ -214,43 +211,105 @@ block subpixelDashes:
   doAssert blank.rgba.alphaArea == 0 and blank.skipped[dkStroke] == 0,
     "a fine stroke outside the picture paints nothing"
 
-block dashThreshold:
+block dashLimit:
+  # Dashes and gaps of [3 2] average a quarter of a pixel at a scale of 0.1.
   const
-    WidePage = Box(x0: 0, y0: 0, x1: 1000, y1: 10)
-    Points = [Point(y: 4), Point(x: 1000, y: 4)]
-    Style = StrokeStyle(width: 2)
-    Pattern = [3'f32, 2]
-  let
-    solid = chain(Points, Style, page = WidePage)
-    dashed = chain(Points, Style, Pattern, WidePage)
-    phased = chain(Points, StrokeStyle(width: 2, dashPhase: 2), Pattern, WidePage)
-  var ratios: array[2, float64]
-  for i, scale in [0.18, 0.22]:
+    WidePage = Box(x0: 0, y0: 0, x1: 2000, y1: 40)
+    Points = [Point(y: 20), Point(x: 2000, y: 20)]
+    Style = StrokeStyle(width: 10)
+  proc ink(dashes: openArray[float32], scale: float): tuple[share: float, same: bool] =
     let
-      view = PictureView(toPixels: [scale, 0, 0, scale, 0, 2], width: 240, height: 5)
-      pixels = dashed.render(view)
-    ratios[i] = pixels.alphaArea / solid.render(view).alphaArea
-    doAssert abs(ratios[i] - 0.6) <= 0.03,
-      "dash ink stays near 60 percent across the threshold"
-    doAssert (phased.render(view) == pixels) == (i == 0),
-      "only dashes below the threshold lose their phase"
-  doAssert abs(ratios[1] - ratios[0]) <= 0.03, "no ink jump at the dash threshold"
+      view = PictureView(toPixels: [scale, 0, 0, scale, 0, 0], width: 240, height: 5)
+      solid = chain(Points, Style, page = WidePage).render(view)
+      dashed = chain(Points, Style, dashes, WidePage).render(view)
+    result = (dashed.alphaArea / solid.alphaArea, dashed == solid)
 
-block dashCapInk:
-  for cap, extra in [0.0, PI / 4, 1.0]:
-    let
-      style = StrokeStyle(width: 0.5, cap: cap.uint8)
-      solid = chain(Line, style).alphaArea
-      dashed = chain(Line, style, [0.2'f32, 0.7], alpha = 2).alphaArea
-      want = (0.2 + style.width * extra) / 0.9
-    doAssert abs(dashed / solid - want) <= 0.02,
-      "fine dash ink includes cap area and starts with clamped alpha"
+  # An odd count is the same pattern written twice.
+  for pattern in [@[3'f32, 2], @[3'f32, 2, 3, 2], @[2.5'f32]]:
+    doAssert ink(pattern, 0.09).same, "a pattern below the limit is drawn solid"
+    let share = if pattern.len == 1: 0.5 else: 0.6
+    doAssert abs(ink(pattern, 0.11).share - share) <= 0.02,
+      "a pattern above the limit is drawn dash by dash"
+
+block closedGaps:
+  const
+    LongPage = Box(x0: 0, y0: 0, x1: 1000, y1: 100)
+    Points = [Point(y: 20), Point(x: 800, y: 20)]
+  for cap in 1'u8 .. 2:
+    for scale in [0.25, 0.5]:
+      let
+        view = PictureView(toPixels: [scale, 0, 0, scale, 0, 0], width: 420, height: 25)
+        hairline = StrokeStyle(width: 0, cap: cap)
+        solid = chain(Points, hairline, page = LongPage).render(view).alphaArea
+        dashed = chain(Points, hairline, [3'f32, 1], LongPage).render(view).alphaArea
+      doAssert abs(dashed / solid - 1) <= 0.01, "a hairline's caps close its gaps"
+
+  # The caps of a thin round pen reach pi/4 of its width.
+  let thin = StrokeStyle(width: 0.8, cap: 1, dashPhase: 0.6)
+  doAssert abs(chain(Line, thin, [1'f32, 0.6]).alphaArea - chain(Line, thin).alphaArea) <=
+    0.02, "thin round caps close a gap"
+
+  # Those of a wide one are discs, with a notch between them.
+  let wide = chain(
+    [Point(x: -96.5, y: 8), Point(x: 100, y: 8)],
+    StrokeStyle(width: 12, cap: 1),
+    [100'f32, 9],
+  )
+  doAssert wide.render[(2 * 16 + 8) * 4 + 3] == 0, "wide round caps close no gap"
+
+  # The end of a line opens the gap it stops in, but not the one before.
+  let square = StrokeStyle(width: 2, cap: 2)
+  for (length, ink) in [(3.5'f32, 10.0), (4.5'f32, 13.0)]:
+    let list = chain([Line[0], Point(x: 4 + length, y: 8)], square, [3'f32, 1])
+    doAssert abs(list.alphaArea - ink) < 0.01, "a line ends with its last dash"
+  let late = chain(Line, StrokeStyle(width: 2, cap: 2, dashPhase: 3), [3'f32, 1])
+  doAssert abs(late.alphaArea - 14) < 0.01, "a gap never begins a line"
+
+block closedGapsAtCorners:
+  # A gap of a unit is half a pixel along the first line and three along the second.
   let
-    round = StrokeStyle(width: 2, cap: 1)
-    solid = chain(Line, round, alpha = 0.4)
-    dashed = chain(Line, round, [0'f32, 0.7], alpha = 0.4)
-  doAssert dashed.render == solid.render,
-    "fine round dashes cover at most the solid stroke"
+    view = PictureView(toPixels: [0.5, 0, 0, 3, 0, 0], width: 16, height: 16)
+    turn = [Point(x: 4, y: 1), Point(x: 14, y: 1), Point(x: 14, y: 1.5)]
+    butted = chain(turn[0 .. 1], StrokeStyle(width: 0, cap: 2), [9.5'f32, 9])
+    turned = chain(turn, StrokeStyle(width: 0, cap: 2), [9.5'f32, 1])
+  doAssert turned.render(view) == butted.render(view),
+    "a gap that opens after a corner is taken back to the dash before it"
+
+  # The last gap of a closed contour holds a corner just before the seam.
+  proc ring(dashes: openArray[float32]): seq[byte] =
+    var b = initDrawBuilder(Page)
+    b.moveTo(Point(x: 5, y: 4))
+    for p in [(12'f32, 4'f32), (12, 12), (4, 12), (4, 4)]:
+      b.lineTo(Point(x: p[0], y: p[1]))
+    b.closePath()
+    b.stroke(StrokeStyle(width: 2, cap: 2), dashes)
+    result = b.finish().render()
+
+  doAssert ring([30.5'f32, 1.5]) == ring([]),
+    "a gap closed at the seam keeps its corner"
+
+block squareDots:
+  let
+    long = [Point(x: -50, y: 8), Point(x: 50, y: 8)]
+    square = StrokeStyle(width: 2, cap: 2)
+  doAssert abs(chain(long, square, [0'f32, 4]).alphaArea - 16) < 0.01,
+    "dashes without length show their square caps"
+
+  # A contour that starts on a slope and ends on a level line, a dot at its seam.
+  const Dot = Point(x: 4, y: 4)
+  var b = initDrawBuilder(Page)
+  b.moveTo(Dot)
+  b.lineTo(Point(x: 34, y: 44))
+  b.lineTo(Point(x: 34, y: 4))
+  b.closePath()
+  b.stroke(square, [0'f32, 31])
+  let
+    along = [Point(x: 3.4, y: 3.2), Point(x: 4.6, y: 4.8)]
+    dots = b.finish().render()
+    want = chain(along, StrokeStyle(width: 2)).render()
+  for i in 0 ..< 256:
+    doAssert abs(dots[4 * i + 3].int - want[4 * i + 3].int) <= 2,
+      "a square dot points along the line it stands on"
 
 block manyDashSegments:
   const Segments = 1_100_000
@@ -463,8 +522,20 @@ block hairlineCorners:
     )
     doAssert list.render(tile) == whole[4 * i ..< 4 * i + 4], "a hairline has no spikes"
 
+proc steps(list: DrawList): int =
+  ## The rows, pixels and groups visited for the first item in 64 x 64 pixels.
+  var
+    c = initCoverage(64, 64, IdentityMatrix)
+    s: Stroker
+    points: seq[Vec] = @[]
+    rgba = newSeq[byte](4 * 64 * 64)
+  c.begin(list.items[0].box, Page)
+  s.stroke(c, list, list.items[0], IdentityMatrix, 64, 64, points)
+  c.paint(false, [0'u8, 0, 0], 1, rgba)
+  result = c.steps
+
 block work:
-  # Counted, not timed: rows, pixels and groups visited.
+  # Counted, not timed.
   proc steps(
       strokes: int, at = 0'f32, shape = 1'u8, dashes: openArray[float32] = []
   ): int =
@@ -483,16 +554,7 @@ block work:
     b.moveTo(Point(x: 1, y: 1))
     b.lineTo(Point(x: 1, y: 63))
     b.stroke(StrokeStyle(width: 0.7, cap: shape, join: 2 - shape), dashes)
-    let list = b.finish()
-    var
-      c = initCoverage(64, 64, IdentityMatrix)
-      s: Stroker
-      points: seq[Vec] = @[]
-      rgba = newSeq[byte](4 * 64 * 64)
-    c.begin(list.items[0].box, Page)
-    let ink = s.stroke(c, list, list.items[0], IdentityMatrix, 64, 64, points)
-    c.paint(false, [0'u8, 0, 0], ink, rgba)
-    result = c.steps
+    result = b.finish().steps
 
   let (few, many) = (steps(2_000), steps(20_000))
   doAssert many < 20_000 * 6 * 30, "a dense stroke costs a few steps for each segment"
@@ -506,6 +568,45 @@ block work:
       long = steps(20_000, dashes = pattern)
     doAssert long > short and long < 11 * short,
       "work for visible and fine dashes grows linearly"
+
+block fineDashWork:
+  let upright = [Point(x: 8, y: 0), Point(x: 8, y: 16)]
+  proc stretched(k: float32, dashes: openArray[float32]): DrawList =
+    chain(upright, StrokeStyle(width: 1, pen: [k, 0, 0, 1 / k]), dashes)
+
+  doAssert stretched(1e5, [3'f32, 2]).render == stretched(1e5, []).render,
+    "a pattern too fine along its line is solid, however far the pen stretches it"
+  doAssert stretched(1e5, [3'f32, 2]).steps <= stretched(1e2, [3'f32, 2]).steps,
+    "and takes no more work"
+
+  var many = newSeq[float32](100_000)
+  for d in many.mitems:
+    d = 1 / 100_000
+  let style = StrokeStyle(width: 2)
+  doAssert chain(Line, style, many).steps <= chain(Line, style, [0.5'f32, 0.5]).steps,
+    "the count of numbers in a pattern adds no work"
+
+block closedGapTiles:
+  # A run broken in sight ends its sides elsewhere, which moves a few pixels by a byte.
+  for i in 0 ..< 120:
+    let
+      slope = 0.31 + 0.017 * i.float
+      list = chain(
+        [Point(x: -90, y: 8 - 98 * slope), Point(x: 99, y: 8 + 91 * slope)],
+        StrokeStyle(width: 9, cap: 2, dashPhase: 0.37 * i.float),
+        [40'f32, 2],
+      )
+      whole = list.render
+    for corner in 0 ..< 16:
+      let
+        (x, y) = (4 * (corner mod 4), 4 * (corner div 4))
+        view =
+          PictureView(toPixels: [1.0, 0, 0, 1, -x.float, -y.float], width: 4, height: 4)
+        tile = list.render(view)
+      for row in 0 ..< 4:
+        let at = 4 * ((y + row) * 16 + x)
+        doAssert whole[at ..< at + 16] == tile[16 * row ..< 16 * row + 16],
+          "closed gaps look the same in every tile"
 
 block longDashes:
   # A line of a million dashes, seen through tiles at its middle.

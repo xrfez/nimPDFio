@@ -8,7 +8,11 @@ import ./coverage
 type
   Pen = object
     shape, metric, inverseShape: Matrix
-    radius, reach, widest: float64
+    radius, reach: float64
+    widest, narrowest: float64 ## The most and the least it stretches a length.
+    closes: float64
+      ## The longest gap closed by its caps, in pixels for a hairline, else in the
+      ## pen's units.
     style: StrokeStyle
     origin, extent: Vec
     thin: bool ## Under a pixel wide in every direction.
@@ -28,9 +32,14 @@ type
     period, phase, cycle: float64
     index: int
 
+  Run = object ## Dashes drawn as one line, since caps close the gaps between them.
+    points: seq[Vec]
+    inked: int ## Points up to the end of the last dash.
+    along: Vec ## The direction of the line it began on, in the pen's frame.
+
   Stroker* = object
-    ## Reusable buffers for the current dash and the dash crossing a closed seam.
-    run, first: seq[Vec]
+    ## Reusable buffers for the current run and the run crossing a closed seam.
+    run, first: Run
     ends: seq[float64] ## Where each dash and gap of the pattern ends.
 
 const Edge = float64(1 shl 30)
@@ -94,16 +103,21 @@ proc cap(c: var Coverage, p: Pen, centre, dir: Vec): Section =
     result = section(centre + p.offset(dir) * beyond, n)
     c.edge(result.plus, result.minus)
 
-proc dot(c: var Coverage, p: Pen, centre: Vec) =
-  # A line without length shows only its round caps.
-  if p.style.cap == 1:
-    if p.thin:
-      let
-        start = c.cap(p, centre, Vec(x: -1))
-        finish = c.cap(p, centre, Vec(x: 1))
-      c.connect(Section(plus: start.minus, minus: start.plus), finish)
-    else:
-      c.arc(p, centre, Vec(x: 1), Vec(x: 1), TAU)
+proc dot(c: var Coverage, p: Pen, centre, along: Vec) =
+  # A line without length shows its caps. Square ones need a direction, which only a
+  # dash has. Without it they have no area.
+  if p.style.cap == 1 and not p.thin:
+    c.arc(p, centre, Vec(x: 1), Vec(x: 1), TAU)
+  elif p.style.cap != 0:
+    let
+      dir =
+        if p.style.cap == 2:
+          along
+        else:
+          Vec(x: 1)
+      start = c.cap(p, centre, dir * -1)
+      finish = c.cap(p, centre, dir)
+    c.connect(Section(plus: start.minus, minus: start.plus), finish)
 
 proc outside(c: var Coverage, p: Pen, at, u, v: Vec, denom: float64) =
   # Join the outer sides of a turn from direction `u` to `v`, seen from the corner.
@@ -186,15 +200,18 @@ proc corner(
         c.edge(at, finish)
     result = (prev, next)
 
-proc outline(c: var Coverage, p: Pen, pts: openArray[Vec], closed: bool) =
-  # Repeated points have no direction, not even across a closed seam.
+proc outline(
+    c: var Coverage, p: Pen, pts: openArray[Vec], closed: bool, along = Vec()
+) =
+  # Repeated points have no direction, not even across a closed seam. A dash without
+  # length brings that of its line in `along`.
   var
     i = 1
     last = pts.high
   while i <= last and p.segment(pts[i] - pts[0]).length == 0:
     inc i
   if i > last:
-    c.dot(p, pts[0])
+    c.dot(p, pts[0], along)
   else:
     while closed and p.segment(pts[0] - pts[last]).length == 0:
       dec last
@@ -239,12 +256,12 @@ func initPen(style: StrokeStyle, m: Matrix, width, height: int): Pen =
     origin: Vec(x: -m[4], y: -m[5]),
     extent: Vec(x: width.float64, y: height.float64),
   )
-  # The largest singular value bounds the pen's width in every direction.
-  result.widest =
-    0.5 * (
-      Vec(x: shape[0] + shape[3], y: shape[1] - shape[2]).length +
-      Vec(x: shape[0] - shape[3], y: shape[1] + shape[2]).length
-    )
+  # The singular values bound the pen's width in every direction.
+  let
+    turning = Vec(x: shape[0] + shape[3], y: shape[1] - shape[2]).length
+    mirroring = Vec(x: shape[0] - shape[3], y: shape[1] + shape[2]).length
+  result.widest = 0.5 * (turning + mirroring)
+  result.narrowest = 0.5 * abs(turning - mirroring)
   result.thin = result.widest * style.width < 1
   if style.width == 0:
     # A hairline is a device pixel wide, but its dashes still use the page's units.
@@ -257,6 +274,11 @@ func initPen(style: StrokeStyle, m: Matrix, width, height: int): Pen =
       result.style.join = 2
   else:
     result.reach = result.widest * result.radius
+  # Only caps drawn as straight extensions close a gap.
+  if style.cap == 2:
+    result.closes = 2 * result.radius
+  elif style.cap == 1 and result.thin:
+    result.closes = PI / 2 * result.radius
   if result.thin:
     result.gentle = 1.5 # Up to 60 degrees a mitre adds under 1/50 pixel of area.
   else:
@@ -279,21 +301,6 @@ proc dash(s: var Stroker, dashes: openArray[float32], phase: float64): Pattern =
     )
   result.phase = floorMod(phase, result.period)
 
-func dashInk(s: Stroker, p: Pen, period: float64): float64 =
-  # Both caps together add the area of a disk or a square for each dash.
-  let capWidth =
-    case p.style.cap
-    of 1:
-      PI / 4
-    of 2:
-      1.0
-    else:
-      0.0
-  var drawn = s.ends[0]
-  for i in countup(2, s.ends.high, 2):
-    drawn += s.ends[i] - s.ends[i - 1]
-  min(1.0, (drawn + (s.ends.len div 2).float64 * p.style.width * capWidth) / period)
-
 func seek(s: Stroker, pattern: var Pattern, distance: float64) =
   # Start the next segment that far into the pattern.
   pattern.phase = floorMod(distance, pattern.period)
@@ -315,6 +322,10 @@ func startOf(s: Stroker, pattern: Pattern): float64 {.inline.} =
 func stopOf(s: Stroker, pattern: Pattern): float64 {.inline.} =
   pattern.cycle * pattern.period + s.ends[pattern.index] - pattern.phase
 
+func gap(s: Stroker, pattern: Pattern): float64 {.inline.} =
+  # The length of the gap at `index`, which is odd.
+  s.ends[pattern.index] - s.ends[pattern.index - 1]
+
 func advance(s: Stroker, pattern: var Pattern) {.inline.} =
   inc pattern.index
   if pattern.index == s.ends.len:
@@ -323,12 +334,13 @@ func advance(s: Stroker, pattern: var Pattern) {.inline.} =
 
 proc finishRun(s: var Stroker, c: var Coverage, p: Pen, seam: var bool) =
   # The run that starts at a closed seam waits for the one that ends there.
-  if s.run.len > 0:
+  if s.run.points.len > 0:
+    s.run.points.setLen(s.run.inked)
     if seam:
       swap(s.first, s.run)
     else:
-      c.outline(p, s.run, false)
-    s.run.setLen(0)
+      c.outline(p, s.run.points, false, s.run.along)
+    s.run.points.setLen(0)
   seam = false
 
 func visible(p: Pen, a, delta: Vec): tuple[first, last: float64] =
@@ -349,6 +361,18 @@ func visible(p: Pen, a, delta: Vec): tuple[first, last: float64] =
   if result.first > result.last:
     result = (1.0, 1.0)
 
+func cycleInSight(pattern: Pattern, reached, first, last, total: float64): float64 =
+  # The repetition to go on with: one before the line comes into sight or, once it has
+  # left, before its end.
+  let target =
+    if reached < first:
+      first
+    elif reached > last:
+      total
+    else:
+      reached
+  result = floor((target + pattern.phase) / pattern.period) - 1
+
 proc dashLine(
     s: var Stroker,
     c: var Coverage,
@@ -358,11 +382,19 @@ proc dashLine(
     seam: var bool,
 ) =
   # Step over whole dashes out of sight, never over the first or the last one: their
-  # runs may turn a corner. What is drawn is then the same in every picture.
+  # runs may turn a corner. A run is left only after a dash that is all out of sight,
+  # so what is drawn is the same in every picture.
   let
     delta = b - a
     total = p.metric.linear(delta).length
     shown = p.visible(a, delta)
+    first = shown.first * total
+    last = shown.last * total
+    closes =
+      if p.style.width == 0:
+        p.closes * total / delta.length
+      else:
+        p.closes
   template at(distance: float64): Vec =
     if distance <= 0:
       a
@@ -373,31 +405,29 @@ proc dashLine(
 
   var distance = 0.0
   while distance < total:
-    let stop = s.stopOf(pattern)
-    if pattern.index mod 2 == 0:
-      if s.run.len == 0:
-        s.run.add(at(distance))
-      s.run.add(at(stop))
+    let
+      stop = s.stopOf(pattern)
+      isDash = pattern.index mod 2 == 0
+    if isDash or (s.run.points.len > 0 and s.gap(pattern) <= closes):
+      if s.run.points.len == 0:
+        s.run.points.add(at(distance))
+        s.run.along = p.segment(delta).dir
+      s.run.points.add(at(stop))
+      if isDash:
+        s.run.inked = s.run.points.len
     else:
       s.finishRun(c, p, seam)
     if stop > total:
       distance = total
     else:
       s.advance(pattern)
-      let
-        reached = s.startOf(pattern)
-        target =
-          if reached < shown.first * total:
-            shown.first * total
-          elif reached > shown.last * total:
-            total
-          else:
-            reached
-        cycle = floor((target + pattern.phase) / pattern.period) - 1
-      if cycle > pattern.cycle:
-        s.finishRun(c, p, seam)
-        pattern.cycle = cycle
-        pattern.index = 0
+      let reached = s.startOf(pattern)
+      if s.run.points.len == 0 or (isDash and (reached < first or distance > last)):
+        let cycle = pattern.cycleInSight(reached, first, last, total)
+        if cycle > pattern.cycle:
+          s.finishRun(c, p, seam)
+          pattern.cycle = cycle
+          pattern.index = 0
       distance = s.startOf(pattern)
   pattern.phase += total - pattern.cycle * pattern.period
   pattern.cycle = 0
@@ -438,8 +468,8 @@ proc pieces(
     a = pts[0]
   if dashed:
     s.seek(pattern, pattern.phase)
-  s.first.setLen(0)
-  s.run.setLen(0)
+  s.first.points.setLen(0)
+  s.run.points.setLen(0)
   for i in 1 .. pts.high + ord(closed):
     let
       b = pts[i mod pts.len]
@@ -452,18 +482,23 @@ proc pieces(
     if dashed:
       s.dashLine(c, p, start, finish, pattern, seam)
     else:
-      if s.run.len == 0:
-        s.run.add(start)
-      s.run.add(finish)
+      if s.run.points.len == 0:
+        s.run.points.add(start)
+      s.run.points.add(finish)
+      s.run.inked = s.run.points.len
     if finish != b:
       s.finishRun(c, p, seam)
       if dashed:
         s.seek(pattern, before + p.metric.linear(b - a).length)
     a = b
-  if s.first.len > 0:
-    s.run.add(s.first)
-  if s.run.len > 0:
-    c.outline(p, s.run, seam)
+  if s.run.points.len == 0:
+    swap(s.run, s.first)
+  elif s.first.points.len > 0:
+    s.run.points.add(s.first.points)
+  elif not seam:
+    s.run.points.setLen(s.run.inked)
+  if s.run.points.len > 0:
+    c.outline(p, s.run.points, seam, s.run.along)
   elif dashed and pts.allIt(it == pts[0]):
     c.outline(p, pts, closed)
 
@@ -495,9 +530,10 @@ proc stroke*(
     m: Matrix,
     width, height: int,
     points: var seq[Vec],
-): float64 =
+) =
   ## Add the outlines of a stroke in a picture of `width` by `height` pixels.
-  ## Multiply the clamped item alpha by the returned fraction before painting.
+  ## Dashes and gaps that average under a quarter of a pixel, where the pen makes them
+  ## shortest, are drawn as a solid line.
   ## Raise ValueError for an invalid pen or dash pattern.
   let
     style = list.styles[item.style]
@@ -505,13 +541,11 @@ proc stroke*(
     first = style.dashFirst.int
     path = PathId(item.data)
   var pattern: Pattern
-  result = 1
   if style.dashCount > 0:
     pattern = s.dash(
       list.dashes.toOpenArray(first, first + style.dashCount.int - 1), style.dashPhase
     )
-    if p.widest * pattern.period / s.ends.len.float64 < 0.5:
-      result = s.dashInk(p, pattern.period)
+    if p.narrowest * pattern.period / s.ends.len.float64 < 0.25:
       s.ends.setLen(0)
   else:
     s.ends.setLen(0)
