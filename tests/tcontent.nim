@@ -3,7 +3,8 @@
 ## Lines and rectangles were absent. Removing the dimension and RGB checks
 ## separately admitted invalid operands.
 ## Removing the byte checkpoint broke rollback for text, lines and fills.
-## The black line inside a coloured scope originally lacked a colour reset.
+## Setting black in line again draws a black line inside a red scope. fillRect took
+## only an array, and one that sets the fill colour outside q and Q leaks it.
 ## The default content used a thread-local value and could not run in the VM.
 ## Re-exporting takeBytes made the internal transfer part of the facade.
 
@@ -48,12 +49,12 @@ block invalidText:
 
 block ruledRow:
   var c: Content
-  c.fillRect(-1.5, 0, 1e12, 1e-6, [0.0, 0.25, 1.0])
+  c.fillRect(-1.5, 0, 1e12, 1e-6, rgb(0, 0.25, 1))
   c.line(-0.0, 1e-6, -1.5, 1e12, 0.5)
   c.text(10, 20, sfCourier, 8, "Row")
   doAssert c.bytes == """
 q 0 0.25 1 rg -1.5 0 1000000000000 0.000001 re f Q
-q 0 G 0.5 w 0 0.000001 m -1.5 1000000000000 l S Q
+q 0.5 w 0 0.000001 m -1.5 1000000000000 l S Q
 BT /Courier 8 Tf 10 20 Td (Row) Tj ET
 """
 
@@ -61,7 +62,7 @@ block invalidDrawing:
   var c: Content
   c.line(1, 2, 3, 4, 1)
   let before = c
-  const black = [0.0, 0.0, 0.0]
+  const black = grey(0)
   for bad in [0.0, -1.0, 1e-9, 1e13, NaN, Inf, -Inf]:
     doAssertRaises PdfValueError:
       c.line(0, 1, 2, 3, bad)
@@ -83,21 +84,46 @@ block invalidDrawing:
     doAssertRaises PdfValueError:
       c.fillRect(0, bad, 2, 3, black)
   for bad in [-0.1, 1.1, Inf, -Inf, NaN]:
-    for i in 0 .. 2:
-      var rgb = black
-      rgb[i] = bad
+    for color in [
+      grey(bad),
+      rgb(bad, 0, 0),
+      rgb(0, bad, 0),
+      rgb(0, 0, bad),
+      cmyk(bad, 0, 0, 0),
+      cmyk(0, 0, 0, bad),
+    ]:
       doAssertRaises PdfValueError:
-        c.fillRect(0, 1, 2, 3, rgb)
+        c.fillRect(0, 1, 2, 3, color)
   doAssert c == before
 
 block decimalOperands:
   var c: Content
   c.line(-0.0000004, 0.9999999, 999999999999.875, -1.2345678, 1.000001)
-  doAssert c.bytes == "q 0 G 1.000001 w 0 1 m 999999999999.875 -1.234568 l S Q\n"
+  doAssert c.bytes == "q 1.000001 w 0 1 m 999999999999.875 -1.234568 l S Q\n"
   c.saved:
     c.setStroke(rgb(0, 1, 0))
     c.line(1, 2, 3, 4, 1)
-  doAssert c.bytes.endsWith("q 0 G 1 w 1 2 m 3 4 l S Q\nQ\n")
+  doAssert c.bytes.endsWith("q 1 w 1 2 m 3 4 l S Q\nQ\n")
+
+block oneWayToGiveAColour:
+  var c: Content
+  c.saved:
+    c.setStroke(rgb(1, 0, 0))
+    c.line(0, 0, 1, 1, 2)
+    c.fillRect(0, 0, 1, 1, rgb(1, 0, 0))
+    c.fillRect(0, 0, 1, 1, grey(0.5))
+    c.fillRect(0, 0, 1, 1, cmyk(0, 0.25, 0.5, 1))
+  doAssert c.bytes == """
+q
+1 0 0 RG
+q 2 w 0 0 m 1 1 l S Q
+q 1 0 0 rg 0 0 1 1 re f Q
+q 0.5 g 0 0 1 1 re f Q
+q 0 0.25 0.5 1 k 0 0 1 1 re f Q
+Q
+"""
+  doAssert not compiles(c.fillRect(0, 0, 1, 1, [1.0, 0.0, 0.0])),
+    "a second spelling for a colour"
 
 static:
   doAssert not declared(takeBytes), "the facade exported takeBytes"
@@ -120,4 +146,4 @@ const savedLine = block:
     c.line(1, 2, 3, 4, 1)
   c.bytes
 
-doAssert savedLine == "q\nq 0 G 1 w 1 2 m 3 4 l S Q\nQ\n"
+doAssert savedLine == "q\nq 1 w 1 2 m 3 4 l S Q\nQ\n"

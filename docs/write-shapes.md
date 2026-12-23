@@ -80,9 +80,10 @@ For a long open stroke, pass an array or sequence of pairs of floats to
 ## Styles and limits
 
 Use `grey`, `rgb` or `cmyk` with components from 0 to 1 for `setStroke`
-and `setFill`. Text uses the fill colour. The `line` shortcut always
-selects black and takes its own width. It keeps the dashes, caps and stroke
-opacity in force. `fillRect` selects its own RGB fill.
+and `setFill`. Text uses the fill colour. `stroke`, `polyline` and `line` use
+the stroke colour. Both colours are black until you set them. `line` takes its
+own width and keeps the dashes, caps and stroke opacity in force. `fillRect`
+takes its own colour and leaves the fill colour as it was.
 
 The default stroke is solid, one point wide, with butt caps, mitre joins
 and a mitre limit of 10. `setLine` accepts zero for a device hairline.

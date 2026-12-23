@@ -261,7 +261,7 @@ proc plot(c: var Content, p: PdfPath) {.raises: [PdfValueError].} =
     c.fillStroke(p)
     c.polyline([(0.0, 0.0), (1.0, 1.0)])
     c.line(0, 0, 1, 1, 1)
-    c.fillRect(0, 0, 1, 1, [0.0, 0.0, 0.0])
+    c.fillRect(0, 0, 1, 1, rgb(0, 0, 0))
     c.text(0, 0, sfCourier, 8, "x")
 
 block narrowRaises:
@@ -284,7 +284,7 @@ proc leaveEarly(c: var Content, caught: bool) =
   doAssert false, "did not return"
 
 block otherExits:
-  const drawn = "q\nq 0 G 1 w 0 0 m 1 1 l S Q\nQ\n"
+  const drawn = "q\nq 1 w 0 0 m 1 1 l S Q\nQ\n"
   for caught in [false, true]:
     var c: Content
     c.leaveEarly(caught)
@@ -300,7 +300,7 @@ block otherExits:
   keeps(IndexDefect)
   keeps(IOError)
 
-const Line = "q 0 G 1 w 1 2 m 3 4 l S Q\n"
+const Line = "q 1 w 1 2 m 3 4 l S Q\n"
 
 const ChangedTarget =
   "the target of saved changed inside the block: it ended on another Content than it began on"

@@ -374,7 +374,7 @@ q
 BT /Courier 10 Tf 0 0 Td (a) Tj ET
 q
 /GS2 gs
-q 0 G 1 w 0 0 m 1 2 l S Q
+q 1 w 0 0 m 1 2 l S Q
 Q
 /GS1 gs
 Q

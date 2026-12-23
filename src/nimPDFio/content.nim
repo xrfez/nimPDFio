@@ -60,6 +60,10 @@ type
     space: ColorSpace
     channels: array[4, float64]
 
+const
+  FillOperators: array[ColorSpace, string] = ["g", "rg", "k"]
+  StrokeOperators: array[ColorSpace, string] = ["G", "RG", "K"]
+
 func `==`*(a, b: Content): bool =
   ## Compares operators, resources and open scopes independently of cache layout.
   a.stream == b.stream and a.open.len == b.open.len and a.fonts == b.fonts and
@@ -210,6 +214,11 @@ proc addRect(dst: var string, x, y, w, h: float64) =
   dst.addNumber(h, 1e-6)
   dst.add "re "
 
+proc addColor(dst: var string, color: PdfColor, operators: array[ColorSpace, string]) =
+  for i in 0 ..< [1, 3, 4][color.space.ord]:
+    dst.addNumber(color.channels[i], 0, 1)
+  dst.add operators[color.space]
+
 proc text*(
     c: var Content, x, y: float64, font: StandardFont, size: float64, s: string
 ) =
@@ -234,12 +243,14 @@ proc text*(
   c.fonts.incl font
 
 proc line*(c: var Content, x0, y0, x1, y1, width: float64) =
-  ## Strokes a black line of the given width between two points. Inside `saved`
-  ## it takes the dashes, line caps, stroke opacity, clip and transform in force.
+  ## Strokes a line of the given width between two points in the current stroke
+  ## colour, which is black until `setStroke`. The dashes, line caps, stroke
+  ## opacity, clip and transform in force apply too. The width set by `setLine`
+  ## does not, and stays as it was.
   ## Raises `PdfValueError` without changing `c` for non-finite operands,
   ## magnitudes above 1e12 or a width below 0.000001 points.
   appendTo c.stream:
-    c.stream.add "q 0 G "
+    c.stream.add "q "
     c.stream.addNumber(width, 1e-6)
     c.stream.add "w "
     c.stream.addPoint(x0, y0)
@@ -247,16 +258,16 @@ proc line*(c: var Content, x0, y0, x1, y1, width: float64) =
     c.stream.addPoint(x1, y1)
     c.stream.add "l S Q\n"
 
-proc fillRect*(c: var Content, x, y, w, h: float64, rgb: array[3, float64]) =
-  ## Fills a rectangle from its lower left corner in DeviceRGB. Each channel
-  ## must be between 0 and 1 inclusive, and each dimension at least 0.000001 points.
-  ## All numbers must be finite with magnitude at most 1e12. Invalid input raises
-  ## `PdfValueError` without changing `c`.
+proc fillRect*(c: var Content, x, y, w, h: float64, color: PdfColor) =
+  ## Fills a rectangle from its lower left corner in `color` and leaves the
+  ## current fill colour as it was. Components of `color` must be between 0 and 1
+  ## inclusive, and each dimension at least 0.000001 points. All numbers must be
+  ## finite with magnitude at most 1e12. Invalid input raises `PdfValueError`
+  ## without changing `c`.
   appendTo c.stream:
     c.stream.add "q "
-    for channel in rgb:
-      c.stream.addNumber(channel, 0, 1)
-    c.stream.add "rg "
+    c.stream.addColor(color, FillOperators)
+    c.stream.add ' '
     c.stream.addRect(x, y, w, h)
     c.stream.add "f Q\n"
 
@@ -399,17 +410,16 @@ func cmyk*(cyan, magenta, yellow, black: float64): PdfColor {.inline.} =
 proc select(c: var Content, color: PdfColor, operators: array[ColorSpace, string]) =
   c.requireSaved()
   appendTo c.stream:
-    for i in 0 ..< [1, 3, 4][color.space.ord]:
-      c.stream.addNumber(color.channels[i], 0, 1)
-    c.stream.add operators[color.space]
+    c.stream.addColor(color, operators)
+    c.stream.add '\n'
 
 proc setFill*(c: var Content, color: PdfColor) {.inline.} =
   ## Sets the fill and text colour inside `saved`. Components must be in [0, 1].
-  c.select(color, ["g\n", "rg\n", "k\n"])
+  c.select(color, FillOperators)
 
 proc setStroke*(c: var Content, color: PdfColor) {.inline.} =
   ## Sets the stroke colour inside `saved`. Components must be in [0, 1].
-  c.select(color, ["G\n", "RG\n", "K\n"])
+  c.select(color, StrokeOperators)
 
 proc alpha(n: float64): float64 =
   # Intern the value that will appear in the file, including rounded endpoints.

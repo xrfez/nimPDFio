@@ -53,7 +53,7 @@ proc writeSquares(path: string) =
   var report = initPdfDocument(title = "Squares")
   for page in 1..PageCount:
     var c: Content
-    c.fillRect(Left, HeaderRule, Right - Left, Top - HeaderRule, [0.9, 0.93, 1.0])
+    c.fillRect(Left, HeaderRule, Right - Left, Top - HeaderRule, rgb(0.9, 0.93, 1.0))
     c.rightText(NumberRight, HeaderRule + 8, sfCourierBold, "Number")
     c.rightText(SquareRight, HeaderRule + 8, sfCourierBold, "Square")
     c.line(Left, HeaderRule, Right, HeaderRule, 1)

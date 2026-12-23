@@ -18,7 +18,7 @@ import nimPDFio
 var report = initPdfDocument(title = "Squares")
 for page in 1..2:
   var c: Content
-  c.fillRect(48, 712, 516, 26, [0.9, 0.93, 1.0])
+  c.fillRect(48, 712, 516, 26, rgb(0.9, 0.93, 1.0))
   c.text(56, 720, sfCourierBold, 12, "Number")
   c.text(512, 720, sfCourierBold, 12, "Square")
   c.line(48, 712, 564, 712, 1)

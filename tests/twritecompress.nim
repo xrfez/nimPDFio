@@ -119,7 +119,7 @@ block sameBytes:
   doAssert pdf == written([page, page], 1)
   # Pinned, so that every platform must give these very bytes.
   let pinned = (pdf.len, adler32(pdf.bytesOf))
-  doAssert pinned == (1370, 329124876'u32), "other bytes: " & $pinned
+  doAssert pinned == (1364, 3538033225'u32), "other bytes: " & $pinned
 
 when declared(getOccupiedMem):
   proc addLargePage() =
