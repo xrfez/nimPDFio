@@ -6,6 +6,7 @@
 ## Metadata and input checks were removed separately.
 ## The Content overload was missing. Disabling font reuse and empty font
 ## omission separately broke the page resources. The README table was missing.
+## Adding a Content copied its bytes and kept the original.
 ## The drawing example of docs/ was compiled by no test.
 
 import std/[assertions, macros, strutils]
@@ -152,6 +153,26 @@ block retainedMemory:
   doAssert peak < 512 * 1024, "retained page data"
   d.finish()
   doAssert d.take().endsWith("%%EOF\n")
+
+when declared(getMaxMem): # Missing with -d:useMalloc, as under AddressSanitizer.
+  proc addLargePage() =
+    var doc = initPdfDocument()
+    var c: Content
+    var p: PdfPath
+    for _ in 1 .. 1000:
+      p.rect(1, 2, 3, 4)
+    while c.bytes.len < 8 * 1024 * 1024:
+      c.fill(p)
+    let size = c.bytes.len
+    let (used, peak) = (getOccupiedMem(), getMaxMem())
+    doc.addPage(Sheet, c)
+    # The writer's own bytes stay, with room to grow, and the page's are freed.
+    # Collecting them takes about four times the page. A copy adds one more.
+    doAssert getOccupiedMem() - used < size, "page kept after its last use"
+    doAssert getMaxMem() - peak < size div 2 * 9, "page copied on its way"
+
+  block movedContent:
+    addLargePage()
 
 proc fontPages(): string =
   var doc = initPdfDocument()

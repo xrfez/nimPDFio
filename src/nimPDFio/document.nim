@@ -157,14 +157,16 @@ proc addPage*(
   ## raise `PdfValueError`. Adding a page after `finish` is a programming error.
   d.writePage(size, content, resources, {})
 
-proc addPage*(d: var PdfDocument, size: PageSize, content: Content) =
+proc addPage*(d: var PdfDocument, size: PageSize, content: sink Content) =
   ## Writes a page immediately with exactly the fonts and opacity pairs used
   ## by `content`. Each resource is shared across pages in this document.
   ## Finish all `saved` blocks before calling or `PdfValueError` is raised.
   ## The media box starts at (0, 0). Non-finite dimensions or dimensions outside
   ## 0.000001 to 1e12 points raise `PdfValueError`. Adding after `finish` is a
-  ## programming error.
-  d.writePage(size, content.bytes, PdfDict(), content.fonts, content.opacities)
+  ## programming error. A last use of `content` transfers its bytes to the writer.
+  var page = content
+  let bytes = page.takeBytes()
+  d.writePage(size, bytes, PdfDict(), page.fonts, page.opacities)
 
 proc take*(d: var PdfDocument): string {.inline.} =
   ## Transfers pending file bytes. Store each chunk in order, including the

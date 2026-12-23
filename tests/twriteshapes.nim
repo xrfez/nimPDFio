@@ -6,10 +6,17 @@
 ## PdfPath and saved were missing. Removing the current point, scope, number,
 ## dash or polyline checks separately admits invalid drawing operations.
 ## Disabling rollback leaves partial operators after an exception.
+## Without the target check, saved closed the wrong page. Matching only the
+## byte offset also let two pages close each other's blocks. Copying the whole
+## drawing through a ref stranded an open block after indexed self-assignment.
+## Catching every CatchableError widened the effects and discarded drawings.
+## Painting an empty path raised. Removing its no-op check emitted a bare
+## paint operator. The number check was missing for magnitudes below 1e-38.
 
 import std/[assertions, math, paths, strutils]
 from std/colors import Color, `$`
 import nimPDFio
+from nimPDFio/content import takeBytes
 
 template rejected(target, body: untyped) =
   block:
@@ -121,11 +128,21 @@ block tinyScale:
     ["0.0000001", "0", "0", "0.0000001", "0", "0"]
   doAssert matrix(1.5e-9, -2e-10, 1e12, -0.1, 1e-7, 0.1234567) ==
     ["0.0000000015", "-0.0000000002", "1000000000000", "-0.1", "0", "0.123457"]
-  for bits in [1'u64, 0x3C00_0000_0000_0001'u64, 0xBE12_3456_789A_BCDE'u64]:
+  for bits in [0x3C00_0000_0000_0001'u64, 0xBE12_3456_789A_BCDE'u64]:
     let n = cast[float64](bits)
     let word = matrix(1, n, 0, 1, 0, 0)[1]
     doAssert parseFloat(word) == n, "not exact"
     doAssert word.allCharsInSet({'-', '.', '0' .. '9'}), "exponent in " & word
+
+block transformLimit:
+  for n in [1e-38, 1.1754943508222875e-38, -1.1754943508222875e-38]:
+    let word = matrix(1, n, 0, 1, 0, 0)[1]
+    doAssert word.len < 64 and parseFloat(word) == n, "small transform lost precision"
+  var c: Content
+  c.saved:
+    for bad in [1e-39, -1e-39, 1e-300]:
+      rejected(c):
+        c.transform(1, 0, 0, bad, 0, 0)
 
 block invalidPath:
   var p: PdfPath
@@ -140,12 +157,6 @@ block invalidPath:
     p.moveTo(1, Inf)
   rejected(p):
     p.rect(1, 2, 3, 0)
-  rejected(c):
-    c.stroke(p)
-  rejected(c):
-    c.fill(p)
-  rejected(c):
-    c.fillStroke(p)
   rejected(c):
     c.polyline([])
   rejected(c):
@@ -217,6 +228,198 @@ block earlyExit:
       c.setLine()
       break done
   doAssert c.bytes == "q\n1 w 0 J 0 j 10 M\nQ\n"
+  for _ in 1 .. 1:
+    c.saved:
+      c.setLine()
+      continue
+  doAssert c.bytes == repeat("q\n1 w 0 J 0 j 10 M\nQ\n", 2)
+
+proc plot(c: var Content, p: PdfPath) {.raises: [PdfValueError].} =
+  ## Every drawing call, in a proc that promises to raise one type.
+  c.saved:
+    c.transform(1, 0, 0, 1, 0, 0)
+    c.clip(p)
+    c.setLine()
+    c.setDash([1.0])
+    c.setFill(grey(0))
+    c.setStroke(grey(0))
+    c.setOpacity(0.5)
+    c.stroke(p)
+    c.fill(p)
+    c.fillStroke(p)
+    c.polyline([(0.0, 0.0), (1.0, 1.0)])
+    c.line(0, 0, 1, 1, 1)
+    c.fillRect(0, 0, 1, 1, [0.0, 0.0, 0.0])
+    c.text(0, 0, sfCourier, 8, "x")
+
+block narrowRaises:
+  var p: PdfPath
+  p.rect(0, 0, 1, 1)
+  var c: Content
+  c.plot(p)
+  doAssert c.bytes.endsWith("(x) Tj ET\nQ\n")
+
+proc leaveEarly(c: var Content, caught: bool) =
+  c.saved:
+    c.line(0, 0, 1, 1, 1)
+    if caught:
+      try:
+        c.line(0, 0, 1, 1, NaN)
+      except PdfValueError:
+        return
+    else:
+      return
+  doAssert false, "did not return"
+
+block otherExits:
+  const drawn = "q\nq 0 G 1 w 0 0 m 1 1 l S Q\nQ\n"
+  for caught in [false, true]:
+    var c: Content
+    c.leaveEarly(caught)
+    doAssert c.bytes == drawn, "return"
+  template keeps(E: typedesc) =
+    var c: Content
+    doAssertRaises E:
+      c.saved:
+        c.line(0, 0, 1, 1, 1)
+        raise newException(E, "not from drawing")
+    doAssert c.bytes == drawn, $E
+
+  keeps(IndexDefect)
+  keeps(IOError)
+
+const Line = "q 0 G 1 w 1 2 m 3 4 l S Q\n"
+
+const ChangedTarget = "a saved block ended on another Content than it began on"
+
+template rejectsTarget(body: untyped) =
+  var message = ""
+  try:
+    body
+  except PdfValueError as error:
+    message = error.msg
+  doAssert message == ChangedTarget, "wrong saved target result: " & message
+
+block reevaluatesTarget:
+  var c: Content
+  var calls = 0
+  proc target(): var Content =
+    inc calls
+    c
+
+  target().saved:
+    c.setLine()
+  doAssert calls == 2, "saved did not evaluate the target at both ends"
+  doAssert c.bytes == "q\n1 w 0 J 0 j 10 M\nQ\n"
+
+block growingLastIndex:
+  var pages = newSeq[Content](1)
+  rejectsTarget:
+    pages[^1].saved:
+      pages[^1].line(1, 2, 3, 4, 1)
+      pages.add Content()
+      pages[^1].line(1, 2, 3, 4, 1)
+  doAssert pages[1].bytes == Line
+  doAssertRaises PdfValueError:
+    discard pages[0].bytes
+
+block fixedIndex:
+  var pages = newSeq[Content](1)
+  pages[0].saved:
+    pages[0].line(1, 2, 3, 4, 1)
+    for _ in 1 .. 100:
+      pages.add Content()
+    pages[0].line(1, 2, 3, 4, 1)
+  doAssert pages[0].bytes == "q\n" & Line & Line & "Q\n"
+  for i in 1 .. pages.high:
+    doAssert pages[i] == Content()
+
+block changingIndex:
+  var pages = newSeq[Content](2)
+  pages[1].line(1, 2, 3, 4, 1)
+  var k = 0
+  rejectsTarget:
+    pages[k].saved:
+      pages[k].line(1, 2, 3, 4, 1)
+      k = 1
+      raise newException(IOError, "leaving the block")
+  doAssert pages[1].bytes == Line
+  doAssertRaises PdfValueError:
+    discard pages[0].bytes
+
+block replacedTarget:
+  var c: Content
+  rejectsTarget:
+    c.saved:
+      c.setLine()
+      c = Content()
+  doAssert c == Content() and c.bytes == ""
+  var moved: Content
+  rejectsTarget:
+    c.saved:
+      c.setLine()
+      moved = move(c)
+  doAssert c.bytes == ""
+  doAssertRaises PdfValueError:
+    discard moved.bytes
+
+block sameOffset:
+  var pages = newSeq[Content](2)
+  var k = 1
+  pages[0].saved:
+    rejectsTarget:
+      pages[k].saved:
+        pages[k].line(1, 2, 3, 4, 1)
+        k = 0
+    pages[0].setLine()
+  doAssert pages[0].bytes == "q\n1 w 0 J 0 j 10 M\nQ\n"
+  doAssertRaises PdfValueError:
+    discard pages[1].bytes
+
+block selfAssignment:
+  var pages = newSeq[Content](1)
+  var j = 0
+  pages[0].saved:
+    pages[0] = pages[j]
+    pages[0].line(1, 2, 3, 4, 1)
+  doAssert pages[0].bytes == "q\n" & Line & "Q\n",
+    "self-assignment stranded an open block"
+
+block copies:
+  var c, inner: Content
+  c.saved:
+    c.setOpacity(0.5)
+    inner = c
+  doAssertRaises PdfValueError:
+    discard inner.bytes
+  var other = c
+  other.saved:
+    other.setOpacity(0.25)
+  other.line(1, 2, 3, 4, 1)
+  doAssert c.bytes == "q\n/GS1 gs\nQ\n" and c.opacities.len == 1, "shared drawing"
+  doAssert other.bytes == c.bytes & "q\n/GS2 gs\nQ\n" & Line
+
+block takenBytes:
+  var c: Content
+  c.saved:
+    c.setOpacity(0.5)
+    rejected(c):
+      discard c.takeBytes()
+  let at = c.bytes[0].addr
+  let bytes = c.takeBytes()
+  doAssert bytes == "q\n/GS1 gs\nQ\n" and bytes[0].addr == at, "copied"
+  doAssert c.bytes == "" and c.opacities.len == 1
+  var unused: Content
+  doAssert unused.takeBytes() == ""
+
+block emptyPath:
+  let p = PdfPath()
+  var c: Content
+  c.stroke(p)
+  for rule in FillRule:
+    c.fill(p, rule)
+    c.fillStroke(p, rule)
+  doAssert c == Content(), "painted an empty path"
 
 block longTrace:
   var points = newSeq[tuple[x, y: float64]](1_000_000)

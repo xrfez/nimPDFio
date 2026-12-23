@@ -4,6 +4,8 @@
 ## separately admitted invalid operands.
 ## Removing the byte checkpoint broke rollback for text, lines and fills.
 ## The black line inside a coloured scope originally lacked a colour reset.
+## The default content used a thread-local value and could not run in the VM.
+## Re-exporting takeBytes made the internal transfer part of the facade.
 
 import std/[assertions, strutils, unicode]
 import nimPDFio
@@ -96,3 +98,26 @@ block decimalOperands:
     c.setStroke(rgb(0, 1, 0))
     c.line(1, 2, 3, 4, 1)
   doAssert c.bytes.endsWith("q 0 G 1 w 1 2 m 3 4 l S Q\nQ\n")
+
+static:
+  doAssert not declared(takeBytes), "the facade exported takeBytes"
+  var c: Content
+  doAssert c.bytes == "" and c.fonts == {} and c.opacities.len == 0
+  c.saved:
+    c.setLine()
+  doAssert c.bytes == "q\n1 w 0 J 0 j 10 M\nQ\n"
+  var pages: array[2, Content]
+  var k = 1
+  pages[0].saved:
+    doAssertRaises PdfValueError:
+      pages[k].saved:
+        k = 0
+  doAssert pages[0].bytes == "q\nQ\n"
+
+const savedLine = block:
+  var c: Content
+  c.saved:
+    c.line(1, 2, 3, 4, 1)
+  c.bytes
+
+doAssert savedLine == "q\nq 0 G 1 w 1 2 m 3 4 l S Q\nQ\n"

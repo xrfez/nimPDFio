@@ -12,13 +12,21 @@ type
   Opacity* = object ## Fill and stroke alpha values from transparent (0) to opaque (1).
     fill*, stroke*: float64
 
+  ScopeId = ref object # Distinguishes blocks opened at the same byte offset.
+
+  Scope = object # An open `saved` block and what to restore if discarded.
+    id: ScopeId
+    start, stateCount: int
+    fonts: set[StandardFont]
+
   Content* = object
     ## A page's uncompressed operators and the fonts and opacity pairs they use.
+    ## Assignment copies the drawing and any open blocks.
     stream: string
     fonts: set[StandardFont]
-    depth: int
     states: seq[Opacity]
     stateIds: Table[Opacity, int]
+    open: seq[Scope] # The `saved` blocks not yet left, innermost last.
 
   PdfPath* = object
     ## Reusable geometry. Start with `moveTo` or `rect` before drawing a segment.
@@ -52,15 +60,24 @@ type
 
 func `==`*(a, b: Content): bool =
   ## Compares operators, resources and open scopes independently of cache layout.
-  a.stream == b.stream and a.depth == b.depth and a.fonts == b.fonts and
+  a.stream == b.stream and a.open.len == b.open.len and a.fonts == b.fonts and
     a.states == b.states
+
+func requireFinished(c: Content) =
+  if c.open.len != 0:
+    raise newException(PdfValueError, "unfinished PDF graphics state")
 
 func bytes*(c: Content): lent string {.inline.} =
   ## Borrows the uncompressed PDF content stream. Raises `PdfValueError`
   ## inside a `saved` block, where the stream is incomplete.
-  if c.depth != 0:
-    raise newException(PdfValueError, "unfinished PDF graphics state")
+  c.requireFinished()
   c.stream
+
+proc takeBytes*(c: var Content): string =
+  ## Moves the uncompressed PDF content stream out of `c` without a copy.
+  ## Fonts and opacity pairs stay. Raises `PdfValueError` inside a `saved` block.
+  c.requireFinished()
+  result = move(c.stream)
 
 func fonts*(c: Content): set[StandardFont] {.inline.} =
   ## Returns the fonts selected by the stream's text operators.
@@ -79,43 +96,49 @@ template appendTo(dst: var string, body: untyped) =
     raise
 
 proc requireSaved(c: Content) =
-  if c.depth == 0:
+  if c.open.len == 0:
     raise newException(PdfValueError, "change PDF graphics state inside saved")
 
-type Checkpoint = object
-  length, stateCount: int
-  fonts: set[StandardFont]
-
-proc save(c: var Content): Checkpoint =
-  result = Checkpoint(length: c.stream.len, fonts: c.fonts, stateCount: c.states.len)
-  inc c.depth
+proc enter(c: var Content): ScopeId =
+  result = ScopeId()
+  c.open.add Scope(
+    id: result, start: c.stream.len, stateCount: c.states.len, fonts: c.fonts
+  )
   c.stream.add "q\n"
 
-proc restore(c: var Content) =
-  c.requireSaved()
-  dec c.depth
-  c.stream.add "Q\n"
-
-proc rollback(c: var Content, mark: Checkpoint) =
-  c.stream.setLen(mark.length)
-  c.fonts = mark.fonts
-  for i in countdown(c.states.high, mark.stateCount):
-    c.stateIds.del(c.states[i])
-  c.states.setLen(mark.stateCount)
+proc leave(c: var Content, id: ScopeId, keep: bool) =
+  if c.open.len == 0 or c.open[^1].id != id:
+    raise newException(
+      PdfValueError, "a saved block ended on another Content than it began on"
+    )
+  let scope = c.open.pop()
+  if keep:
+    c.stream.add "Q\n"
+  else:
+    c.stream.setLen(scope.start)
+    c.fonts = scope.fonts
+    for i in countdown(c.states.high, scope.stateCount):
+      c.stateIds.del(c.states[i])
+    c.states.setLen(scope.stateCount)
 
 template saved*(c: var Content, body: untyped) =
   ## Saves the current graphics state and restores it on leaving the block,
-  ## including on early exit. A catchable exception discards the whole block.
-  ## Keep drawing into the same `Content` until the block ends.
-  let mark = save(c)
+  ## however it is left. A `PdfValueError` leaving it discards the whole block.
+  ## After `return`, `break` or any other exception, what was drawn stays.
+  ## `c` is worked out on entering and on leaving, as in every call inside the
+  ## block. Keep that expression on the same `Content` throughout. A
+  ## target missing the matching open block raises `PdfValueError` and leaves
+  ## the original unfinished. The exit error takes precedence over an exception
+  ## from the body.
+  let id = enter(c)
+  var keep = true
   try:
-    try:
-      body
-    finally:
-      restore(c)
-  except CatchableError:
-    rollback(c, mark)
+    body
+  except PdfValueError:
+    keep = false
     raise
+  finally:
+    leave(c, id, keep)
 
 proc checkNumber(n, low, high: float64) {.inline.} =
   if not (n >= low and n <= high):
@@ -148,8 +171,12 @@ proc addExact(dst: var string, n: float64) =
   # Writes the shortest decimal that reads back as `n`. PDF numbers have no
   # exponent, so the zeros it stands for are spelled out.
   checkNumber(n, -1e12, 1e12)
+  let magnitude = abs(n)
+  if magnitude != 0 and magnitude < 1e-38:
+    raise
+      newException(PdfValueError, "PDF transform operand magnitude below 1e-38: " & $n)
   var digits = ""
-  digits.addFloat(abs(n))
+  digits.addFloat(magnitude)
   digits.removeSuffix(".0")
   if n < 0:
     dst.add '-'
@@ -201,9 +228,10 @@ proc text*(
   c.fonts.incl font
 
 proc line*(c: var Content, x0, y0, x1, y1, width: float64) =
-  ## Strokes a black line between two points. Raises `PdfValueError` without
-  ## changing `c` for non-finite operands, magnitudes above 1e12 or a width
-  ## below 0.000001 points.
+  ## Strokes a black line of the given width between two points. Inside `saved`
+  ## it takes the dashes, line caps, stroke opacity, clip and transform in force.
+  ## Raises `PdfValueError` without changing `c` for non-finite operands,
+  ## magnitudes above 1e12 or a width below 0.000001 points.
   appendTo c.stream:
     c.stream.add "q 0 G "
     c.stream.addNumber(width, 1e-6)
@@ -263,44 +291,53 @@ proc rect*(p: var PdfPath, x, y, w, h: float64) =
     p.data.addRect(x, y, w, h)
 
 proc draw(c: var Content, p: PdfPath, op: string) =
-  p.requirePath()
-  c.stream.add p.data
-  c.stream.add op
+  # A painting operator without a path before it is invalid.
+  if p.data.len > 0:
+    c.stream.add p.data
+    c.stream.add op
 
 proc stroke*(c: var Content, p: PdfPath) {.inline.} =
   ## Outlines the path using the current line style and stroke colour.
+  ## An empty path draws nothing.
   c.draw(p, "S\n")
 
 proc fill*(c: var Content, p: PdfPath, rule = frNonZero) {.inline.} =
-  ## Fills the path, implicitly closing open subpaths.
+  ## Fills the path, implicitly closing open subpaths. An empty path draws nothing.
   c.draw(p, ["f\n", "f*\n"][rule.ord])
 
 proc fillStroke*(c: var Content, p: PdfPath, rule = frNonZero) {.inline.} =
-  ## Fills and outlines the path in one drawing operation.
+  ## Fills and outlines the path in one drawing operation. An empty path draws
+  ## nothing.
   c.draw(p, ["B\n", "B*\n"][rule.ord])
+
+proc addPolyline(dst: var string, points: openArray[tuple[x, y: float64]]) =
+  appendTo dst:
+    dst.addPoint(points[0].x, points[0].y)
+    dst.add "m "
+    for i in 1 ..< points.len:
+      dst.addPoint(points[i].x, points[i].y)
+      dst.add "l "
+    dst.add "S\n"
 
 proc polyline*(c: var Content, points: openArray[tuple[x, y: float64]]) =
   ## Strokes at least two points, writing directly into the stream in one pass.
   if points.len < 2:
     raise newException(PdfValueError, "PDF polyline needs at least two points")
-  appendTo c.stream:
-    c.stream.addPoint(points[0].x, points[0].y)
-    c.stream.add "m "
-    for i in 1 ..< points.len:
-      c.stream.addPoint(points[i].x, points[i].y)
-      c.stream.add "l "
-    c.stream.add "S\n"
+  c.stream.addPolyline(points)
 
 proc clip*(c: var Content, p: PdfPath, rule = frNonZero) =
   ## Intersects the clip with the path for the rest of the current `saved` block.
+  ## Raises `PdfValueError` for an empty path.
   c.requireSaved()
+  p.requirePath()
   c.draw(p, ["W n\n", "W* n\n"][rule.ord])
 
 proc transform*(c: var Content, a, b, u, v, tx, ty: float64) =
   ## Maps (x, y) to (a*x + u*y + tx, b*x + v*y + ty) in the current
   ## coordinate system for the rest of the `saved` block. The scale and turn
   ## numbers a, b, u and v are written without rounding, so that a map far from
-  ## its origin stays in place and a tiny scale stays above zero.
+  ## its origin stays in place and a tiny scale stays above zero. Nonzero
+  ## magnitudes below 1e-38 among those four numbers raise `PdfValueError`.
   c.requireSaved()
   appendTo c.stream:
     for n in [a, b, u, v]:
@@ -381,8 +418,9 @@ proc setOpacity*(c: var Content, fill = 1.0, stroke = 1.0) =
   ## `PdfValueError`. Each omitted value defaults to fully opaque.
   c.requireSaved()
   let state = Opacity(fill: alpha(fill), stroke: alpha(stroke))
-  if not c.stateIds.hasKeyOrPut(state, c.states.len + 1):
+  let id = c.stateIds.mgetOrPut(state, c.states.len + 1)
+  if id > c.states.len:
     c.states.add state
   c.stream.add "/GS"
-  c.stream.addInt(c.stateIds[state])
+  c.stream.addInt(id)
   c.stream.add " gs\n"
