@@ -86,10 +86,15 @@ those faults.
 
 A damaged or misplaced table raises `PdfSyntaxError` when the file is opened, also when
 offsets count from the first byte instead of the header. An entry that leads to
-anything but the object asked for raises it when that object is loaded, and the other
-objects still load. The object's header must end within 256 bytes of that place. A table that numbers its first entry 1 instead of 0 does that to
-every object in use. A cross-reference stream, a hybrid file with `/XRefStm` and an
-encrypted file raise `PdfUnsupportedError`.
+anything but the object asked for raises it when that object is loaded. A table that
+numbers its first entry 1 instead of 0 does that to every object in use. An object's
+header must end within 256 bytes of the place its entry gives.
+
+The other objects still load. One wrong entry in a sound file changes no other object
+and adds no note, wherever it leads.
+
+A cross-reference stream, a hybrid file with `/XRefStm` and an encrypted file raise
+`PdfUnsupportedError`.
 
 ## Reading tokens
 

@@ -72,9 +72,34 @@ func same(a, b: Option[PdfObject]): bool {.raises: [].} =
   {.cast(raises: []).}:
     result = a.isSome == b.isSome and (a.isNone or a.get == b.get)
 
+proc checkExtraEntry(data: string, sound: var PdfReader) {.raises: [].} =
+  ## Adds an entry in use that leads to some byte of the file. No other object changes.
+  var crowded = tryOpen(data, PdfLimits())
+  doAssert crowded.isSome
+  let known = sound.table.entries
+  let num =
+    if known.len > 0:
+      known[^1].num
+    else:
+      0
+  if num < high(int32):
+    # Bytes and length together choose the place, so that changed files try others.
+    var place = data.len
+    for c in data:
+      place = (place * 31 + ord(c)) mod (data.len + 1)
+    let extra = XrefEntry(
+      num: num + 1, inUse: true, offset: int64(max(0, place - sound.table.base))
+    )
+    crowded.get.table.entries.add extra
+    for entry in known:
+      let at = PdfRef(num: entry.num, gen: uint16(entry.gen and 0xFFFF))
+      doAssert same(sound.tryLoad(at, false), crowded.get.tryLoad(at, false)),
+        "the entry of another object changed an object"
+    doAssert crowded.get.notes.len == 0, "the entry of another object added a note"
+
 proc checkOpen*(data: string) {.raises: [].} =
-  ## Only a PDF error may stop opening or loading, and what a reader keeps must not
-  ## change what it returns.
+  ## Only a PDF error may stop opening or loading, what a reader keeps must not change
+  ## what it returns, and one more entry must not change a sound file.
   var opened = tryOpen(data, PdfLimits())
   var forgetful = tryOpen(data, PdfLimits(maxCachedBytes: 0))
   doAssert opened.isSome == forgetful.isSome
@@ -91,6 +116,8 @@ proc checkOpen*(data: string) {.raises: [].} =
         notesOnce = opened.get.notes.len
     doAssert opened.get.notes.len == notesOnce, "loading again added a note"
     doAssert opened.get.notes == forgetful.get.notes
+    if notesOnce == 0:
+      checkExtraEntry(data, opened.get)
 
 func pointedAtLastTable*(data: string): string =
   ## Adds a `startxref` that is right, so that a changed length does not hide the rest.

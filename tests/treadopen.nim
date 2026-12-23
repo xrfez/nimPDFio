@@ -1,5 +1,6 @@
 ## Before the modules existed, importing them failed. Each guard was removed alone, and the
-## case named for it failed.
+## case named for it failed. Letting an entry inside a stream end it, even one that leads
+## to the text of an object header, makes oneMoreEntryAtEveryByte fail.
 
 import std/[assertions, importutils, strutils, tables]
 import nimPDFio/[document, filewriter, limits, objects, reader, serialize, xref]
@@ -572,6 +573,60 @@ block keptObjects:
 block readerLimitsReachObjects:
   overLimit("maxStringBytes"):
     discard loadOnly(fileOf("(12345)"), 1, PdfLimits(maxStringBytes: 4))
+
+func withEntryAt(pdf: string, place: int): string =
+  ## Adds an update that changes no object and lists object 99 at `place`.
+  let prev = pdf[pdf.rfind("startxref") + 9 .. ^1].splitWhitespace[0].parseInt
+  let first = pdf.find("trailer", prev) + "trailer".len
+  let trailer = pdf[first ..< pdf.find("startxref", first)].strip
+  # The last of two equal keys counts.
+  closed(
+    pdf,
+    "99 1\n" & align($place, 10, '0') & " 00000 n \n",
+    trailer[0 ..< ^2] & "/Prev " & $prev & ">>",
+  )
+
+proc checkOneMoreEntry(pdf: string, isSound = true) =
+  ## Loads every object while an entry of another one leads to each byte in turn.
+  const last = 9'i32
+  proc loadAll(r: var PdfReader): seq[PdfObject] =
+    for num in 1 .. last:
+      result.add r.load(PdfRef(num: num))
+
+  var whole = openPdf(pdf)
+  let values = whole.loadAll()
+  doAssert (whole.notes.len == 0) == isSound, $whole.notes
+  for place in 0 .. pdf.len:
+    var r = openPdf(pdf.withEntryAt(place))
+    doAssert r.loadAll() == values, "an object changed with an entry at " & $place
+    doAssert r.notes == whole.notes, $place & ": " & $r.notes
+
+block oneMoreEntryAtEveryByte:
+  func streamOf(data: string, lineEnd = "\n", ending = "\nendstream"): string =
+    "<</Length " & $data.len & ">>stream" & lineEnd & data & ending
+
+  let seeds = openSeeds()
+  var sound = @[seeds[0], seeds[2], linearized()]
+  sound.add fileOf("(1 0 obj)", "[1 0 R % 3 0 obj\n]", "<</K(\n\n)>>", "\n \n5")
+  sound.add fileOf(
+    streamOf("a\nendstream\nendobj\n5 0 obj\n(b)\nendobj\n", "\r\n", "\r\nendstream"),
+    streamOf("", ending = "endstream"),
+    "<</Length 4 0 R>>\nstream\n6 0 obj\nendstream",
+    "7",
+    streamOf("  \r\n"),
+  )
+  sound.add sound[^1].replace("endstream\nendobj", "endstreamendobj ")
+  for pdf in sound:
+    checkOneMoreEntry(pdf)
+  # A mended file keeps its objects and notes too, when every header in it is listed.
+  checkOneMoreEntry(seeds[1], isSound = false)
+  checkOneMoreEntry(
+    fileOf(
+      "<</Length 9>>stream\nabc\nendstream", "<<>>stream\rabc", "(three)", "",
+      "<</Length 3>>stream \nabc\nendstream",
+    ),
+    isSound = false,
+  )
 
 block cutAtEveryByte:
   # Opens after a cut before the update's `startxref`, with a note, or not at all.
