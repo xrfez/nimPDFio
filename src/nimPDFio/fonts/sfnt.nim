@@ -1,0 +1,373 @@
+## Reads the tables of TrueType and OpenType font files: metrics, widths and names.
+##
+## Fonts taken from a PDF are often stripped, so only the tables head, maxp, hhea and hmtx
+## are required. What a missing table would have said stays empty or zero.
+##
+## Damaged data raises `PdfSyntaxError`. A table is checked when it is read: a damaged table
+## that `parseSfnt` does not read is reported by `tableRange`.
+
+import std/[options, strutils, tables]
+from std/unicode import Rune, add, toRunes
+import ../limits
+
+type
+  GlyphNaming = enum
+    gnNone
+    gnStandard ## Glyph n has the n-th standard Macintosh name.
+    gnListed ## The post table has a name number for each glyph.
+    gnUnsupported
+
+  Os2Metrics* = object
+    ## The OS/2 table. A field that the table is too short for is zero.
+    weightClass*: int ## 400 for regular, 700 for bold.
+    widthClass*: int ## 5 for normal, less for condensed.
+    embedding*: int ## The fsType bits: what the font's licence says about embedding.
+    familyClass*: int
+      ## The IBM family class in the high byte, its subclass in the low one.
+    selection*: int ## The fsSelection bits: bit 0 for italic, bit 5 for bold.
+    typoAscent*, typoDescent*, typoLineGap*: int
+    winAscent*, winDescent*: int ## Both count away from the baseline.
+    xHeight*, capHeight*: int
+
+  SfntFont* = object
+    ## A font file. Lengths are in font units, `unitsPerEm` of which make the font size.
+    familyName*, postScriptName*: string ## UTF-8, empty when the font has none.
+    fontCount*: int ## Fonts in the file. Only a collection has more than one.
+    glyphCount*: int
+    unitsPerEm*: int
+    xMin*, yMin*, xMax*, yMax*: int ## The box around all glyphs.
+    ascent*, descent*, lineGap*: int
+      ## From hhea. A descent below the baseline is negative.
+    italicAngle*: float64 ## Degrees counter-clockwise from the vertical.
+    underlinePosition*, underlineThickness*: int
+    fixedPitch*: bool
+    os2*: Option[Os2Metrics]
+    data: string
+    tables: Table[string, int] ## Where each tag's entry stands in the table directory.
+    hmtx, post: Slice[int]
+    advanceCount: int ## Glyphs with a width of their own. The rest repeat the last one.
+    naming: GlyphNaming
+    listedGlyphs: int ## Glyphs with a name number in the post table.
+    nameStarts: seq[int] ## The font's own glyph names: where each length byte stands.
+
+const
+  StandardNames = splitWhitespace(
+    """
+    .notdef .null nonmarkingreturn space exclam quotedbl numbersign dollar percent
+    ampersand quotesingle parenleft parenright asterisk plus comma hyphen period slash
+    zero one two three four five six seven eight nine colon semicolon less equal greater
+    question at A B C D E F G H I J K L M N O P Q R S T U V W X Y Z bracketleft backslash
+    bracketright asciicircum underscore grave a b c d e f g h i j k l m n o p q r s t u v
+    w x y z braceleft bar braceright asciitilde Adieresis Aring Ccedilla Eacute Ntilde
+    Odieresis Udieresis aacute agrave acircumflex adieresis atilde aring ccedilla eacute
+    egrave ecircumflex edieresis iacute igrave icircumflex idieresis ntilde oacute ograve
+    ocircumflex odieresis otilde uacute ugrave ucircumflex udieresis dagger degree cent
+    sterling section bullet paragraph germandbls registered copyright trademark acute
+    dieresis notequal AE Oslash infinity plusminus lessequal greaterequal yen mu
+    partialdiff summation product pi integral ordfeminine ordmasculine Omega ae oslash
+    questiondown exclamdown logicalnot radical florin approxequal Delta guillemotleft
+    guillemotright ellipsis nonbreakingspace Agrave Atilde Otilde OE oe endash emdash
+    quotedblleft quotedblright quoteleft quoteright divide lozenge ydieresis Ydieresis
+    fraction currency guilsinglleft guilsinglright fi fl daggerdbl periodcentered
+    quotesinglbase quotedblbase perthousand Acircumflex Ecircumflex Aacute Edieresis
+    Egrave Iacute Icircumflex Idieresis Igrave Oacute Ocircumflex apple Ograve Uacute
+    Ucircumflex Ugrave dotlessi circumflex tilde macron breve dotaccent ring cedilla
+    hungarumlaut ogonek caron Lslash lslash Scaron scaron Zcaron zcaron brokenbar Eth eth
+    Yacute yacute Thorn thorn minus multiply onesuperior twosuperior threesuperior onehalf
+    onequarter threequarters franc Gbreve gbreve Idotaccent Scedilla scedilla Cacute
+    cacute Ccaron ccaron dcroat
+    """
+  ) ## The 258 glyph names that the post table refers to by number.
+  MacRomanHigh = toRunes(
+    "ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü†°¢£§•¶ß®©™´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø" &
+      "¿¡¬√ƒ≈∆«»…\u00A0ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄€‹›ﬁﬂ‡·‚„‰ÂÊÁËÈÍÎÏÌÓÔ\uF8FFÒÚÛÙıˆ˜¯˘˙˚¸˝˛ˇ"
+  ) ## The characters of the Mac Roman bytes from 0x80 on.
+  NameIndexStart = 34 ## Where the name numbers start in a post table of format 2.
+  FamilyNameId = 1
+  PostScriptNameId = 6
+
+static:
+  doAssert StandardNames.len == 258
+  doAssert MacRomanHigh.len == 128
+
+func requireBytes(table: Slice[int], pos, count: int64) =
+  ## Raises `PdfSyntaxError` unless `count` bytes from `pos` on lie inside the table.
+  if pos + count > table.len:
+    raise syntaxError(table.b + 1, "font table ends early")
+
+func u16At(data: string, table: Slice[int], pos: int64): int =
+  ## Reads a big-endian number at `pos` bytes into the table.
+  requireBytes(table, pos, 2)
+  let at = table.a + int(pos)
+  result = ord(data[at]) shl 8 or ord(data[at + 1])
+
+func i16At(data: string, table: Slice[int], pos: int64): int =
+  result = u16At(data, table, pos)
+  if result >= 0x8000:
+    result -= 0x10000
+
+func u32At(data: string, table: Slice[int], pos: int64): int64 =
+  result = int64(u16At(data, table, pos)) shl 16 or int64(u16At(data, table, pos + 2))
+
+func unsupported(feature: string): ref PdfUnsupportedError =
+  result = newException(PdfUnsupportedError, "unsupported font feature: " & feature)
+  result.feature = feature
+
+func data*(f: SfntFont): lent string {.inline.} =
+  ## The whole font file.
+  f.data
+
+func tableRange*(f: SfntFont, tag: string): Slice[int] =
+  ## Returns where the table lies in `data`, ready for `toOpenArrayByte`. The range is empty
+  ## when the font has no such table. `tag` has four characters, as in `"CFF "`.
+  ##
+  ## Raises `PdfSyntaxError` when the table runs past the end of the file.
+  let entry = f.tables.getOrDefault(tag, -1)
+  if entry < 0:
+    result = 0 .. -1
+  else:
+    let file = 0 .. f.data.high
+    let start = u32At(f.data, file, entry + 8)
+    let past = start + u32At(f.data, file, entry + 12)
+    if past > f.data.len:
+      raise syntaxError(
+        entry, "font table " & escape(tag) & " runs past the end of the file"
+      )
+    result = int(start) .. int(past) - 1
+
+func requiredTable(f: SfntFont, tag: string): Slice[int] =
+  if tag notin f.tables:
+    raise syntaxError(0, "font without the table " & escape(tag))
+  result = f.tableRange(tag)
+
+func findFont(data: string, index: int): tuple[start: int64, count: int] =
+  ## Finds the table directory of one font of the file.
+  let file = 0 .. data.high
+  result = (0'i64, 1)
+  if data.startsWith("ttcf"):
+    let count = u32At(data, file, 8)
+    requireBytes(file, 12, 4 * count)
+    result.count = int(count)
+  if index >= result.count:
+    raise syntaxError(0, "font file without a font number " & $index)
+  if data.startsWith("ttcf"):
+    result.start = u32At(data, file, 12 + 4 * index)
+
+func checkVersion(data: string, start: int64) =
+  requireBytes(0 .. data.high, start, 4)
+  let version = data[int(start) ..< int(start) + 4]
+  case version
+  of "\x00\x01\x00\x00", "true", "OTTO":
+    discard
+  of "typ1", "wOFF", "wOF2":
+    raise unsupported("font file type " & version)
+  else:
+    raise syntaxError(int(start), "not a TrueType or OpenType font")
+
+proc readDirectory(f: var SfntFont, start: int64) =
+  checkVersion(f.data, start)
+  let file = 0 .. f.data.high
+  let count = u16At(f.data, file, start + 4)
+  requireBytes(file, start + 12, 16 * count)
+  for i in 0 ..< count:
+    let entry = int(start) + 12 + 16 * i
+    # The first of two entries with the same tag counts.
+    discard f.tables.hasKeyOrPut(f.data[entry ..< entry + 4], entry)
+
+proc readHead(f: var SfntFont) =
+  let head = f.requiredTable("head")
+  f.unitsPerEm = u16At(f.data, head, 18)
+  if f.unitsPerEm == 0:
+    raise syntaxError(head.a + 18, "font with zero units per em")
+  f.xMin = i16At(f.data, head, 36)
+  f.yMin = i16At(f.data, head, 38)
+  f.xMax = i16At(f.data, head, 40)
+  f.yMax = i16At(f.data, head, 42)
+
+proc readGlyphCount(f: var SfntFont, maxGlyphs: int) =
+  let maxp = f.requiredTable("maxp")
+  f.glyphCount = u16At(f.data, maxp, 4)
+  if f.glyphCount == 0:
+    raise syntaxError(maxp.a + 4, "font without glyphs")
+  if f.glyphCount > maxGlyphs:
+    raise limitError("maxGlyphs")
+
+proc readHorizontal(f: var SfntFont) =
+  ## Reads hhea and finds the widths in hmtx.
+  let hhea = f.requiredTable("hhea")
+  f.ascent = i16At(f.data, hhea, 4)
+  f.descent = i16At(f.data, hhea, 6)
+  f.lineGap = i16At(f.data, hhea, 8)
+  # A stripped font can keep the count of the font it was made from.
+  f.advanceCount = min(u16At(f.data, hhea, 34), f.glyphCount)
+  if f.advanceCount == 0:
+    raise syntaxError(hhea.a + 34, "font without glyph widths")
+  f.hmtx = f.requiredTable("hmtx")
+  requireBytes(f.hmtx, 0, 4 * f.advanceCount)
+
+func utf16Text(data: string, text: Slice[int]): string =
+  ## Decodes big-endian UTF-16. Half of a surrogate pair becomes U+FFFD.
+  var pos = 0
+  while pos < text.len:
+    var code = u16At(data, text, pos)
+    pos += 2
+    if code in 0xD800 .. 0xDFFF:
+      let low =
+        if code < 0xDC00 and pos < text.len:
+          u16At(data, text, pos)
+        else:
+          0
+      if low in 0xDC00 .. 0xDFFF:
+        code = 0x10000 + ((code - 0xD800) shl 10) + (low - 0xDC00)
+        pos += 2
+      else:
+        code = 0xFFFD
+    result.add Rune(code)
+
+func macRomanText(data: string, text: Slice[int]): string =
+  for i in text:
+    if data[i] < '\x80':
+      result.add data[i]
+    else:
+      result.add MacRomanHigh[ord(data[i]) - 0x80]
+
+func nameRank(platform, encoding, language: int): int =
+  ## Orders the copies of a name: English first, 0 for one in an encoding not read here.
+  if platform == 3 and encoding in [0, 1, 10]:
+    result = if language == 0x409: 4 else: 1
+  elif platform == 0:
+    result = 3
+  elif platform == 1 and encoding == 0 and language == 0:
+    result = 2
+
+func readName(f: SfntFont, table: Slice[int], nameId: int): string =
+  let count = u16At(f.data, table, 2)
+  # Only the best copy is decoded: many records can point at the same long text.
+  var best, bestRank = 0
+  for i in 0 ..< count:
+    let entry = 6 + 12 * i
+    if u16At(f.data, table, entry + 6) == nameId:
+      let rank = nameRank(
+        u16At(f.data, table, entry),
+        u16At(f.data, table, entry + 2),
+        u16At(f.data, table, entry + 4),
+      )
+      if rank > bestRank:
+        best = entry
+        bestRank = rank
+  if bestRank > 0:
+    let start = u16At(f.data, table, 4) + u16At(f.data, table, best + 10)
+    let size = u16At(f.data, table, best + 8)
+    requireBytes(table, start, size)
+    let text = table.a + start ..< table.a + start + size
+    result =
+      if u16At(f.data, table, best) == 1:
+        macRomanText(f.data, text)
+      else:
+        utf16Text(f.data, text)
+
+proc readNames(f: var SfntFont) =
+  let table = f.tableRange("name")
+  if table.len > 0:
+    f.familyName = f.readName(table, FamilyNameId)
+    f.postScriptName = f.readName(table, PostScriptNameId)
+
+proc readOs2(f: var SfntFont) =
+  let table = f.tableRange("OS/2")
+  if table.len > 0:
+    var os2 = Os2Metrics(
+      weightClass: u16At(f.data, table, 4),
+      widthClass: u16At(f.data, table, 6),
+      embedding: u16At(f.data, table, 8),
+      familyClass: u16At(f.data, table, 30),
+      selection: u16At(f.data, table, 62),
+    )
+    if table.len >= 78:
+      os2.typoAscent = i16At(f.data, table, 68)
+      os2.typoDescent = i16At(f.data, table, 70)
+      os2.typoLineGap = i16At(f.data, table, 72)
+      os2.winAscent = u16At(f.data, table, 74)
+      os2.winDescent = u16At(f.data, table, 76)
+    if table.len >= 90 and u16At(f.data, table, 0) >= 2:
+      os2.xHeight = i16At(f.data, table, 86)
+      os2.capHeight = i16At(f.data, table, 88)
+    f.os2 = some(os2)
+
+proc readListedNames(f: var SfntFont) =
+  ## Finds the font's own glyph names, which are as long as they say and follow one another.
+  let count = u16At(f.data, f.post, NameIndexStart - 2)
+  f.listedGlyphs = count
+  var ownNames = 0
+  for i in 0 ..< count:
+    let number = u16At(f.data, f.post, NameIndexStart + 2 * i)
+    ownNames = max(ownNames, number + 1 - StandardNames.len)
+  var pos = NameIndexStart + 2 * count
+  for _ in 0 ..< ownNames:
+    requireBytes(f.post, pos, 1)
+    let size = ord(f.data[f.post.a + pos])
+    requireBytes(f.post, pos + 1, size)
+    f.nameStarts.add f.post.a + pos
+    pos += 1 + size
+
+proc readPost(f: var SfntFont) =
+  f.post = f.tableRange("post")
+  if f.post.len > 0:
+    # The angle is a signed number with 16 bits after the point.
+    f.italicAngle =
+      float64(i16At(f.data, f.post, 4)) + float64(u16At(f.data, f.post, 6)) / 65536
+    f.underlinePosition = i16At(f.data, f.post, 8)
+    f.underlineThickness = i16At(f.data, f.post, 10)
+    f.fixedPitch = u32At(f.data, f.post, 12) != 0
+    case u32At(f.data, f.post, 0)
+    of 0x10000:
+      f.naming = gnStandard
+    of 0x20000:
+      f.naming = gnListed
+      f.readListedNames()
+    of 0x30000:
+      f.naming = gnNone
+    else:
+      f.naming = gnUnsupported
+
+func advanceWidth*(f: SfntFont, glyph: Natural): int =
+  ## The glyph's width in font units, 0 when the font has no such glyph.
+  if glyph < f.glyphCount:
+    result = u16At(f.data, f.hmtx, 4 * min(glyph, f.advanceCount - 1))
+
+func glyphName*(f: SfntFont, glyph: Natural): string =
+  ## The glyph's name, empty when the font does not name it.
+  ##
+  ## Raises `PdfUnsupportedError` when the post table's format is not 1, 2 or 3.
+  if glyph < f.glyphCount:
+    case f.naming
+    of gnNone:
+      discard
+    of gnStandard:
+      if glyph < StandardNames.len:
+        result = StandardNames[glyph]
+    of gnListed:
+      if glyph < f.listedGlyphs:
+        let number = u16At(f.data, f.post, NameIndexStart + 2 * glyph)
+        if number < StandardNames.len:
+          result = StandardNames[number]
+        else:
+          let start = f.nameStarts[number - StandardNames.len]
+          result = f.data[start + 1 .. start + ord(f.data[start])]
+    of gnUnsupported:
+      raise unsupported("glyph names in a post table of an old format")
+
+proc parseSfnt*(data: sink string, maxGlyphs: Natural, index: Natural = 0): SfntFont =
+  ## Reads a font file and keeps `data`. `index` picks a font of a collection.
+  ##
+  ## Raises `PdfSyntaxError` for damaged data, a missing required table or an `index` that the
+  ## file does not have, `PdfLimitError` for more than `maxGlyphs` glyphs, and
+  ## `PdfUnsupportedError` for WOFF files and Type 1 fonts in an sfnt file.
+  let (start, count) = findFont(data, index)
+  result = SfntFont(data: ensureMove(data), fontCount: count)
+  result.readDirectory(start)
+  result.readHead()
+  result.readGlyphCount(maxGlyphs)
+  result.readHorizontal()
+  result.readNames()
+  result.readPost()
+  result.readOs2()
