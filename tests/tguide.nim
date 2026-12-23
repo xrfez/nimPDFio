@@ -1,110 +1,61 @@
 ## Misspelling a proc in the README or adding a broken example under docs/ fails this test.
 ## A nonzero exit, a fragment syntax error, and missing or stale index entries also fail it.
-## An indented, quoted or capitalised nim fence was skipped and the run still passed.
-## A documentation set with no example passed. Without the leading blank lines, the
-## compiler named a line in the temporary file instead of the page's line.
+## Nonstandard fence lines, unfenced indented code, unclosed blocks, and a guide with no Nim
+## example fail. Treating an indented list closer as an opener skipped the next Nim block.
+## A `nim fragment` block is checked for syntax. Full Nim blocks are compiled and run.
+## Without the leading blank lines, the compiler reports the temporary file's line.
 
 import
-  std/[
-    algorithm, assertions, os, osproc, parseutils, sequtils, streams, strutils,
-    tempfiles, times,
-  ]
+  std/[algorithm, assertions, os, osproc, sequtils, streams, strutils, tempfiles, times]
 
 const Root = currentSourcePath().parentDir.parentDir
 
-type
-  Fence = object
-    marker: string
-    info: seq[string]
-    indent: int
+type Example = object
+  page, code: string
+  line: int
+  fragment: bool
 
-  Example = object
-    page, code: string
-    line: int
-    fragment: bool
+const FenceProblem =
+  "a line holding ``` or ~~~ must be exactly ```nim, ```nim fragment, ```sh or ```text " &
+  "to open a block or ``` to close it: no indent, list, quote, other language or trailing " &
+  "space, and none inside prose or code"
 
-proc mentionsNimFence(line: string): bool =
-  var i = 0
-  while i < line.len:
-    if line[i] in {'`', '~'}:
-      let mark = line[i]
-      var j = i + 1
-      while j < line.len and line[j] == mark:
-        inc j
-      if j - i >= 3:
-        var k = j
-        while k < line.len and line[k] in {' ', '\t'}:
-          inc k
-        if k + 3 <= line.len and line[k ..< k + 3].toLowerAscii == "nim":
-          if k + 3 == line.len or not line[k + 3].isAlphaNumeric:
-            return true
-      i = j
-    else:
-      inc i
-
-proc fenceAt(line: string): Fence =
-  let start = line.skipWhile({' '})
-  if start < 4 and start < line.len and line[start] in {'`', '~'}:
-    var stop = start
-    while stop < line.len and line[stop] == line[start]:
-      inc stop
-    if stop - start >= 3:
-      result = Fence(
-        marker: line[start ..< stop],
-        info: line.substr(stop).splitWhitespace(),
-        indent: start,
-      )
-
-iterator examples(page: string): Example =
-  var
-    opened: Fence
-    example: Example
-    number = 0
-  for line in lines(Root / page):
-    inc number
-    let fence = fenceAt(line)
-    if opened.marker.len == 0:
-      opened = fence
-      if fence.info.len > 0 and fence.info[0] == "nim":
-        example = Example(
-          page: page, line: number, fragment: fence.info == @["nim", "fragment"]
-        )
-    elif fence.marker.startsWith(opened.marker) and fence.info.len == 0:
-      if example.line > 0:
-        yield example
-        reset(example)
-      reset(opened)
-    elif example.line > 0:
-      var start = 0
-      while start < min(opened.indent, line.len) and line[start] == ' ':
-        inc start
-      example.code.add line.substr(start) & "\n"
-  if example.line > 0:
-    yield example
-
-proc linesOf(page: string): seq[string] =
-  for line in lines(Root / page):
-    result.add line
-
-proc skippedNimFences(pageLines: openArray[string]): seq[int] =
-  var opened: Fence
-  var number = 0
-  for line in pageLines:
-    inc number
-    let fence = fenceAt(line)
-    if opened.marker.len == 0:
-      let taken = fence.marker.len > 0 and fence.info.len > 0 and fence.info[0] == "nim"
-      if fence.marker.len > 0:
-        opened = fence
-      if mentionsNimFence(line) and not taken:
-        result.add number
-    elif fence.marker.startsWith(opened.marker) and fence.info.len == 0:
-      reset(opened)
-
-proc emptyGuideProblem(count: int): string =
-  result = ""
-  if count == 0:
-    result = "0 documentation examples checked"
+func scan(
+    pages: openArray[tuple[name, text: string]], problems: var seq[string]
+): seq[Example] =
+  const
+    NimOpening = "```nim"
+    FragmentOpening = "```nim fragment"
+    Openings = [NimOpening, FragmentOpening, "```sh", "```text"]
+  for (name, text) in pages:
+    var
+      opened, number: int
+      example: Example
+    for line in text.splitLines():
+      inc number
+      if opened == 0 and line in Openings:
+        opened = number
+        if line in [NimOpening, FragmentOpening]:
+          example = Example(page: name, line: number, fragment: line == FragmentOpening)
+      elif opened != 0 and line == "```":
+        if example.line != 0:
+          result.add move(example)
+        opened = 0
+      elif "```" in line or "~~~" in line:
+        let context =
+          if opened == 0:
+            ""
+          else:
+            " (block open since line " & $opened & ")"
+        problems.add name & ":" & $number & ": " & FenceProblem & context
+      elif opened == 0 and (line.startsWith("    ") or line.startsWith('\t')):
+        problems.add name & ":" & $number & ": indented code must be in a fenced block"
+      elif example.line != 0:
+        example.code.add line & "\n"
+    if opened != 0:
+      problems.add name & ":" & $opened & ": block is still open at the end of the page"
+  if result.len == 0:
+    problems.add "0 documentation examples checked"
 
 proc checkIndex(pages: seq[string]) =
   var unlisted = pages.filterIt(it != "index.md")
@@ -169,27 +120,87 @@ proc checkExamples(all: seq[Example], scratch: string): seq[string] =
             ")"
     first += Jobs
 
-block skipped_fences:
+const NimPage = (name: "README.md", text: "```nim\ndiscard\n```")
+
+block allowed_fences:
+  let text = [
+    "```nim", "block:", "    discard", "```", "```sh", "exit 1", "```", "```text",
+    "\tprose", "```", "```nim fragment", "discard unknown", "```",
+  ].join("\n")
+  for lineEnd in ["\n", "\r\n"]:
+    var problems: seq[string]
+    let all = scan([("docs/examples.md", text.replace("\n", lineEnd))], problems)
+    doAssert problems.len == 0, "valid fences were reported:\n" & problems.join("\n")
+    doAssert all ==
+      @[
+        Example(page: "docs/examples.md", line: 1, code: "block:\n    discard\n"),
+        Example(
+          page: "docs/examples.md", line: 11, fragment: true, code: "discard unknown\n"
+        ),
+      ], "Nim example contents, lines or fragment flags differ"
+
+block refused_fences:
+  for line in [
+    "  ```nim", "    ```nim", "\t```nim", "> ```nim", "- ```nim", "1. ```nim", "```Nim",
+    "``` nim", "```nim ", "```{.nim}", "~~~nim", "````nim", "```python", "```",
+    "Here is ```nim in prose.", "<!-- ```nim -->",
+  ]:
+    var problems: seq[string]
+    discard scan([NimPage, ("docs/bad.md", "\n" & line)], problems)
+    doAssert problems == @["docs/bad.md:2: " & FenceProblem],
+      "nonstandard fence was not diagnosed: " & line.escape & "\n" & problems.join("\n")
+
+block refused_inside_block:
   var problems: seq[string]
-  if skippedNimFences(["    ```nim", "discard broken", "    ```"]) != @[1]:
-    problems.add "indented nim fence was skipped"
-  if skippedNimFences(["> ```nim", "discard broken", "> ```"]) != @[1]:
-    problems.add "quoted nim fence was skipped"
-  if skippedNimFences(["```Nim", "discard broken", "```"]) != @[1]:
-    problems.add "capitalised nim fence was skipped"
-  if skippedNimFences(["        ```NIM", "discard broken", "        ```"]) != @[1]:
-    problems.add "deeply indented NIM fence was skipped"
-  if skippedNimFences(["> > ```nim", "discard broken", "> > ```"]) != @[1]:
-    problems.add "nested quote nim fence was skipped"
-  if skippedNimFences(["```nim", "echo 1", "```"]).len != 0:
-    problems.add "a taken nim fence was reported"
-  if skippedNimFences(["``` nim", "echo 1", "```"]).len != 0:
-    problems.add "a spaced nim fence was reported"
-  doAssert problems.len == 0, problems.join("\n")
+  let text = ["```text", "```nim", "~~~", "  ```", "``` ", "```"].join("\n")
+  discard scan([NimPage, ("docs/code.md", text)], problems)
+  var expected: seq[string]
+  for number in 2 .. 5:
+    expected.add "docs/code.md:" & $number & ": " & FenceProblem &
+      " (block open since line 1)"
+  doAssert problems == expected,
+    "bad line inside block was not diagnosed:\n" & problems.join("\n")
+
+block list_fence:
+  var problems: seq[string]
+  let text =
+    ["- ```sh", "  echo ok", "  ```", "", "```nim", "discard missing", "```"].join("\n")
+  let all = scan([("docs/list.md", text)], problems)
+  doAssert problems ==
+    @["docs/list.md:1: " & FenceProblem, "docs/list.md:3: " & FenceProblem],
+    "list fence or closer was not diagnosed:\n" & problems.join("\n")
+  let scratch = createTempDir("nimPDFio-list-", "")
+  defer:
+    removeDir(scratch)
+  let failures = checkExamples(all, scratch)
+  doAssert failures.len == 1, "broken Nim example after the list was skipped"
+  doAssert "undeclared identifier" in failures[0] and
+    "docs/list.md:5 (exit " in failures[0], failures[0]
+
+block unfenced_code:
+  var problems: seq[string]
+  discard
+    scan([NimPage, ("docs/indent.md", "  prose\n    discard\n\tdiscard")], problems)
+  doAssert problems ==
+    @[
+      "docs/indent.md:2: indented code must be in a fenced block",
+      "docs/indent.md:3: indented code must be in a fenced block",
+    ], "unfenced code was not diagnosed:\n" & problems.join("\n")
+
+block unclosed_block:
+  var problems: seq[string]
+  let all = scan([("docs/open.md", "\n```nim\ndiscard missing"), NimPage], problems)
+  doAssert problems == @["docs/open.md:2: block is still open at the end of the page"],
+    "unclosed block was not diagnosed:\n" & problems.join("\n")
+  doAssert all == @[Example(page: "README.md", line: 1, code: "discard\n")],
+    "an unclosed block was collected or swallowed the next page"
 
 block no_examples:
-  doAssert emptyGuideProblem(0) == "0 documentation examples checked",
-    "empty guide was accepted"
+  for text in ["", "\r", " \v\f", "```text\nplain text\n```"]:
+    var problems: seq[string]
+    doAssert scan([("docs/empty.md", text)], problems).len == 0
+    doAssert problems == @["0 documentation examples checked"],
+      "empty guide was accepted"
 
 block compiler_line:
   let scratch = createTempDir("nimPDFio-line-", "")
@@ -211,23 +222,13 @@ block documentation:
     if path.endsWith(".md"):
       pages.add path.relativePath(Root / "docs").replace(DirSep, '/')
   pages.sort()
-  var all: seq[Example]
-  for example in examples("README.md"):
-    all.add example
+  var sources = @[(name: "README.md", text: readFile(Root / "README.md"))]
   for page in pages:
-    for example in examples("docs/" & page):
-      all.add example
-
-  var skipped: seq[string]
-  for n in skippedNimFences(linesOf("README.md")):
-    skipped.add "README.md:" & $n & " unopened nim fence"
-  for page in pages:
-    let path = "docs/" & page
-    for n in skippedNimFences(linesOf(path)):
-      skipped.add path & ":" & $n & " unopened nim fence"
-  doAssert skipped.len == 0, skipped.join("\n")
-  let empty = emptyGuideProblem(all.len)
-  doAssert empty.len == 0, empty
+    let name = "docs/" & page
+    sources.add (name, readFile(Root / name))
+  var problems: seq[string]
+  let all = scan(sources, problems)
+  doAssert problems.len == 0, problems.join("\n")
 
   let scratch = createTempDir("nimPDFio-guide-", "")
   defer:
