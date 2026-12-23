@@ -1,4 +1,4 @@
-## PDF objects and serialization for Nim.
+## PDF objects, serialization and file writing for Nim.
 
-import nimPDFio/[objects, serialize]
-export objects, serialize
+import nimPDFio/[objects, serialize, filewriter]
+export objects, serialize, filewriter

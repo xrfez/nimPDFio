@@ -5,6 +5,7 @@
 - `src/nimPDFio.nim` re-exports the public API. Use `import nimPDFio`.
 - `src/nimPDFio/objects.nim` defines the shared object model and its errors.
 - `src/nimPDFio/serialize.nim` appends an object's PDF representation to a caller-owned string.
+- `src/nimPDFio/filewriter.nim` writes indirect objects and the classic cross-reference table.
 
 ## Layers and imports
 
@@ -28,3 +29,16 @@ Construction takes O(n log n) time for bounded key lengths and uses O(n) tempora
 The serializer derives a stream's `/Length` from its data and leaves the original dictionary
 intact. It validates and encodes the dictionary before appending the stream data directly to
 the caller's separate destination string. A `PdfValueError` leaves the destination bytes intact.
+intact. It stages the object's bytes before adding them to the caller's string.
+
+## File writing
+
+`initPdfWriter` starts a PDF 1.7 file by default. Each `reserve` allocates a generation-zero
+reference. `put` writes that object once, in any order, and `add` does both operations.
+The writer keeps one 64-bit offset per object. Each `take` transfers the pending bytes
+to the caller and advances the base offset for the next chunk.
+
+`finish` checks that every reservation was written, every object offset fits ten digits
+and the catalog and optional information dictionary references are allocated. It raises
+`PdfValueError` on failure. On success it appends the table, trailer and end marker.
+Only `take` is valid thereafter. Concatenate all chunks in order, including this last one.
