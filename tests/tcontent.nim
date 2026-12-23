@@ -1,5 +1,7 @@
 ## Content was initially missing. Disabling font size validation, unsupported
 ## character rejection and literal escaping separately broke these cases.
+## Lines and rectangles were absent. Removing the dimension and RGB checks
+## separately admitted invalid operands.
 
 import std/[assertions, strutils, unicode]
 import nimPDFio
@@ -38,4 +40,48 @@ block invalidText:
   for bad in ["\xC2", "\xFF", "\xE0\x81\x81", "\xED\xA0\x80", "\xF4\x90\x80\x80"]:
     doAssertRaises PdfValueError:
       c.text(1, 2, sfCourierBold, 12, "ok" & bad)
+  doAssert c == before
+
+block ruledRow:
+  var c: Content
+  c.fillRect(-1.5, 0, 1e12, 1e-6, [0.0, 0.25, 1.0])
+  c.line(-0.0, 1e-6, -1.5, 1e12, 0.5)
+  c.text(10, 20, sfCourier, 8, "Row")
+  doAssert c.bytes == """
+q 0 0.25 1 rg -1.5 0 1000000000000 0.000001 re f Q
+q 0.5 w 0 0.000001 m -1.5 1000000000000 l S Q
+BT /Courier 8 Tf 10 20 Td (Row) Tj ET
+"""
+
+block invalidDrawing:
+  var c: Content
+  c.line(1, 2, 3, 4, 1)
+  let before = c
+  const black = [0.0, 0.0, 0.0]
+  for bad in [0.0, -1.0, 1e-9, 1e13, NaN, Inf, -Inf]:
+    doAssertRaises PdfValueError:
+      c.line(0, 1, 2, 3, bad)
+    doAssertRaises PdfValueError:
+      c.fillRect(0, 1, bad, 3, black)
+    doAssertRaises PdfValueError:
+      c.fillRect(0, 1, 2, bad, black)
+  for bad in [NaN, Inf, -Inf, 1e13]:
+    doAssertRaises PdfValueError:
+      c.line(bad, 1, 2, 3, 1)
+    doAssertRaises PdfValueError:
+      c.line(0, bad, 2, 3, 1)
+    doAssertRaises PdfValueError:
+      c.line(0, 1, bad, 3, 1)
+    doAssertRaises PdfValueError:
+      c.line(0, 1, 2, bad, 1)
+    doAssertRaises PdfValueError:
+      c.fillRect(bad, 1, 2, 3, black)
+    doAssertRaises PdfValueError:
+      c.fillRect(0, bad, 2, 3, black)
+  for bad in [-0.1, 1.1, Inf, -Inf, NaN]:
+    for i in 0 .. 2:
+      var rgb = black
+      rgb[i] = bad
+      doAssertRaises PdfValueError:
+        c.fillRect(0, 1, 2, 3, rgb)
   doAssert c == before

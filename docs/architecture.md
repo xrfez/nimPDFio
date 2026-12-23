@@ -58,6 +58,11 @@ raise `PdfEncodingError` with the offending rune if it has no mapping. Each
 encoded character advances by 0.6 times the point size. Invalid UTF-8 and
 font sizes outside 0.000001 to 1e12 points raise `PdfValueError`.
 
+`line` strokes a black segment. `fillRect` takes RGB components in [0, 1].
+Each operation saves and restores the graphics state so that the fill colour
+and line width stay local. Line widths and rectangle dimensions have the
+same range as font sizes. Invalid drawing operands leave `Content` unchanged.
+
 ## Page-by-page writing
 
 `initPdfDocument` creates a writer and optionally writes an information dictionary.
@@ -67,12 +72,16 @@ The creation date is a PDF date string supplied by the caller. Omitting it leave
 
 `addPage` writes an uncompressed content stream and a page dictionary with its own
 media box and resources. It reserves the page's parent before writing the page.
-Calling `take` after each page releases the output bytes to the caller.
+For a raw stream, the caller supplies any resources. For `Content`, the document
+writes a Type 1 font object on first use and keeps its reference across `take`
+calls. Each page lists only its own fonts, in enum order. A page without text
+has an empty resource dictionary. Calling `take` after each page releases the
+output bytes to the caller.
 
 Each level keeps one open node with at most 32 child references and a count of
 descendant pages. When a new sibling is needed, the full node gets a parent in the
 next level and is written immediately. This can propagate up the tree. At `finish`
 the remaining nodes are written from the bottom up. The last node has no parent
 and becomes the catalog's `/Pages` root. The document retains the writer's offset
-table and the open nodes between pages. An empty document raises `PdfValueError`
-at `finish`.
+table, font references and the open nodes between pages. An empty document
+raises `PdfValueError` at `finish`.
