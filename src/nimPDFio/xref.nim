@@ -39,19 +39,20 @@ type
     num*: int32 ## Number of the object, or 0 when the note is about the whole file.
 
   XrefEntry* = object ## Where one object lies. The default value is a free entry.
-    num: int32
+    num*: int32
     section: int32 ## The table it was read from. 0 is the newest.
     inUse*: bool
     gen*: int64 ## As written, so it can exceed every generation a `PdfRef` can hold.
     offset*: int64 ## As written. Added to `XrefTable.base` to reach the object.
 
   XrefTable* = object ## All tables of a file as one.
-    base*: int ## Where offsets count from: the position of the header.
+    base*: int
+      ## Where offsets count from: the position of the header, or 0 without a header.
     trailer*: PdfDict ## The newest trailer.
     notes*: seq[PdfNote]
-    entries: seq[XrefEntry] ## One per object number, ascending.
-    superseded: seq[int64] ## Offsets of objects in use that a newer entry replaced.
-    tables: seq[int] ## File positions of the tables, the newest first.
+    entries*: seq[XrefEntry] ## One per object number, ascending.
+    superseded*: seq[int64] ## Offsets of objects in use that a newer entry replaced.
+    tables*: seq[int] ## File positions of the tables, in no order.
 
 template bytes*(data: string): untyped =
   ## Views the bytes of a string without copying them.
@@ -95,8 +96,12 @@ proc filePosition*(data: string, base: int, offset: int64): int =
     raise syntaxError(data.len, "PDF offset " & $offset & " lies outside the file")
   result = base + int(offset)
 
+func headerPosition*(data: string): int =
+  ## Finds the header in the first bytes of the file. Returns -1 when none is there.
+  data.find(HeaderMark, 0, HeaderWindow + HeaderMark.high)
+
 proc findHeader(data: string): int =
-  result = data.find(HeaderMark, 0, HeaderWindow + HeaderMark.high)
+  result = headerPosition(data)
   if result < 0:
     raise syntaxError(0, "no PDF header in the first " & $HeaderWindow & " bytes")
 
@@ -162,7 +167,8 @@ proc isXrefStream(data: string, start: int, limits: PdfLimits): bool =
     let kind = value.dictVal.getOrDefault("Type")
     result = kind.kind == pkName and string(kind.nameVal) == "XRef"
 
-proc refuse(feature: string) {.noreturn.} =
+proc refuse*(feature: string) {.noreturn.} =
+  ## Raises `PdfUnsupportedError` for a feature that this reader does not know.
   let error = newException(PdfUnsupportedError, "unsupported PDF feature: " & feature)
   error.feature = feature
   raise error
