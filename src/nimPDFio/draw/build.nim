@@ -1,0 +1,357 @@
+## Internal construction of a page drawing list.
+## Invalid numbers raise PdfValueError and leave the builder unchanged.
+## PdfLimitError ends the page. Discard the builder when a limit is exceeded.
+import std/[fenv, importutils, math, tables]
+import ../geometry
+from ../limits import PdfLimitError, limitError
+from ../objects import PdfValueError
+import ./list
+
+privateAccess(DrawList)
+privateAccess(typeof(default(DrawList).spans[0]))
+
+type
+  ClipState = object
+    bounds: Box ## Before intersection with the parent's bounds.
+    depth: int
+    hasMask: bool
+
+  GroupFrame = object
+    beginAt: int32 ## -1 for a group that paints directly into its parent.
+    bounds, painted: Box
+    vis: VisId
+
+  DrawBuilder* = object
+    ## Builds a page by appending segments, clips and items in paint order.
+    list: DrawList
+    maxClipDepth: int
+    maxPoolLen: int ## The list refers to its pools with int32 indices and counts.
+    clipStates: seq[ClipState]
+    openGroups: seq[GroupFrame]
+    conjunctions: Table[(int32, int32), VisId]
+
+func nonFiniteError(what: string): ref PdfValueError {.noinline, raises: [].} =
+  newException(PdfValueError, what & " is not finite")
+
+func requireFinite[T: SomeFloat](values: openArray[T], what: string) {.inline.} =
+  for value in values:
+    if not (abs(value) <= maximumPositiveValue(T)):
+      raise nonFiniteError(what)
+
+func requireBox(b: Box, what: string) {.inline.} =
+  if b != EmptyBox:
+    requireFinite([b.x0, b.y0, b.x1, b.y1], what)
+
+proc poolError(): ref PdfLimitError {.noinline, raises: [].} =
+  limitError("maxPoolLen")
+
+template poolIndex(used, limit: int, extra = 0): int32 =
+  # Raise in the caller to keep the append path free of an extra exception check.
+  block:
+    let first = used
+    if first > limit - extra:
+      raise poolError()
+    first.int32
+
+proc append[T](pool: var seq[T], entry: sink T, limit: int): int32 {.inline.} =
+  result = poolIndex(pool.len, limit, 1)
+  pool.add(entry)
+
+proc append[T](pool: var seq[T], entries: openArray[T], limit: int): int32 {.inline.} =
+  result = poolIndex(pool.len, limit, entries.len)
+  pool.add(entries)
+
+proc initDrawBuilder*(
+    page: Box,
+    maxClipDepth: Natural = 64,
+    maxPoolLen: range[1 .. int32.high.int] = int32.high,
+): DrawBuilder =
+  ## Start a page with an unconditional rule and a page clip.
+  ## The root page clip is excluded from `maxClipDepth`. Each pool, including its
+  ## initial entries, is limited to `maxPoolLen`.
+  requireBox(page, "a page box edge")
+  result.maxClipDepth = maxClipDepth
+  result.maxPoolLen = maxPoolLen
+  discard result.list.rules.append(VisRule(op: voAlways, layer: NoLayer), maxPoolLen)
+  discard
+    result.list.clips.append(ClipLink(kind: ckRect, data: -1, box: page), maxPoolLen)
+  result.clipStates = @[ClipState(bounds: page)]
+  discard result.list.spans.append(default(typeof(result.list.spans[0])), maxPoolLen)
+
+template addSegment(b: var DrawBuilder, verb: PathVerb, p: Point) =
+  let point = p
+  if not point.isFinite:
+    raise nonFiniteError("a point coordinate")
+  discard b.list.verbPool.append(verb, b.maxPoolLen)
+  discard b.list.pointPool.append(point, b.maxPoolLen)
+
+proc moveTo*(b: var DrawBuilder, p: Point) =
+  ## Start a subpath at a page point.
+  ## A non-finite point raises PdfValueError and leaves the pending path as it was.
+  b.addSegment(pvMove, p)
+
+proc lineTo*(b: var DrawBuilder, p: Point) =
+  ## Append a line to a page point.
+  b.addSegment(pvLine, p)
+
+proc cubicTo*(b: var DrawBuilder, a, c, p: Point) =
+  ## Append a cubic Bézier with two control points and an endpoint.
+  if not (a.isFinite and c.isFinite and p.isFinite):
+    raise nonFiniteError("a point coordinate")
+  discard b.list.verbPool.append(pvCubic, b.maxPoolLen)
+  discard b.list.pointPool.append([a, c, p], b.maxPoolLen)
+
+proc closePath*(b: var DrawBuilder) =
+  ## Close the current subpath.
+  discard b.list.verbPool.append(pvClose, b.maxPoolLen)
+
+proc endPath*(b: var DrawBuilder): PathId =
+  ## Keep the pending path and return its ID. A path can serve several items or clips.
+  var span: typeof(b.list.spans[0])
+  span.verb = poolIndex(b.list.verbPool.len, b.maxPoolLen)
+  span.point = poolIndex(b.list.pointPool.len, b.maxPoolLen)
+  result = PathId(b.list.spans.append(span, b.maxPoolLen) - 1)
+
+proc dropPath*(b: var DrawBuilder) =
+  ## Discard the segments added since the last committed path.
+  b.list.verbPool.setLen(b.list.spans[^1].verb)
+  b.list.pointPool.setLen(b.list.spans[^1].point)
+
+proc addRule*(
+    b: var DrawBuilder, op: VisOp, args: openArray[VisId] = [], layer = NoLayer
+): VisId =
+  ## Append a visibility rule. Each argument must name an existing rule.
+  ## A negation needs exactly one argument. Invalid arguments raise ValueError.
+  if op == voNot and args.len != 1:
+    raise newException(ValueError, "a negation needs one visibility rule")
+  for id in args:
+    if id.int notin 0 ..< b.list.rules.len:
+      raise newException(ValueError, "a visibility rule must refer to an earlier rule")
+  let first = b.list.ruleArgs.append(args, b.maxPoolLen)
+  result = VisId(
+    b.list.rules.append(
+      VisRule(op: op, layer: layer, first: first, count: args.len.int32), b.maxPoolLen
+    )
+  )
+
+proc addClip*(
+    b: var DrawBuilder,
+    parent: ClipId,
+    kind: ClipKind,
+    bounds: Box,
+    data = -1'i32,
+    evenOdd = false,
+): ClipId =
+  ## Add a clip or mask with its own bounds in page coordinates.
+  ## Consecutive rectangles fold before the depth limit is applied.
+  ## A chain past that limit raises PdfLimitError.
+  requireBox(bounds, "a clip box edge")
+  var link =
+    ClipLink(parent: parent, kind: kind, data: data, evenOdd: evenOdd, box: bounds)
+  if kind == ckRect and parent != WholePage and b.list.clips[parent.int].kind == ckRect:
+    link.parent = b.list.clips[parent.int].parent
+    link.box = bounds.intersection(b.clipStates[parent.int].bounds)
+  let prev = b.clipStates[link.parent.int]
+  let depth = prev.depth + 1
+  if depth > b.maxClipDepth:
+    raise limitError("maxClipDepth")
+  let state =
+    ClipState(bounds: link.box, depth: depth, hasMask: kind == ckMask or prev.hasMask)
+  link.box = link.box.intersection(b.list.clips[link.parent.int].box)
+  result = ClipId(b.list.clips.append(link, b.maxPoolLen))
+  b.clipStates.add(state)
+
+proc addPathClip*(
+    b: var DrawBuilder, parent: ClipId, path: PathId, evenOdd = false
+): ClipId =
+  ## Attach a path clip using the bounds of its control points.
+  b.addClip(parent, ckPath, b.list.box(path), path.int32, evenOdd)
+
+proc removeMask*(b: var DrawBuilder, clip, mask: ClipId): ClipId =
+  ## Remove a mask link from a chain, preserving later clips and existing chains.
+  ## If the chain does not contain the link, return the original clip.
+  var
+    at = clip
+    later: seq[ClipId] = @[]
+  while at != WholePage and at != mask:
+    later.add(at)
+    at = b.list.clips[at.int].parent
+  result = clip
+  if at != WholePage:
+    result = b.list.clips[at.int].parent
+    for i in countdown(later.high, 0):
+      let id = later[i]
+      let link = b.list.clips[id.int]
+      result = b.addClip(
+        result, link.kind, b.clipStates[id.int].bounds, link.data, link.evenOdd
+      )
+
+proc addPaint*(b: var DrawBuilder, paint: Paint): int32 =
+  ## Store a paint definition and return its index.
+  b.list.paints.append(paint, b.maxPoolLen)
+
+proc addStyle*(
+    b: var DrawBuilder, style: StrokeStyle, dashes: openArray[float32] = []
+): int32 =
+  ## Store a stroke style and its dash lengths, and return the style index.
+  ## A negative width raises PdfValueError.
+  requireFinite([style.width, style.miterLimit, style.dashPhase], "a stroke measure")
+  requireFinite(style.pen, "a pen transform")
+  requireFinite(dashes, "a dash length")
+  if style.width < 0:
+    raise newException(PdfValueError, "a stroke width is negative")
+  var stored = style
+  stored.dashFirst = b.list.dashes.append(dashes, b.maxPoolLen)
+  stored.dashCount = dashes.len.int32
+  result = b.list.styles.append(stored, b.maxPoolLen)
+
+proc addGlyphRun*(
+    b: var DrawBuilder, glyphs: openArray[Glyph], m: array[4, float32]
+): int32 =
+  ## Store glyph placements that share a transform. Each glyph refers to an existing outline path.
+  requireFinite(m, "a glyph transform")
+  for glyph in glyphs:
+    requireFinite([glyph.x, glyph.y], "a glyph origin")
+  let first = b.list.glyphs.append(glyphs, b.maxPoolLen)
+  result = b.list.runs.append(
+    GlyphRun(first: first, count: glyphs.len.int32, m: m), b.maxPoolLen
+  )
+
+proc addImage*(b: var DrawBuilder, image: ImagePlace): int32 =
+  ## Store an image placement and return its index.
+  requireFinite(image.m, "an image transform")
+  result = b.list.images.append(image, b.maxPoolLen)
+
+proc addMask*(b: var DrawBuilder, mask: Mask): int32 =
+  ## Store a soft mask backed by a part and return its index.
+  b.list.masks.append(mask, b.maxPoolLen)
+
+func strokeOutset(style: StrokeStyle): float64 =
+  let
+    pen = style.pen
+    extent =
+      max(hypot(pen[0].float64, pen[2].float64), hypot(pen[1].float64, pen[3].float64))
+    join =
+      if style.join == 0:
+        max(1.0, style.miterLimit.float64)
+      else:
+        1.0
+    cap =
+      if style.cap == 2:
+        sqrt(2.0)
+      else:
+        1.0
+  style.width.float64 * 0.5 * extent * max(join, cap)
+
+proc prepared(b: DrawBuilder, item: DrawItem): DrawItem =
+  requireFinite([item.alpha], "an alpha")
+  assert item.kind notin {dkGroupBegin, dkGroupEnd},
+    "use the group builder for group markers"
+  result = item
+  var bounds = item.box
+  if item.kind in {dkFill, dkStroke}:
+    bounds = b.list.box(PathId(item.data))
+    if item.kind == dkStroke:
+      bounds = bounds.grown(strokeOutset(b.list.styles[item.style]))
+  else:
+    # NaN would vanish in the intersection below and leave the clip's bounds.
+    requireBox(bounds, "an item box edge")
+  let link = b.list.clips[item.clip.int]
+  result.box = bounds.intersection(link.box)
+  if item.clip != WholePage and link.kind == ckRect and
+      bounds.intersection(b.clipStates[item.clip.int].bounds) == bounds:
+    result.clip = link.parent
+
+proc addPart*(b: var DrawBuilder, items: openArray[DrawItem]): Part =
+  ## Store a mask or tiling cell's items separately from the page's paint order.
+  let first = poolIndex(b.list.partItems.len, b.maxPoolLen)
+  try:
+    for item in items:
+      discard b.list.partItems.append(b.prepared(item), b.maxPoolLen)
+  except PdfValueError:
+    b.list.partItems.setLen(first)
+    raise
+  result = Part(first: first, count: items.len.int32)
+
+proc combined(b: var DrawBuilder, outer, inner: VisId): VisId =
+  if outer == Always:
+    result = inner
+  else:
+    let key = (outer.int32, inner.int32)
+    result = b.conjunctions.getOrDefault(key, Always)
+    if result == Always:
+      result = b.addRule(voAll, [outer, inner])
+      b.conjunctions[key] = result
+
+proc addItem*(b: var DrawBuilder, item: DrawItem) =
+  ## Append a paint operation with bounds cut to its clip and any enclosing groups.
+  ## Path bounds are computed from the shared path and stroke style, and item.box is ignored.
+  ## Other kinds use item.box, which may be EmptyBox.
+  ## Expand a device-space query for hairlines before picking their geometric bounds.
+  var draw = b.prepared(item)
+  if b.openGroups.len > 0:
+    draw.box = draw.box.intersection(b.openGroups[^1].bounds)
+    draw.vis = b.combined(b.openGroups[^1].vis, draw.vis)
+    b.openGroups[^1].painted = b.openGroups[^1].painted.union(draw.box)
+  discard b.list.items.append(draw, b.maxPoolLen)
+
+proc beginGroup*(
+    b: var DrawBuilder,
+    clip = WholePage,
+    vis = Always,
+    alpha = 1'f32,
+    blend = bmNormal,
+    isolated = false,
+    knockout = false,
+): ClipId =
+  ## Enter a group and return the starting clip for its contents.
+  ## A compositing group's clip applies once to the finished group.
+  ## A group that paints directly into its parent passes its clip to its contents.
+  requireFinite([alpha], "an alpha")
+  let composited =
+    alpha != 1 or blend != bmNormal or isolated or knockout or
+    b.clipStates[clip.int].hasMask
+  var frame = GroupFrame(
+    beginAt: -1, bounds: b.list.clips[clip.int].box, painted: EmptyBox, vis: vis
+  )
+  if b.openGroups.len > 0:
+    frame.bounds = frame.bounds.intersection(b.openGroups[^1].bounds)
+    frame.vis = b.combined(b.openGroups[^1].vis, vis)
+  result = clip
+  if composited:
+    let group =
+      b.list.groups.append(Group(isolated: isolated, knockout: knockout), b.maxPoolLen)
+    frame.beginAt = b.list.items.append(
+      DrawItem(
+        kind: dkGroupBegin,
+        box: EmptyBox,
+        clip: clip,
+        vis: frame.vis,
+        alpha: alpha,
+        blend: blend,
+        data: group,
+      ),
+      b.maxPoolLen,
+    )
+    frame.vis = Always
+    result = WholePage
+  b.openGroups.add(frame)
+
+proc endGroup*(b: var DrawBuilder) =
+  ## Leave the current group, fixing its bounds and count of enclosed operations.
+  let frame = b.openGroups.pop()
+  if frame.beginAt >= 0:
+    let group = b.list.items[frame.beginAt].data
+    let endAt = b.list.items.append(
+      DrawItem(kind: dkGroupEnd, box: EmptyBox, data: group), b.maxPoolLen
+    )
+    b.list.groups[group].inside = endAt - frame.beginAt - 1
+    b.list.items[frame.beginAt].box = frame.painted
+  if b.openGroups.len > 0:
+    b.openGroups[^1].painted = b.openGroups[^1].painted.union(frame.painted)
+
+proc finish*(b: sink DrawBuilder): DrawList =
+  ## Take the finished page after its groups are closed. A pending path is discarded.
+  assert b.openGroups.len == 0, "close all groups before finishing a drawing list"
+  b.dropPath()
+  result = b.list
