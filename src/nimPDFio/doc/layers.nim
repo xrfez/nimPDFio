@@ -1,4 +1,5 @@
-## Lists the layers of a file, which PDF calls optional content groups.
+## Lists the layers of a file, which PDF calls optional content groups, and tells what a
+## choice of them shows.
 
 import std/[deques, hashes, sets, tables]
 import ../[layerid, limits, objects, reader, textstring]
@@ -27,6 +28,23 @@ type
     configs*: seq[string]
       ## Names of the configurations besides the default one. Empty for one without a name.
     ids: Table[PdfRef, LayerId]
+
+  LayerOp* = enum ## What a step of a `LayerRule` looks at.
+    loLayer ## The switch of one layer.
+    loAll ## Whether all earlier steps it names are true.
+    loAny ## Whether at least one of them is.
+    loNot ## Whether the one earlier step it names is false.
+
+  LayerStep* = object ## One step of a `LayerRule`.
+    op*: LayerOp
+    layer*: LayerId = NoLayer ## For `loLayer` only.
+    first*, count*: int32 ## For the others, a range of `LayerRule.args`.
+
+  LayerRule* = object
+    ## When something marked with an `/OC` entry shows. The last step decides. Without
+    ## any step, as by default, it always shows. Construct with `layerRule`.
+    steps*: seq[LayerStep] ## Each names only steps before it.
+    args*: seq[int32] ## Indices into `steps`.
 
   Listing = object ## The layers while they are being read.
     layers: PdfLayers
@@ -507,3 +525,197 @@ proc layers*(r: var PdfReader): PdfLayers =
   for i in 0 ..< pages.pageCount:
     look.add i
   result = r.layers(pages, look)
+
+# A rule is a list of steps instead of a tree, so that a part of an expression that is
+# named many times is there once, and one pass from the first step to the last gives the
+# answer.
+
+const
+  Unusable = -1'i32 ## Stands for a step where there is none.
+  Unfinished = -2'i32 ## An expression whose parts are being read.
+
+type RuleReader = object
+  rule: LayerRule
+  steps: Table[PdfRef, int32] ## The step each expression became, or one of the above.
+  known: Table[PdfRef, LayerId]
+
+proc addStep(b: var RuleReader, op: LayerOp, args: openArray[int32]): int32 =
+  ## Returns the index of the step.
+  result = int32(b.rule.steps.len)
+  let first = int32(b.rule.args.len)
+  b.rule.args.add args
+  b.rule.steps.add LayerStep(op: op, first: first, count: int32(args.len))
+
+proc addStep(b: var RuleReader, layer: LayerId): int32 =
+  result = int32(b.rule.steps.len)
+  b.rule.steps.add LayerStep(op: loLayer, layer: layer)
+
+proc addExpression(
+  b: var RuleReader,
+  r: var PdfReader,
+  layers: PdfLayers,
+  parts: PdfObject,
+  num: int32,
+  depth: int,
+): int32 {.raises: [PdfError].}
+
+proc addOperand(
+    b: var RuleReader,
+    r: var PdfReader,
+    layers: PdfLayers,
+    operand: PdfObject,
+    num: int32,
+    depth: int,
+): int32 =
+  ## Adds a layer or an expression that stands in object `num`.
+  result = Unusable
+  case operand.kind
+  of pkRef:
+    let at = operand.refVal
+    if at in layers.ids:
+      result = b.addStep(layers.ids.getOrDefault(at))
+    elif at in b.steps:
+      result = b.steps.getOrDefault(at)
+      if result == Unfinished:
+        r.addNote(nkLayerRuleLoop, at.num)
+        result = Unusable
+    else:
+      b.steps[at] = Unfinished
+      let found = r.peek(operand)
+      if found.id != at:
+        result = b.addOperand(r, layers, toPdf(found.id), num, depth)
+      else:
+        result = b.addOperand(r, layers, found.value, at.num, depth)
+      b.steps[at] = result
+  of pkArray:
+    result = b.addExpression(r, layers, operand, num, depth + 1)
+  else:
+    r.addNote(nkLayerRuleWrong, num)
+
+proc addExpression(
+    b: var RuleReader,
+    r: var PdfReader,
+    layers: PdfLayers,
+    parts: PdfObject,
+    num: int32,
+    depth: int,
+): int32 =
+  ## Adds `[/And ...]`, `[/Or ...]` or `[/Not ...]`. An operand that cannot be used is
+  ## left out, and an expression that has none left cannot be used either.
+  if depth > r.limits.maxLayerDepth:
+    raise limitError("maxLayerDepth")
+  result = Unusable
+  let name =
+    if parts.arrayVal.len > 1:
+      r.nameIn(parts.arrayVal[0])
+    else:
+      ""
+  if name in ["And", "Or"] or (name == "Not" and parts.arrayVal.len == 2):
+    var args: seq[int32] = @[]
+    for i in 1 .. parts.arrayVal.high:
+      let step = b.addOperand(r, layers, parts.arrayVal[i], num, depth)
+      if step != Unusable:
+        args.add step
+    if args.len > 0:
+      let op =
+        case name
+        of "And": loAll
+        of "Or": loAny
+        else: loNot
+      result = b.addStep(op, args)
+  else:
+    r.addNote(nkLayerRuleWrong, num)
+
+proc addMembers(
+    b: var RuleReader, r: var PdfReader, layers: PdfLayers, dict: PdfDict, num: int32
+) =
+  ## Adds what `/P` says about `/OCGs`, which is one layer or an array of them.
+  let policy = r.nameIn(dict.getOrDefault("P"))
+  if dict.getOrDefault("P").kind != pkNull and
+      policy notin ["AllOn", "AnyOn", "AnyOff", "AllOff"]:
+    r.addNote(nkLayerRuleWrong, num)
+  let groups = dict.getOrDefault("OCGs")
+  var args: seq[int32] = @[]
+  let only = r.layerOf(layers.ids, b.known, groups)
+  if only != NoLayer:
+    args.add b.addStep(only)
+  else:
+    let found = r.peek(groups)
+    let holder = if found.id.num != 0: found.id.num else: num
+    if found.value.kind == pkArray:
+      for group in found.value.arrayVal:
+        let layer = r.layerOf(layers.ids, b.known, group)
+        if layer == NoLayer:
+          r.addNote(nkLayerRuleWrong, holder)
+        else:
+          args.add b.addStep(layer)
+    elif groups.kind != pkNull:
+      r.addNote(nkLayerRuleWrong, holder)
+  if args.len > 0:
+    case policy
+    of "AllOn":
+      discard b.addStep(loAll, args)
+    of "AnyOff":
+      discard b.addStep(loNot, [b.addStep(loAll, args)])
+    of "AllOff":
+      discard b.addStep(loNot, [b.addStep(loAny, args)])
+    else:
+      discard b.addStep(loAny, args)
+
+proc isMembership(r: var PdfReader, dict: PdfDict, num: int32): bool =
+  ## Tells a membership dictionary by its `/Type`, or with a note by its entries.
+  let name = r.nameIn(dict.getOrDefault("Type"))
+  result = name == "OCMD"
+  if name notin ["OCMD", "OCG"] and ("OCGs" in dict or "VE" in dict):
+    r.addNote(nkLayerType, num)
+    result = true
+
+proc layerRule*(
+    r: var PdfReader, layers: PdfLayers, oc: PdfObject, holder = 0'i32
+): LayerRule =
+  ## Reads the value of an `/OC` entry, or of the entry of `/Properties` that marked
+  ## content names: a layer, or a membership dictionary with `/VE` or with `/P` and
+  ## `/OCGs`. Pass it as written, since only the reference tells which layer it is.
+  ## `layers` must come from the same reader. Notes on a value that is written in place
+  ## have the number `holder`, that of the object it stands in.
+  ## `/VE` wins over `/P`, unless nothing in it can be used. What cannot be used, and a
+  ## layer that `layers` lacks, is left out with a note. When nothing is left, and for a
+  ## null, the rule always shows.
+  ## Raises `PdfLimitError` for an expression of more than `maxLayerDepth` levels.
+  var b = RuleReader()
+  let layer = r.layerOf(layers.ids, b.known, oc)
+  if layer != NoLayer:
+    discard b.addStep(layer)
+  elif oc.kind != pkNull:
+    let found = r.peek(oc)
+    let num = if found.id.num != 0: found.id.num else: holder
+    if found.value.kind == pkDict and r.isMembership(found.value.dictVal, num):
+      let expression = found.value.dictVal.getOrDefault("VE")
+      if expression.kind == pkNull or
+          b.addOperand(r, layers, expression, num, 0) == Unusable:
+        # An expression that cannot be used has added no step.
+        b.addMembers(r, layers, found.value.dictVal, num)
+    else:
+      r.addNote(nkLayerRuleWrong, num)
+  result = move(b.rule)
+
+func visible*(rule: LayerRule, states: openArray[bool]): bool =
+  ## Tells whether content under this rule shows when the layers are switched as `states`
+  ## says, one per `LayerId`. A layer beyond the end of `states` is off.
+  result = true
+  var values = newSeq[bool](rule.steps.len)
+  for i, step in rule.steps:
+    case step.op
+    of loLayer:
+      let layer = step.layer.int
+      result = layer in 0 ..< states.len and states[layer]
+    of loAll, loAny:
+      let sought = step.op == loAny
+      result = not sought
+      for j in step.first ..< step.first + step.count:
+        if values[rule.args[j]] == sought:
+          result = sought
+          break
+    of loNot:
+      result = not values[rule.args[step.first]]
+    values[i] = result

@@ -17,10 +17,17 @@
 ## - maxLayerSearch, maxLayerDepth and a page beyond a limit in the search: searchLimits
 ## - an object beyond a limit counts as null: layerBeyondLimit
 ## - what a reference led to is remembered: largeObjectNamedOften
+## - the wrong things in a membership dictionary: membersLeftOut, membershipUnusable
+## - a layer outside `states`: statesTooFew
+## - /VE before /P, and /P when nothing of /VE is left: expressionBeforePolicy
+## - operators, their operands and maxLayerDepth: expressionsWrong, expressionLimits
+## - an expression in itself, and one read once: expressionsInCircles
+## - what a reference among members led to is remembered: largeObjectAmongMembers
 
 import std/[assertions, sequtils, strutils, tables, times]
-import nimPDFio/[limits, objects, reader]
+import nimPDFio/[geometry, limits, objects, reader]
 import nimPDFio/doc/[layers, pages]
+import nimPDFio/draw/[build, list]
 import ./fuzz/[fdoclayers, fdocpages]
 
 const NoPages = "<</Type/Pages/Kids[]/Count 0>>"
@@ -524,6 +531,206 @@ block manyLayers:
   doAssert layers.list.allIt(it.on and it.locked and it.radioGroups == @[0])
   doAssert layers[LayerId(0)].entry == Count - 1
   doAssert took < 10
+
+const Named = ["a", "b", "c"]
+
+proc shows(
+    oc: string,
+    notes: openArray[PdfNote] = [],
+    objects: seq[string] = @[],
+    limits = PdfLimits(),
+): string =
+  ## What is on of a, b and c, objects 3 to 5, whenever a content marked with `oc`
+  ## shows. "-" stands for none. The first of `objects` is number 6.
+  var r = openPdf(abc("", objects & @["<</OC " & oc & ">>"]), limits)
+  let found = r.layers
+  let holder = int32(6 + objects.len)
+  let marked = r.load(PdfRef(num: holder))
+  let rule = r.layerRule(found, marked.dictVal["OC"], holder)
+  for note in notes:
+    doAssert note in r.notes, "missing " & $note & " in " & $r.notes
+  doAssert r.notes.len == notes.len, $r.notes
+
+  # The drawing list takes the steps one by one and must agree.
+  var b = initDrawBuilder(Box(x0: 0, y0: 0, x1: 9, y1: 9))
+  var ids: seq[VisId] = @[]
+  for step in rule.steps:
+    var args: seq[VisId] = @[]
+    for i in step.first ..< step.first + step.count:
+      args.add ids[rule.args[i]]
+    const Ops: array[LayerOp, VisOp] = [voLayer, voAll, voAny, voNot]
+    ids.add b.addRule(Ops[step.op], args, step.layer)
+  let drawing = b.finish()
+
+  var cases: seq[string] = @[]
+  for bits in 0 .. 7:
+    var states = @[false, false, false]
+    var on = ""
+    for i in 0 .. 2:
+      if (bits shr i and 1) == 1:
+        states[i] = true
+        on.add Named[i]
+    let shown = rule.visible(states)
+    if shown:
+      cases.add if on.len > 0: on else: "-"
+    if ids.len > 0:
+      doAssert drawing.shown(states)[ids[^1].int] == shown
+    else:
+      doAssert shown
+  result = cases.join(" ")
+
+const Always = "- a b ab c ac bc abc"
+
+block ruleOfLayer:
+  doAssert shows("3 0 R") == "a ab ac abc"
+  doAssert shows("5 0 R") == "c ac bc abc"
+  doAssert shows("6 0 R", objects = @["4 0 R"]) == "b ab bc abc"
+  doAssert shows("null") == Always
+  doAssert LayerRule().visible([]) and LayerRule().visible([false])
+
+func members(entries: string): string =
+  "<</Type/OCMD" & entries & ">>"
+
+block policies:
+  const Two = "/OCGs[3 0 R 4 0 R]"
+  doAssert shows(members(Two)) == "a b ab ac bc abc"
+  doAssert shows(members(Two & "/P/AnyOn")) == "a b ab ac bc abc"
+  doAssert shows(members(Two & "/P/AllOn")) == "ab abc"
+  doAssert shows(members(Two & "/P/AnyOff")) == "- a b c ac bc"
+  doAssert shows(members(Two & "/P/AllOff")) == "- c"
+  doAssert shows(members("/OCGs 3 0 R")) == "a ab ac abc"
+  doAssert shows(members("/OCGs 3 0 R/P/AllOff")) == "- b c bc"
+  # By reference: the dictionary, the array and the policy.
+  let objects = @[members("/OCGs 7 0 R/P 8 0 R"), "[3 0 R 4 0 R]", "/AllOn"]
+  doAssert shows("6 0 R", objects = objects) == "ab abc"
+
+block emptyMembership:
+  for policy in ["AllOn", "AnyOn", "AnyOff", "AllOff"]:
+    doAssert shows(members("/P/" & policy)) == Always
+    doAssert shows(members("/OCGs[]/P/" & policy)) == Always
+    doAssert shows(members("/OCGs null/P/" & policy)) == Always
+    # Deleted layers.
+    let gone = members("/OCGs[98 0 R 99 0 R]/P/" & policy)
+    doAssert shows(gone, [note(nkLayerRuleWrong, 6)]) == Always
+
+block membersLeftOut:
+  let some = members("/OCGs[3 0 R 7 99 0 R 6 0 R 4 0 R]/P/AllOn")
+  doAssert shows(some, [note(nkLayerRuleWrong, 7)], @[group("stray")]) == "ab abc"
+  let wrong = [note(nkLayerRuleWrong, 6)]
+  doAssert shows(members("/OCGs[3 0 R]/P/Some"), wrong) == "a ab ac abc"
+  doAssert shows(members("/OCGs 7"), wrong) == Always
+  doAssert shows(members("/OCGs 6 0 R"), wrong, @["[null]"]) == Always
+
+block membershipUnusable:
+  let wrong = [note(nkLayerRuleWrong, 6)]
+  for oc in ["7", "[3 0 R]", "99 0 R", "<<>>", "<</Type/Font>>", group("inline")]:
+    let at =
+      if oc == "99 0 R":
+        note(nkLayerRuleWrong, 99)
+      else:
+        wrong[0]
+    doAssert shows(oc, [at]) == Always, oc
+  doAssert shows("6 0 R", wrong, @[group("unlisted")]) == Always
+  # Its entries tell what it is, without a /Type or with another one.
+  for kind in ["", "/Type/OCMd"]:
+    for entry in ["/OCGs 3 0 R", "/VE[/Or 3 0 R]"]:
+      doAssert shows("<<" & kind & entry & ">>", [note(nkLayerType, 6)]) == "a ab ac abc"
+
+block statesTooFew:
+  var r = openPdf(abc(""))
+  let found = r.layers
+  let last = r.layerRule(found, toPdf(PdfRef(num: 5)))
+  doAssert not last.visible([true, true]) and last.visible([false, false, true])
+
+block expressions:
+  func ve(text: string): string =
+    members("/VE" & text)
+
+  doAssert shows(ve("[/And 3 0 R 4 0 R]")) == "ab abc"
+  doAssert shows(ve("[/Or 3 0 R 4 0 R]")) == "a b ab ac bc abc"
+  doAssert shows(ve("[/Not 3 0 R]")) == "- b c bc"
+  doAssert shows(ve("[/Not[/Or 3 0 R[/And 4 0 R 5 0 R]]]")) == "- b c"
+  doAssert shows(ve("[/And 3 0 R]")) == "a ab ac abc"
+  let objects = @["[/Or 7 0 R 7 0 R 5 0 R]", "[8 0 R 3 0 R]", "/Not"]
+  doAssert shows(ve(" 6 0 R"), objects = objects) == "- b c ac bc abc"
+  doAssert shows(ve("[/Not 6 0 R]"), objects = @["4 0 R"]) == "- a c ac"
+  # A layer in place of the array stands for itself.
+  doAssert shows(ve(" 4 0 R")) == "b ab bc abc"
+
+block expressionBeforePolicy:
+  doAssert shows(members("/VE[/Not 3 0 R]/OCGs[4 0 R]/P/AllOn")) == "- b c bc"
+  # Nothing usable in /VE: writers add /P and /OCGs for readers that do not know it.
+  let wrong = [note(nkLayerRuleWrong, 6)]
+  for ve in ["[/And 7[/Or null]]", "[/Not 99 0 R]", "[]", " 7"]:
+    let notes =
+      if "99" in ve:
+        @[note(nkLayerRuleWrong, 99)]
+      else:
+        @wrong
+    doAssert shows(members("/OCGs[4 0 R]/VE" & ve), notes) == "b ab bc abc", ve
+    doAssert shows(members("/VE" & ve), notes) == Always, ve
+
+block expressionsWrong:
+  let wrong = [note(nkLayerRuleWrong, 6)]
+  func ve(text: string): string =
+    members("/VE[/And 3 0 R " & text & "]")
+
+  for part in [
+    "7", "null", "[/Xor 3 0 R 4 0 R]", "[/Not 4 0 R 5 0 R]", "[/Not]", "[/Or]",
+    "[4 0 R 5 0 R]", "[]", "[/Not[/Or 7]]",
+  ]:
+    doAssert shows(ve(part), wrong) == "a ab ac abc", part
+
+block expressionsInCircles:
+  let own = @["[/Or 3 0 R 6 0 R]"]
+  doAssert shows(members("/VE 6 0 R"), [note(nkLayerRuleLoop, 6)], own) == "a ab ac abc"
+  let two = @["[/And 3 0 R 8 0 R]", "[/Not 6 0 R]", "7 0 R"]
+  doAssert shows(members("/VE 6 0 R"), [note(nkLayerRuleLoop, 6)], two) == "a ab ac abc"
+  let alone = @["[/Not 6 0 R]"]
+  doAssert shows(members("/VE 6 0 R"), [note(nkLayerRuleLoop, 6)], alone) == Always
+  # Each names the next one twice, so a tree of it would have 2^50 leaves.
+  var doubling: seq[string] = @[]
+  for i in 0 ..< 50:
+    doubling.add "[/And " & ($(i + 7) & " 0 R ").repeat(2) & "]"
+  doubling.add "[/Or 3 0 R]"
+  doAssert shows(members("/VE 6 0 R"), objects = doubling) == "a ab ac abc"
+  # An unusable one that is named twice stays unusable.
+  let unusable = @["[/Or 7 0 R 7 0 R 3 0 R]", "[/Xor]"]
+  doAssert shows(members("/VE 6 0 R"), [note(nkLayerRuleWrong, 7)], unusable) ==
+    "a ab ac abc"
+
+block expressionLimits:
+  let nested = members("/VE[/Not[/Not 3 0 R]]")
+  doAssert shows(nested, limits = PdfLimits(maxLayerDepth: 2)) == "a ab ac abc"
+  refuses("maxLayerDepth"):
+    discard shows(nested, limits = PdfLimits(maxLayerDepth: 1))
+  var chain: seq[string] = @[]
+  for i in 0 ..< 100_000:
+    chain.add "[/Not " & $(i + 7) & " 0 R]"
+  refuses("maxLayerDepth"):
+    discard shows(members("/VE 6 0 R"), objects = chain)
+
+block largeObjectAmongMembers:
+  let large = "[" & "7 ".repeat(100_000) & "]"
+  let often = "6 0 R ".repeat(5_000)
+  let started = cpuTime()
+  let wrong = [note(nkLayerRuleWrong, 7), note(nkLayerRuleWrong, 6)]
+  doAssert shows(members("/OCGs[" & often & "3 0 R]"), wrong[0 .. 0], @[large]) ==
+    "a ab ac abc"
+  doAssert shows(members("/VE[/Or " & often & "3 0 R]"), wrong[1 .. 1], @[large]) ==
+    "a ab ac abc"
+  doAssert cpuTime() - started < 10, "a large object was looked up at every mention"
+
+block ruleOfFoundLayer:
+  # What marks the content of a file that lists no layers.
+  let pdf = drawn(PageMarks, group("Roads"), members("/OCGs 4 0 R/P/AllOff"))
+  var r = openPdf(pdf)
+  let found = r.layers
+  let marks = r.page(r.readPages, 0).resources["Properties"].dictVal
+  let on = r.layerRule(found, marks["MC0"])
+  let off = r.layerRule(found, marks["MC1"])
+  doAssert on.visible([true]) and not on.visible([false])
+  doAssert off.visible([false]) and not off.visible([true])
 
 block seedsOfFuzzing:
   # The checks of the fuzz target hold for its seeds, whole and cut anywhere.

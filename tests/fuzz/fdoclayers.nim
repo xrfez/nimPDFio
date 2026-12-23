@@ -1,4 +1,4 @@
-## Lists the layers of a file whose objects the fuzzer writes.
+## Lists the layers, and reads the visibility rules, of a file whose objects the fuzzer writes.
 ##
 ## Build with Clang, -d:release, --noMain:on, --panics:on, -d:noSignalHandler, -d:useMalloc,
 ## and -fsanitize=fuzzer,address,undefined in both --passC and --passL.
@@ -70,6 +70,37 @@ proc checkList(layers: PdfLayers) =
     if entry.layer != NoLayer:
       doAssert layers[entry.layer].entry == i
 
+proc tryRule(
+    r: var PdfReader, layers: PdfLayers, oc: PdfObject
+): Option[LayerRule] {.raises: [].} =
+  try:
+    result = some(r.layerRule(layers, oc))
+  except PdfError:
+    result = none(LayerRule)
+
+proc checkRule(rule: LayerRule, layers: PdfLayers) =
+  ## Every step may name only layers of the list and steps before it.
+  for i, step in rule.steps:
+    if step.op == loLayer:
+      doAssert step.layer.int in 0 ..< layers.list.len
+    else:
+      doAssert step.count > 0 and (step.op != loNot or step.count == 1)
+      for j in step.first ..< step.first + step.count:
+        doAssert rule.args[j] in 0 ..< i
+  let shown = rule.visible(layers.states)
+  doAssert shown or rule.steps.len > 0
+  discard rule.visible([])
+
+proc checkRules(r, other: var PdfReader, layers: PdfLayers) =
+  ## Reads every object as if it stood at an `/OC` entry.
+  for at in r.refs:
+    let rule = r.tryRule(layers, toPdf(at))
+    let same = other.tryRule(layers, toPdf(at))
+    doAssert rule.isSome == same.isSome
+    if rule.isSome:
+      checkRule(rule.get, layers)
+      doAssert rule.get == same.get
+
 proc checkFile(file: string) =
   ## A reader that keeps nothing must find the same layers.
   const Few = 200
@@ -84,6 +115,7 @@ proc checkFile(file: string) =
       checkList(layers.get)
       doAssert layers.get.list == others.get.list
       doAssert layers.get.panel == others.get.panel
+      checkRules(opened.get, forgetful.get, layers.get)
     doAssert opened.get.notes == forgetful.get.notes
 
 proc checkLayers*(input: string) {.raises: [].} =

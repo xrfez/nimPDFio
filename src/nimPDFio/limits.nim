@@ -26,8 +26,8 @@ type
       ## An object counts each time it is looked up.
     maxLayers*: int = 100_000
     maxLayerDepth*: int = 64
-      ## Nesting of the layer panel and of form XObjects searched for layers. The search
-      ## leaves out what lies deeper and raises no error.
+      ## Nesting of the layer panel, of visibility expressions and of form XObjects
+      ## searched for layers. The search leaves out what lies deeper and raises no error.
     maxLayerTextBytes*: int = 16 * 1024 * 1024
       ## The names and labels of all layers together, as stored in the file.
     maxLayerSearch*: int = 10_000_000

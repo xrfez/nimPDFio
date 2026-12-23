@@ -74,7 +74,7 @@ type
     nkMapParams = "some of the map's /Projection or /Display is left out"
     nkLayerList = "/OCProperties or its /OCGs cannot be used"
     nkLayerGroup = "a layer is no dictionary with an object number of its own"
-    nkLayerType = "the layer has a missing or wrong /Type"
+    nkLayerType = "the layer or membership dictionary has a missing or wrong /Type"
     nkLayerName = "a layer or configuration has a missing or partly unreadable /Name"
     nkLayerConfig = "a configuration of the layers has an entry that cannot be used"
     nkLayerOrder = "/Order holds something that is no listed layer, label or array"
@@ -83,6 +83,8 @@ type
     nkLayerUnlisted = "pages use layers that /OCProperties does not list"
     nkLayerAutomatic = "/Usage or /AS changes layers by itself, which is not applied"
     nkLayerSearchCut = "the search for unlisted layers left something out at a limit"
+    nkLayerRuleWrong = "an /OC value holds something unusable, or no listed layer"
+    nkLayerRuleLoop = "the visibility expression is a part of itself"
 
   PdfNote* = object ## One fault that was worked around.
     what*: PdfNoteKind
