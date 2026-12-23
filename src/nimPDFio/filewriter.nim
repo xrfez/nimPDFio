@@ -6,8 +6,7 @@ import ./[objects, serialize]
 const
   Reserved = -1'i64
   MaxOffset = 9_999_999_999'i64
-  LargeStream = 64 * 1024 # Smaller ones are not worth a margin in every chunk.
-  StreamMargin = 4096 # For a large stream's dictionary and the small objects after it.
+  StreamMargin = 1024 # For a stream's dictionary and the small objects after it.
 
 type PdfWriter* = object
   ## Owns the pending bytes and one absolute offset per indirect object.
@@ -53,16 +52,16 @@ proc makeRoom(dst: var string, extra: int) =
 proc put*(w: var PdfWriter, at: PdfRef, o: PdfObject) =
   ## Writes a reserved object. An invalid or reused reservation or writing
   ## after `finish` is a programming error. A `PdfValueError` from serialization
-  ## leaves the reservation open. For a stream of 64 KiB or more with a
-  ## dictionary under 4 KB, room for the whole object is set aside first, so that
-  ## writing it needs memory for one copy of the stream.
+  ## leaves the reservation open. For every stream, room for its data and
+  ## 1,024 bytes is set aside first, so writing it needs memory for one copy
+  ## of the stream. Pending bytes grow by half.
   # Keep the writer-state diagnostics even if the reservation is invalid.
   w.requireOpen()
   doAssert w.allocated(at), "unreserved PDF object"
   let index = at.num - 1
   doAssert w.offsets[index] == Reserved, "PDF object already written"
   let start = w.pending.len
-  if o.kind == pkStream and o.streamData.len >= LargeStream:
+  if o.kind == pkStream:
     w.pending.makeRoom(o.streamData.len + StreamMargin)
   w.pending.add $at.num & " 0 obj\n"
   try:

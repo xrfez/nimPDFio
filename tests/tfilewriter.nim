@@ -6,7 +6,8 @@
 ## Without room set aside for the whole object it fails too. Growing that room by
 ## no more than the object, or moving to new room when the old has enough, fails
 ## roomGrowsByHalf.
-## Giving every stream that room fails smallChunksStaySmall.
+## Omitting room for a small stream, or a margin above 1,024 bytes, fails
+## smallChunksStaySmall.
 ## Omitting rollback leaves an object prefix after a rejected stream dictionary.
 
 import std/[assertions, importutils, strutils]
@@ -172,7 +173,10 @@ block smallChunksStaySmall:
   var w = initPdfWriter()
   discard w.take()
   discard w.add(toPdf(PdfDict(), "q\nQ"))
-  doAssert w.take().capacity < 1024, "a small stream got a large stream's margin"
+  let chunk = w.take()
+  doAssert chunk.capacity >= 1024, "a small stream had no margin: " & $chunk.capacity
+  doAssert chunk.capacity < 2048,
+    "a small stream got a large stream's margin: " & $chunk.capacity
 
 block largeOffsets:
   # Simulate an already drained prefix without allocating ten gigabytes.
