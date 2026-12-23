@@ -24,6 +24,18 @@ type
     maxMapBytes*: int = 64 * 1024 * 1024
       ## Approximate memory of the objects looked up for the map positions of one page.
       ## An object counts each time it is looked up.
+    maxContentBytes*: int = 256 * 1024 * 1024
+      ## Unpacked content of one page: all its streams, and its forms each time that they
+      ## are drawn.
+    maxForms*: int = 1_000_000
+      ## Form XObjects drawn on one page. One counts each time that it is drawn.
+    maxFormDepth*: int = 64 ## Nesting of the form XObjects that a page draws.
+    maxStateDepth*: int = 4096 ## Graphics states that a page's content saves at a time.
+    maxResourceValues*: int = 10_000_000
+      ## Values read to look up the names in a page's content. An object counts each
+      ## time it is read, with all it holds.
+    maxPoolLen*: int = 20_000_000
+      ## Entries in each list of a page's drawing: its items, points, styles and so on.
     maxLayers*: int = 100_000
     maxLayerDepth*: int = 64
       ## Nesting of the layer panel, of visibility expressions and of form XObjects

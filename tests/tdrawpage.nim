@@ -22,30 +22,6 @@ import nimPDFio/doc/pages
 import nimPDFio/draw/[build, interpret, list, scan]
 import ./fuzz/fdrawpage
 
-func text(list: DrawList, id: PathId): string =
-  ## A path in the spelling of its operators.
-  var at = 0
-  let points = list.points(id).toSeq
-  for verb in list.verbs(id):
-    let count = [1, 1, 3, 0][ord(verb)]
-    for p in points[at ..< at + count]:
-      result.add &"{p.x:g} {p.y:g} "
-    at += count
-    result.add ["m ", "l ", "c ", "h "][ord(verb)]
-  result = result.strip
-
-func text(d: PageDrawing): seq[string] =
-  ## Each item as kind, colour, opacity when it is not 1, and path.
-  for item in d.list.items:
-    let c = d.list.paints[item.paint].rgb
-    var line = if item.kind == dkFill: "fill" else: "stroke"
-    if item.evenOdd:
-      line.add "*"
-    line.add &" {c[0]},{c[1]},{c[2]}"
-    if item.alpha != 1:
-      line.add &" at {item.alpha:g}"
-    result.add line & ": " & d.list.text(PathId(item.data))
-
 func style(d: PageDrawing, item = 0): string =
   ## Width, cap, join, mitre limit, dash and pen of a stroke.
   let s = d.list.styles[d.list.items[item].style]
@@ -263,7 +239,7 @@ block toldOnce:
   for (content, notes) in [
     ("BT (a) Tj [(b) 5] TJ (c) ' 1 2 (d) \" 5 5 Td ET", "4 text"),
     ("/Picture Do /Picture Do BI ID x EI", "3 images"),
-    ("/Drawing Do", "1 forms"),
+    ("/Drawing Do", ""),
     ("0 0 5 5 re W n 0 0 5 5 re W* f", "2 clips"),
     ("/S0 sh /S0 sh", "2 shadings"),
     (

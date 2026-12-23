@@ -1,0 +1,536 @@
+## Keeps the state that the operators of a page's content set, and puts what they paint
+## into the page's list.
+
+import std/[hashes, math, options, tables]
+import ../[geometry, limits, objects, reader]
+import ./[build, list, resources, scan]
+from ../doc/pages import PdfBox
+
+const
+  Unset = -1'i32
+  SolidLine = 0'i32 ## Index in `Painter.dashes` of the pattern without lengths.
+
+type
+  DrawFeature* = enum
+    ## What a page can hold that its drawing lacks. `$` gives the name.
+    dfText = "text"
+    dfImage = "images"
+    dfForm = "forms"
+    dfClip = "clips"
+    dfShading = "shadings"
+    dfPattern = "patterns"
+    dfBlendMode = "blend modes"
+    dfGroup = "transparency groups"
+    dfSoftMask = "soft masks"
+    dfColourSpace = "colour spaces"
+    dfLayer = "layers"
+    dfDamage = "damaged operators"
+    dfContent = "unreadable content streams"
+
+  Colour = object
+    space: ColourSpace
+    patterned: bool ## Painted with a pattern, so `rgb` does not count.
+    rgb: array[3, uint8]
+    paint: int32 = Unset ## Index in the list once something was painted with it.
+
+  LineStyle = object ## The entries of the graphics state that shape a stroke.
+    width: float32 = 1
+    miterLimit: float32 = 10
+    dashPhase: float32
+    pen: array[4, float32] = [1'f32, 0, 0, 1]
+    cap*, join*: uint8
+    dash: int32 ## Index in `Painter.dashes`.
+
+  GraphicsState = object
+    matrix: Matrix = IdentityMatrix
+    clip: ClipId
+    fill*, stroke*: Colour
+    fillAlpha: float32 = 1
+    strokeAlpha: float32 = 1
+    line*: LineStyle
+    style: int32 = Unset ## Index of `line` in the list once something was stroked.
+
+  Subpath = enum
+    spNone ## No current point.
+    spMoved ## A starting point that is not in the builder yet.
+    spOpen
+    spClosed ## The current point is the start of the subpath just closed.
+    spRefused ## A point was refused, so the whole path is left out.
+
+  Painter* = object ## The list being made. Construct with `initPainter`.
+    builder: DrawBuilder
+    state*: GraphicsState
+    saved: seq[GraphicsState]
+    floor: int ## How many of `saved` belong to content around the one that is running.
+    subpath: Subpath
+    start, current: Point
+    hasSegments: bool ## The builder holds a part of the path.
+    clips*: bool ## `W` or `W*` asks to clip with the path once it is painted.
+    dashes: seq[seq[float32]]
+    dashIds: Table[seq[float32], int32]
+    styles: Table[LineStyle, int32]
+    paints: Table[array[3, uint8], int32]
+    counts*: array[DrawFeature, int] ## How often each was told.
+    name: string ## Used again for each name operand, as is `lengths` for each dash.
+    lengths*: seq[float32]
+
+  Painting* = object ## What a painting operator does with the path.
+    close, fill, evenOdd, stroke: bool
+
+func initPainter*(page: Box, limits: PdfLimits): Painter =
+  ## Starts the list of a page.
+  let poolLen = clamp(limits.maxPoolLen, 1, int32.high.int)
+  Painter(
+    builder: initDrawBuilder(page, maxPoolLen = poolLen), dashes: @[newSeq[float32]()]
+  )
+
+proc tell*(p: var Painter, feature: DrawFeature) {.inline.} =
+  ## Counts something that the list lacks.
+  inc p.counts[feature]
+
+# Path construction
+
+proc startSegment(p: var Painter): bool =
+  ## Makes the builder ready for a segment. False means there is no point to draw from.
+  # A point no segment follows never gets here, so it cannot widen the path's bounds.
+  if p.subpath in {spMoved, spClosed}:
+    p.builder.moveTo(p.start)
+    p.hasSegments = true
+    p.subpath = spOpen
+  result = p.subpath == spOpen
+
+proc move(p: var Painter, to: Point) =
+  ## Only notes the point. The builder checks it when a segment starts there.
+  p.start = to
+  p.current = to
+  p.subpath = spMoved
+
+proc line(p: var Painter, to: Point): bool =
+  result = p.startSegment()
+  if result:
+    p.builder.lineTo(to)
+    p.current = to
+
+proc curve(p: var Painter, a, c, to: Point): bool =
+  result = p.startSegment()
+  if result:
+    p.builder.cubicTo(a, c, to)
+    p.current = to
+
+proc close(p: var Painter): bool =
+  ## Closing twice is common, as in `re h`, and changes nothing.
+  result = p.subpath == spClosed or p.startSegment()
+  if p.subpath == spOpen:
+    p.builder.closePath()
+    p.current = p.start
+    p.subpath = spClosed
+
+proc rectangle(p: var Painter, x, y, width, height: float64) =
+  let m = p.state.matrix
+  p.move(m.apply(x, y))
+  discard p.line(m.apply(x + width, y))
+  discard p.line(m.apply(x + width, y + height))
+  discard p.line(m.apply(x, y + height))
+  discard p.close()
+
+proc dropPath(p: var Painter) =
+  p.builder.dropPath()
+  p.hasSegments = false
+  p.subpath = spNone
+
+proc extendPath*(
+    p: var Painter, s: ContentScanner, operator: OperatorCode, needed: int
+): bool =
+  ## Carries out one operator of path construction. False means it is left out.
+  template n(i: int): float64 =
+    s.number(needed - i)
+
+  template at(i: int): Point =
+    p.state.matrix.apply(n(i), n(i + 1))
+
+  result = true
+  if p.subpath != spRefused:
+    try:
+      case operator
+      of op"m":
+        p.move(at(0))
+      of op"l":
+        result = p.line(at(0))
+      of op"c":
+        result = p.curve(at(0), at(2), at(4))
+      of op"v":
+        result = p.curve(p.current, at(0), at(2))
+      of op"y":
+        result = p.curve(at(0), at(2), at(2))
+      of op"re":
+        p.rectangle(n(0), n(1), n(2), n(3))
+      else:
+        result = p.close()
+    except PdfValueError:
+      p.dropPath()
+      p.subpath = spRefused
+      result = false
+
+# Colours
+
+func toByte(component: float64): uint8 =
+  uint8(round(clamp(component, 0.0, 1.0) * 255))
+
+func rgbOf(space: ColourSpace, c: openArray[float64]): array[3, uint8] =
+  ## The colour with the components `c`, which is black when no device space has as many.
+  result = [0'u8, 0, 0]
+  let device =
+    if space == csOther or space == csUnknown:
+      case c.len
+      of 1: csGrey
+      of 3: csRgb
+      of 4: csCmyk
+      else: csOther
+    else:
+      space
+  case device
+  of csGrey:
+    result = [c[0].toByte, c[0].toByte, c[0].toByte]
+  of csRgb:
+    result = [c[0].toByte, c[1].toByte, c[2].toByte]
+  of csCmyk:
+    for i in 0 .. 2:
+      result[i] = toByte(1 - min(1.0, clamp(c[i], 0.0, 1.0) + clamp(c[3], 0.0, 1.0)))
+  else:
+    discard
+
+proc setComponents(colour: var Colour, s: ContentScanner, count: int) =
+  ## Takes the last `count` numbers as a colour in the space that is in force.
+  var components: array[4, float64]
+  let used = min(count, components.len)
+  for i in 0 ..< used:
+    components[i] = s.number(count - i)
+  let rgb =
+    if count > components.len:
+      [0'u8, 0, 0]
+    else:
+      rgbOf(colour.space, components.toOpenArray(0, used - 1))
+  colour.patterned = false
+  if rgb != colour.rgb:
+    colour.rgb = rgb
+    colour.paint = Unset
+
+proc setDevice*(colour: var Colour, space: ColourSpace, s: ContentScanner, count: int) =
+  ## Sets a device space and the last `count` numbers as a colour in it.
+  colour.space = space
+  colour.setComponents(s, count)
+
+proc setSpace(colour: var Colour, space: ColourSpace) =
+  ## Every space starts black here, a pattern space without a pattern.
+  colour = Colour(space: space, patterned: space == csPattern)
+
+proc selectSpace*(
+    p: var Painter,
+    r: var PdfReader,
+    res: var Resources,
+    s: ContentScanner,
+    colour: var Colour,
+): bool =
+  ## Carries out `cs` and `CS`. False when the name leads to no colour space.
+  result = s.readName(1, p.name)
+  if result:
+    let space = res.colourSpace(r, p.name)
+    colour.setSpace(space)
+    if space == csOther:
+      p.tell(dfColourSpace)
+    result = space != csUnknown
+
+proc setColour*(p: var Painter, s: ContentScanner, colour: var Colour): bool =
+  ## Carries out `sc` and `scn`, whose operands depend on the colour space.
+  result = true
+  if s.readName(1, p.name):
+    colour.patterned = true
+  else:
+    let needed =
+      case colour.space
+      of csGrey:
+        1
+      of csRgb:
+        3
+      of csCmyk:
+        4
+      else:
+        max(1, s.numbers)
+    result = colour.space != csPattern and s.numbers >= needed
+    if result:
+      colour.setComponents(s, min(needed, 64))
+
+proc paintOf(p: var Painter, colour: var Colour): int32 =
+  ## The index of a plain colour in the list, where equal ones are stored once.
+  if colour.paint == Unset:
+    colour.paint = p.paints.getOrDefault(colour.rgb, Unset)
+    if colour.paint == Unset:
+      colour.paint = p.builder.addPaint(Paint(kind: pkColour, rgb: colour.rgb))
+      p.paints[colour.rgb] = colour.paint
+  result = colour.paint
+
+# Graphics state
+
+proc save*(p: var Painter, limits: PdfLimits) =
+  ## Carries out `q`.
+  if p.saved.len >= limits.maxStateDepth:
+    raise limitError("maxStateDepth")
+  p.saved.add p.state
+
+proc restore*(p: var Painter): bool =
+  ## Carries out `Q`. False without a `q` in the same content.
+  result = p.saved.len > p.floor
+  if result:
+    p.state = p.saved.pop()
+
+proc transform*(p: var Painter, m: Matrix) =
+  ## Carries out `cm`.
+  p.state.matrix = p.state.matrix * m
+  for i in 0 .. 3:
+    p.state.line.pen[i] = float32(p.state.matrix[i])
+  p.state.style = Unset
+
+proc setWidth*(p: var Painter, width: float64): bool =
+  ## Carries out `w`. False for a negative width.
+  result = width >= 0
+  if result:
+    p.state.line.width = float32(width)
+    p.state.style = Unset
+
+proc setMiterLimit*(p: var Painter, limit: float64): bool =
+  ## Carries out `M`. False for a limit that is not positive.
+  result = limit > 0
+  if result:
+    p.state.line.miterLimit = float32(limit)
+    p.state.style = Unset
+
+proc setShape*(p: var Painter, shape: var uint8, code: float64): bool =
+  ## Sets a cap or a join, which are one of three codes.
+  result = code in [0.0, 1.0, 2.0]
+  if result:
+    shape = uint8(code)
+    p.state.style = Unset
+
+proc dashIndex(p: var Painter, lengths: seq[float32], limits: PdfLimits): int32 =
+  ## Where `lengths` are kept, with equal ones kept once. `Unset` for a negative length.
+  ## Lengths that are all zero would never advance, so they give the solid line.
+  var total = 0'f32
+  for length in lengths:
+    if not (length >= 0):
+      return Unset
+    total += length
+  result = SolidLine
+  if total > 0:
+    result = p.dashIds.getOrDefault(lengths, Unset)
+    if result == Unset:
+      if p.dashes.len >= limits.maxPoolLen:
+        raise limitError("maxPoolLen")
+      result = int32(p.dashes.len)
+      p.dashes.add lengths
+      p.dashIds[lengths] = result
+
+proc useDash(p: var Painter, index: int32, phase: float64) =
+  p.state.line.dash = index
+  p.state.line.dashPhase =
+    if index == SolidLine:
+      0'f32
+    else:
+      float32(phase)
+  p.state.style = Unset
+
+proc setDash*(p: var Painter, phase: float64, limits: PdfLimits): bool =
+  ## Carries out `d` for `p.lengths`.
+  let index = p.dashIndex(p.lengths, limits)
+  if index != Unset:
+    p.useDash(index, phase)
+  result = index > SolidLine or p.lengths.len == 0
+
+proc setDash*(p: var Painter, change: var StateChange, limits: PdfLimits) =
+  ## Looks at the lengths only the first time, however often `gs` names the dictionary.
+  if change.dashIndex == Unset:
+    change.dashIndex = p.dashIndex(change.dashes.get, limits)
+    if change.dashIndex <= SolidLine and change.dashes.get.len > 0:
+      change.faulty = true
+    if change.dashIndex == Unset:
+      change.dashes = none(seq[float32])
+  if change.dashes.isSome:
+    p.useDash(change.dashIndex, change.dashPhase.get)
+
+proc setAlpha(alpha: var float32, value: float64) =
+  alpha = float32(clamp(value, 0.0, 1.0))
+
+proc apply*(p: var Painter, change: var StateChange, limits: PdfLimits): bool =
+  ## Sets what a dictionary of `/ExtGState` holds. False when a part of it is unusable.
+  if change.dashes.isSome:
+    p.setDash(change, limits)
+  result = not change.faulty
+  if change.blends:
+    p.tell(dfBlendMode)
+  if change.masks:
+    p.tell(dfSoftMask)
+  if change.width.isSome:
+    result = p.setWidth(change.width.get) and result
+  if change.cap.isSome:
+    result = p.setShape(p.state.line.cap, change.cap.get) and result
+  if change.join.isSome:
+    result = p.setShape(p.state.line.join, change.join.get) and result
+  if change.miterLimit.isSome:
+    result = p.setMiterLimit(change.miterLimit.get) and result
+  if change.fillAlpha.isSome:
+    p.state.fillAlpha.setAlpha(change.fillAlpha.get)
+  if change.strokeAlpha.isSome:
+    p.state.strokeAlpha.setAlpha(change.strokeAlpha.get)
+
+func hash(line: LineStyle): Hash =
+  var h: Hash = 0
+  for field in line.fields:
+    h = h !& hash(field)
+  result = !$h
+
+proc strokeStyle(p: var Painter): int32 =
+  ## The index of the line style in the list, where equal ones are stored once.
+  if p.state.style == Unset:
+    let line = p.state.line
+    p.state.style = p.styles.getOrDefault(line, Unset)
+    if p.state.style == Unset:
+      let style = StrokeStyle(
+        width: line.width,
+        pen: line.pen,
+        miterLimit: line.miterLimit,
+        cap: line.cap,
+        join: line.join,
+        dashPhase: line.dashPhase,
+      )
+      p.state.style = p.builder.addStyle(style, p.dashes[line.dash])
+      p.styles[line] = p.state.style
+  result = p.state.style
+
+# Painting
+
+func painting*(operator: OperatorCode): Painting =
+  ## What an operator that ends a path does with it.
+  case operator
+  of op"S":
+    Painting(stroke: true)
+  of op"s":
+    Painting(close: true, stroke: true)
+  of op"f", op"F":
+    Painting(fill: true)
+  of op"f*":
+    Painting(fill: true, evenOdd: true)
+  of op"B":
+    Painting(fill: true, stroke: true)
+  of op"B*":
+    Painting(fill: true, evenOdd: true, stroke: true)
+  of op"b":
+    Painting(close: true, fill: true, stroke: true)
+  of op"b*":
+    Painting(close: true, fill: true, evenOdd: true, stroke: true)
+  else:
+    Painting() # `n` only ends the path.
+
+proc addItems(p: var Painter, how: Painting) =
+  ## Puts an area and its outline into the list. They share the path.
+  let
+    fills = how.fill and not p.state.fill.patterned
+    strokes = how.stroke and not p.state.stroke.patterned
+  if fills != how.fill or strokes != how.stroke:
+    p.tell(dfPattern)
+  if not (fills or strokes):
+    p.builder.dropPath()
+  else:
+    # The style comes first: when it is refused, the path is still pending.
+    let style =
+      if strokes:
+        p.strokeStyle()
+      else:
+        0
+    let path = p.builder.endPath().int32
+    if fills:
+      p.builder.addItem(
+        DrawItem(
+          kind: dkFill,
+          evenOdd: how.evenOdd,
+          alpha: p.state.fillAlpha,
+          clip: p.state.clip,
+          paint: p.paintOf(p.state.fill),
+          data: path,
+        )
+      )
+    if strokes:
+      p.builder.addItem(
+        DrawItem(
+          kind: dkStroke,
+          alpha: p.state.strokeAlpha,
+          clip: p.state.clip,
+          paint: p.paintOf(p.state.stroke),
+          style: style,
+          data: path,
+        )
+      )
+
+proc paintPath*(p: var Painter, how: Painting): bool =
+  ## Ends the path. False when it is left out because the builder refused a number.
+  result = true
+  try:
+    if how.close and p.subpath in {spMoved, spOpen}:
+      discard p.close()
+    if p.hasSegments:
+      p.addItems(how)
+    if p.clips:
+      p.tell(dfClip) # The clip holds from here on, not for what the path painted.
+  except PdfValueError:
+    p.builder.dropPath()
+    result = false
+  p.hasSegments = false
+  p.clips = false
+  p.subpath = spNone
+
+proc leavePath(p: var Painter) =
+  ## Leaves out a path that is never painted.
+  if p.hasSegments:
+    p.tell(dfDamage)
+  p.dropPath()
+  p.clips = false
+
+# Forms
+
+proc clipTo*(p: var Painter, box: PdfBox) =
+  ## Clips with a rectangle in the units in force. One that is turned or slanted on the
+  ## page is told instead.
+  const Slack = 0.001 ## Page units, far less than can be seen.
+  func isTiny(x, y: float64): bool =
+    abs(x) <= Slack and abs(y) <= Slack
+
+  let
+    m = p.state.matrix
+    width = box.right - box.left
+    height = box.top - box.bottom
+    first = m.apply(box.left, box.bottom)
+    second = m.apply(box.right, box.top)
+    upright = isTiny(m[1] * width, m[2] * height) or isTiny(m[0] * width, m[3] * height)
+  if upright and first.isFinite and second.isFinite:
+    p.state.clip =
+      p.builder.addClip(p.state.clip, ckRect, geometry.box([first, second]))
+  else:
+    p.tell(dfClip)
+
+proc beginForm*(p: var Painter, limits: PdfLimits): int =
+  ## Saves the state, which no `Q` of the form restores. `endForm` takes the result.
+  ## A path must be painted before a form is drawn, so one that is not is left out.
+  p.leavePath()
+  p.save(limits)
+  result = p.floor
+  p.floor = p.saved.len
+
+proc endForm*(p: var Painter, floor: int) =
+  ## Goes back to the state before `beginForm`, however many `q` the form left open.
+  p.leavePath()
+  p.saved.setLen(p.floor)
+  p.floor = floor
+  discard p.restore()
+
+proc finish*(p: var Painter): DrawList =
+  ## Takes the finished list. The painter cannot be used afterwards.
+  p.leavePath()
+  result = move(p.builder).finish()

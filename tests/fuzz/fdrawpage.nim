@@ -6,11 +6,13 @@
 ## Run the seed generator with a corpus directory.
 ## Run with -max_len=4096 -timeout=5.
 
-import std/[math, strutils]
+import std/[math, sequtils, strformat, strutils]
 import nimPDFio/[geometry, limits, objects, reader]
 import nimPDFio/doc/pages
 import nimPDFio/draw/[interpret, list]
 import ./fdocpages
+
+const Separator = "\n\xFF\n" ## Between the contents in the fuzzer's input.
 
 const DrawResources* = """<</ExtGState<<
 /Pen<</LW 3/LC 1/LJ 2/ML 4/D[[2 1] 0.5]>>/Clear<</ca 0.25/CA 0.5>>/Odd<</LW/Wide/CA 0.5>>/Much<</ca 7/CA -1>>/Bad<</D[[2/x]0]>>
@@ -21,19 +23,27 @@ const DrawResources* = """<</ExtGState<<
 /Ink[/Separation/Spot/DeviceCMYK<<>>]/Profile[/ICCBased 1 0 R]/Same/DeviceRGB/Boxed[/DeviceCMYK]
 /Hatch[/Pattern/DeviceRGB]/Empty[]
 >>/XObject<<
-/Picture 6 0 R/Drawing 7 0 R/Neither 1 0 R
+/Picture 6 0 R/Drawing 7 0 R/Neither 1 0 R/F0 8 0 R/F1 9 0 R/F2 10 0 R
 >>>>"""
   ## The names that the content of `pageFile` can use.
 
-func pageFile*(streams: openArray[string], resources = DrawResources): string =
+const FirstMore* = 8 ## The number of the first object that a test adds.
+
+func pageFile*(
+    streams: openArray[string],
+    resources = DrawResources,
+    more: openArray[string] = [],
+    catalog = "",
+): string =
   ## A file with one page, 100 units on each side, that is drawn by `streams`. One
   ## that starts with `<</Filter` brings its own dictionary, up to the first line end.
-  const FirstStream = 8
+  ## The objects of `more` have the numbers from `FirstMore` on.
+  let firstStream = FirstMore + more.len
   var
     names = ""
     bodies: seq[string] = @[]
   for i, stream in streams:
-    names.add $(FirstStream + i) & " 0 R "
+    names.add $(firstStream + i) & " 0 R "
     let parted = stream.startsWith("<</Filter") and '\n' in stream
     let dict =
       if parted:
@@ -49,22 +59,49 @@ func pageFile*(streams: openArray[string], resources = DrawResources): string =
       "\nendstream"
   fileOf(
     @[
-      "<</Type/Catalog/Pages 2 0 R>>",
+      "<</Type/Catalog/Pages 2 0 R" & catalog & ">>",
       "<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 100 100]>>",
       "<</Type/Page/Parent 2 0 R/Resources 4 0 R/Contents[" & names & "]>>",
       resources,
       "null",
       "<</Subtype/Image/Length 0>>stream\n\nendstream",
       "<</Subtype/Form/BBox[0 0 1 1]/Length 0>>stream\n\nendstream",
-    ] & bodies
+    ] & @more & bodies
   )
 
 proc drawn*(
-    streams: openArray[string], limits = PdfLimits(), resources = DrawResources
+    streams: openArray[string],
+    limits = PdfLimits(),
+    resources = DrawResources,
+    more: openArray[string] = [],
 ): PageDrawing =
   ## What the only page of `pageFile` draws.
-  var r = openPdf(pageFile(streams, resources), limits)
+  var r = openPdf(pageFile(streams, resources, more), limits)
   result = r.drawList(r.page(r.readPages, 0))
+
+func text*(list: DrawList, id: PathId): string =
+  ## A path in the spelling of its operators.
+  var at = 0
+  let points = list.points(id).toSeq
+  for verb in list.verbs(id):
+    let count = [1, 1, 3, 0][ord(verb)]
+    for p in points[at ..< at + count]:
+      result.add &"{p.x:g} {p.y:g} "
+    at += count
+    result.add ["m ", "l ", "c ", "h "][ord(verb)]
+  result = result.strip
+
+func text*(d: PageDrawing): seq[string] =
+  ## Each item as kind, colour, opacity when it is not 1, and path.
+  for item in d.list.items:
+    let c = d.list.paints[item.paint].rgb
+    var line = if item.kind == dkFill: "fill" else: "stroke"
+    if item.evenOdd:
+      line.add "*"
+    line.add &" {c[0]},{c[1]},{c[2]}"
+    if item.alpha != 1:
+      line.add &" at {item.alpha:g}"
+    result.add line & ": " & d.list.text(PathId(item.data))
 
 func drawSeeds*(): seq[string] =
   ## Content with each operator that is read.
@@ -75,6 +112,10 @@ func drawSeeds*(): seq[string] =
       "/Pattern cs /P0 scn 0 0 9 9 re b* /Odd gs /Blend gs /Plain gs /Mask gs",
     "BT /F1 9 Tf 1 0 0 1 5 5 Tm (a\\)b(c)) Tj [(d) -20 <6566>] TJ ET /Drawing Do /S sh\n" &
       "/OC /L0 BDC /Span <</A [1 2 <</B (x)>>]>> BDC EMC EMC BX what EX /Picture Do",
+    [
+      "q 2 0 0 2 0 0 cm /F0 Do Q /F1 Do /F2 Do", "0 0 m 9 9 l S /F1 Do Q",
+      "/F2 Do q /F0 Do", "1 0 0 rg 0 0 9 9 re f /Pen gs 1 1 m",
+    ].join(Separator),
     "BI /W 2 /H 2 /BPC 8 /CS /G ID \x01EI\xFF\x02 EI 1 1 m % left\n9 9 l S 5 [1 2 (",
   ]
 
@@ -87,6 +128,7 @@ proc checkDrawing(d: PageDrawing) =
     doAssert d.list.verbs(path).len > 0 and d.list.verbs(path)[0] == pvMove
     for p in d.list.points(path):
       doAssert p.isFinite
+    doAssert item.clip.int in 0 ..< d.list.clips.len
     doAssert item.alpha in 0'f32 .. 1'f32
     doAssert d.list.paints[item.paint].kind == pkColour
     if item.kind == dkStroke:
@@ -100,14 +142,43 @@ proc checkDrawing(d: PageDrawing) =
   for note in d.notes:
     doAssert note.count > 0
 
-proc checkDraw*(content: string) {.raises: [].} =
-  ## A page drawn from any bytes is a usable list, or a limit is passed.
+func formBodies(contents: openArray[string]): seq[string] =
+  ## Forms of different kinds with these contents, which `DrawResources` names.
+  const Entries = [
+    "/BBox[0 0 50 50]", "/BBox[9 9 0 0]/Matrix[0 1 -1 0 9 0]/Group<</S/Transparency>>",
+    "/BBox[0 0 50 50]/Matrix[1 1 0 1 0 0]/Resources<</XObject<</F0 9 0 R/F2 8 0 R>>>>",
+  ]
+  result = @[]
+  for i, entries in Entries:
+    let content =
+      if i < contents.len:
+        contents[i]
+      else:
+        ""
+    result.add "<</Subtype/Form" & entries & "/Length " & $content.len & ">>stream\n" &
+      content & "\nendstream"
+
+proc checkDraw*(input: string) {.raises: [].} =
+  ## A page drawn from any bytes is a usable list, or a limit is passed. The page's
+  ## content stands before those of its forms.
   # Comparing objects has a recursive forward declaration without an effect.
   {.cast(raises: []).}:
     try:
-      checkDrawing(drawn([content], PdfLimits(maxStateDepth: 50)))
-      let middle = content.len div 2
-      checkDrawing(drawn([content[0 ..< middle], content[middle .. ^1]]))
+      let
+        parts = input.split(Separator, 3)
+        content = parts[0]
+        forms = formBodies(parts.toOpenArray(1, parts.high))
+        middle = content.len div 2
+        # Few forms, as three that draw each other soon ask for a million.
+        limits = PdfLimits(maxStateDepth: 50, maxForms: 40)
+      checkDrawing(drawn([content], limits, more = forms))
+      checkDrawing(
+        drawn(
+          [content[0 ..< middle], content[middle .. ^1]],
+          PdfLimits(maxForms: 40),
+          more = forms,
+        )
+      )
     except PdfLimitError:
       discard
 

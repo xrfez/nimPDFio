@@ -1,0 +1,289 @@
+## Before forms were drawn, a page of one `Do` gave an empty list, and `onlyAForm` failed.
+## Each guard was then removed alone, and the block named here failed:
+##
+## matrixAndBox: the order of the matrices, a box of four numbers, a box that is turned
+## boxesWithin, boxTooLarge: a clip cut to the one around it, and corners that are finite
+## stateOfItsOwn: the state restored, `Q` that stops at the form, `BX` and `BI` of their own
+## pathsCut: a path left open before a form and at its end
+## ownResources, sharedResources: whose names count, and one dictionary read once
+## faultyEntries: each entry of the wrong kind
+## drawsItself: the form that is running
+## unreadableForm: the content that cannot be unpacked
+## groups: a group told, and only one with its /S
+## limits: each limit, the budget that all resources share, and that a passed limit is no
+## unreadable form
+## drawsItself, readOnce: a form read once for all its uses
+
+import std/[assertions, monotimes, sequtils, strformat, strutils, times]
+import nimPDFio/[limits, reader]
+import nimPDFio/doc/pages
+import nimPDFio/draw/[interpret, list]
+import ./fuzz/fdrawpage
+
+const
+  Line = "0 0 m 1 1 l S"
+  Drawn = "stroke 0,0,0: 0 0 m 1 1 l"
+  Whole = "/BBox[0 0 100 100]"
+
+func form(content: string, entries = Whole): string =
+  &"<</Subtype/Form{entries}/Length {content.len}>>stream\n{content}\nendstream"
+
+func names(count: int, more = ""): string =
+  ## Resources that name the objects from 8 on `/F0`, `/F1` and so on.
+  result = "<</XObject<<"
+  for i in 0 ..< count:
+    result.add &"/F{i} {8 + i} 0 R"
+  result.add ">>" & more & ">>"
+
+proc page(
+    content: string, forms: openArray[string], limits = PdfLimits(), more = ""
+): PageDrawing =
+  var r = openPdf(pageFile([content], names(forms.len, more), forms), limits)
+  result = r.drawList(r.page(r.readPages, 0))
+
+func told(d: PageDrawing): string =
+  d.notes.mapIt($it.count & " " & $it.feature).join(", ")
+
+func clip(d: PageDrawing, item = 0): string =
+  ## The box of an item's clip.
+  let box = d.list.clips[d.list.items[item].clip.int].box
+  &"{box.x0:g} {box.y0:g} {box.x1:g} {box.y1:g}"
+
+proc check(d: PageDrawing, items: openArray[string], notes = "") =
+  doAssert d.text == @items, "gave " & $d.text
+  doAssert d.told == notes, "told " & d.told
+
+template limited(name: string, body: untyped) =
+  block:
+    var raised = false
+    try:
+      body
+    except PdfLimitError as error:
+      doAssert error.limit == name, error.msg
+      raised = true
+    doAssert raised, name & " was passed without an error"
+
+block onlyAForm:
+  # As in many maps: the page is one form, and this one draws three others.
+  let d = page(
+    "/F0 Do",
+    [
+      form("/F1 Do /F2 Do /F3 Do"),
+      form(Line),
+      form("1 0 0 rg 1 2 3 4 re f"),
+      form(Line),
+    ],
+  )
+  d.check([Drawn, "fill 255,0,0: 1 2 m 4 2 l 4 6 l 1 6 l h", Drawn])
+
+block matrixAndBox:
+  # The matrix of the form comes before the one in force, and the box before both.
+  let d = page(
+    "2 0 0 2 0 0 cm /F0 Do",
+    [form("0 0 m 9 9 l S", "/Matrix[1 0 0 1 5 6]/BBox[4 3 1 2]")],
+  )
+  d.check(["stroke 0,0,0: 10 12 m 28 30 l"])
+  doAssert d.clip == "12 16 18 18", d.clip
+  doAssert page("/F0 Do", [form("0 0 9 9 re f", "/BBox[1 1 2 2]")]).clip == "1 1 2 2"
+  # A quarter turn leaves the rectangle upright, also one with rounded numbers.
+  for matrix in ["0 1 -1 0 50 0", "0.00000001 1 -1 0.00000001 50 0"]:
+    let turned =
+      page("/F0 Do", [form("0 0 m 9 9 l S", &"/BBox[0 0 10 20]/Matrix[{matrix}]")])
+    doAssert turned.clip == "30 0 50 10" and turned.told == "", turned.clip
+  for matrix in ["1 1 -1 1 0 0", "1 0.1 0 1 0 0", "1 0 0.1 1 0 0"]:
+    let slanted =
+      page("/F0 Do", [form("0 0 m 9 9 l S", &"/BBox[0 0 10 20]/Matrix[{matrix}]")])
+    doAssert slanted.told == "1 clips" and slanted.list.items[0].clip == WholePage
+  # Content that lies within the box needs no clip.
+  doAssert page("/F0 Do", [form(Line, "/BBox[-9 -9 9 9]")]).list.items[0].clip ==
+    WholePage
+
+block boxesWithin:
+  let d = page(
+    "/F0 Do 0 0 m 99 99 l S",
+    [form("/F1 Do", "/BBox[10 10 50 50]"), form("0 0 m 99 99 l S", "/BBox[0 20 30 90]")],
+  )
+  doAssert d.clip == "10 20 30 50", d.clip
+  doAssert d.list.items[1].clip == WholePage, "the clip ends with the form"
+
+block boxTooLarge:
+  let huge = '9'.repeat(60)
+  page("/F0 Do", [form(Line, &"/BBox[-{huge} 0 {huge} 9]")]).check([Drawn], "1 clips")
+
+block stateOfItsOwn:
+  # A form starts with the state in force, and what it sets ends with it.
+  page(
+    "1 0 0 RG /F0 Do 0 0 m 1 1 l S",
+    [form("0 0 m 1 1 l S 0 1 0 RG 1 0 0 1 5 5 cm q q 0 0 m 1 1 l S")],
+  )
+    .check(
+      [
+        "stroke 255,0,0: 0 0 m 1 1 l", "stroke 0,255,0: 5 5 m 6 6 l",
+        "stroke 255,0,0: 0 0 m 1 1 l",
+      ]
+    )
+  # It cannot restore what the page saved, and the page still can.
+  page("q 1 0 0 RG /F0 Do 0 0 m 1 1 l S Q 0 0 m 1 1 l S", [form("Q Q")]).check(
+    ["stroke 255,0,0: 0 0 m 1 1 l", Drawn], "2 damaged operators"
+  )
+  page("/F0 Do Q", [form("q q")]).check([], "1 damaged operators")
+  # Neither goes `BX` into a form or out of it, nor `BI`.
+  page("BX /F0 Do what", [form("what BX")]).check([], "1 damaged operators")
+  page("/F0 Do what EX", [form("BX BX")]).check([], "1 damaged operators")
+  page("BI /F0 Do", [form("ID x EI")]).check([], "3 damaged operators")
+
+block pathsCut:
+  page("5 5 m 6 6 l W /F0 Do S " & Line, [form("7 7 l S " & Line)]).check(
+    [Drawn, Drawn], "2 damaged operators"
+  )
+  page("/F0 Do 7 7 l S " & Line, [form("5 5 m 6 6 l W")]).check(
+    [Drawn], "2 damaged operators"
+  )
+
+block ownResources:
+  const
+    Red = "/ColorSpace<</C/DeviceRGB>>"
+    Grey = "/Resources<</ColorSpace<</C/DeviceGray>>/XObject<</F1 9 0 R>>>>"
+    Set = "/C cs 0.2 0.4 1 sc 0 0 m 1 1 l f"
+    Rgb = "fill 51,102,255: 0 0 m 1 1 l"
+  # Without resources of its own a form uses those of the page, at any depth.
+  page("/F0 Do", [form(Set)], more = Red).check([Rgb])
+  page("/F0 Do", [form(Set, Whole & "/Resources null")], more = Red).check([Rgb])
+  page("/F0 Do", [form("/F1 Do", Whole & Grey), form(Set)], more = Red).check([Rgb])
+  # With some, nothing of the page's counts.
+  page("/F0 Do", [form(Set, Whole & Grey)], more = Red).check(
+    ["fill 255,255,255: 0 0 m 1 1 l"]
+  )
+  page("/F0 Do", [form(Set, Whole & "/Resources<<>>")], more = Red).check(
+    [Rgb],
+    "1 damaged operators", # The name is unknown, and three numbers are read as RGB.
+  )
+
+block sharedResources:
+  # Reading the 1,000 states again for each form would take over 100,000 values.
+  var states = "<</ExtGState<<"
+  for i in 0 ..< 1_000:
+    states.add &"/S{i}<</LW 2>>"
+  const Count = 100
+  var objects = newSeqWith(Count, form("/S7 gs " & Line, Whole & "/Resources 108 0 R"))
+  objects.add states & ">>>>"
+  let content = toSeq(0 ..< Count).mapIt("/F" & $it & " Do").join(" ")
+  let d = page(content, objects, limits = PdfLimits(maxResourceValues: 20_000))
+  doAssert d.list.items.len == Count and d.list.styles.len == 1 and d.notes.len == 0
+
+block faultyEntries:
+  # What can be used is drawn, and each use of the form is told.
+  for entries in [
+    "",
+    "/BBox[0 0 1]",
+    "/BBox[0 0 1/x]",
+    "/BBox 7",
+    Whole & "/Matrix[1 0 0 1]",
+    Whole & "/Matrix[1 0 0 1 0(x)]",
+    Whole & "/Resources 7",
+  ]:
+    page("/F0 Do /F0 Do", [form(Line, entries)]).check(
+      [Drawn, Drawn], "2 damaged operators"
+    )
+  # A reference in the place of a value, or of a number in it, is followed.
+  let d = page(
+    "/F0 Do",
+    [form("0 0 m 9 9 l S", "/BBox 9 0 R/Matrix 10 0 R"), "[0 11 0 R 5 5]", "null", "2"],
+  )
+  doAssert d.clip == "0 2 5 5" and d.told == "", d.clip & d.told
+
+block drawsItself:
+  page("/F0 Do " & Line, [form(Line & " /F0 Do /F0 Do " & Line)]).check(
+    [Drawn, Drawn, Drawn], "2 forms"
+  )
+  # In a circle of two, and once more after the first has ended.
+  page("/F0 Do /F1 Do", [form(Line & " /F1 Do"), form("/F0 Do")]).check(
+    [Drawn, Drawn], "2 forms"
+  )
+  # Another reference to the same form leads to it all the same.
+  page("/F0 Do", [form(Line & " /F1 Do"), "8 0 R"]).check([Drawn], "1 forms")
+
+block unreadableForm:
+  page("/F0 Do /F0 Do " & Line, [form("x", Whole & "/Filter/LZWDecode")]).check(
+    [Drawn], "2 unreadable content streams"
+  )
+  page("/F0 Do /F1 Do /F9 Do", [form(""), "<</Subtype/Form>>"]).check(
+    [], "2 damaged operators"
+  )
+
+block formOfALayer:
+  page("/F0 Do", [form(Line, Whole & "/OC 4 0 R")]).check([Drawn], "1 layers")
+
+block groups:
+  const Entries = Whole & "/Group<</S/Transparency>>"
+  page("/F0 Do /F0 Do", [form(Line, Entries)]).check(
+    [Drawn, Drawn], "2 transparency groups"
+  )
+  page(
+    "/F0 Do /F1 Do", [form(Line, Whole & "/Group<<>>"), form(Line, Whole & "/Group 7")]
+  )
+    .check([Drawn, Drawn])
+
+block limits:
+  var chain: seq[string] = @[]
+  for i in 1 .. 5:
+    chain.add form(
+      if i < 5:
+        &"/F{i} Do"
+      else:
+        Line
+    )
+  page("/F0 Do", chain, limits = PdfLimits(maxFormDepth: 5)).check([Drawn])
+  limited("maxFormDepth"):
+    discard page("/F0 Do", chain, limits = PdfLimits(maxFormDepth: 4))
+  page("/F1 Do /F2 Do", chain, limits = PdfLimits(maxForms: 7)).check([Drawn, Drawn])
+  limited("maxForms"):
+    discard page("/F1 Do /F2 Do", chain, limits = PdfLimits(maxForms: 6))
+  # The content of a form counts each time that it is drawn.
+  const Used = "/F0 Do /F0 Do".len + 2 * Line.len
+  page("/F0 Do /F0 Do", [form(Line)], limits = PdfLimits(maxContentBytes: Used)).check(
+    [Drawn, Drawn]
+  )
+  limited("maxContentBytes"):
+    discard
+      page("/F0 Do /F0 Do", [form(Line)], limits = PdfLimits(maxContentBytes: Used - 1))
+  # The states that the page saved count in the form as well, and a form saves one.
+  page("q /F0 Do", [form("q")], limits = PdfLimits(maxStateDepth: 3)).check([])
+  limited("maxStateDepth"):
+    discard page("q /F0 Do", [form("q q")], limits = PdfLimits(maxStateDepth: 3))
+  limited("maxDecodedStreamBytes"):
+    discard page(
+      "/F0 Do",
+      [form("202020202020202020>", Whole & "/Filter/ASCIIHexDecode")],
+      limits = PdfLimits(maxDecodedStreamBytes: 8),
+    )
+  # All resources of a page share one budget.
+  const Own = Whole & "/Resources<</ExtGState 11 0 R>>"
+  let states = "<</S<<>>/T[" & "0 ".repeat(100) & "]>>"
+  limited("maxResourceValues"):
+    discard page(
+      "/F0 Do /F1 Do /F2 Do",
+      [form("/S gs", Own), form("/S gs", Own), form("/S gs", Own), states],
+      limits = PdfLimits(maxResourceValues: 300),
+    )
+
+block drawnAMillionTimes:
+  # Ten forms that each draw the next one ten times ask for ten thousand million lines.
+  var forms: seq[string] = @[]
+  for i in 1 .. 10:
+    forms.add form(
+      if i < 10:
+        repeat("/F" & $i & " Do ", 10)
+      else:
+        Line
+    )
+  let start = getMonoTime()
+  limited("maxForms"):
+    discard page("/F0 Do", forms)
+  doAssert (getMonoTime() - start).inSeconds < 60, "the limit is reached too slowly"
+
+block readOnce:
+  let d = page(
+    "/F0 Do ".repeat(1_000), [form(Line)], limits = PdfLimits(maxResourceValues: 30)
+  )
+  doAssert d.list.items.len == 1_000

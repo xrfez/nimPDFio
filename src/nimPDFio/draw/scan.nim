@@ -158,6 +158,11 @@ func repeatStream*(s: var ContentScanner, place: Slice[int]) =
   ## Appends the bytes at `place` of the content once more.
   s.addStream(s.data[place])
 
+func rewind*(s: var ContentScanner) =
+  ## Goes back to the start of the content, to read it once more.
+  s.stream = 0
+  s.pos = 0
+
 func streamEnd(s: var ContentScanner): int =
   ## Where the stream that holds the current position stops.
   while s.stream < s.ends.high and s.ends[s.stream] <= s.pos:

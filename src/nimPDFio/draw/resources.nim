@@ -34,19 +34,27 @@ type
     masks*: bool ## A soft mask.
     faulty*: bool ## The dictionary, or a value in it, is missing or of the wrong kind.
 
+  PlacedObject* = object ## What a name of `/XObject` leads to.
+    kind*: ObjectKind
+    id*: PdfRef
+
+  ValueBudget* = ref object
+    ## Counts the values read for a page, which all its resources share.
+    valuesRead: int
+
   Resources* = object
     ## A resource dictionary and what was found in it. Construct with `initResources`.
     dict: PdfDict
+    budget: ValueBudget
     entries: array[ResourceKind, Option[Table[string, PdfObject]]]
       ## Each dictionary by name, so that looking up many names stays fast.
     states: Table[string, StateChange]
     spaces: Table[string, ColourSpace]
-    objects: Table[string, ObjectKind]
-    valuesRead: int
+    objects: Table[string, PlacedObject]
 
-func initResources*(dict: sink PdfDict): Resources =
-  ## Looks names up in `dict`, the `/Resources` of a page.
-  Resources(dict: dict)
+func initResources*(dict: sink PdfDict, budget = ValueBudget()): Resources =
+  ## Looks names up in `dict`, the `/Resources` of a page or a form.
+  Resources(dict: dict, budget: budget)
 
 func valueCount(value: PdfObject): int =
   ## The size of a value, counting long text by its length.
@@ -65,19 +73,22 @@ func valueCount(value: PdfObject): int =
   else:
     discard
 
-proc follow(res: var Resources, r: var PdfReader, value: PdfObject): PdfObject =
+proc find*(budget: ValueBudget, r: var PdfReader, value: PdfObject): PdfFound =
   ## The value itself, or what it refers to. Many names can lead to the same large
   ## object, which is copied each time, so the limit is on the sum.
-  result = value
+  result = PdfFound(value: value)
   if value.kind == pkRef:
-    result = r.lookUp(value).value
-    res.valuesRead += valueCount(result)
-    if res.valuesRead > r.limits.maxResourceValues:
+    result = r.lookUp(value)
+    budget.valuesRead += valueCount(result.value)
+    if budget.valuesRead > r.limits.maxResourceValues:
       raise limitError("maxResourceValues")
 
-proc entry(
+proc follow(res: Resources, r: var PdfReader, value: PdfObject): PdfObject =
+  res.budget.find(r, value).value
+
+proc find(
     res: var Resources, r: var PdfReader, kind: ResourceKind, name: string
-): PdfObject =
+): PdfFound =
   ## What `name` stands for, or null.
   if res.entries[kind].isNone:
     var named = initTable[string, PdfObject]()
@@ -86,9 +97,9 @@ proc entry(
       for key, value in dict.dictVal:
         named[key] = value
     res.entries[kind] = some(named)
-  res.follow(r, res.entries[kind].get.getOrDefault(name))
+  result = res.budget.find(r, res.entries[kind].get.getOrDefault(name))
 
-func number(value: PdfObject): Option[float64] =
+func number*(value: PdfObject): Option[float64] =
   case value.kind
   of pkInt:
     some(float64(value.intVal))
@@ -178,13 +189,13 @@ proc readState(res: var Resources, r: var PdfReader, dict: PdfDict): StateChange
 proc stateChange*(res: var Resources, r: var PdfReader, name: string): var StateChange =
   ## What the operator `gs` sets with this name. Reads a dictionary once.
   if name notin res.states:
-    let value = res.entry(r, rkState, name)
+    let value = res.find(r, rkState, name).value
     res.states[name] =
       if value.kind == pkDict:
         res.readState(r, value.dictVal)
       else:
         StateChange(faulty: true)
-  result = res.states[name]
+  result = res.states.mgetOrPut(name)
 
 func spaceNamed(name: PdfName): ColourSpace =
   case string(name)
@@ -210,8 +221,8 @@ proc colourSpace*(res: var Resources, r: var PdfReader, name: string): ColourSpa
   result = spaceNamed(PdfName(name))
   if result == csUnknown:
     if name notin res.spaces:
-      res.spaces[name] = res.readSpace(r, res.entry(r, rkColourSpace, name))
-    result = res.spaces[name]
+      res.spaces[name] = res.readSpace(r, res.find(r, rkColourSpace, name).value)
+    result = res.spaces.getOrDefault(name)
 
 proc readObjectKind(
     res: var Resources, r: var PdfReader, value: PdfObject
@@ -228,8 +239,10 @@ proc readObjectKind(
       else:
         discard
 
-proc objectKind*(res: var Resources, r: var PdfReader, name: string): ObjectKind =
+proc placed*(res: var Resources, r: var PdfReader, name: string): PlacedObject =
   ## What the operator `Do` places with this name.
   if name notin res.objects:
-    res.objects[name] = res.readObjectKind(r, res.entry(r, rkObject, name))
-  result = res.objects[name]
+    let found = res.find(r, rkObject, name)
+    res.objects[name] =
+      PlacedObject(kind: res.readObjectKind(r, found.value), id: found.id)
+  result = res.objects.getOrDefault(name)
