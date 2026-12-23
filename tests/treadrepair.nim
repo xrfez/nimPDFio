@@ -5,7 +5,13 @@
 ## bytes read again, strings that are not closed take quadratic time (growth). Without the
 ## bound at the next stream, a stream that lacks its end takes the objects after it
 ## (markersThatAreMissing). Without the check of the bytes after a string, one far away
-## closes it (stringsThatAreNotClosed).
+## closes it (stringsThatAreNotClosed). Without the end of an embedded file, its objects
+## are read as this file's (embeddedFileWithoutALength).
+## removed embeddedEnd (repair.nim:160): embeddedFileWithoutALength failed with
+## @[(1, 68), (2, 30), (4, 210), (8, 91), (9, 139)] instead of @[(1, 9), (2, 30), (4, 210)]
+## removed nextStream (repair.nim:184): markersThatAreMissing failed with @[(1, 9)] instead of
+## @[(1, 9), (2, 49), (3, 70)]
+## removed isClosed (repair.nim:147): stringsThatAreNotClosed failed with @[(1, 9)]
 
 import std/[assertions, importutils, strutils, times]
 import nimPDFio/[limits, objects, reader, repair, xref]
@@ -442,12 +448,14 @@ block nothingToCorrect:
     doAssert r.notes.len == 0
 
 block streamReadBeforeTheCorrection:
-  # What was kept from before is read again: object 1 comes to life and gives a length.
+  # The search already ends at the last endstream, so the first load has the whole data.
+  # The correction still finds object 1, whose number the length names.
   let data = "a\nendstream\nendobj"
   let body = Head & obj(1, $data.len) & obj(3, stream(data, "1 0 R"))
   for limits in [PdfLimits(), PdfLimits(maxCachedBytes: 0)]:
     var r = openPdf(closed(body, {"2": Head.len, "3": body.find("3 0 obj")}), limits)
-    doAssert r.load(PdfRef(num: 3)).streamData == "a"
+    doAssert r.load(PdfRef(num: 3)).streamData == data,
+      "first load cut a quoted endstream"
     doAssertRaises PdfSyntaxError:
       discard r.load(PdfRef(num: 2))
     doAssert r.load(PdfRef(num: 3)).streamData == data

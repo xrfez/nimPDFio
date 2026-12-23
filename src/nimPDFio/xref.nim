@@ -1,7 +1,7 @@
 ## Reads the classic cross-reference tables and the trailers of a PDF file.
 
 import std/[algorithm, parseutils, strutils]
-import ./[lexer, limits, objects, parser]
+import ./[lexer, limits, objects, parser, streamdata]
 
 const
   Reach* = 256
@@ -13,8 +13,6 @@ const
   HeaderWindow = 1024 ## Bytes that may stand before the header.
   StartWindow = 2048 ## Bytes at the end of the file that are searched for `startxref`.
   MaxGap = 16 ## Bytes that may stand between the place given for a table and `xref`.
-  # White space of the file format. The vertical tab is not part of it.
-  White = {'\0', '\t', '\n', '\f', '\r', ' '}
 
 type
   PdfNoteKind* = enum
@@ -60,10 +58,6 @@ type
 template bytes*(data: string): untyped =
   ## Views the bytes of a string without copying them.
   data.toOpenArrayByte(0, data.high)
-
-func afterWhite*(data: string, pos: int): int {.inline.} =
-  ## Returns the position of the first byte at or after `pos` that is not white space.
-  pos + data.skipWhile(White, pos)
 
 func isKeyword*(token: PdfToken, word: string): bool {.inline.} =
   ## Checks for a keyword by its exact spelling.
@@ -116,9 +110,9 @@ proc readStart(table: var XrefTable, data: string, limits: PdfLimits): int64 =
   var pos = mark + StartMark.len
   result =
     readCount(data.bytes, pos, limits, "the offset of a cross-reference table").intVal
-  let fileEnd = afterWhite(data, pos)
+  let fileEnd = afterWhite(data, pos, data.len)
   if not data.continuesWith(EndMark, fileEnd) or
-      afterWhite(data, fileEnd + EndMark.len) < data.len:
+      afterWhite(data, fileEnd + EndMark.len, data.len) < data.len:
     table.notes.add PdfNote(what: nkFileEnd)
 
 proc readEntry(data: string, pos: var int, limits: PdfLimits): XrefEntry =

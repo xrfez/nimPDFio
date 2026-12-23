@@ -5,24 +5,30 @@
 Import `nimPDFio/reader` and pass the bytes of a whole file to `openPdf`. The
 library opens no file itself, and the reader takes ownership of the bytes.
 A `PdfReader` can be moved or passed to a proc. Copying one is a compile-time error.
+A program that reads a file passes the file's bytes:
+
+```nim fragment
+var r = openPdf(readFile("report.pdf"))
+```
+
+The example makes its page in memory instead, so it runs as it stands and touches
+no file:
 
 ```nim
-import nimPDFio/[document, objects, reader]
+import nimPDFio
+import nimPDFio/reader
 
-var d = initPdfDocument("Report")
-d.addPage(PageSize(width: 200, height: 100), "20 20 m 180 80 l S")
-d.finish()
-writeFile("report.pdf", d.take())
+var made = initPdfDocument(title = "Report")
+made.addPage(PageSize(width: 612, height: 792), "")
+made.finish()
 
-var r = openPdf(readFile("report.pdf"))
+var r = openPdf(made.take())
 let catalog = r.resolve(r.trailer["Root"])
 for note in r.notes:
   echo note.num, ": ", note.what
 ```
 
-`openPdf` reads the header, the cross-reference tables and the trailers. Only when
-these are damaged does it read the whole file, as told under
-[Damaged files](#damaged-files).
+`openPdf` reads the header, the cross-reference tables and the trailers.
 `trailer` borrows the newest trailer. `load(ref)` returns one object, or null for
 an object that is free or absent or has another generation. `resolve(value)` returns
 the value itself, or follows it through up to `maxReferenceHops` references.
@@ -73,9 +79,13 @@ What the scan takes from the file:
 - The last object of a number counts. One that the end of the file cuts does not replace
   a whole one.
 - Headers inside strings, comments and streams do not count. A stream ends where its
-  `/Length` leads to `endstream`. Otherwise it ends at the `endstream` that a search
-  finds before the next stream starts. The objects of a PDF file embedded in a stream
-  are left out even when the stream has no usable `/Length`.
+  `/Length` leads to `endstream`. Otherwise the last `endstream` before the next stream
+  starts is the end, whatever stands around it. The objects of a PDF file embedded in a
+  stream are left out even when the stream has no usable `/Length`, when the data starts
+  with `%PDF-`. An embedded file after other bytes, in a file whose table was rebuilt,
+  stays cut at the first object inside it, and those objects can be read as this file's.
+  A stream start the scan cannot see, `>>` then a comment then `stream`, is taken into
+  the stream before it, and the object that holds it is lost.
 - The trailer is the last one whose `/Root` leads to a dictionary of the type `Catalog`.
   If none does, `/Root` is set to the last catalog in the file. In a file without a
   catalog the last trailer stays as it is, or is empty.
@@ -92,7 +102,7 @@ about objects appear when the object is loaded.
 
 | Note | What the reader does |
 |---|---|
-| `nkFileEnd` | Uses the last `startxref`, although `%%EOF` is missing or bytes follow it. A file cut before the `startxref` of an update opens in its state before that update. |
+| `nkFileEnd` | Uses the last `startxref`, although `%%EOF` is missing or bytes follow it. A file cut before the `startxref` of an update opens in its state before that update, if the older `startxref` lies in the last 2,048 bytes; else the scan reads the update's objects too. |
 | `nkPrevLoop` | Ends the chain at a table already read. |
 | `nkPrevZero` | Ends the chain when `/Prev` is the integer 0. |
 | `nkRepeatedEntry` | Takes the first of two different entries in one table. |
@@ -111,11 +121,13 @@ The end of a stream is found in this order:
    `/Length` that leads to a later `endstream` is believed as well.
 2. The same is tried from an odd start of the data, with the note `nkStreamStart`.
 3. Otherwise the end is searched for, up to the next position where a table lies or
-   where the header of an object really stands at the place an entry gives. The first
-   `endstream` followed by `endobj` counts, or else the last `endstream`. The line end
-   before it is left out. Without any `endstream` the stream is cut: its data ends where
-   `/Length` says if `endobj` follows there, or else before the last `endobj`, or else at
-   that next position.
+   where the header of an object really stands at the place an entry gives. The last
+   `endstream` before that place is the end, whatever stands around it. The line end
+   before it is left out. An object that no table lists, standing after such a stream
+   and before a later `endstream`, is taken into its data, and a note says so. A
+   compressed stream's decoder ignores bytes after its own data. Without any `endstream`
+   the stream is cut: its data ends where `/Length` says if `endobj` follows there, or
+   else before the last `endobj`, or else at that next position.
 
 A `/Length` that is a chain of more than `maxReferenceHops` references counts as missing.
 

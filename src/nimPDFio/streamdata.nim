@@ -3,13 +3,16 @@
 import std/[options, strutils]
 
 const
-  StreamMark* = "stream"
-  StreamEnd* = "endstream"
-  ObjectEnd* = "endobj"
+  StreamMark* = "stream" ## The keyword that starts the data of a stream.
+  StreamEnd* = "endstream" ## The keyword that ends the data of a stream.
+  ObjectEnd* = "endobj" ## The keyword that ends an object.
   PdfWhite* = {'\0', '\t', '\n', '\f', '\r', ' '}
+    ## White space of the file format. The vertical tab is not part of it.
   TokenBoundary* = PdfWhite + {'(', ')', '<', '>', '[', ']', '{', '}', '/', '%'}
+    ## A byte that ends a keyword: white space or a delimiter.
 
-func afterWhite(data: string, pos, bound: int): int =
+func afterWhite*(data: string, pos, bound: int): int =
+  ## The first byte at or after `pos` that is not white space, up to `bound`.
   result = pos
   while result < bound and data[result] in PdfWhite:
     inc result
@@ -86,16 +89,14 @@ func statedSpan*(data: string, afterMark: int, length: int64): Option[Slice[int]
     result = oddStartData(data, afterMark, length)
 
 func findStreamEnd*(data: string, start, bound: int): int =
-  ## Prefers a marker followed by endobj. Retains the last candidate as a fallback.
+  ## The last keyword `endstream` in `data[start ..< bound]`, or -1.
   result = -1
-  var pos = start
-  while pos < bound:
-    let mark = data.find(StreamEnd, pos, bound - 1)
+  var last = bound - 1
+  while result < 0 and last >= start:
+    let mark = data.rfind(StreamEnd, start, last)
     if mark < 0:
-      break
-    pos = mark + StreamEnd.len
-    if keywordAt(data, StreamEnd, mark, bound):
+      last = start - 1
+    elif keywordAt(data, StreamEnd, mark, bound):
       result = mark
-      pos = afterTrivia(data, pos, bound)
-      if keywordAt(data, ObjectEnd, pos, bound):
-        break
+    else:
+      last = mark + StreamEnd.len - 2

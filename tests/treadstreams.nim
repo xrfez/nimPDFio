@@ -1,12 +1,17 @@
 ## Runs alone: compares how the times of two sizes grow.
 ##
+## A searched stream ends at the last endstream before the next object. The first
+## endstream that endobj follows used to cut a quoted pair, and a rebuilt table then
+## loaded the object inside the quote (quotedPair, fakeTwo).
+## removed keywordAt (streamdata.nim:102): endstreamSuffix failed with a longer keyword was read
+## as endstream
+## removed nextPlace (reader.nim:231): objectBound failed with cut stream consumed the next object
 ## Each guard was removed alone, and the case named for it failed. An entry of another
 ## object that lies into a stream used to cut it (entriesThatLie). Without the bound of a
 ## search, a cut stream reads into its neighbour or table (objectBound, tableBound,
 ## supersededObjectBound) and many of them take quadratic time (growth).
-## The first-marker fallback truncates embedded text. Without the length check
-## on a padded stream line, whitespace can be lost or included in the data.
-## Without the empty-object check, endobj is an unexpected keyword.
+## Without the length check on a padded stream line, whitespace can be lost or included
+## in the data. Without the empty-object check, endobj is an unexpected keyword.
 ## Without slot accounting, 25,000 integers overfill the cache. Removing either
 ## ownership hook permits copying a reader.
 
@@ -122,9 +127,9 @@ block embeddedMarkers:
   )
   checkStream(
     pdfOf(["<<>>\nstream\nabc\nendstream % comment\nendobj\nendstream 5\n"]),
-    "abc",
-    "an unpaired marker displaced a marker followed by endobj",
-    [nkLengthMissing],
+    "abc\nendstream % comment\nendobj",
+    "a stray endstream after the object was left out of the data",
+    [nkLengthMissing, nkEndobjMissing],
   )
   checkStream(
     pdfOf(["<<>>\nstream\nabc\nendstreamSuffix\nendobj\n"]),
@@ -363,3 +368,120 @@ block movedReader:
   target = move(source)
   doAssert target.load(PdfRef(num: 1)) == toPdf(42), "moving lost the reader's data"
   doAssert borrowed(target).len == 0
+
+func offBy(pdf: string): string =
+  ## Moves `startxref` three bytes past the table, so the file is rebuilt.
+  let mark = pdf.rfind("startxref\n")
+  doAssert mark >= 0, "no startxref"
+  let digits = mark + "startxref\n".len
+  let line = pdf.find('\n', digits)
+  result = pdf[0 ..< digits] & $(parseInt(pdf[digits ..< line]) + 3) & pdf[line .. ^1]
+
+const
+  Quote = "BT (endstream\nendobj\n2 0 obj\n(fake two)\nendobj\n) Tj ET"
+  EmbeddedPdf =
+    Head & "1 0 obj\n(inner)\nendobj\n8 0 obj\n<</Length 1>>\nstream\nx\n" &
+    "endstream\nendobj\n9 0 obj\n(inner)\nendobj\ntrailer\n<</Root 9 0 R>>\n%%EOF\n"
+
+proc checkSearched(pdf, expected, message: string, faults: openArray[PdfNoteKind]) =
+  ## The same data on a sound table and when `startxref` is three bytes off.
+  for rebuilt in [false, true]:
+    let text =
+      if rebuilt:
+        offBy(pdf)
+      else:
+        pdf
+    var r = openPdf(text)
+    let stream = r.load(PdfRef(num: 1))
+    let where = if rebuilt: " rebuilt" else: ""
+    doAssert stream.kind == pkStream, message & where
+    doAssert stream.streamData == expected,
+      message & where & ": " & stream.streamData.escape
+    var found: seq[PdfNote] = @[]
+    if rebuilt:
+      found.add PdfNote(what: nkRebuiltUnreadable)
+    for fault in faults:
+      found.add PdfNote(what: fault, num: 1)
+    doAssert r.notes == found, message & where & ": " & $r.notes
+
+proc streamOf(data: string, length = ""): string =
+  let dict =
+    if length.len > 0:
+      "<</Length " & length & ">>"
+    else:
+      "<<>>"
+  dict & "\nstream\n" & data & "\nendstream\nendobj\n"
+
+block quotedPair:
+  let body = streamOf(Quote)
+  checkSearched(
+    pdfOf([body]), Quote, "a quoted endstream ended the stream", [nkLengthMissing]
+  )
+  checkSearched(
+    pdfOf([streamOf(Quote, "5")]),
+    Quote,
+    "a short length kept the first quoted endstream",
+    [nkLengthWrong],
+  )
+  checkSearched(
+    pdfOf([streamOf(Quote, $Quote.len)]),
+    Quote,
+    "a right length lost the quoted stream",
+    [],
+  )
+  checkSearched(
+    pdfOf(["<<>>\nstream\n" & Quote & "\nendstream\n"]),
+    Quote,
+    "a quoted pair hid the missing endobj",
+    [nkLengthMissing, nkEndobjMissing],
+  )
+  checkSearched(
+    pdfOf([streamOf("abc\nnotendstream\nendobj\nxyz")]),
+    "abc\nnotendstream\nendobj\nxyz",
+    "notendstream ended the stream",
+    [nkLengthMissing],
+  )
+  checkSearched(
+    pdfOf(["<<>>\nstream\nabc\nendstream\nendobj\n endstream\n"]),
+    "abc\nendstream\nendobj\n ",
+    "a blank before the last endstream was ignored",
+    [nkLengthMissing, nkEndobjMissing],
+  )
+
+block embeddedPdf:
+  checkSearched(
+    pdfOf([streamOf(EmbeddedPdf)]),
+    EmbeddedPdf,
+    "an embedded PDF without a length was cut",
+    [nkLengthMissing],
+  )
+  checkSearched(
+    pdfOf([streamOf(EmbeddedPdf, "9999")]),
+    EmbeddedPdf,
+    "an embedded PDF with a wrong length was cut",
+    [nkLengthWrong],
+  )
+  checkSearched(
+    pdfOf([streamOf(EmbeddedPdf, $EmbeddedPdf.len)]),
+    EmbeddedPdf,
+    "an embedded PDF with its length was cut",
+    [],
+  )
+  let led = "xxxxx" & EmbeddedPdf
+  var r = openPdf(pdfOf([streamOf(led)]))
+  doAssert r.load(PdfRef(num: 1)).streamData == led,
+    "leading bytes did not keep the embedded file"
+
+block fakeTwo:
+  let pdf = pdfOf(["1\nendobj\n", "(two)\nendobj\n", streamOf(Quote)])
+  for rebuilt in [false, true]:
+    let text =
+      if rebuilt:
+        offBy(pdf)
+      else:
+        pdf
+    var r = openPdf(text)
+    let where = if rebuilt: " rebuilt" else: ""
+    doAssert r.load(PdfRef(num: 2)) == toPdf("two"),
+      "object 2 was the quoted one" & where
+    doAssert r.load(PdfRef(num: 3)).streamData == Quote, "quoted stream was cut" & where
