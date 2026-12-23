@@ -1,14 +1,40 @@
 ## Initially failed on the missing draw modules. The clip depth check, clip folding, rule checks
 ## and the group skipping and omission conditions are exercised separately.
-import std/[assertions, random]
+## Non-finite numbers and passed limits failed while the builder stored the clip's bounds for a
+## NaN box and raised PdfError for the depth. Each check in the builder was then removed alone.
+import std/[assertions, importutils, random]
 import nimPDFio/geometry
 import nimPDFio/draw/[build, list]
-from nimPDFio/objects import PdfError
+from nimPDFio/limits import PdfLimitError
+from nimPDFio/objects import PdfValueError
+
+privateAccess(DrawBuilder)
 
 const
   Page = Box(x1: 100, y1: 100)
   Near = Box(x0: 1, y0: 1, x1: 6, y1: 6)
   Far = Box(x0: 70, y0: 70, x1: 72, y1: 72)
+
+template refused(b: DrawBuilder, error: typedesc, name: string, body: untyped) =
+  ## The call must raise `error` and leave the builder as it was.
+  block:
+    let before = b
+    var raised = false
+    try:
+      body
+    except error:
+      raised = true
+    doAssert raised, name & " was not refused"
+    doAssert b == before, name & " changed the builder"
+
+template limited(b: DrawBuilder, name: string, body: untyped) =
+  ## The call must pass the pool limit without storing anything.
+  b.refused(PdfLimitError, name):
+    try:
+      body
+    except PdfLimitError as err:
+      doAssert err.limit == "maxPoolLen"
+      raise
 
 proc rectangle(b: var DrawBuilder, rect: Box): PathId =
   b.moveTo(Point(x: rect.x0, y: rect.y0))
@@ -117,9 +143,9 @@ block clipLinks:
   var rejected = false
   try:
     discard b.addPathClip(child, path)
-  except PdfError as err:
+  except PdfLimitError as err:
     rejected = true
-    doAssert err.msg == "clip depth exceeds limit"
+    doAssert err.limit == "maxClipDepth"
   doAssert rejected, "depth limit did not reject the fourth link"
   let hidden = b.addRule(voLayer, layer = LayerId(0))
   b.addItem(DrawItem(kind: dkFill, vis: hidden, data: path.int32))
@@ -214,13 +240,12 @@ block groupTransitions:
 block rejectedOperations:
   var b = initDrawBuilder(Page)
   let valid = b.rectangle(Near)
-  b.moveTo(Point(x: NaN))
-  let invalid = b.endPath()
-  doAssertRaises ValueError:
+  let narrow = b.addStyle(StrokeStyle(width: -1))
+  b.refused(PdfValueError, "a part with a negative stroke width"):
     discard b.addPart(
       [
         DrawItem(kind: dkFill, data: valid.int32),
-        DrawItem(kind: dkFill, data: invalid.int32),
+        DrawItem(kind: dkStroke, data: valid.int32, style: narrow),
       ]
     )
   let part = b.addPart([DrawItem(kind: dkFill, data: valid.int32)])
@@ -235,6 +260,204 @@ block rejectedOperations:
     discard unclosed.beginGroup(isolated = true)
     doAssertRaises AssertionDefect:
       discard unclosed.finish()
+
+block nonFiniteNumbers:
+  const Paintable = {dkImage, dkGlyphs, dkShading}
+  for bad in [NaN.float32, Inf.float32, -Inf.float32]:
+    doAssertRaises PdfValueError:
+      discard initDrawBuilder(Box(x1: bad, y1: 100))
+    var b = initDrawBuilder(Page)
+    let path = b.rectangle(Near)
+    let layer = b.addRule(voLayer, layer = LayerId(0))
+    discard b.beginGroup(vis = b.addRule(voNot, [layer]))
+    b.moveTo(Point(x: 1, y: 1)) # A pending path, which a refusal must not touch.
+
+    let good = Point(x: 2, y: 2)
+    for p in [Point(x: bad), Point(y: bad)]:
+      b.refused(PdfValueError, "a move"):
+        b.moveTo(p)
+      b.refused(PdfValueError, "a line"):
+        b.lineTo(p)
+      b.refused(PdfValueError, "a first control point"):
+        b.cubicTo(p, good, good)
+      b.refused(PdfValueError, "a second control point"):
+        b.cubicTo(good, p, good)
+      b.refused(PdfValueError, "a curve's end"):
+        b.cubicTo(good, good, p)
+      b.refused(PdfValueError, "a glyph origin"):
+        discard b.addGlyphRun(
+          [Glyph(outline: path), Glyph(outline: path, x: p.x, y: p.y)], [1'f32, 0, 0, 1]
+        )
+
+    let allBad = Box(x0: bad, y0: bad, x1: bad, y1: bad)
+    for bounds in [
+      allBad,
+      Box(x0: bad, x1: 1, y1: 1),
+      Box(y0: bad, x1: 1, y1: 1),
+      Box(x1: bad, y1: 1),
+      Box(x1: 1, y1: bad),
+    ]:
+      for kind in ClipKind:
+        b.refused(PdfValueError, "a clip box"):
+          discard b.addClip(WholePage, kind, bounds)
+      for kind in Paintable:
+        let item = DrawItem(kind: kind, box: bounds, vis: layer)
+        b.refused(PdfValueError, "an item box"):
+          b.addItem(item)
+        b.refused(PdfValueError, "a part item box"):
+          discard b.addPart([DrawItem(kind: dkFill, data: path.int32), item])
+
+    for style in [
+      StrokeStyle(width: bad),
+      StrokeStyle(width: 1, miterLimit: bad),
+      StrokeStyle(width: 1, dashPhase: bad),
+      StrokeStyle(width: 1, pen: [1'f32, 0, 0, bad]),
+    ]:
+      b.refused(PdfValueError, "a stroke style"):
+        discard b.addStyle(style)
+    b.refused(PdfValueError, "a dash length"):
+      discard b.addStyle(StrokeStyle(width: 1), [1'f32, bad])
+    b.refused(PdfValueError, "a glyph transform"):
+      discard b.addGlyphRun([Glyph(outline: path)], [1'f32, 0, bad, 1])
+    b.refused(PdfValueError, "an image transform"):
+      discard b.addImage(ImagePlace(m: [1.0, 0, 0, 1, 0, bad.float64]))
+    b.refused(PdfValueError, "a group alpha"):
+      discard b.beginGroup(alpha = bad)
+    for item in [
+      DrawItem(kind: dkFill, data: path.int32, alpha: bad),
+      DrawItem(kind: dkShading, box: Near, alpha: bad),
+    ]:
+      b.refused(PdfValueError, "an item alpha"):
+        b.addItem(item)
+      b.refused(PdfValueError, "a part item alpha"):
+        discard b.addPart([item])
+
+    b.addItem(DrawItem(kind: dkFill, data: path.int32))
+    b.endGroup()
+    let l = b.finish()
+    doAssert l.items.len == 1 and l.items[0].box == Near, "building goes on"
+
+block finiteExtremes:
+  const Most = 3.4028234663852886e38'f32 # The largest finite float32.
+  var b = initDrawBuilder(Page)
+  b.moveTo(Point(x: -Most, y: -Most))
+  b.lineTo(Point(x: Most, y: Most))
+  let path = b.endPath()
+  let style = b.addStyle(StrokeStyle(width: Most, miterLimit: Most))
+  b.addItem(DrawItem(kind: dkStroke, data: path.int32, style: style))
+  b.addItem(DrawItem(kind: dkImage, box: Box(x0: -Most, y0: -Most, x1: Most, y1: Most)))
+  b.addItem(DrawItem(kind: dkGlyphs, box: EmptyBox))
+  let nothing = b.addPathClip(WholePage, b.endPath())
+  b.addItem(DrawItem(kind: dkShading, box: Page, clip: nothing))
+  let l = b.finish()
+  doAssert l.items[0].box == Page and l.items[1].box == Page, "finite boxes are cut"
+  doAssert l.items[2].box.isEmpty and l.items[3].box.isEmpty,
+    "an empty box and an empty clip are accepted"
+
+block poolLimits:
+  privateAccess(DrawList)
+  doAssert initDrawBuilder(Page).maxPoolLen == int32.high
+  var b = initDrawBuilder(Page)
+  let path = b.rectangle(Near)
+  let layer = b.addRule(voLayer, layer = LayerId(0))
+  let mask = b.addClip(WholePage, ckMask, Near)
+  let chain = b.addPathClip(b.addPathClip(mask, path), path)
+
+  template atAndPast(name: string, room: int, call: untyped) =
+    ## With exactly `room` entries allowed the call passes. With one fewer it is refused.
+    block:
+      var kept = b
+      kept.maxPoolLen = room
+      template d(): var DrawBuilder {.inject.} =
+        kept
+
+      call
+      kept = b
+      kept.maxPoolLen = room - 1
+      kept.limited(name):
+        call
+
+  let p = Point(x: 1, y: 1)
+  # One pool at a time decides: the others are shorter than the room given.
+  atAndPast("a close", 6):
+    d.closePath()
+  atAndPast("a move", 6):
+    d.moveTo(p)
+  atAndPast("a line", 6):
+    d.lineTo(p)
+  atAndPast("a curve", 7):
+    d.cubicTo(p, p, p)
+  block oneLongPool:
+    let base = b
+    for i in 1 .. 4:
+      b.closePath() # Now 9 verbs and 4 points.
+    atAndPast("a curve's verb", 10):
+      d.cubicTo(p, p, p)
+    b = base
+    b.cubicTo(p, p, p) # Now 6 verbs and 7 points.
+    atAndPast("a move's point", 8):
+      d.moveTo(p)
+    atAndPast("a line's point", 8):
+      d.lineTo(p)
+    b = base
+  atAndPast("a path", 3):
+    discard d.endPath()
+  atAndPast("a rule", 3):
+    discard d.addRule(voAny)
+  atAndPast("rule arguments", 4):
+    discard d.addRule(voAny, [layer, layer, layer, layer])
+  atAndPast("a clip", 5):
+    discard d.addPathClip(chain, path)
+  atAndPast("a chain without its mask", 6):
+    discard d.removeMask(chain, mask)
+  atAndPast("a paint", 1):
+    discard d.addPaint(Paint())
+  atAndPast("a style", 1):
+    discard d.addStyle(StrokeStyle())
+  atAndPast("dashes", 2):
+    discard d.addStyle(StrokeStyle(), [1'f32, 2])
+  atAndPast("a glyph run", 1):
+    discard d.addGlyphRun([], [1'f32, 0, 0, 1])
+  atAndPast("glyphs", 2):
+    discard d.addGlyphRun([Glyph(), Glyph()], [1'f32, 0, 0, 1])
+  atAndPast("an image", 1):
+    discard d.addImage(ImagePlace())
+  atAndPast("a mask", 1):
+    discard d.addMask(Mask())
+  let shading = DrawItem(kind: dkShading, box: Near)
+  atAndPast("part items", 2):
+    discard d.addPart([shading, shading])
+  atAndPast("an item", 1):
+    d.addItem(shading)
+
+  # The groups' pool is the longer one only when items were left out of the page.
+  b.list.groups.setLen(3)
+  atAndPast("a group", 4):
+    discard d.beginGroup(isolated = true)
+  b.list.groups.setLen(0)
+  b.addItem(shading)
+  atAndPast("a group's begin marker", 2):
+    discard d.beginGroup(isolated = true)
+  discard b.beginGroup(isolated = true)
+  atAndPast("a group's end marker", 3):
+    d.endGroup()
+
+  # Within a layered group an item also needs a rule. Neither may be stored alone.
+  let other = b.addRule(voLayer, layer = LayerId(1))
+  discard b.beginGroup(vis = layer)
+  var full = b
+  full.maxPoolLen = b.list.rules.len
+  full.limited("an item's combined rule"):
+    full.addItem(DrawItem(kind: dkShading, box: Near, vis: other))
+  b.addItem(shading)
+  for i in 0 .. b.list.rules.len:
+    b.addItem(shading)
+  full = b
+  full.maxPoolLen = b.list.items.len
+  full.limited("an item with a combined rule"):
+    full.addItem(DrawItem(kind: dkShading, box: Near, vis: other))
+  full.limited("a group with a combined rule"):
+    discard full.beginGroup(vis = other, isolated = true)
 
 type Node = object
   id: int32

@@ -2,6 +2,7 @@
 ## and input checks or replace outward rounding with nearest rounding.
 import std/[assertions, math, options, random]
 import nimPDFio/geometry
+from nimPDFio/objects import PdfValueError
 
 block transforms:
   let scale: Matrix = [2.0, 0, 0, 3, 0, 0]
@@ -43,21 +44,40 @@ block bounds:
 block invalidPoints:
   for p in [Point(x: NaN), Point(y: Inf), Point(x: -Inf)]:
     var b = Box(x1: 1, y1: 1)
-    doAssertRaises ValueError:
+    doAssertRaises PdfValueError:
       b.extend(p)
     doAssert b == Box(x1: 1, y1: 1), "invalid point leaves box unchanged"
-    doAssertRaises ValueError:
+    doAssertRaises PdfValueError:
       discard box([p])
+
+block finiteChecks:
+  for bad in [NaN, Inf, -Inf]:
+    let edge = bad.float32
+    doAssertRaises PdfValueError:
+      requireFinite([1.0, bad], "a number")
+    doAssertRaises PdfValueError:
+      requireFinite([edge], "a number")
+    for b in [Box(x0: edge), Box(y0: edge), Box(x1: edge), Box(y1: edge)]:
+      doAssertRaises PdfValueError:
+        requireFinite(b)
+    doAssertRaises PdfValueError:
+      requireFinite(IdentityMatrix.apply(bad, 0))
+  doAssertRaises PdfValueError:
+    # Finite numbers from a file can still overflow in a transform.
+    requireFinite(Matrix([1e200, 0, 0, 1, 0, 0]).apply(1e200, 0))
+  requireFinite([1.7976931348623157e308, 0], "a number")
+  requireFinite(EmptyBox)
+  requireFinite(Box(x0: 3, x1: 1))
 
 block outwardGrowth:
   let unit = Box(x0: 1, y0: -2, x1: 2, y1: -1)
   doAssert unit.grown(0) == unit, "zero growth"
   doAssert EmptyBox.grown(1) == EmptyBox, "empty growth"
-  doAssertRaises ValueError:
+  doAssertRaises PdfValueError:
     discard unit.grown(-1)
-  doAssertRaises ValueError:
+  doAssertRaises PdfValueError:
     discard unit.grown(NaN)
-  doAssertRaises ValueError:
+  doAssertRaises PdfValueError:
     discard unit.grown(Inf)
   let wide = Box(x0: -3e38, y0: -3e38, x1: 3e38, y1: 3e38).grown(3e38)
   doAssert wide.x0 == -Inf and wide.x1 == Inf, "float32 overflow yields unbounded edges"
