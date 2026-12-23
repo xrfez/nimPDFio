@@ -8,7 +8,7 @@
 
 import std/[assertions, strutils]
 import nimPDFio
-import nimPDFio/[inflate, codecs/deflate]
+import nimDeflate/[inflate, deflate]
 
 const Sheet = PageSize(width: 612, height: 792)
 
@@ -18,6 +18,9 @@ type Stream = object
 
 proc bytesOf(text: string): seq[byte] =
   result = @(text.toOpenArrayByte(0, text.high))
+
+proc deflated(src: openArray[byte], level: range[0 .. 9]): string =
+  result.addDeflate(src, level)
 
 proc streams(pdf: string): seq[Stream] =
   ## The page streams of `pdf` in file order, each as long as its /Length says.
@@ -75,7 +78,7 @@ block levels:
   for level in 1 .. 9:
     let found = written([page], level).streams
     doAssert found[0].packed
-    packed[level] = deflate(bytes, level)
+    packed[level] = deflated(bytes, level)
     doAssert found[0].data == packed[level], "level " & $level & " not used"
     for earlier in 1 ..< level:
       doAssert packed[level] != packed[earlier],
@@ -96,7 +99,7 @@ block noGain:
     noise.add char(seed shr 24)
   # Packing saves a few bytes here, fewer than the filter entry takes.
   const barely = "0 0 m 1 1 l 0 0 m 1 1 l S\n"
-  let saved = barely.len - deflate(barely.bytesOf, 1).len
+  let saved = barely.len - deflated(barely.bytesOf, 1).len
   doAssert saved in 1 .. "/Filter/FlateDecode".len, "saved " & $saved
   for page in ["", "q\nQ\n", barely, noise]:
     let found = written([page], 1).streams
@@ -108,7 +111,7 @@ block lengthDigits:
   for i in 0 ..< 71:
     seed = seed * 1664525 + 1013904223
     page[i] = char(ord(' ') + int(seed shr 24) mod 95)
-  let packed = deflate(page.bytesOf, 1)
+  let packed = deflated(page.bytesOf, 1)
   doAssert packed.len == 81, "fixture must save one byte after accounting for /Length"
   doAssert written([page], 1).streams == @[Stream(packed: true, data: packed)],
     "ignored smaller /Length field"
