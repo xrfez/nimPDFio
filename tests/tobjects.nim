@@ -1,0 +1,101 @@
+## With the object model absent, the public `toPdf` overloads fail to compile.
+## Disabling key matching, membership, lookup, replacement, fallback, deletion,
+## or the kind check breaks the corresponding dictionary or equality assertions.
+
+import std/assertions
+import nimPDFio
+
+proc main*() =
+  block conversions:
+    doAssert toPdf() == PdfObject(kind: pkNull)
+    doAssert toPdf(true) == PdfObject(kind: pkBool, boolVal: true)
+    doAssert toPdf(high(int64)) == PdfObject(kind: pkInt, intVal: high(int64))
+    doAssert toPdf(3.25) == PdfObject(kind: pkReal, realVal: 3.25)
+    doAssert toPdf(PdfName("A")) == PdfObject(kind: pkName, nameVal: PdfName("A"))
+    doAssert toPdf("A\0") == PdfObject(kind: pkString, strVal: "A\0")
+    let r = PdfRef(num: 42, gen: 3)
+    doAssert toPdf(r) == PdfObject(kind: pkRef, refVal: r)
+    doAssert toPdf(@[toPdf(r)]) == PdfObject(kind: pkArray, arrayVal: @[toPdf(r)])
+    var d: PdfDict
+    d["A"] = toPdf(r)
+    doAssert toPdf(d) == PdfObject(kind: pkDict, dictVal: d)
+    doAssert toPdf(d, "\0") == PdfObject(
+      kind: pkStream, streamDict: d, streamData: "\0"
+    )
+    doAssert default(PdfObject).kind == pkNull
+
+  block dictionary:
+    var d: PdfDict
+    doAssert d.len == 0
+    doAssertRaises KeyError:
+      discard d["missing"]
+    doAssert d.getOrDefault("missing", toPdf(9)) == toPdf(9), "missing key fallback"
+    doAssert d.getOrDefault("missing") == toPdf()
+    d["Z"] = toPdf(1)
+    d["A"] = toPdf(2)
+    d["Z"] = toPdf(3)
+    d["M"] = toPdf(4)
+    doAssert d.len == 3, "replacing a key must keep the length"
+    doAssert d["Z"] == toPdf(3), "replaced key must return its new value"
+    doAssert d["A"] == toPdf(2), "lookup must match the requested key"
+    doAssert "A" in d and "a" notin d, "membership must match case"
+    doAssert d.getOrDefault("A", toPdf(9)) == toPdf(2), "present key must beat fallback"
+
+    d.del("missing")
+    doAssert d.len == 3, "deleting a missing key must leave the dictionary unchanged"
+    d.del("Z")
+    doAssert d.len == 2 and "Z" notin d, "delete must remove a present key"
+    d["Z"] = toPdf(5)
+    var keys: seq[string]
+    var values: seq[PdfObject]
+    for key, value in d:
+      keys.add key
+      values.add value
+    doAssert keys == @["A", "M", "Z"],
+      "delete and reinsert must preserve insertion order"
+    doAssert values == @[toPdf(2), toPdf(4), toPdf(5)]
+
+  block equality:
+    doAssert toPdf() != toPdf(false), "different kinds must compare unequal"
+    doAssert toPdf(true) != toPdf(false)
+    doAssert toPdf(2) != toPdf(3)
+    doAssert toPdf(2) != toPdf(2.0)
+    doAssert toPdf(2.0) != toPdf(2.5)
+    doAssert toPdf(PdfName("A")) != toPdf(PdfName("B"))
+    doAssert toPdf("A") != toPdf("B")
+    doAssert toPdf(PdfRef(num: 1)) != toPdf(PdfRef(num: 1, gen: 1))
+    doAssert toPdf(@[toPdf(1)]) != toPdf(@[toPdf(2)])
+
+    var a, b: PdfDict
+    a["Z"] = toPdf(1)
+    a["A"] = toPdf(2)
+    b["A"] = toPdf(2)
+    b["Z"] = toPdf(1)
+    doAssert toPdf(a) != toPdf(b), "dictionary key order must count"
+    b = a
+    b["A"] = toPdf(3)
+    doAssert toPdf(a) != toPdf(b), "dictionary values must count"
+    b = a
+    b.del("A")
+    b["B"] = toPdf(2)
+    doAssert toPdf(a) != toPdf(b), "dictionary keys must count"
+    b.del("B")
+    doAssert toPdf(a) != toPdf(b), "dictionary length must count"
+    doAssert toPdf(a, "A") != toPdf(b, "A")
+    doAssert toPdf(a, "A") != toPdf(a, "B")
+
+  block valueOwnership:
+    var child: PdfDict
+    child["N"] = toPdf(1)
+    var source = @[toPdf(child)]
+    var original = toPdf(source)
+    let snapshot = original
+    child["N"] = toPdf(2)
+    source[0] = toPdf(child)
+    original.arrayVal[0].dictVal["N"] = toPdf(3)
+    doAssert snapshot.arrayVal[0].dictVal["N"] == toPdf(1)
+    doAssert source[0].dictVal["N"] == toPdf(2)
+    doAssert original.arrayVal[0].dictVal["N"] == toPdf(3)
+
+when isMainModule:
+  main()

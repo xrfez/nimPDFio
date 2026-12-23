@@ -1,5 +1,4 @@
-## A complete PDF library for Nim: reads, writes and changes PDF files
+## PDF objects for Nim.
 
-proc greeting*(name: string): string =
-  ## The greeting for `name`.
-  "Hello, " & name
+import nimPDFio/objects
+export objects
