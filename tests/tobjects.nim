@@ -4,10 +4,12 @@
 ## or the kind check breaks the corresponding dictionary or equality assertions.
 ## Restoring borrowed constructor parameters breaks the corresponding storage checks.
 ## Building the bulk dictionary with repeated `[]=` breaks the growth check.
-## Treating NUL as the end of a key, ignoring the last duplicate, retaining
-## duplicate rows, or queuing empty buckets breaks bulk construction.
+## Ignoring key order in the sort, starting a new run for each pair, or keeping
+## every position breaks bulk construction.
+## Restoring radix grouping breaks the long-key timing bound. Restoring the
+## borrowed bulk constructor breaks the last value's storage check.
 
-import std/[algorithm, assertions, monotimes, times]
+import std/[algorithm, assertions, monotimes, strutils, times]
 import nimPDFio
 
 proc checkMoves() =
@@ -50,7 +52,7 @@ proc checkMoves() =
     doAssert addr(obj.streamDict["Key"]) == entry, "toPdf copied the stream dictionary"
 
 proc checkBulkDict() =
-  let entries = [
+  let entries = @[
     ("B", toPdf("first")),
     ("", toPdf(1)),
     ("B\0", toPdf(2)),
@@ -66,8 +68,8 @@ proc checkBulkDict() =
   for key, value in entries.items:
     scanned[key] = value
   doAssert toPdf(dict) == toPdf(scanned), "bulk dictionary changed key order or values"
-  doAssert initPdfDict([]).len == 0, "no pairs must produce an empty dictionary"
-  doAssert initPdfDict([("", toPdf(1))])[""] == toPdf(1), "a single key must be kept"
+  doAssert initPdfDict(@[]).len == 0, "no pairs must produce an empty dictionary"
+  doAssert initPdfDict(@[("", toPdf(1))])[""] == toPdf(1), "a single key must be kept"
 
 proc bulkTime(size: int): int64 =
   var entries = newSeq[tuple[key: string, value: PdfObject]](size)
@@ -82,6 +84,31 @@ proc bulkTime(size: int): int64 =
   samples.sort()
   result = samples[1]
 
+proc pairedKeyTime(paddingLen: int): int64 =
+  let padding = repeat('x', paddingLen)
+  var samples: array[3, int64]
+  for sample in samples.mitems:
+    var entries = newSeq[tuple[key: string, value: PdfObject]](4_000)
+    for i in 0 ..< entries.len:
+      let group = i div 2
+      let prefix = $char(group shr 8) & char(group and 255)
+      entries[i] = (prefix & padding & char(ord('a') + i mod 2), toPdf(i))
+    let start = getMonoTime()
+    let dict = initPdfDict(entries)
+    sample = (getMonoTime() - start).inNanoseconds
+    doAssert dict.len == 4_000, "bulk dictionary merged keys differing in the last byte"
+  samples.sort()
+  result = samples[1]
+
+proc checkBulkMoves() =
+  var entries: seq[tuple[key: string, value: PdfObject]] =
+    @[("B", toPdf(1)), ("A", toPdf(2)), ("B", toPdf(newString(16)))]
+  entries[2].value.strVal[0] = 'A'
+  let valueStorage = addr entries[2].value.strVal[0]
+  let dict = initPdfDict(entries)
+  doAssert addr(dict["B"].strVal[0]) == valueStorage,
+    "initPdfDict copied the last value of a repeated key"
+
 proc main*() =
   checkMoves()
   checkBulkDict()
@@ -89,6 +116,11 @@ proc main*() =
   let large = bulkTime(16_000)
   doAssert large < 10 * small,
     "bulk dictionary grew too quickly (4x input): " & $small & " ns vs " & $large & " ns"
+  let shortKeys = pairedKeyTime(0)
+  let longKeys = pairedKeyTime(997)
+  doAssert longKeys < 20 * shortKeys + 10_000_000,
+    "long paired keys took too long: " & $shortKeys & " ns vs " & $longKeys & " ns"
+  checkBulkMoves()
   block conversions:
     doAssert toPdf() == PdfObject(kind: pkNull)
     doAssert toPdf(true) == PdfObject(kind: pkBool, boolVal: true)
