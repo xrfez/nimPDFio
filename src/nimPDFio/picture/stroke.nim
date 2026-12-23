@@ -11,6 +11,7 @@ type
     radius, reach: float64
     style: StrokeStyle
     origin, extent: Vec
+    thin: bool ## Under a pixel wide in every direction.
     gentle: float64
       ## One plus the cosine of the widest turn whose join looks like a mitre.
 
@@ -78,28 +79,57 @@ proc arc(c: var Coverage, p: Pen, centre, a, b: Vec, angle: float64) =
 
 proc cap(c: var Coverage, p: Pen, centre, dir: Vec): Section =
   let n = p.offset(dir.normal)
-  case p.style.cap
-  of 1:
+  if p.style.cap == 1 and not p.thin:
     c.arc(p, centre, dir.normal, dir.normal * -1, PI)
     result = section(centre, n)
-  of 2:
-    result = section(centre + p.offset(dir), n)
-    c.edge(result.plus, result.minus)
   else:
-    result = section(centre, n)
+    let beyond =
+      case p.style.cap
+      of 1:
+        PI / 4 # As much area as the half disc it stands for.
+      of 2:
+        1.0
+      else:
+        0.0
+    result = section(centre + p.offset(dir) * beyond, n)
     c.edge(result.plus, result.minus)
 
 proc dot(c: var Coverage, p: Pen, centre: Vec) =
   # A line without length shows only its round caps.
   if p.style.cap == 1:
-    c.arc(p, centre, Vec(x: 1), Vec(x: 1), TAU)
+    if p.thin:
+      let
+        start = c.cap(p, centre, Vec(x: -1))
+        finish = c.cap(p, centre, Vec(x: 1))
+      c.connect(Section(plus: start.minus, minus: start.plus), finish)
+    else:
+      c.arc(p, centre, Vec(x: 1), Vec(x: 1), TAU)
 
 proc outside(c: var Coverage, p: Pen, at, u, v: Vec, denom: float64) =
   # Join the outer sides of a turn from direction `u` to `v`, seen from the corner.
-  if p.style.join == 1:
-    c.arc(p, at, u, v, arccos(denom - 1))
+  let
+    start = at + p.offset(u)
+    finish = at + p.offset(v)
+  if p.style.join != 1:
+    c.edge(start, finish)
+  elif p.thin:
+    # A triangle on the bevel holds the area between the arc and its chord.
+    let
+      angle = arccos(denom - 1)
+      half = angle * 0.5
+      chord = (u + v) * 0.5
+      # In a full turn back the middle of the arc points along the line.
+      middle =
+        if denom > 1e-9:
+          chord * (1 / chord.length)
+        else:
+          u.normal * -1
+      height = (angle - sin(angle)) / (2 * sin(half))
+      tip = at + p.offset(middle) * (cos(half) + height)
+    c.edge(start, tip)
+    c.edge(tip, finish)
   else:
-    c.edge(at + p.offset(u), at + p.offset(v))
+    c.arc(p, at, u, v, arccos(denom - 1))
 
 proc corner(
     c: var Coverage, p: Pen, at: Vec, a, b: Segment
@@ -110,7 +140,7 @@ proc corner(
     mitre = p.style.join == 0 and denom * p.style.miterLimit * p.style.miterLimit >= 2
     # Two adjacent inner trims must fit on their shared segment.
     fits = denom > 1e-12 and abs(turn) * p.radius * 2 <= denom * min(a.length, b.length)
-  if fits and (mitre or denom >= p.gentle):
+  if (denom >= p.gentle and (fits or p.thin)) or (mitre and fits):
     let common = section(at, (a.normal + b.normal) * (1 / denom))
     result = (common, common)
   else:
@@ -141,13 +171,19 @@ proc corner(
         prev.minus = inner
         next.minus = inner
     else:
-      # Carry both sides to the centre and let the winding take their union.
-      if left:
-        c.edge(prev.plus, at)
-        c.edge(at, next.plus)
+      # Carry a wide pen's sides to the centre and let the winding take their
+      # union. Under a pixel that would count the overlap twice, while a direct
+      # line cancels it.
+      let (start, finish) =
+        if left:
+          (prev.plus, next.plus)
+        else:
+          (next.minus, prev.minus)
+      if p.thin:
+        c.edge(start, finish)
       else:
-        c.edge(next.minus, at)
-        c.edge(at, prev.minus)
+        c.edge(start, at)
+        c.edge(at, finish)
     result = (prev, next)
 
 proc outline(c: var Coverage, p: Pen, pts: openArray[Vec], closed: bool) =
@@ -209,6 +245,7 @@ func initPen(style: StrokeStyle, m: Matrix, width, height: int): Pen =
       Vec(x: shape[0] + shape[3], y: shape[1] - shape[2]).length +
       Vec(x: shape[0] - shape[3], y: shape[1] + shape[2]).length
     )
+  result.thin = widest * style.width < 1
   if style.width == 0:
     # A hairline is a device pixel wide, but its dashes still use the page's units.
     result.shape = IdentityMatrix
@@ -220,9 +257,12 @@ func initPen(style: StrokeStyle, m: Matrix, width, height: int): Pen =
       result.style.join = 2
   else:
     result.reach = widest * result.radius
-  # The tip of the mitre stays within 1/256 pixel of the arc.
-  let stretch = 1 + 1 / (256 * result.reach)
-  result.gentle = 2 / (stretch * stretch)
+  if result.thin:
+    result.gentle = 1.5 # Up to 60 degrees a mitre adds under 1/50 pixel of area.
+  else:
+    # The tip of the mitre stays within 1/256 pixel of the arc.
+    let stretch = 1 + 1 / (256 * result.reach)
+    result.gentle = 2 / (stretch * stretch)
 
 proc dash(s: var Stroker, dashes: openArray[float32], phase: float64): Pattern =
   # Fill in `ends`, twice over for an odd count so that dashes have even indices.

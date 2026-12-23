@@ -1,7 +1,7 @@
 ## With the optional picture module absent, the public import fails.
 ## Disabled stroke dispatch loses cap area. Removing the pick margin, pen
 ## validation, mitre limit, dash validation or dash budget fails below. So does
-## widening a thin pen to a pixel, taking
+## widening a thin pen to a pixel, drawing its round caps without their area, taking
 ## the inner side of a wide pen's short turns past the centre, a pick margin that
 ## follows the mitre limit, and work that grows faster than the length of the lines.
 import std/[assertions, math, random]
@@ -275,6 +275,31 @@ block widths:
           doAssert abs(rgba[4 * i + 3].float64 - want) <= 10,
             "a pen covers its true width"
 
+block thinPens:
+  # Turns, caps and dots of a pen under a pixel keep their weight without a shape.
+  let turn = [Point(x: 4, y: 8), Point(x: 10, y: 8), Point(x: 10, y: 3)]
+  for (join, corner) in [(0'u8, 0.0), (1, PI / 16 - 0.25), (2, -0.125)]:
+    let list = chain(turn, StrokeStyle(width: 0.8, join: join))
+    doAssert abs(list.alphaArea - (8.8 + 0.64 * corner)) < 0.02, "area of a thin corner"
+  let round = StrokeStyle(width: 0.8, cap: 1, join: 1)
+  doAssert abs(chain(Line, round).alphaArea - (4.8 + 0.16 * PI)) < 0.02,
+    "thin round caps keep their area"
+  doAssert abs(chain([Line[0], Line[0]], round).alphaArea - 0.16 * PI) < 0.02,
+    "a thin dot keeps its area"
+  let back = chain([Line[0], Line[1], Point(x: 10, y: 7)], round)
+  doAssert abs(back.alphaArea - (5.6 + 0.16 * PI + 0.64 * (PI / 16 - 0.25))) < 0.02
+
+  # A wiggling line of short steps, where each joint overlaps its neighbours.
+  var wiggle: seq[Point] = @[]
+  for i in 0 .. 60:
+    wiggle.add(Point(x: 3 + 0.16 * i.float32, y: 7.4 + 0.1 * float32(i mod 2)))
+  let
+    style = StrokeStyle(width: 0.9, join: 1)
+    rgba = chain(wiggle, style).render
+  for i in 0 ..< 256:
+    doAssert abs(rgba[4 * i + 3].float64 - wiggle.sampled(style, i mod 16, i div 16)) <=
+      30, "a dense line does not get darker at its joints"
+
 block smallCircle:
   # The inner outline turns inside out and must not cut a hole.
   var points: seq[Point] = @[]
@@ -362,6 +387,8 @@ block work:
   doAssert many < 20_000 * 6 * 30, "a dense stroke costs a few steps for each segment"
   doAssert many < 11 * few, "and no more for each if there are ten times as many"
   doAssert steps(2_000, 70) < 300, "what lies right of the picture costs nothing"
+  doAssert few.float64 < 1.2 * steps(2_000, shape = 0).float64,
+    "round caps and joins of a thin pen cost next to nothing"
 
 block longDashes:
   # A line of a million dashes, seen through tiles at its middle.

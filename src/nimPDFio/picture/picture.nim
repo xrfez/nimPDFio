@@ -92,10 +92,10 @@ proc picture*(
   ## Draw colour fills and strokes with rectangular clips. Count unsupported operations,
   ## including all picked members of compositing groups, in `skipped`.
   ## Invalid pens or patterns, strokes exceeding one million dash steps and items
-  ## whose alpha is NaN are counted as skipped. Subpixel strokes fade to preserve
-  ## their ink. Coverage is exact to a byte or so except in pixels where outlines
-  ## cross or coincide. The work space takes up to eight bytes
-  ## a pixel.
+  ## whose alpha is NaN are counted as skipped. Strokes under a pixel wide
+  ## fade to preserve their ink, and their caps and joins keep only their area.
+  ## Coverage is exact to a few bytes except in pixels where outlines cross or coincide.
+  ## The work space takes up to eight bytes a pixel.
   ## Only reads the list. Several threads may draw from one list at once.
   ## Pass the rule values returned by `list.shown(layerOn)`.
   ## A zero dimension gives an empty picture. Raise ValueError for negative
