@@ -1,0 +1,73 @@
+## First failed with the text module missing. Removing individual byte bounds,
+## scalar checks, mark disambiguation and escape handling breaks the cases below.
+import std/[assertions, random, unicode]
+import nimPDFio/[objects, textstring]
+
+block annexD2:
+  # ISO 32000-1, Annex D.2. Outside these rows the byte equals the scalar.
+  let accents = "˘ˇˆ˙˝˛˚˜".toRunes
+  let symbols =
+    "�•†‡…—–ƒ⁄‹›−‰„“”‘’‚™ﬁﬂŁŒŠŸŽıłœšž�€".toRunes
+  for b in 0 .. 255:
+    let expected =
+      case b
+      of 24 .. 31:
+        accents[b - 24]
+      of 127 .. 160:
+        symbols[b - 127]
+      of 173:
+        Rune(0xfffd)
+      else:
+        Rune(b)
+    let raw = $char(b)
+    let decoded = decodeTextString(raw)
+    doAssert decoded.text == $expected, "wrong mapping at byte " & $b
+    doAssert decoded.repaired == (b in [127, 159, 173]), "undefined byte flag"
+    if not decoded.repaired:
+      doAssert encodeTextString(decoded.text) == raw, "wrong inverse at byte " & $b
+
+block marks:
+  const be = "\xfe\xff"
+  const le = "\xff\xfe"
+  const utf8 = "\xef\xbb\xbf"
+  for raw in ["", be, le, utf8]:
+    doAssert decodeTextString(raw) == DecodedText()
+  doAssert encodeTextString("") == ""
+  doAssert encodeTextString("A😀") == be & "\0A\xd8\x3d\xde\0"
+  doAssert decodeTextString(le & "A\0\x3d\xd8\0\xde").text == "A😀"
+  doAssert decodeTextString(utf8 & "é中😀�") == DecodedText(text: "é中😀�")
+  doAssert decodeTextString(be & "\0A\0\e\0e\0n\0\e\0B") == DecodedText(text: "AB")
+  doAssert decodeTextString(le & "\e\0f\0r\0C\0A\0\e\0B\0").text == "B"
+  doAssert decodeTextString(be & "\0\e\0B").text == "\eB"
+  for s in ["þÿX", "ÿþX", "ï»¿X", "\u00ad", "\u007f", "\u009f", "�", "\u001b"]:
+    doAssert encodeTextString(s)[0 .. 1] == be, "ambiguous encoding"
+    doAssert decodeTextString(encodeTextString(s)) == DecodedText(text: s)
+  for (raw, expected) in [
+    ("\xd8\0", "�"),
+    ("\xdc\0", "�"),
+    ("\xd8\0\0A", "�A"),
+    ("\xd8\0A", "��"),
+    ("\0A\0", "A�"),
+    ("\xff\xfd", "�"),
+  ].items:
+    doAssert decodeTextString(be & raw) ==
+      DecodedText(text: expected, repaired: raw != "\xff\xfd"), "UTF-16 repair"
+  for bad in [
+    "\x80", "\xc0\x80", "\xc2", "\xe0\x80\x80", "\xed\xa0\x80", "\xf0\x80\x80\x80",
+    "\xf4\x90\x80\x80", "\xf5\x80\x80\x80", "\xff", "\xe2\x82",
+  ]:
+    doAssertRaises PdfValueError:
+      discard encodeTextString("中" & bad)
+    let decoded = decodeTextString(utf8 & bad)
+    doAssert decoded.repaired and decoded.text.runeAt(0) == Rune(0xfffd), "UTF-8 repair"
+  doAssert decodeTextString(utf8 & "\xe2\x82A").text == "�A"
+
+block roundTrips:
+  var rng = initRand(1234)
+  for i in 0 ..< 1000:
+    var s = ""
+    for j in 0 ..< rng.rand(48):
+      let n = rng.rand(0x10ffff)
+      if n notin 0xd800 .. 0xdfff:
+        s.add Rune(n)
+    doAssert decodeTextString(encodeTextString(s)) == DecodedText(text: s)
