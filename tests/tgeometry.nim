@@ -1,6 +1,7 @@
 ## Initially failed on the missing geometry module. Mutation checks remove the inverse, bounds
 ## and input checks or replace outward rounding with nearest rounding.
-import std/[assertions, math, options, random]
+## The old requireFinite template popped two points when checking points.pop().
+import std/[assertions, fenv, math, options, random]
 import nimPDFio/geometry
 from nimPDFio/objects import PdfValueError
 
@@ -52,22 +53,18 @@ block invalidPoints:
 
 block finiteChecks:
   for bad in [NaN, Inf, -Inf]:
-    let edge = bad.float32
-    doAssertRaises PdfValueError:
-      requireFinite([1.0, bad], "a number")
-    doAssertRaises PdfValueError:
-      requireFinite([edge], "a number")
-    for b in [Box(x0: edge), Box(y0: edge), Box(x1: edge), Box(y1: edge)]:
-      doAssertRaises PdfValueError:
-        requireFinite(b)
-    doAssertRaises PdfValueError:
-      requireFinite(IdentityMatrix.apply(bad, 0))
-  doAssertRaises PdfValueError:
-    # Finite numbers from a file can still overflow in a transform.
-    requireFinite(Matrix([1e200, 0, 0, 1, 0, 0]).apply(1e200, 0))
-  requireFinite([1.7976931348623157e308, 0], "a number")
-  requireFinite(EmptyBox)
-  requireFinite(Box(x0: 3, x1: 1))
+    doAssert not Point(x: bad.float32).isFinite, "non-finite x was accepted"
+    doAssert not Point(y: bad.float32).isFinite, "non-finite y was accepted"
+  const Most = maximumPositiveValue(float32)
+  doAssert Point(x: -Most, y: Most).isFinite, "finite extremes were refused"
+  # Finite PDF numbers can overflow when narrowed to page coordinates.
+  doAssert not IdentityMatrix.apply(1e39, 0).isFinite, "overflowed point was accepted"
+
+block finitePointEvaluatedOnce:
+  var points = @[Point(x: NaN), Point(y: NaN)]
+  let finite = isFinite(points.pop())
+  doAssert points.len == 1, "checking a point popped twice"
+  doAssert not finite, "the popped point was accepted"
 
 block outwardGrowth:
   let unit = Box(x0: 1, y0: -2, x1: 2, y1: -1)

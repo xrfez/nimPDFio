@@ -74,28 +74,17 @@ func isEmpty*(b: Box): bool {.inline.} =
 func nonFiniteError(what: string): ref PdfValueError {.noinline, raises: [].} =
   newException(PdfValueError, what & " is not finite")
 
-func requireFinite*[T: SomeFloat](values: openArray[T], what: string) {.inline.} =
-  ## Raise PdfValueError naming `what` if a value is NaN or infinite.
-  for value in values:
-    if not (abs(value) <= maximumPositiveValue(T)):
-      raise nonFiniteError(what)
+func isFinite[T: SomeFloat](value: T): bool {.inline.} =
+  abs(value) <= maximumPositiveValue(T)
 
-template requireFinite*(p: Point) =
-  ## Raise PdfValueError if a coordinate is NaN or infinite.
-  # A template, because a call would cost each point a test for a pending exception. Comparing
-  # with Inf is slower too: in C it is a division, done anew each time.
-  const Most = maximumPositiveValue(float32)
-  if not (abs(p.x) <= Most and abs(p.y) <= Most):
-    raise nonFiniteError("a point coordinate")
-
-func requireFinite*(b: Box) {.inline.} =
-  ## Raise PdfValueError if an edge is NaN or infinite. EmptyBox is accepted.
-  if b != EmptyBox:
-    requireFinite([b.x0, b.y0, b.x1, b.y1], "a box edge")
+func isFinite*(p: Point): bool {.inline.} =
+  ## Return whether both page coordinates are finite.
+  p.x.isFinite and p.y.isFinite
 
 func extend*(b: var Box, p: Point) {.inline.} =
   ## Include a point, raising PdfValueError for a coordinate that is NaN or infinite.
-  requireFinite(p)
+  if not p.isFinite:
+    raise nonFiniteError("a point coordinate")
   if b.isEmpty:
     b = Box(x0: p.x, y0: p.y, x1: p.x, y1: p.y)
   else:
@@ -107,7 +96,8 @@ func box*(points: openArray[Point]): Box =
   ## Bound the points. No points yield EmptyBox. Non-finite points raise PdfValueError.
   var bounds = EmptyBox
   for p in points:
-    requireFinite(p)
+    if not p.isFinite:
+      raise nonFiniteError("a point coordinate")
     # The infinite edges of EmptyBox give way to the first point without a test for it.
     bounds = Box(
       x0: min(bounds.x0, p.x),
@@ -129,8 +119,8 @@ func union*(a, b: Box): Box =
     )
 
 func intersection*(a, b: Box): Box {.inline.} =
-  ## Return the shared bounds. Disjoint boxes yield an empty box. An edge that is NaN can be
-  ## lost: check boxes from outside with requireFinite first.
+  ## Return the shared bounds. Disjoint boxes yield an empty box.
+  ## An edge that is NaN can be lost. Check external corners with `isFinite` first.
   Box(
     x0: max(a.x0, b.x0), y0: max(a.y0, b.y0), x1: min(a.x1, b.x1), y1: min(a.y1, b.y1)
   )
@@ -154,7 +144,7 @@ func farther(edge: float32, by: float64): float32 {.inline.} =
 func grown*(b: Box, by: float64): Box =
   ## Move each edge at least `by` page points outward. Empty boxes and zero growth keep their edges.
   ## A negative or non-finite distance raises PdfValueError. An edge may overflow to infinity.
-  if not (by >= 0 and by < Inf):
+  if not (by >= 0 and by.isFinite):
     raise newException(PdfValueError, "box growth needs a finite nonnegative distance")
   if b.isEmpty or by == 0:
     result = b
