@@ -44,15 +44,15 @@ proc filterSeeds*(): seq[string] =
     "/Filter/FlateDecode\n" & packed.substr(2),
   ]
 
-proc tryUnpack(r: var PdfReader, stream: PdfObject): Option[StreamData] {.raises: [].} =
+proc tryUnpack(r: var PdfReader, at: PdfRef): Option[StreamData] {.raises: [].} =
   try:
-    result = some(r.decodedForImage(stream))
+    result = some(r.decodedForImage(at))
   except PdfError:
     result = none(StreamData)
 
-proc tryDecoded(r: var PdfReader, stream: PdfObject): Option[seq[byte]] {.raises: [].} =
+proc tryDecoded(r: var PdfReader, at: PdfRef): Option[seq[byte]] {.raises: [].} =
   try:
-    result = some(r.decoded(stream))
+    result = some(r.decoded(at))
   except PdfError:
     result = none(seq[byte])
 
@@ -70,7 +70,7 @@ proc checkFilters*(input: string) {.raises: [].} =
     let data = input.substr(split + 1)
     var opened = tryOpen(pdfOf(input.substr(0, split - 1), data))
     if opened.isSome:
-      let at = toPdf(PdfRef(num: 1))
+      let at = PdfRef(num: 1)
       let image = opened.get.tryUnpack(at)
       let notes = opened.get.notes
       for note in notes:

@@ -41,9 +41,8 @@ writer adds the entry again. "The data of a stream" below tells how to unpack it
 
 The reader budgets parsed objects and their allocated cache slots against
 `maxCachedBytes`, which defaults to 64 MiB. It empties the cache when the next
-object would exceed that budget. The data of a
-stream is copied from the file at each `load`. Outside the budget, the reader keeps a few
-dozen bytes for each stream loaded, to tell which object unpacked data belongs to.
+object would exceed that budget. The data of a stream is copied from the file
+at each `load`.
 
 ### Updates and tables
 
@@ -168,14 +167,14 @@ A cross-reference stream, a hybrid file with `/XRefStm` and an encrypted file ra
 ## The data of a stream
 
 Import `nimPDFio/filters` to unpack page content, a font file or any other stream.
-`decoded` takes a stream, or a reference to one as it stands in a dictionary, and
-undoes all of its filters.
+`decoded` takes the reference callers hold, such as a page's contents, a font file
+or an XObject, and undoes all of its filters.
 
 ```nim
 import nimPDFio/[filters, lexer, objects, reader]
 
 var r = openPdf(readFile("report.pdf"))
-let content = r.decoded(toPdf(PdfRef(num: 4)))
+let content = r.decoded(PdfRef(num: 4))
 var pos = 0
 echo nextToken(content, pos).kind
 ```
@@ -191,7 +190,8 @@ and the literals of a program are strings: to compare them, view the string with
 | `FlateDecode` | `Fl` | With PNG and TIFF predictors. |
 | `ASCII85Decode`, `ASCIIHexDecode`, `RunLengthDecode` | `A85`, `AHx`, `RL` | |
 | `DCTDecode`, `JPXDecode`, `CCITTFaxDecode`, `JBIG2Decode` | `DCT`, `CCF` | Left to an image decoder. |
-| `LZWDecode`, `Crypt` | `LZW` | Raise `PdfUnsupportedError`. |
+| `LZWDecode` | `LZW` | Raises `PdfUnsupportedError`. |
+| `Crypt` | | Named `Identity`, or with no name, changes nothing and is passed over. Any other name raises `PdfUnsupportedError`, and `feature` is that name. |
 
 `/Filter` can be a name or an array, and `/DecodeParms`, or `/DP` in its place, a
 dictionary, an array matched by position, or null. References are followed.
@@ -206,9 +206,10 @@ that file is never opened.
 
 Cut or damaged data raises no error: the bytes that could be read come back, perhaps
 none, and `notes` says so. Bytes after the end of packed data are ignored without a note.
-The note carries the number of the object when `decoded` was given a reference. For a
-stream that `load` returned, the reader finds the number by its data: of two objects with the
-same data it names the one loaded last, and it gives 0 when it does not know the data.
+The note carries the number of the stream object. A reference to a reference is followed,
+and the note names the stream, not the reference that led to it. A stream with no bytes
+gives no bytes and no note, whatever its filters. `/F` is still refused: those bytes are
+in another file, which is never opened.
 
 Three fields of `PdfLimits` apply, and passing one raises `PdfLimitError`. `maxFilters`
 bounds the filters of one stream, `maxDecodedStreamBytes` what each of them gives, and

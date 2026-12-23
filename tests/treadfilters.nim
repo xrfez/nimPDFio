@@ -4,8 +4,10 @@
 ## Seen failing with one thing at a time removed from `filters.nim`: every refusal in
 ## `chainOf` and `filterOf`, the filter count, the row size, the output cap, the clamping and
 ## the wholeness of a number, each note, the search for a zlib header, the checks of its
-## check bits and of the checksum, and the bounds before reading either. Without the
-## comparison in `numberOf` a fault is noted for another object with a similar stream.
+## check bits and of the checksum, and the bounds before reading either. Without the number
+## taken from the reference, a fault is noted for another object. Without the empty-stream
+## check, an empty Flate stream is noted. Without passing over a Crypt filter named Identity,
+## or one with no name, that filter is refused.
 
 import std/[assertions, options, strutils]
 import nimPDFio/[filters, limits, objects, reader]
@@ -44,26 +46,28 @@ const First = PdfRef(num: 1)
 proc unpack(
     entries, data: string, others: openArray[string] = [], limits = PdfLimits()
 ): string =
-  ## Decodes a stream that is object 1, the objects after it being `others`. The stream is
-  ## given once as a reference and once as a value, which must not matter.
+  ## Decodes a stream that is object 1, the objects after it being `others`. Once by the
+  ## reference alone, and once after `load` has found the object: the bytes and notes agree.
   let pdf = pdfOf(@[streamOf(entries, data)] & @others)
   var byRef = openPdf(pdf, limits)
-  var byValue = openPdf(pdf, limits)
-  result = byRef.decoded(toPdf(First)).toText
-  doAssert byValue.decoded(byValue.load(First)).toText == result
-  doAssert byRef.notes == byValue.notes, $byRef.notes & " and " & $byValue.notes
+  var found = openPdf(pdf, limits)
+  result = byRef.decoded(First).toText
+  discard found.load(First)
+  doAssert found.decoded(First).toText == result
+  doAssert byRef.notes == found.notes, $byRef.notes & " and " & $found.notes
 
-proc refused(entries: string, others: openArray[string] = []): string =
-  ## Returns the feature that both procs refuse the stream for.
-  var r = openPdf(pdfOf(@[streamOf(entries, "")] & @others))
+proc refused(entries: string, others: openArray[string] = [], data = "x"): string =
+  ## Returns the feature that both procs refuse the stream for. `data` is not empty, so a
+  ## stream of no bytes, which is not refused, does not hide the refusal.
+  var r = openPdf(pdfOf(@[streamOf(entries, data)] & @others))
   result = ""
   try:
-    discard r.decodedForImage(toPdf(First))
+    discard r.decodedForImage(First)
   except PdfUnsupportedError as error:
     result = error.feature
     doAssert result in error.msg
   doAssertRaises PdfUnsupportedError:
-    discard r.decoded(toPdf(First))
+    discard r.decoded(First)
 
 proc limitHit(entries, data: string, limits: PdfLimits): string =
   result = ""
@@ -180,7 +184,7 @@ block imageLast:
       )
     )
     for num, k in [-1'i64, 4]:
-      let at = toPdf(PdfRef(num: int32(num + 1)))
+      let at = PdfRef(num: int32(num + 1))
       let image = r.decodedForImage(at)
       doAssert image.data.toText == Jpeg
       doAssert image.imageFilter == some(kind)
@@ -192,14 +196,13 @@ block imageLast:
         doAssert error.feature == $kind
     doAssert r.notes.len == 0
   var plain = openPdf(pdfOf([streamOf("/Filter /Fl/DP <</K 1>>", packed(Text))]))
-  let image = plain.decodedForImage(toPdf(First))
+  let image = plain.decodedForImage(First)
   doAssert image.data.toText == Text
   doAssert image.imageFilter.isNone and image.imageParms.len == 0
 
 block unsupported:
   doAssert refused("/Filter /LZWDecode") == "LZWDecode"
   doAssert refused("/Filter [/A85 /LZW]") == "LZWDecode"
-  doAssert refused("/Filter [/Crypt /FlateDecode]") == "Crypt"
   doAssert refused("/Filter [/DCTDecode /FlateDecode]") == "DCTDecode"
   doAssert refused("/Filter [/DCT /JPXDecode]") == "DCTDecode"
   doAssert refused("/Filter /FooDecode") == "FooDecode"
@@ -223,19 +226,20 @@ block unknownPredictor:
       )
     )
     try:
-      discard r.decoded(toPdf(First))
+      discard r.decoded(First)
       doAssert false, number
     except PdfUnsupportedError as error:
       doAssert error.feature.startsWith("predictor "), error.feature
 
 block noStream:
   var r = openPdf(pdfOf(["<</Length 3>>", "3 0 R", streamOf("", "abc")]))
-  for value in [toPdf(), toPdf(1), toPdf(First), toPdf(PdfRef(num: 9))]:
+  for at in [PdfRef(num: 1), PdfRef(num: 9), PdfRef(num: 0)]:
     doAssertRaises PdfValueError:
-      discard r.decoded(value)
+      discard r.decoded(at)
     doAssertRaises PdfValueError:
-      discard r.decodedForImage(value)
-  doAssert r.decoded(toPdf(PdfRef(num: 2))).toText == "abc"
+      discard r.decodedForImage(at)
+  doAssert r.decoded(PdfRef(num: 2)).toText == "abc"
+  doAssert r.decodedForImage(PdfRef(num: 2)).data.toText == "abc"
 
 block filterCount:
   let limits = PdfLimits(maxFilters: 2)
@@ -243,7 +247,7 @@ block filterCount:
   doAssert unpack("/Filter [/AHx /AHx]", twice, limits = limits) == Text
   doAssert limitHit("/Filter [/AHx /AHx /AHx]", hexEncoded(twice), limits) ==
     "maxFilters"
-  doAssert limitHit("/Filter [" & "/AHx ".repeat(9) & "]", "", PdfLimits()) ==
+  doAssert limitHit("/Filter [" & "/AHx ".repeat(9) & "]", "x", PdfLimits()) ==
     "maxFilters"
 
 block outputSize:
@@ -296,17 +300,15 @@ proc notes(
     others: openArray[string] = [],
 ) =
   ## Object 2 is the stream, so that a note about object 1 or about none is noticed.
+  ## Once the object is decoded from the reference alone, and once after `load` found it.
   let pdf = pdfOf(@["null", streamOf(entries, data)] & @others)
   let at = PdfRef(num: 2)
-  for byValue in [false, true]:
+  for found in [false, true]:
     var r = openPdf(pdf)
-    let stream =
-      if byValue:
-        r.load(at)
-      else:
-        toPdf(at)
+    if found:
+      discard r.load(at)
     for pass in 1 .. 2:
-      let got = r.decoded(stream).toText
+      let got = r.decoded(at).toText
       doAssert got == expected, entries & " gave " & escape(got)
     var wanted: seq[PdfNote] = @[]
     for fault in faults:
@@ -323,7 +325,6 @@ block cutData:
   doAssert whole.len == Text.len + 11
   notes("/Filter /Fl", whole.without(5), Text.without(1), [nkDataCut])
   notes("/Filter /Fl", whole.without(14), Text.without(10), [nkDataCut])
-  notes("/Filter /Fl", "", "", [nkDataCut])
   notes("/Filter /Fl", "x", "", [nkDataCut])
   notes("/Filter /Fl", "x\x9c", "", [nkDataCut])
   notes("/Filter /AHx", "6162", "ab", [nkDataCut])
@@ -375,7 +376,7 @@ block faultAtEachStep:
 block imageAfterFault:
   let pdf = pdfOf([streamOf("/Filter [/AHx /DCT]", "6162")])
   var r = openPdf(pdf)
-  let image = r.decodedForImage(toPdf(First))
+  let image = r.decodedForImage(First)
   doAssert image.data.toText == "ab" and image.imageFilter == some(fkDct)
   doAssert r.notes == @[PdfNote(what: nkDataCut, num: 1)]
 
@@ -418,8 +419,8 @@ block mendedParms:
   notes("/DecodeParms 7", Text, Text, [])
 
 block numbers:
-  # Two streams of one length and with the same first and last 64 bytes: the one that was
-  # loaded first is no longer known, and must not be taken for the other.
+  # Two streams with the same ends. Loading the second must not make a note about the
+  # first name the second. Object 4 is a reference to object 3: the note names the stream.
   let ends = "61".repeat(40)
   let pdf = pdfOf(
     [
@@ -430,21 +431,21 @@ block numbers:
     ]
   )
   var r = openPdf(pdf)
-  let first = r.load(First)
-  let second = r.load(PdfRef(num: 2))
-  let third = r.load(PdfRef(num: 3))
-  doAssert r.numberOf(third.streamData) == 3
-  doAssert r.numberOf(second.streamData) == 2
-  doAssert r.numberOf(first.streamData) == 0
-  doAssert r.numberOf("never loaded") == 0
-  # A reference always leads to the right number.
-  discard r.decoded(toPdf(First))
-  discard r.decoded(toPdf(PdfRef(num: 4)))
+  discard r.load(PdfRef(num: 2))
+  discard r.load(First)
+  discard r.decoded(PdfRef(num: 2))
+  doAssert r.notes == @[PdfNote(what: nkDataCut, num: 2)]
+  discard r.decoded(First)
+  discard r.decoded(PdfRef(num: 4))
   doAssert r.notes ==
-    @[PdfNote(what: nkDataCut, num: 1), PdfNote(what: nkDataCut, num: 3)]
-  var own = openPdf(pdf)
-  discard own.decoded(toPdf(initPdfDict(@{"Filter": toPdf(PdfName("AHx"))}), "61"))
-  doAssert own.notes == @[PdfNote(what: nkDataCut, num: 0)]
+    @[
+      PdfNote(what: nkDataCut, num: 2),
+      PdfNote(what: nkDataCut, num: 1),
+      PdfNote(what: nkDataCut, num: 3),
+    ]
+  let image = r.decodedForImage(PdfRef(num: 2))
+  doAssert image.data.len > 0 and image.imageFilter.isNone
+  doAssert r.notes.len == 3
 
 block fuzzTwin:
   for seed in filterSeeds():
@@ -454,3 +455,65 @@ block fuzzTwin:
       var changed = seed
       changed[i] = char(ord(changed[i]) xor (1 shl (i mod 8)))
       checkFilters(changed)
+
+block emptyStream:
+  ## Seen failing: an empty Flate stream noted a fault, and two of them made unpacking
+  ## the loaded first object note object 2.
+  for entries in [
+    "", "/Filter /Fl", "/Filter /LZWDecode",
+    "/Filter /Crypt /DecodeParms <</Name /StdCF>>", "/Filter [/AHx /Fl]",
+  ]:
+    var r = openPdf(pdfOf([streamOf(entries, "")]))
+    doAssert r.decoded(First).len == 0, entries
+    let image = r.decodedForImage(First)
+    doAssert image.data.len == 0 and image.imageFilter.isNone, entries
+    doAssert r.notes.len == 0, entries & " noted " & $r.notes
+  var both = openPdf(pdfOf([streamOf("/Filter /Fl", ""), streamOf("/Filter /Fl", "")]))
+  discard both.load(First)
+  discard both.load(PdfRef(num: 2))
+  doAssert both.decoded(First).len == 0
+  doAssert both.decodedForImage(PdfRef(num: 2)).data.len == 0
+  doAssert both.notes.len == 0, "empty streams noted " & $both.notes
+  doAssert refused("/F (other.bin)", data = "") == "/F"
+
+block cryptIdentity:
+  ## Seen failing: /Crypt named /Identity, and /Crypt with no name, were refused.
+  doAssert unpack("/Filter /Crypt", Text) == Text
+  doAssert unpack("/Filter /Crypt /DecodeParms <</Name /Identity>>", Text) == Text
+  doAssert unpack("/Filter [/Crypt /Fl]", packed(Text)) == Text
+  doAssert unpack(
+    "/Filter [/Crypt /Fl] /DecodeParms [<</Name /Identity>> null]", packed(Text)
+  ) == Text
+  doAssert unpack("/Filter [/Crypt /AHx]", hexEncoded(Text)) == Text
+  doAssert unpack(
+    "/Filter [/AHx /Crypt] /DecodeParms [null <</Name /Identity>>]", hexEncoded(Text)
+  ) == Text
+  doAssert unpack("/Filter /Crypt /DecodeParms <</Name 2 0 R>>", Text, ["/Identity"]) ==
+    Text
+  var plain = openPdf(pdfOf([streamOf("/Filter /Crypt", Text)]))
+  let passed = plain.decodedForImage(First)
+  doAssert passed.data.toText == Text and passed.imageFilter.isNone
+  doAssert plain.notes.len == 0
+  const Jpeg = "\xff\xd8 not really \xff\xd9"
+  var around = openPdf(
+    pdfOf(
+      [
+        streamOf("/Filter [/Crypt /DCT] /DecodeParms [<</Name /Identity>> null]", Jpeg),
+        streamOf("/Filter [/DCT /Crypt]", Jpeg),
+      ]
+    )
+  )
+  for num in [1'i32, 2]:
+    let image = around.decodedForImage(PdfRef(num: num))
+    doAssert image.data.toText == Jpeg and image.imageFilter == some(fkDct)
+    doAssertRaises PdfUnsupportedError:
+      discard around.decoded(PdfRef(num: num))
+  doAssert around.notes.len == 0
+  doAssert refused("/Filter /Crypt /DecodeParms <</Name /StdCF>>") == "StdCF"
+  doAssert refused("/Filter [/Crypt /Fl] /DecodeParms [<</Name /StdCF>> null]") ==
+    "StdCF"
+  doAssert refused("/Filter /Crypt /DecodeParms <</Name 7>>") == "Crypt"
+  doAssert refused("/Filter /Crypt /DecodeParms <</Name /identity>>") == "identity"
+  doAssert refused(
+    "/Filter [/DCT /Crypt /Fl] /DecodeParms [null <</Name /Identity>> null]"
+  ) == "DCTDecode"

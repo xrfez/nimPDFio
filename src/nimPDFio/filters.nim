@@ -119,19 +119,43 @@ proc parmsOf(
     if count > 1 and value.kind == pkDict:
       faults.incl nkDecodeParms
 
+proc refusedCrypt(r: var PdfReader, parms: PdfDict): string =
+  ## "" when a Crypt filter is named Identity, or has no name, and is passed over.
+  ## Otherwise the name the refusal carries.
+  let entry = parms.getOrDefault("Name")
+  if entry.kind == pkNull:
+    result = ""
+  else:
+    let value = r.resolve(entry)
+    if value.kind == pkName:
+      let name = string(value.nameVal)
+      if name == "Identity":
+        result = ""
+      elif name.len == 0:
+        result = "Crypt"
+      else:
+        result = name
+    else:
+      result = "Crypt"
+
 proc chainOf(r: var PdfReader, dict: PdfDict, faults: var Faults): seq[FilterStep] =
   ## Reads the filters of a stream and refuses, before any is undone, those that cannot be.
-  if r.resolve(dict.getOrDefault("F")).kind != pkNull:
-    refuse("/F", "for stream data in another file")
+  ## A Crypt filter named Identity, or with no name, is left out: it changes nothing.
   let kinds = r.filtersOf(dict)
   let parms = r.parmsOf(dict, kinds.len, faults)
   result = newSeqOfCap[FilterStep](kinds.len)
   for i, kind in kinds:
-    if kind in {fkLzw, fkCrypt}:
+    if kind == fkLzw:
       refuse($kind, "as a filter")
-    if kind in ImageFilters and i < kinds.high:
-      refuse($kind, "before another filter")
-    result.add FilterStep(kind: kind, parms: parms[i])
+    elif kind == fkCrypt:
+      let name = r.refusedCrypt(parms[i])
+      if name.len > 0:
+        refuse(name, "as a filter")
+    else:
+      result.add FilterStep(kind: kind, parms: parms[i])
+  for i, step in result:
+    if step.kind in ImageFilters and i < result.high:
+      refuse($step.kind, "before another filter")
 
 proc number(r: var PdfReader, parms: PdfDict, key: string, default: int): int =
   ## Returns `default` for an absent entry, and -1, which no parameter can be, for one that
@@ -272,14 +296,37 @@ proc unpacked(
         r.undo(result, step, faults)
     result = output
 
-proc unpack(r: var PdfReader, stream: PdfObject, keepImage: bool): StreamData =
-  ## Undoes the filters of a stream or of the one a reference leads to. An image filter at
-  ## the end is left for the caller, or refused before any work when `keepImage` is false.
-  case stream.kind
-  of pkRef:
-    result = r.unpack(r.resolve(stream), keepImage)
-  of pkStream:
-    result = StreamData()
+proc streamAt(r: var PdfReader, at: PdfRef, num: var int32): PdfObject =
+  ## The stream `at` leads to. `num` is that object's number, after a reference to a
+  ## reference has been followed.
+  var current = at
+  var hops = 0
+  result = r.load(current)
+  while result.kind == pkRef:
+    if hops >= r.limits.maxReferenceHops:
+      raise limitError("maxReferenceHops")
+    inc hops
+    current = result.refVal
+    result = r.load(current)
+  if result.kind == pkStream:
+    num = current.num
+  else:
+    raise newException(PdfValueError, "expected a PDF stream, found " & $result.kind)
+
+proc externalData(r: var PdfReader, dict: PdfDict) =
+  ## Refuses a stream whose bytes live in another file. That file is never opened.
+  if r.resolve(dict.getOrDefault("F")).kind != pkNull:
+    refuse("/F", "for stream data in another file")
+
+proc unpack(r: var PdfReader, at: PdfRef, keepImage: bool): StreamData =
+  ## Undoes the filters of the stream `at` refers to. An image filter at the end is left
+  ## for the caller, or refused before any work when `keepImage` is false. A stream with
+  ## no bytes gives no bytes and no note, whatever its filters.
+  var num = 0'i32
+  let stream = r.streamAt(at, num)
+  result = StreamData()
+  r.externalData(stream.streamDict)
+  if stream.streamData.len > 0:
     var faults: Faults = {}
     var chain = r.chainOf(stream.streamDict, faults)
     if chain.len > 0 and chain[^1].kind in ImageFilters:
@@ -290,32 +337,33 @@ proc unpack(r: var PdfReader, stream: PdfObject, keepImage: bool): StreamData =
       result.imageParms = last.parms
     result.data = r.unpacked(stream, chain, faults)
     for what in faults:
-      r.addNote PdfNote(what: what, num: r.numberOf(stream.streamData))
-  else:
-    raise newException(PdfValueError, "expected a PDF stream, found " & $stream.kind)
+      r.addNote PdfNote(what: what, num: num)
 
-proc decodedForImage*(r: var PdfReader, stream: PdfObject): StreamData =
-  ## Undoes the filters of `stream`, which is a stream or a reference to one, up to an image
-  ## filter at the end of the chain. `imageFilter` names that one, and is none when all
-  ## filters are undone. A stream without filters gives a copy of its data.
+proc decodedForImage*(r: var PdfReader, at: PdfRef): StreamData =
+  ## Undoes the filters of the stream `at` refers to, up to an image filter at the end of
+  ## the chain. `imageFilter` names that one, and is none when all filters are undone. A
+  ## stream without filters gives a copy of its data. A stream with no bytes gives no bytes
+  ## and no note, whatever its filters.
   ##
   ## Of data that is cut or damaged, each filter gives what could be read, and `notes` then
-  ## says so with the number of the object. A reference always gives that number, a loaded
-  ## stream unless its data was changed since.
+  ## says so with the number of the stream object. A reference to a reference is followed,
+  ## and the note names the stream.
   ##
-  ## Raises `PdfUnsupportedError`, whose `feature` names it, for `LZWDecode`, `Crypt`, an
-  ## unknown filter or predictor, an image filter before another filter, and `/F`, data in
-  ## another file. Raises `PdfLimitError` when there are more than `maxFilters` filters, when
-  ## any one of them gives more than `maxDecodedStreamBytes`, and when a predictor's row
-  ## takes more than `maxPredictorRowBytes`. Raises `PdfValueError` when `stream` is no
-  ## stream, and like `load` when an object it refers to cannot be read.
-  r.unpack(stream, keepImage = true)
+  ## A `Crypt` filter named `Identity`, or with no name, changes nothing and is passed over.
+  ## Any other name raises `PdfUnsupportedError`, whose `feature` is that name.
+  ##
+  ## Raises `PdfUnsupportedError`, whose `feature` names it, for `LZWDecode`, an unknown
+  ## filter or predictor, an image filter before another filter, and `/F`, data in another
+  ## file. Raises `PdfLimitError` when there are more than `maxFilters` filters, when any
+  ## one of them gives more than `maxDecodedStreamBytes`, and when a predictor's row takes
+  ## more than `maxPredictorRowBytes`. Raises `PdfValueError` when `at` is no stream, and
+  ## like `load` when the object cannot be read.
+  r.unpack(at, keepImage = true)
 
-proc decoded*(r: var PdfReader, stream: PdfObject): seq[byte] =
-  ## Undoes all filters of `stream`, which is a stream or a reference to one, and returns the
-  ## bytes of page content, a font file and the like. `nextToken` and `parseObject` take
-  ## them as they are.
+proc decoded*(r: var PdfReader, at: PdfRef): seq[byte] =
+  ## Undoes all filters of the stream `at` refers to, and returns the bytes of page content,
+  ## a font file and the like. `nextToken` and `parseObject` take them as they are.
   ##
-  ## Treats faults and raises like `decodedForImage`, and raises `PdfUnsupportedError` for a stream whose last filter
-  ## is an image filter.
-  r.unpack(stream, keepImage = false).data
+  ## Treats faults and raises like `decodedForImage`, and raises `PdfUnsupportedError` for a
+  ## stream whose last filter is an image filter.
+  r.unpack(at, keepImage = false).data
