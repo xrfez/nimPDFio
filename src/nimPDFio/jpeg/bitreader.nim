@@ -12,12 +12,10 @@ type BitReader* = object
   ended*: bool
   code*: int ## the marker that stopped the reader
 
-# The bit reader and the block decoder run without the compiler's overflow and bounds
-# checks. `refill` leaves at least 57 bits, `readCoefBlock` asks for one when fewer
-# than 32 remain, a symbol takes at most 16 and a value at most 15 of them; every table
-# index is masked or tested (`idx < nvals`, `k <= 63`); the sums are of values below
-# 2^40. `-d:jpegChecked` builds them with the checks on (the tests are run that way too,
-# see the JPEG tests).
+# The bit reader runs without the compiler's overflow and bounds checks. `refill` leaves
+# at least 57 bits, a symbol takes at most 16 and a value at most 15 of them, and every
+# table index is masked or tested (`idx < nvals`). `-d:jpegChecked` builds it with the
+# checks on.
 when not defined(jpegChecked):
   {.push overflowChecks: off, boundChecks: off.}
 

@@ -4,6 +4,13 @@ import ./[bitreader, tables, types]
 
 {.push raises: [].}
 
+# `readCoefBlock` runs without the compiler's overflow and bounds checks. `decodeHuff`
+# refills when fewer than 32 bits are held, and the block asks again before the DC value
+# (32) and the value after a slow AC symbol (16), so a symbol (16 bits at most) and its
+# value (15) are there. The lookahead index is masked, and `k` is tested to be at most 63
+# before it indexes `Zigzag`. `pred` grows by less than 2^15 a block, so it and its
+# product with a factor stay far inside 64 bits; both are limited to +-2^16 before they
+# are stored in 32. `-d:jpegChecked` turns the checks on.
 when not defined(jpegChecked):
   {.push overflowChecks: off, boundChecks: off.}
 
