@@ -37,11 +37,11 @@ var doc = initPdfDocument(title = "Plot", creationDate = now(), compressionLevel
 ```
 
 The title is UTF-8 text. Supply a `DateTime` from std/times to record the instant
-in UTC (`D:...Z`). An unset `DateTime` or a UTC year outside 0 to 9999 raises
-`PdfValueError`. Without the date argument the file has no date, so the same
-drawing gives the same bytes each time. `compressionLevel` sets how hard page
-content is packed, from 0 (as given) through 1 (fastest, the default) to 9
-(slowest, usually the smallest file).
+in UTC (`D:...Z`). The zone is not kept. An unset `DateTime` or a UTC year
+outside 0 to 9999 raises `PdfValueError`. Without the date argument the file has
+no date, so the same drawing gives the same bytes each time. `compressionLevel`
+sets how hard page content is packed, from 0 (as given) through 1 (fastest, the
+default) to 9 (slowest, usually the smallest file).
 
 `addPage` also takes a string of PDF content operators, such as
 `0 0 m 72 72 l S`, in place of a `Content`. The page has no resources, so the

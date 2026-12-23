@@ -1,7 +1,7 @@
 ## Writes a PDF one page at a time from drawing operations or raw streams.
 
 import std/[options, tables, times]
-import ./[objects, serialize, filewriter, stdfonts, content, textstring]
+import ./[objects, filewriter, stdfonts, content, textstring]
 import ./codecs/deflate
 
 const
@@ -66,8 +66,9 @@ proc initPdfDocument*(
 ): PdfDocument =
   ## Starts a document that says when it was made, for example
   ## `initPdfDocument(creationDate = now())` with `now` from std/times.
-  ## Writes the instant in UTC through seconds (`D:...Z`). An unset date, a
-  ## UTC year outside 0 to 9999, or invalid title text raises `PdfValueError`.
+  ## Writes the instant in UTC through seconds (`D:...Z`). The zone is not kept.
+  ## An unset date, a UTC year outside 0 to 9999, or invalid title text raises
+  ## `PdfValueError`.
   ## `compressionLevel` sets how hard page content is packed with Flate, from 0
   ## (as given) through 1 (fastest, the default) to 9 (slowest, usually smallest).
   initDocument(title, formatPdfDate(pdfDate(creationDate)), compressionLevel)
@@ -81,6 +82,10 @@ proc writeNode(w: var PdfWriter, node: PageNode, parent = PdfRef()) =
   pages["Count"] = toPdf(node.count)
   w.put(node.id, toPdf(pages))
 
+# Each level keeps one open node with at most `MaxKids` children and a count of the
+# pages below it. A full node is written once a new sibling gives it a parent in the
+# next level, which can propagate up the tree. `finish` writes the remaining nodes from
+# the bottom up. The last one has no parent and is the catalog's `/Pages` root.
 proc appendChild(d: var PdfDocument, level: int, child: PdfRef, count: int): PdfRef =
   # A full node could still be the root. Only a new sibling proves it needs
   # a parent, which may in turn fill the next level.

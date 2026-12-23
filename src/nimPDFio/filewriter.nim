@@ -54,7 +54,7 @@ proc put*(w: var PdfWriter, at: PdfRef, o: PdfObject) =
   ## after `finish` is a programming error. A `PdfValueError` from serialization
   ## leaves the reservation open. For every stream, room for its data and
   ## 1,024 bytes is set aside first, so writing it needs memory for one copy
-  ## of the stream. Pending bytes grow by half.
+  ## of the stream if its dictionary fits in them. Pending bytes grow by half.
   # Keep the writer-state diagnostics even if the reservation is invalid.
   w.requireOpen()
   doAssert w.allocated(at), "unreserved PDF object"

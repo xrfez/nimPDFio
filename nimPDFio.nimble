@@ -2,7 +2,7 @@
 
 version       = "0.1.0"
 author        = "xrfez"
-description   = "A PDF library for Nim, in early development, with no PDF features usable yet"
+description   = "A PDF library for Nim, in early development: writes PDF files, does not read them yet"
 license       = "MIT"
 srcDir        = "src"
 

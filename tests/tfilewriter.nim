@@ -3,10 +3,10 @@
 ## A default writer had no header. Removing the initialization assertion gave
 ## operation-specific errors or returned bytes. Omitting put's state check
 ## changed its error message. With the old temporary body the peak test fails.
-## Without room set aside for the whole object it fails too. Growing that room by
-## no more than the object, or moving to new room when the old has enough, fails
-## roomGrowsByHalf.
-## Omitting room for a small stream, or a margin above 1,024 bytes, fails
+## Without room set aside for the stream's data and a margin it fails too. Growing
+## that room by no more than one stream needs, or moving to new room when the old
+## has enough, fails roomGrowsByHalf.
+## Omitting room for a small stream, or a margin of 2,048 bytes or more, fails
 ## smallChunksStaySmall.
 ## Omitting rollback leaves an object prefix after a rejected stream dictionary.
 

@@ -1,11 +1,31 @@
 # nimPDFio
 
-A PDF library for Nim, in early development. Today it writes PDF files: pages with
-Courier text, lines and filled rectangles, which is enough for a ruled table
-over many pages. It does not read PDF files yet, and its API may still change.
+A PDF library for Nim, in early development. Release 0.1.0 writes PDF files:
+pages of Courier text, lines, shapes, colours and clipping, enough for a ruled
+table over many pages or a plot. It does not open PDF files yet: the first
+reader modules, a tokenizer and a parser of one object, are imported by their
+own paths ([docs/reading.md](docs/reading.md)). Its API may still change.
 
 The goal is a library that reads, writes, and edits PDF files, with support for
 layers, georeferenced maps, and page drawing.
+
+## Getting the library
+
+It needs Nim 2.4.2 or newer. Name it in your package's nimble file:
+
+```nim fragment
+requires "https://github.com/xrfez/nimPDFio >= 0.1.0"
+```
+
+This also brings in [nimJPEGio](https://github.com/xrfez/nimJPEGio). Only the
+JPEG module, `nimPDFio/images/dct`, uses it.
+
+Or clone the repository and give the compiler its `src` folder. A program that
+uses `import nimPDFio` needs nothing else:
+
+```sh
+nim c -r --path:<clone>/src program.nim
+```
 
 ## A two-page table
 
@@ -46,7 +66,7 @@ and pages share font objects. You can also supply raw PDF drawing commands;
 that page has no resources. Call `take` after each page to collect
 the bytes so far. After at least one page, call `finish` and append one last
 `take` to complete the file.
-The document accepts a UTF-8 title and an optional caller-supplied PDF creation date.
+The document accepts a UTF-8 title and an optional creation date, a `DateTime`.
 
 Use `Content.text` to place UTF-8 text in `sfCourier` or `sfCourierBold`.
 `textWidth` measures it in points. Both raise `PdfEncodingError` on a character
@@ -58,13 +78,10 @@ references and `put` to fill them, or `add` to write an object immediately.
 Pass the catalog reference to `finish`. Store the bytes from each `take` in
 order, including a final call after `finish`.
 
-## Requirements
-
-Nim 2.4.2 or newer. The formatting test also requires
-[nph 0.7.0](https://github.com/arnetheduck/nph) on your `PATH`; on Windows it is skipped
-when `nph` is missing.
-
 ## Tests and documentation
+
+The formatting test requires [nph 0.7.0](https://github.com/arnetheduck/nph) on
+your `PATH`; on Windows it is skipped when `nph` is missing.
 
 From the repository root, `nim test` without a name runs everything. Pass a
 test name to run that test alone. The following command runs the formatting
@@ -82,4 +99,11 @@ nim docs
 
 ## Licence
 
-[MIT](LICENSE)
+nimPDFio is licensed under the [MIT licence](LICENSE). The bundled Adobe font data has separate terms.
+
+- The Adobe Glyph List and Zapf Dingbats glyph list use the
+  [BSD 3-Clause licence](tests/data/fonts/LICENSE.md). The
+  [generated glyph tables](src/nimPDFio/fonts/glyphlistdata.nim) include the same notice.
+- Adobe's metrics for the 14 standard PDF fonts come with
+  [Adobe's AFM terms](tests/data/fonts/afm/readme.txt). The
+  [generated metric tables](src/nimPDFio/fonts/std14data.nim) reproduce those terms.
