@@ -1,0 +1,438 @@
+## Before the module existed, importing it failed. Each guard was then removed alone, and
+## the block named here failed:
+##
+## damagedOperators: the operands an operator needs, their number and kind, surplus and
+## unreadable ones, a segment without a point, `Q` without `q`, the ranges of width, cap,
+## join, mitre limit and dashes, unusable entries of `gs`, unknown colour spaces, unknown
+## operators outside `BX`, an array that an operator interrupts
+## refusedNumbers: a finite number, the path left out whole, the refused stroke
+## joinedStreams: strings, hex strings and inline images that end with their stream
+## passedOver: the text after `EI`, and the white space before it
+## contentThatEndsTooSoon: operands without an operator, a path that is never painted
+## limits: each limit, once for each place that checks it
+## unreadableStreams: a passed limit, and the error when no stream can be read
+## colours, opacity, patternsPaintNothing, hugePageBox: the ranges named there
+## numbersLikeTheLexer: a double minus, a missing digit, a sign or point too many
+
+import std/[assertions, random, sequtils, strformat, strutils]
+import nimPDFio/[content, document, geometry, lexer, limits, objects, reader]
+import nimPDFio/doc/pages
+import nimPDFio/draw/[build, interpret, list, scan]
+import ./fuzz/fdrawpage
+
+func text(list: DrawList, id: PathId): string =
+  ## A path in the spelling of its operators.
+  var at = 0
+  let points = list.points(id).toSeq
+  for verb in list.verbs(id):
+    let count = [1, 1, 3, 0][ord(verb)]
+    for p in points[at ..< at + count]:
+      result.add &"{p.x:g} {p.y:g} "
+    at += count
+    result.add ["m ", "l ", "c ", "h "][ord(verb)]
+  result = result.strip
+
+func text(d: PageDrawing): seq[string] =
+  ## Each item as kind, colour, opacity when it is not 1, and path.
+  for item in d.list.items:
+    let c = d.list.paints[item.paint].rgb
+    var line = if item.kind == dkFill: "fill" else: "stroke"
+    if item.evenOdd:
+      line.add "*"
+    line.add &" {c[0]},{c[1]},{c[2]}"
+    if item.alpha != 1:
+      line.add &" at {item.alpha:g}"
+    result.add line & ": " & d.list.text(PathId(item.data))
+
+func style(d: PageDrawing, item = 0): string =
+  ## Width, cap, join, mitre limit, dash and pen of a stroke.
+  let s = d.list.styles[d.list.items[item].style]
+  let dash = d.list.dashes[s.dashFirst ..< s.dashFirst + s.dashCount].mapIt(&"{it:g}")
+  &"{s.width:g} {s.cap} {s.join} {s.miterLimit:g} [{dash.join(\" \")}] {s.dashPhase:g} " &
+    &"{s.pen[0]:g} {s.pen[1]:g} {s.pen[2]:g} {s.pen[3]:g}"
+
+func damage(d: PageDrawing): int =
+  for note in d.notes:
+    if note.feature == dfDamage:
+      result = note.count
+
+proc check(content: string, items: openArray[string], damage = 0) =
+  let d = drawn([content])
+  doAssert d.text == @items, content & "\ngave " & $d.text
+  doAssert d.damage == damage, content & "\nhas the notes " & $d.notes
+
+template limited(name: string, body: untyped) =
+  block:
+    var raised = false
+    try:
+      body
+    except PdfLimitError as error:
+      doAssert error.limit == name, error.msg
+      raised = true
+    doAssert raised, name & " was passed without an error"
+
+block writerAndBuilderAgree:
+  var c: Content
+  var shape: PdfPath
+  shape.moveTo(10, 10)
+  shape.lineTo(20, 10)
+  shape.curveTo(21, 12, 22, 14, 20, 20)
+  shape.close()
+  shape.rect(12, 12, 4, 4)
+  c.saved:
+    c.transform(2, 0, 0, 2, 5, 5)
+    c.setStroke(rgb(1, 0, 0))
+    c.setFill(cmyk(0, 1, 1, 0))
+    c.setLine(1.5, capRound, joinBevel)
+    c.setDash([4.0, 2.0], 1)
+    c.fillStroke(shape, frEvenOdd)
+    c.stroke(shape)
+  c.saved:
+    c.setFill(grey(1))
+    c.fill(shape)
+  var doc = initPdfDocument()
+  doc.addPage(PageSize(width: 100, height: 100), c)
+  doc.finish()
+  var r = openPdf(doc.take())
+  let got = r.drawList(r.page(r.readPages, 0))
+
+  var b = initDrawBuilder(Box(x1: 100, y1: 100))
+  proc addShape(b: var DrawBuilder, scale, move: float32): int32 =
+    func at(x, y: float32): Point =
+      Point(x: x * scale + move, y: y * scale + move)
+
+    b.moveTo(at(10, 10))
+    b.lineTo(at(20, 10))
+    b.cubicTo(at(21, 12), at(22, 14), at(20, 20))
+    b.closePath()
+    b.moveTo(at(12, 12))
+    b.lineTo(at(16, 12))
+    b.lineTo(at(16, 16))
+    b.lineTo(at(12, 16))
+    b.closePath()
+    b.endPath().int32
+
+  let
+    style = b.addStyle(
+      StrokeStyle(width: 1.5, pen: [2'f32, 0, 0, 2], cap: 1, join: 2, dashPhase: 1),
+      [4'f32, 2],
+    )
+    both = b.addShape(2, 5)
+    red = b.addPaint(Paint(rgb: [255'u8, 0, 0]))
+  b.addItem(DrawItem(kind: dkFill, evenOdd: true, paint: red, data: both))
+  b.addItem(DrawItem(kind: dkStroke, style: style, paint: red, data: both))
+  let line = b.addShape(2, 5)
+  b.addItem(DrawItem(kind: dkStroke, style: style, paint: red, data: line))
+  let area = b.addShape(1, 0)
+  let white = b.addPaint(Paint(rgb: [255'u8, 255, 255]))
+  b.addItem(DrawItem(kind: dkFill, paint: white, data: area))
+  doAssert got.list == b.finish(), $got.text
+  doAssert got.notes.len == 0
+
+block pathOperators:
+  check("1 2 m 3 4 l S", ["stroke 0,0,0: 1 2 m 3 4 l"])
+  check("1 2 m 1 1 2 2 3 3 c S", ["stroke 0,0,0: 1 2 m 1 1 2 2 3 3 c"])
+  check("1 2 m 3 4 l 5 5 6 6 v S", ["stroke 0,0,0: 1 2 m 3 4 l 3 4 5 5 6 6 c"])
+  check("1 2 m 5 5 6 6 y S", ["stroke 0,0,0: 1 2 m 5 5 6 6 6 6 c"])
+  check("1 2 3 4 re S", ["stroke 0,0,0: 1 2 m 4 2 l 4 6 l 1 6 l h"])
+  # After a closed subpath the next one starts where that did.
+  check("1 2 m 3 4 l h 5 6 l S", ["stroke 0,0,0: 1 2 m 3 4 l h 1 2 m 5 6 l"])
+  check("1 2 3 4 re h 9 9 l S", ["stroke 0,0,0: 1 2 m 4 2 l 4 6 l 1 6 l h 1 2 m 9 9 l"])
+  # A point that nothing follows draws nothing, but a closed one is a dot.
+  check("50 60 m 1 2 m 3 4 l 90 90 m S", ["stroke 0,0,0: 1 2 m 3 4 l"])
+  check("1 2 m S 1 2 m h S", ["stroke 0,0,0: 1 2 m h"])
+
+block paintingOperators:
+  const Line = "1 2 m 3 4 l"
+  for (operator, kinds, ending) in [
+    ("S", @["stroke"], ""),
+    ("s", @["stroke"], " h"),
+    ("f", @["fill"], ""),
+    ("F", @["fill"], ""),
+    ("f*", @["fill*"], ""),
+    ("B", @["fill", "stroke"], ""),
+    ("B*", @["fill*", "stroke"], ""),
+    ("b", @["fill", "stroke"], " h"),
+    ("b*", @["fill*", "stroke"], " h"),
+    ("n", @[], ""),
+  ]:
+    check(Line & " " & operator, kinds.mapIt(it & " 0,0,0: " & Line & ending))
+    check(operator, []) # Without a path nothing is painted, and nothing is wrong.
+  let d = drawn([Line & " B"])
+  doAssert d.list.pathCount == 1, "an area and its outline share the path"
+
+block stateOperators:
+  check(
+    "q 1 0 0 1 10 20 cm 0 0 m 1 1 l S Q 0 0 m 1 1 l S",
+    ["stroke 0,0,0: 10 20 m 11 21 l", "stroke 0,0,0: 0 0 m 1 1 l"],
+  )
+  # The matrix of `cm` comes before the one in force.
+  check(
+    "2 0 0 2 0 0 cm 1 0 0 1 5 5 cm 0 0 m 1 1 l S", ["stroke 0,0,0: 10 10 m 12 12 l"]
+  )
+  let d = drawn(["q 1 0 0 RG 5 w 0.5 g /Clear gs Q 0 0 m 1 1 l B"])
+  doAssert d.text == @["fill 0,0,0: 0 0 m 1 1 l", "stroke 0,0,0: 0 0 m 1 1 l"]
+  doAssert d.style(1) == "1 0 0 10 [] 0 1 0 0 1", d.style(1)
+
+block lineStyles:
+  const Line = " 0 0 m 1 1 l S "
+  doAssert drawn(["3 w 1 J 2 j 4 M [2 1] 5 d" & Line]).style == "3 1 2 4 [2 1] 5 1 0 0 1"
+  doAssert drawn(["[2] 5 d [] 0 d" & Line]).style == "1 0 0 10 [] 0 1 0 0 1"
+  doAssert drawn(["0 w 0 2 -1 0 7 8 cm" & Line]).style == "0 0 0 10 [] 0 0 2 -1 0"
+  doAssert drawn(["/Pen gs" & Line]).style == "3 1 2 4 [2 1] 0.5 1 0 0 1"
+  # Equal styles and colours are stored once, whatever was set in between.
+  let d = drawn(
+    [
+      "2 w[3]0 d 1 0 0 RG" & Line & "5 w[]0 d 0 G q" & Line & "Q 2 w [3.0] 0 d 1 0 0 RG" &
+        Line & "2 w" & Line
+    ]
+  )
+  doAssert d.list.styles.len == 2 and d.list.dashes == @[3'f32], $d.list.styles
+  doAssert d.list.items.mapIt(it.style) == @[0'i32, 1, 0, 0]
+  doAssert d.list.paints.len == 2
+
+block opacity:
+  check(
+    "/Clear gs 0 0 m 1 1 l B",
+    ["fill 0,0,0 at 0.25: 0 0 m 1 1 l", "stroke 0,0,0 at 0.5: 0 0 m 1 1 l"],
+  )
+
+  check(
+    "/Much gs 0 0 m 1 1 l B",
+    ["fill 0,0,0: 0 0 m 1 1 l", "stroke 0,0,0 at 0: 0 0 m 1 1 l"],
+  )
+
+proc checkColour(setting, colour: string, damage = 0) =
+  check(setting & " 0 0 m 1 1 l f", ["fill " & colour & ": 0 0 m 1 1 l"], damage)
+  # The operators for strokes are spelled in capitals.
+  var words = setting.split(' ')
+  for word in words.mitems:
+    if word in ["g", "rg", "k", "cs", "sc", "scn"]:
+      word = word.toUpperAscii
+  check(
+    words.join(" ") & " 0 0 m 1 1 l S", ["stroke " & colour & ": 0 0 m 1 1 l"], damage
+  )
+
+block colours:
+  checkColour("0.5 g", "128,128,128")
+  checkColour("1 0.5 0 rg", "255,128,0")
+  checkColour("0.25 0 1 0.5 k", "64,128,0")
+  checkColour("2 -1 0 rg", "255,0,0")
+  checkColour("/DeviceGray cs 1 sc", "255,255,255")
+  checkColour("/DeviceRGB cs 0 1 0 sc", "0,255,0")
+  checkColour("/DeviceCMYK cs 0 1 0 0 scn", "255,0,255")
+  checkColour("1 0 0 rg /DeviceRGB cs", "0,0,0")
+  checkColour("/Same cs 0 0 1 sc", "0,0,255")
+  checkColour("/Boxed cs 0 0 0 0 sc", "255,255,255")
+
+block otherColourSpaces:
+  checkColour("/Ink cs 0.2 scn", "51,51,51")
+  checkColour("/Profile cs 0 1 0 scn", "0,255,0")
+  checkColour("/Profile cs 0 1 0 0 scn", "255,0,255")
+  checkColour("1 g /Ink cs 0.2 0.3 scn", "0,0,0")
+
+block patternsPaintNothing:
+  check("/Pattern cs /P0 scn 0 0 m 1 1 l B", ["stroke 0,0,0: 0 0 m 1 1 l"])
+  check("/Hatch CS 1 0 0 /P0 SCN 0 0 m 1 1 l B", ["fill 0,0,0: 0 0 m 1 1 l"])
+  let d = drawn(["/Pattern cs /P0 scn 0 0 m 1 1 l f 1 0 0 rg 0 0 m 1 1 l f"])
+  doAssert d.text == @["fill 255,0,0: 0 0 m 1 1 l"]
+  doAssert d.list.pathCount == 1, "a path nobody paints is not kept"
+
+block passedOver:
+  const Line = " 1 2 m 3 4 l S"
+  for content in [
+    "BT /F1 9 Tf 1 0 0 1 5 5 Tm (a\\)b(c) S \\\\) Tj [(d]) -20 <65>] TJ (e) ' 1 2 (f) \" ET",
+    "0.5 Tc 1 Tw 90 Tz 9 TL 1 Tr 2 Ts 1 2 Td 1 2 TD T* /Perceptual ri 1 i",
+    "/S0 sh /Picture Do /Drawing Do",
+    "/OC /L0 BDC /Span <</A[1<</B(>>)>>]>> BDC EMC EMC", "/T MP /T /P DP /T BMC EMC",
+    "BX what 1 2 ever EX", "% 9 9 m 5 5 l S\n",
+    "BI /W 2 /H 1 /CS /G /BPC 8 ID \x01\x02 EI",
+    "BI /W 9 ID S EI\x01 S EI \xFF 1 1 m 2 2 l S\nEI", "BI /F /AHx ID 0102>EI",
+    "BI ID xEI 9 9 m 8 8 l S\nEI",
+  ]:
+    check(content & Line, ["stroke 0,0,0:" & Line[0 .. ^3]])
+
+block damagedOperators:
+  const
+    Line = " 1 2 m 3 4 l S"
+    Drawn = "stroke 0,0,0: 1 2 m 3 4 l"
+  for content in [
+    "Q", "1 m", "(x) 2 m 1 J S", "what", "w", "/A w", "-1 w", "3 J", "1.5 j", "0 M",
+    "[1 (x)] 0 d", "[-1 2] 0 d", "[0 0] 0 d", "[1 2] d", "1 0 d", "/None gs", "gs",
+    "/None cs", "/Empty cs", "1 cs", "sc", "1 0 rg", "/Pattern cs 1 scn 0 g",
+    "1 0 0 1 5 cm", "]", "9 9 l", "h", "1 1 2 2 v", "true false S", "1-2 g", "1 . g",
+    "/Away gs", "EI",
+  ]:
+    let d = drawn([content & Line])
+    doAssert d.text[^1] == Drawn and d.damage > 0,
+      content & " gave " & $d.text & $d.notes
+  check("1 m" & Line, [Drawn], 1)
+  check("2 Q Q" & Line, [Drawn], 2)
+  # An operator without operands must not find those of the one before.
+  check(
+    "/Clear ".repeat(64) & "gs 0 0 m gs" & Line, ["stroke 0,0,0 at 0.5: 1 2 m 3 4 l"], 1
+  )
+  check("/Bad gs" & Line, [Drawn], 1)
+  doAssert drawn(["/Bad gs" & Line]).style == "1 0 0 10 [] 0 1 0 0 1"
+  # Words that are values are operands, not two unknown operators.
+  check("true null Q" & Line, [Drawn], 1)
+  # Of too many operands the last count.
+  check("7 8 1 2 m 3 4 l S", [Drawn], 1)
+  # A dictionary is used without its unusable entry.
+  check("/Odd gs" & Line, ["stroke 0,0,0 at 0.5: 1 2 m 3 4 l"], 1)
+  # An array without an end stops at the next operator.
+  check("[3 2 0 d" & Line, [Drawn], 1)
+  check("[3 (S" & Line, [], 1)
+
+block refusedNumbers:
+  const Huge = "1" & '0'.repeat(50)
+  const Line = " 1 2 m 3 4 l S"
+  for operator in [" 5 m", " 5 l", " 5 5 5 5 5 c", " 5 5 5 v", " 5 5 5 y", " 5 5 5 re"]:
+    # Without one of its points the path would be another one.
+    check(
+      "1 1 m " & Huge & operator & " 2 2 l 5 5 5 5 re B" & Line,
+      ["stroke 0,0,0: 1 2 m 3 4 l"],
+      1,
+    )
+  check(Huge & " w" & Line & " 1 w" & Line, ["stroke 0,0,0: 1 2 m 3 4 l"], 1)
+  check(Huge & " 0 0 1 0 0 cm" & Line, [], 1)
+  check('9'.repeat(400) & " g" & Line, ["stroke 0,0,0: 1 2 m 3 4 l"], 1)
+
+block contentThatEndsTooSoon:
+  check("1 2 m 3 4 l", [], 1)
+  check("1 2 m 3 4 l S 5 6", ["stroke 0,0,0: 1 2 m 3 4 l"], 1)
+  check("1 2 m 3 4 l S (5", ["stroke 0,0,0: 1 2 m 3 4 l"], 1)
+  check(
+    "q q 1 2 m 3 4 l S BI /W 1 ID \x01 1 2 m 3 4 l S", ["stroke 0,0,0: 1 2 m 3 4 l"], 1
+  )
+  check("", [])
+
+block joinedStreams:
+  # A break ends a token, but neither the operands nor the state nor the path.
+  let d = drawn(["2 w 1 2 m 3", "", "4 l", "S (x", "1 2 m 3 4 l S"])
+  doAssert d.text == newSeqWith(2, "stroke 0,0,0: 1 2 m 3 4 l"), $d.text
+  doAssert d.style(1) == "2 0 0 10 [] 0 1 0 0 1" and d.damage == 1, $d.notes
+  # What has no end in its stream does not reach into the next one.
+  for cut in ["(x", "<65", "BI ID \x01"]:
+    doAssert drawn([cut, "1 2 m 3 4 l S 1 2 m 3 4 l S"]).text[^1] ==
+      "stroke 0,0,0: 1 2 m 3 4 l", cut
+    doAssert drawn([cut, "n 1 2 m 3 4 l S"]).text.len == 1, cut
+  # A page can draw one stream several times.
+  let once = "1 0 0 1 1 0 cm 0 0 m 1 1 l S"
+  var r = openPdf(pageFile([once, "0 G"]))
+  var page = r.page(r.readPages, 0)
+  page.contents = @[page.contents[0], page.contents[1], page.contents[0]]
+  doAssert r.drawList(page).text ==
+    @["stroke 0,0,0: 1 0 m 2 1 l", "stroke 0,0,0: 2 0 m 3 1 l"]
+
+block unreadableStreams:
+  const Packed = "<</Filter/LZWDecode>>\nx"
+  let d = drawn([Packed, "1 2 m 3 4 l S"])
+  doAssert d.text.len == 1
+  doAssert d.notes == @[DrawNote(feature: dfContent, count: 1)], $d.notes
+  doAssertRaises PdfUnsupportedError:
+    discard drawn([Packed])
+  # A limit ends the page, even beside a stream that can be read.
+  limited("maxDecodedStreamBytes"):
+    discard drawn(
+      ["<</Filter/ASCIIHexDecode>>\n202020>", "n"], PdfLimits(maxDecodedStreamBytes: 2)
+    )
+
+block limits:
+  const Line = "0 0 m 1 1 l S "
+  limited("maxStateDepth"):
+    discard drawn(["q q q q"], PdfLimits(maxStateDepth: 3))
+  doAssert drawn(["q q q Q q " & Line], PdfLimits(maxStateDepth: 3)).text.len == 1
+  limited("maxContentBytes"):
+    discard drawn([Line, Line], PdfLimits(maxContentBytes: 2 * Line.len - 1))
+  doAssert drawn([Line, Line], PdfLimits(maxContentBytes: 2 * Line.len)).text.len == 2
+  limited("maxPoolLen"):
+    discard drawn([Line.repeat(9)], PdfLimits(maxPoolLen: 8))
+  limited("maxPoolLen"):
+    discard drawn(["[1]0 d [2]0 d [3]0 d"], PdfLimits(maxPoolLen: 2))
+  limited("maxPoolLen"):
+    discard drawn([Line], PdfLimits(maxPoolLen: 0))
+  limited("maxResourceValues"):
+    discard drawn(
+      ["/Pen gs"],
+      PdfLimits(maxResourceValues: 1),
+      "<</ExtGState 5 0 R>>".replace("5 0 R", "2 0 R"),
+    )
+  var r = openPdf(pageFile([Line, Line]), PdfLimits(maxContentBytes: 2 * Line.len))
+  var page = r.page(r.readPages, 0)
+  page.contents.add page.contents[0]
+  limited("maxContentBytes"):
+    discard r.drawList(page)
+
+block hugePageBox:
+  var r = openPdf(pageFile(["0 0 m 1 1 l S"]))
+  var page = r.page(r.readPages, 0)
+  page.cropBox = PdfBox(left: -1e300, bottom: 0, right: 1e300, top: 1)
+  doAssert r.drawList(page).text.len == 1
+
+block longInputInOneReading:
+  # Reading any of these again from each start would take hours.
+  const Count = 400_000
+  for content in [
+    "BI ID x ", "(", "[", "<<", "<", "[ (", "BI ID EI\x01", "/", "%", "[1 S ", "1 ",
+    "1 2 m ", ") ", "BX ",
+  ]:
+    discard drawn([content.repeat(Count)])
+  discard drawn(["1".repeat(4_000_000) & " w"])
+
+func scanned(data: string): string =
+  ## The numbers before the first operator, and what is wrong with them.
+  var s = ContentScanner()
+  s.addStream(cast[seq[byte]](@data))
+  let operator = s.nextOperator()
+  doAssert operator == op"S", data
+  for i in countdown(s.numbers, 1):
+    result.add $(s.number(i) + 0.0) & " " # A negative zero is a zero.
+  if s.damaged:
+    result.add "damaged"
+
+func lexed(data: string): string =
+  var pos = 0
+  let bytes = cast[seq[byte]](@data)
+  try:
+    var token = nextToken(bytes, pos)
+    while token.kind in {tkInteger, tkReal}:
+      let number =
+        if token.kind == tkInteger:
+          float64(token.intVal)
+        else:
+          token.realVal
+      result.add $(number + 0.0) & " "
+      token = nextToken(bytes, pos)
+  except PdfSyntaxError:
+    result = "damaged"
+
+block numbersLikeTheLexer:
+  for word in [
+    "0", "-0", "--5", "---5", "+5", "+-5", "-+5", "--+5", ".5", "-.5", "5.", ".", "-",
+    "+", "--", "1.2.3", "1-2", "1.-2", "00012", "9007199254740993", "0.1", "-123.456",
+    "1234567.891", "0.000001",
+  ]:
+    doAssert scanned(word & " S") == lexed(word & " S"),
+      word & ": " & scanned(word & " S") & " and " & lexed(word & " S")
+  var rng = initRand(11)
+  for round in 1 .. 20_000:
+    # Up to 15 digits both give the nearest float64.
+    var word = if rng.rand(2) == 0: "-" else: ""
+    for digit in 1 .. 1 + rng.rand(7):
+      word.add char(ord('0') + rng.rand(9))
+    word.add '.'
+    for digit in 1 .. rng.rand(7):
+      word.add char(ord('0') + rng.rand(9))
+    doAssert scanned(word & " S") == lexed(word & " S"), word
+  # A letter ends a number, as in common viewers. More digits than a float64 holds count
+  # by their place.
+  doAssert scanned("1 2.5S") == "1.0 2.5 "
+  doAssert scanned("1" & '0'.repeat(30) & " S") == "1e+30 "
+  doAssert scanned("0." & '0'.repeat(400) & "1 S") == "0.0 "
+
+block fuzzSeeds:
+  for seed in drawSeeds():
+    checkDraw(seed)
+    for cut in 0 .. seed.len:
+      checkDraw(seed[0 ..< cut])
