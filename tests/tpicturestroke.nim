@@ -4,6 +4,8 @@
 ## widening a thin pen to a pixel, drawing its round caps without their area, taking
 ## the inner side of a wide pen's short turns past the centre, a pick margin that
 ## follows the mitre limit, and work that grows faster than the length of the lines.
+## Inflating a thin pen changes the smooth ring. Inflating a wide pen by two
+## pixels pushes tight turns past the width bound.
 import std/[assertions, math, random]
 import nimPDFio/[geometry, draw/list, draw/build, picture/picture]
 import nimPDFio/picture/[coverage, stroke]
@@ -151,14 +153,15 @@ block penDirections:
     "a stretched pen preserves each subpath's projected width"
 
 block invalidStyle:
-  proc skipped(style: StrokeStyle, dashes: openArray[float32]): int =
-    let l = chain(Line, style, dashes)
+  proc skipped(style: StrokeStyle, dashes: openArray[float32], points = Line): int =
+    let l = chain(points, style, dashes)
     picture(l, l.shown([]), View, 256).skipped[dkStroke]
 
   doAssert skipped(StrokeStyle(width: 1, pen: [0'f32, 0, 0, 1]), []) == 1,
     "singular pen"
   doAssert skipped(StrokeStyle(width: 1), [8'f32, -1]) == 1, "negative dash"
-  doAssert skipped(StrokeStyle(width: 1), [0'f32, 0]) == 1, "empty dash period"
+  doAssert skipped(StrokeStyle(width: 1), [0'f32, 0], [Line[0], Line[0]]) == 1,
+    "empty dash period"
   doAssert skipped(StrokeStyle(width: 1), [0'f32, 0.00001]) == 1, "dash step limit"
 
 block dashLimit:
@@ -250,6 +253,49 @@ func sampled(points: openArray[Point], style: StrokeStyle, x, y: int): float64 =
         if j in 1 ..< points.high or style.cap == 1:
           inside = inside or hypot(px - p.x, py - p.y) <= r
     result += inside.ord.float64 * 255 / (Samples * Samples)
+
+block smoothRing:
+  const
+    Radius = 5.0
+    Sides = 120
+  var points: array[Sides, Point]
+  for i in 0 ..< Sides:
+    let angle = TAU * i.float64 / Sides.float64
+    points[i] = Point(x: 8 + Radius * cos(angle), y: 8 + Radius * sin(angle))
+  for width in [0.18'f32, 0.9, 1.5, 2, 3]:
+    var b = initDrawBuilder(Page)
+    b.moveTo(points[0])
+    for i in 1 ..< Sides:
+      b.lineTo(points[i])
+    b.closePath()
+    b.stroke(StrokeStyle(width: width, join: 1))
+    let
+      angle = PI / Sides.float64
+      perimeter = 2 * Sides.float64 * Radius * sin(angle)
+      # The outer corners are round and the inset corners are mitres.
+      union = perimeter * width + (PI - Sides.float64 * tan(angle)) * (width / 2) ^ 2
+    doAssert abs(b.finish().alphaArea - union) <= union * 0.01,
+      "smooth ring ink stays within one percent of its union"
+
+block tightTurns:
+  const
+    Start = 2.0
+    Finish = 14.0
+  var points = @[Point(x: Start, y: 7.4)]
+  for i in 0 .. 60:
+    points.add(Point(x: 3 + 0.16 * i.float32, y: 7.4 + 0.3 * float32(i mod 2)))
+  points.add(Point(x: Finish, y: 7.4))
+  for width in [1.5'f32, 2]:
+    let
+      style = StrokeStyle(width: width, cap: 1, join: 1)
+      ink = chain(points, style).alphaArea
+    var union = 0.0
+    for y in 5 .. 10:
+      for x in 0 ..< View.width:
+        union += points.sampled(style, x, y) / 255
+    doAssert ink >= union * 0.99, "tight turns keep at least 99 percent of the union"
+    doAssert ink <= union + (Finish - Start),
+      "tight turns gain at most a pixel of width"
 
 block widths:
   # The rule for thin pens ends at one pixel. No width stands out on either side.

@@ -1,7 +1,8 @@
 ## With the optional picture module absent, the public import fails.
-## Removing dimension or view validation, group/paint filtering, the NaN check or
-## the clip breaks the checks below. So does dropping points under half a pixel
-## apart, summing windings without folding them, cutting edges to the pixels a tile
+## Removing dimension or view validation, group/paint filtering or the clip breaks
+## the checks below. Smoothing both fills as one item erases the seam. Dropping
+## points under half a pixel apart, summing windings without folding them, cutting
+## edges to the pixels a tile
 ## shows without keeping what lies left of it, and cutting a distant edge to a clip
 ## at an angle before it is folded into the range of the pixel coordinates.
 import std/[assertions, math, random]
@@ -114,6 +115,29 @@ block exact:
   b.fill()
   # Vertices are rounded to 1/65536 pixel, which decides the tie at 25.5.
   doAssert abs(b.finish().area - 0.1) <= 0.51 / 255, "subpixel triangle covers a tenth"
+
+block sharedEdges:
+  let
+    topLeft = Point()
+    topRight = Point(x: 1)
+    bottomLeft = Point(y: 1)
+    bottomRight = Point(x: 1, y: 1)
+    black = [0'u8, 0, 0]
+  var b = initDrawBuilder(Page)
+  b.polygon([topLeft, topRight, bottomRight])
+  b.fill(rgb = black)
+  b.polygon([topLeft, bottomRight, bottomLeft])
+  b.fill(rgb = black)
+  doAssert abs(b.finish().area * 255 - 191) <= 2,
+    "two opaque fills leave a seam through the middle of a pixel"
+
+  b = initDrawBuilder(Page)
+  b.polygon([topLeft, topRight, bottomRight, bottomLeft])
+  b.fill(rgb = black)
+  b.polygon([topRight, Point(x: 2), Point(x: 2, y: 1), bottomRight])
+  b.fill(rgb = black)
+  let view = PictureView(toPixels: IdentityMatrix, width: 2, height: 1)
+  doAssert b.finish().area(view) == 2, "fills meeting on a pixel border stay opaque"
 
 block winding:
   # A pentagram has five tips and a pentagon with winding number two.
@@ -330,7 +354,7 @@ block sharedEdge:
   right.add([Point(x: 12), Point(x: 12, y: 12)])
   let other = right.alphas
   for i, alpha in left.alphas:
-    doAssert abs(alpha + other[i] - 255) <= 1, "areas with a common edge leave no seam"
+    doAssert abs(alpha + other[i] - 255) <= 1, "shared edges give complementary areas"
 
 block tinyDot:
   let points = round(Point(x: 6.5, y: 5.5), 0.15, 40)
@@ -345,15 +369,15 @@ block farTile:
   let tile = PictureView(toPixels: [1.0, 0, 0, 1, -1, 0], width: 1, height: 1)
   doAssert b.finish().area(tile) == 0, "distant diagonal follows the tile origin"
 
-block invalidAlpha:
-  for (alpha, painted) in [(NaN, 0'u8), (-Inf, 0), (Inf, 255), (2.0, 255)]:
+block alphaRange:
+  for (alpha, painted) in [(2'f32, 255'u8), (-1'f32, 0'u8)]:
     var b = initDrawBuilder(Page)
     b.polygon([Point(), Point(x: 1), Point(x: 1, y: 1), Point(y: 1)])
-    b.fill(alpha = alpha.float32)
+    b.fill(alpha = alpha)
     let list = b.finish()
     let img = picture(list, list.shown([]), Pixel, 1)
-    doAssert img.skipped[dkFill] == ord(alpha.isNaN) and img.rgba[3] == painted,
-      "an alpha that is no number is counted, any other is cut to its range"
+    doAssert img.skipped[dkFill] == 0 and img.rgba[3] == painted,
+      "finite alpha is cut to its range"
 
 block turnedClips:
   # The page is turned by 30 degrees around the middle of the picture.

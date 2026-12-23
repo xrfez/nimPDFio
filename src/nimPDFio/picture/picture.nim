@@ -1,5 +1,5 @@
 ## Render a rectangle of a drawing list into memory.
-import std/[math, options]
+import std/options
 import ../geometry, ../draw/list
 import ./[coverage, stroke]
 
@@ -32,7 +32,7 @@ func bounds(inv: Matrix, view: PictureView, margin: float64): Box =
 func supported(list: DrawList, item: DrawItem, depth: int): bool =
   result =
     depth == 0 and item.kind in {dkFill, dkStroke} and item.blend == bmNormal and
-    not item.alpha.isNaN and list.paints[item.paint].kind == pkColour
+    list.paints[item.paint].kind == pkColour
   var id = item.clip
   while result and id != WholePage:
     let link = list.clips[id.int]
@@ -91,11 +91,16 @@ proc picture*(
 ): Picture =
   ## Draw colour fills and strokes with rectangular clips. Count unsupported operations,
   ## including all picked members of compositing groups, in `skipped`.
-  ## Invalid pens or patterns, strokes exceeding one million dash steps and items
-  ## whose alpha is NaN are counted as skipped. Strokes under a pixel wide
-  ## fade to preserve their ink, and their caps and joins keep only their area.
-  ## Coverage is exact to a few bytes except in pixels where outlines cross or coincide.
-  ## The work space takes up to eight bytes a pixel.
+  ## Invalid pens or patterns and strokes exceeding one million dash steps are
+  ## counted as skipped. Strokes under a pixel wide fade to preserve their ink,
+  ## and their caps and joins keep only their area.
+  ## Each item is smoothed by itself, so fills that share an edge can show a faint
+  ## seam. Coverage is exact to a few bytes except where outlines cross or coincide
+  ## within a pixel. A stroke that turns tighter than its pen is wide can gain up
+  ## to a pixel of width. A hairline's mitre is a bevel.
+  ## Beyond 2^30 pixels from the page's origin, rounding can make lines disappear.
+  ## The work space takes about eight bytes for every pixel of the largest item's
+  ## visible box.
   ## Only reads the list. Several threads may draw from one list at once.
   ## Pass the rule values returned by `list.shown(layerOn)`.
   ## A zero dimension gives an empty picture. Raise ValueError for negative

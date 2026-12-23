@@ -228,8 +228,8 @@ func initPen(style: StrokeStyle, m: Matrix, width, height: int): Pen =
     a = style.pen
     shape = m * [a[0].float64, a[1], a[2], a[3], 0, 0]
     inv = shape.inverse()
-  if inv.isNone or not (style.width >= 0 and style.width < Inf):
-    raise newException(ValueError, "stroke needs a finite width and invertible pen")
+  if inv.isNone:
+    raise newException(ValueError, "stroke needs an invertible pen")
   result = Pen(
     shape: shape,
     metric: inv.get,
@@ -266,17 +266,16 @@ func initPen(style: StrokeStyle, m: Matrix, width, height: int): Pen =
 
 proc dash(s: var Stroker, dashes: openArray[float32], phase: float64): Pattern =
   # Fill in `ends`, twice over for an odd count so that dashes have even indices.
-  var valid = abs(phase) < Inf
+  var valid = true
   s.ends.setLen(0)
   for repeat in 0 .. dashes.len mod 2:
     for d in dashes:
-      valid = valid and d >= 0 and d < Inf
+      valid = valid and d >= 0
       result.period += d
       s.ends.add(result.period)
   if not valid or result.period <= 0:
     raise newException(
-      ValueError,
-      "dash pattern needs nonnegative lengths, a positive period and finite phase",
+      ValueError, "dash pattern needs nonnegative lengths and a positive period"
     )
   result.phase = floorMod(phase, result.period)
 

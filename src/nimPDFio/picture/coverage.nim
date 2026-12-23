@@ -4,6 +4,9 @@
 ## boundaries, however often they cross. Coverage is exact to a byte, except inside a
 ## pixel shared by several boundaries: areas wound in the same direction add up there
 ## to a full pixel at most, and areas wound in opposite directions cancel.
+## Each item is smoothed by itself, so fills sharing an edge can show a seam. Strokes
+## that turn tighter than the pen is wide can gain up to a pixel of width. A hairline's
+## mitre is drawn as a bevel.
 import std/[bitops, math]
 import ../geometry, ../draw/list
 
@@ -19,8 +22,8 @@ type
     least: float64
 
   Coverage* = object
-    ## Work space for the items of one picture. An item needs eight bytes for every
-    ## pixel of the part of its box that shows.
+    ## Work space for the items of one picture. Uses about eight bytes for every
+    ## pixel of the largest item's visible box.
     toPixels: Matrix
     size, page: Spot
       ## The picture's far corner, and where the transform puts the page's origin.
@@ -366,6 +369,7 @@ func transposed*(v: Vec): Vec {.inline.} =
 proc distant(c: var Coverage, a, b: Vec) =
   # Move what lies outside the square a Spot can hold onto its sides, as `cut` does.
   # In between the crossings of the sides the moved line is straight again.
+  # Past 2^33 pixels, an edge keeps its side of the picture only roughly.
   let
     a = a.held(1e100)
     b = b.held(1e100)
