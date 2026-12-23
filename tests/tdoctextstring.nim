@@ -1,10 +1,12 @@
 ## First failed with the text module missing. Removing individual byte bounds,
-## scalar checks, mark disambiguation and escape handling breaks the cases below.
+## scalar checks or mark disambiguation breaks the cases below.
 ## Dates first failed without PdfDate, then with digit, offset and range checks removed.
 ## Z00'00', hours-only offsets and trailing white space or NUL first raised PdfSyntaxError.
 ## Removing a Z-zero check, a Z apostrophe check, the hours-only sign or apostrophe check,
 ## or trailing-byte trimming breaks the date cases below.
-## The old UTF-16 escape truncation lost literal pairs, and marked UTF-8 kept language marks.
+## Language marks first stayed in the text unless they held two or four ASCII letters.
+## Not flagging an unclosed ESC, or letting the encoder write one, breaks the ESC cases.
+## Deleting each mark from the text in place, a copy a mark, hangs manyEscapes.
 ## Compact and colon offsets first raised PdfSyntaxError. Removing the upper low-surrogate
 ## bound consumes U+E000 after an unpaired high surrogate.
 ## Dropping signed-offset separator or minute checks accepts malformed dates.
@@ -47,8 +49,7 @@ block marks:
   doAssert decodeTextString(utf8 & "é中😀�") == DecodedText(text: "é中😀�")
   doAssert decodeTextString(be & "\0A\0\e\0e\0n\0\e\0B") == DecodedText(text: "AB")
   doAssert decodeTextString(le & "\e\0f\0r\0C\0A\0\e\0B\0").text == "B"
-  doAssert decodeTextString(be & "\0\e\0B").text == "\eB"
-  for s in ["þÿX", "ÿþX", "ï»¿X", "\u00ad", "\u007f", "\u009f", "�", "\u001b"]:
+  for s in ["þÿX", "ÿþX", "ï»¿X", "\u00ad", "\u007f", "\u009f", "�"]:
     doAssert encodeTextString(s)[0 .. 1] == be, "ambiguous encoding"
     doAssert decodeTextString(encodeTextString(s)) == DecodedText(text: s)
   for (raw, expected) in [
@@ -80,23 +81,22 @@ block highSurrogateBeforeBmp:
 
 block languageMarks:
   for (source, expected, repaired) in [
-    ("A\eprice 100\eB", "A\eprice 100\eB", true),
+    ("A\een\eB", "AB", false),
     ("A\efrCA\eB", "AB", false),
+    ("A\een-US\eB", "AB", false),
+    ("A\eeng\eB", "AB", false),
+    ("A\eprice 100\eB", "AB", false),
+    ("A\e中é\eB", "AB", false),
+    ("A\e\eB", "AB", false),
     ("\een\eA\efrCA\eB", "AB", false),
+    ("\een\e\efrCA\eB", "B", false),
     ("A\een\e", "A", false),
     ("\een\e", "", false),
-    ("A\eX\eB", "A\eX\eB", true),
-    ("A\eeng\eB", "A\eeng\eB", true),
-    ("A\eenUSA\eB", "A\eenUSA\eB", true),
-    ("A\ee1\eB", "A\ee1\eB", true),
-    ("A\eenC1\eB", "A\eenC1\eB", true),
-    ("A\eéx\eB", "A\eéx\eB", true),
-    ("A\e\eB", "A\e\eB", true),
-    ("A\een", "A\een", false),
-    ("A\e", "A\e", false),
-    ("AB\eC", "AB\eC", false),
-    ("\eB", "\eB", false),
-    ("\e!?\een\eB", "\e!?B", true),
+    ("\eAB", "AB", true),
+    ("A\eB", "AB", true),
+    ("AB\e", "AB", true),
+    ("\e", "", true),
+    ("A\een\eB\eC", "ABC", true),
   ]:
     var be = "\xfe\xff"
     var le = "\xff\xfe"
@@ -107,18 +107,53 @@ block languageMarks:
       be.add lo
       le.add lo
       le.add hi
-    let decoded = DecodedText(text: expected, repaired: repaired)
     for (encoding, raw) in [
       ("UTF-16BE", be), ("UTF-16LE", le), ("UTF-8", "\xef\xbb\xbf" & source)
     ]:
-      doAssert decodeTextString(raw) == decoded,
+      doAssert decodeTextString(raw) == DecodedText(text: expected, repaired: repaired),
         encoding & " language marks in " & source.escape
-    if expected == source:
-      doAssert decodeTextString(encodeTextString(source)) == decoded,
-        "literal ESC round trip for " & source.escape
-  doAssert decodeTextString("\xef\xbb\xbf\xff\een\e") ==
-    DecodedText(text: "�", repaired: true),
-    "language mark must preserve an earlier repair"
+
+block rawByteLanguageMarks:
+  # Some files hold the codes as single bytes, even in UTF-16.
+  for code in ["en", "enUS"]:
+    doAssert decodeTextString("\xfe\xff\0\e" & code & "\0\e\0B") ==
+      DecodedText(text: "B"), "UTF-16BE mark of the bytes " & code
+    doAssert decodeTextString("\xff\xfe\e\0" & code & "\e\0B\0") ==
+      DecodedText(text: "B"), "UTF-16LE mark of the bytes " & code
+
+block repairsAroundLanguageMarks:
+  let repaired = DecodedText(text: "�B", repaired: true)
+  for raw in [
+    "\xfe\xff\xdc\0\0\e\0e\0n\0\e\0B", "\xff\xfe\0\xdc\e\0e\0n\0\e\0B\0",
+    "\xef\xbb\xbf\xff\een\eB",
+  ]:
+    doAssert decodeTextString(raw) == repaired, "a mark must keep an earlier repair"
+  for raw in [
+    "\xfe\xff\0\e\xdc\0\0\e\0B", "\xff\xfe\e\0\0\xdc\e\0B\0", "\xef\xbb\xbf\e\xff\eB"
+  ]:
+    doAssert decodeTextString(raw) == DecodedText(text: "B", repaired: true),
+      "unreadable bytes inside a mark must be flagged"
+
+block pdfDocHasNoEscape:
+  doAssert decodeTextString("A\een\eB") == DecodedText(text: "A˙en˙B")
+
+block manyEscapes:
+  for (mark, esc) in [
+    ("\xfe\xff", "\0\e"), ("\xff\xfe", "\e\0"), ("\xef\xbb\xbf", "\e")
+  ]:
+    let closed = mark & esc.repeat(3_000_000 div esc.len)
+    doAssert decodeTextString(closed) == DecodedText()
+    doAssert decodeTextString(closed & esc) == DecodedText(repaired: true)
+
+block encoderRefusesEscape:
+  for (text, at) in [("\e", 0), ("A\eB", 1), ("A\een\eB", 1), ("中\e", 3)]:
+    var message = ""
+    try:
+      discard encodeTextString(text)
+    except PdfValueError as error:
+      message = error.msg
+    doAssert message.startsWith("U+001B at byte " & $at & " "),
+      "encoding " & text.escape & " gave the message " & message.escape
 
 block roundTrips:
   var rng = initRand(1234)
@@ -126,7 +161,7 @@ block roundTrips:
     var s = ""
     for j in 0 ..< rng.rand(48):
       let n = rng.rand(0x10ffff)
-      if n notin 0xd800 .. 0xdfff:
+      if n notin 0xd800 .. 0xdfff and n != ord('\e'):
         s.add Rune(n)
     doAssert decodeTextString(encodeTextString(s)) == DecodedText(text: s)
 

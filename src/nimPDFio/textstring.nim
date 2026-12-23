@@ -1,11 +1,13 @@
 ## Converts PDF text strings and reads and writes PDF calendar dates.
-import std/[options, sequtils, strutils, unicode]
+import std/[options, strutils, unicode]
 import ./[limits, objects]
 
 type DecodedText* = object ## Decoded PDF text and its repair status.
   text*: string ## Valid UTF-8.
   repaired*: bool
-    ## A byte sequence was replaced with U+FFFD or a malformed ESC pair was kept.
+    ## Bytes that could not be read were replaced with U+FFFD, or an ESC (U+001B)
+    ## that no later ESC closes was left out. A language mark alone does not set
+    ## this. Unreadable bytes inside one do, although the mark is left out.
 
 const
   BeMark = "\xfe\xff"
@@ -89,28 +91,24 @@ func codeUnit(s: string, pos: int, little: bool): int =
     else:
       a * 256 + b
 
-func languageMark(text: string, opening, closing: int): bool =
-  opening >= 0 and closing - opening in {3, 5} and
-    text.toOpenArray(opening + 1, closing - 1).allIt(it in Letters)
-
 func omitLanguageMarks(decoded: var DecodedText) =
-  let first = decoded.text.find('\e')
-  if first >= 0:
-    # Track the opening ESC in the compacted output so another ESC can close it.
-    var opening = -1
-    var write = first
-    for i in first ..< decoded.text.len:
-      let c = decoded.text[i]
-      if c == '\e' and decoded.text.languageMark(opening, write):
-        write = opening
-        opening = -1
-      else:
-        if c == '\e':
-          decoded.repaired = decoded.repaired or opening >= 0
-          opening = write
-        decoded.text[write] = c
-        inc write
-    decoded.text.setLen(write)
+  # Compact in place, so that many marks cost one pass. An ESC is never kept:
+  # it opens a mark, or it closes one by going back to where that mark began.
+  var opening = -1
+  var write = 0
+  for i in 0 ..< decoded.text.len:
+    let c = decoded.text[i]
+    if c != '\e':
+      decoded.text[write] = c
+      inc write
+    elif opening < 0:
+      opening = write
+    else:
+      write = opening
+      opening = -1
+  decoded.text.setLen(write)
+  if opening >= 0:
+    decoded.repaired = true
 
 func decodeUtf16(s: string, little: bool): DecodedText =
   result = DecodedText()
@@ -139,8 +137,9 @@ func decodeUtf16(s: string, little: bool): DecodedText =
 
 func decodeTextString*(data: string): DecodedText {.raises: [].} =
   ## Reads PDFDocEncoding or marked UTF-8, UTF-16BE or UTF-16LE.
-  ## Omits Unicode language marks of two or four ASCII letters between ESCs.
-  ## Keeps other ESCs and flags malformed pairs and replacements.
+  ## In the marked encodings an ESC (U+001B), the next ESC and whatever stands
+  ## between them are a language mark and are left out. An ESC that no later ESC
+  ## closes is left out alone, which sets `repaired`. The text never holds U+001B.
   if data.startsWith(BeMark) or data.startsWith(LeMark):
     result = decodeUtf16(data, data.startsWith(LeMark))
     result.omitLanguageMarks()
@@ -171,9 +170,9 @@ func encodeUtf16(text: string): string =
 
 func encodeTextString*(text: string): string =
   ## Writes PDFDocEncoding when representable without a leading Unicode mark,
-  ## otherwise marked UTF-16BE. ESC pairs around two or four ASCII letters
-  ## are interpreted as language marks when read back.
-  ## Raises PdfValueError for malformed UTF-8.
+  ## otherwise marked UTF-16BE. `decodeTextString` gives the same text back,
+  ## unrepaired. Raises PdfValueError for malformed UTF-8 and for U+001B, which
+  ## would start a language mark.
   result = ""
   var pos = 0
   var fits = true
@@ -181,6 +180,10 @@ func encodeTextString*(text: string): string =
     let n = nextUtf8(text, pos)
     if n == Invalid:
       raise newException(PdfValueError, "invalid UTF-8 before byte " & $pos)
+    if n == ord('\e'):
+      raise newException(
+        PdfValueError, "U+001B at byte " & $(pos - 1) & " cannot be in PDF text"
+      )
     if fits:
       let b =
         if n < 256 and PdfDoc[n] == n:
