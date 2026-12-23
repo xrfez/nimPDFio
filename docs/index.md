@@ -6,3 +6,4 @@
 - [Understand how the library is organized](architecture.md)
 - [Reading PDF data](reading.md)
 - [The catalog and pages of a file](doc-pages.md)
+- [Where a map on a page lies in the world](doc-map-position.md)

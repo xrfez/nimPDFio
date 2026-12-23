@@ -1,16 +1,11 @@
 ## Where a map on a page lies in the world.
 
 import std/options
+from ./geometry import Point
+
+export Point
 
 type
-  Point* = object
-    ## A place on the page in the page's own units, from the origin of its coordinates
-    ## and before its rotation. UserUnit is not applied. Up to 2,048 units from the
-    ## origin, a `float32` is at most 0.00006 units off. At the default user unit of 1
-    ## that is 0.5 mm on the ground at 1:24,000. A larger user unit scales that ground
-    ## error by the same amount. Zero is a real place, not an unknown one.
-    x*, y*: float32
-
   MapForm* = enum ## How the file states the position.
     mfIso ## The geospatial measure of ISO 32000-2.
     mfTerraGo ## The older `/LGIDict`. It is noted and not returned.
@@ -30,8 +25,18 @@ type
   MapPosition* = object ## The position of one map.
     form*: MapForm
     frame*: seq[Point]
-      ## The map's outline on the page, in the page's own units. It need not be a rectangle.
-    pagePoints*: seq[Point] ## Control points on the page, in the page's own units.
+      ## The map's outline on the page, in the page's own units, from the origin of its
+      ## coordinates and before its rotation. UserUnit is not applied. It need not be a
+      ## rectangle. Up to 2,048 units from the origin, a `float32` is at most 0.00006
+      ## units off. At the default user unit of 1 that is 0.5 mm on the ground at
+      ## 1:24,000. A larger user unit scales that ground error by the same amount. Zero
+      ## is a real place, not an unknown one.
+    pagePoints*: seq[Point]
+      ## Control points on the page, in the page's own units, from the origin of its
+      ## coordinates and before its rotation. UserUnit is not applied. Up to 2,048 units
+      ## from the origin, a `float32` is at most 0.00006 units off. At the default user
+      ## unit of 1 that is 0.5 mm on the ground at 1:24,000. A larger user unit scales
+      ## that ground error by the same amount. Zero is a real place, not an unknown one.
     worldPoints*: seq[WorldPoint] ## The same points in the world, in the same order.
     projected*: bool
       ## False when the system is geographic, and when nothing says it is projected.

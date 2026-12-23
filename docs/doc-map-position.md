@@ -2,19 +2,59 @@
 
 `mapPositions` in `nimPDFio/doc/mapread` returns the maps of one page. Each has points of
 the page, the same points in the world, and the name of a coordinate system. The types
-are in `nimPDFio/mapposition`.
+are in `nimPDFio/mapposition`. A page point is `Point` from `nimPDFio/geometry`, which
+`mapposition` exports, so a program can import both.
+
+The example writes a one-page file with the library's writer, reads it, and prints each
+control point with the latitude and longitude the file gives for it.
 
 ```nim
-import nimPDFio/[mapposition, reader]
+import nimPDFio/[filewriter, geometry, mapposition, objects, reader]
 import nimPDFio/doc/[mapread, pages]
 
-var r = openPdf(readFile("map.pdf"))
+func nums(values: varargs[float64]): PdfObject =
+  var items: seq[PdfObject] = @[]
+  for value in values:
+    items.add toPdf(value)
+  toPdf(items)
+
+proc smallMap(): string =
+  var measure: PdfDict
+  measure["Subtype"] = toPdf(PdfName("GEO"))
+  measure["GPTS"] = nums(40.0, -105.0, 41.0, -105.0, 41.0, -104.0, 40.0, -104.0)
+  measure["LPTS"] = nums(0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0)
+  var gcs: PdfDict
+  gcs["Type"] = toPdf(PdfName("GEOGCS"))
+  gcs["EPSG"] = toPdf(4326)
+  measure["GCS"] = toPdf(gcs)
+  var viewport: PdfDict
+  viewport["BBox"] = nums(100.0, 200.0, 300.0, 600.0)
+  viewport["Measure"] = toPdf(measure)
+  var page: PdfDict
+  page["Type"] = toPdf(PdfName("Page"))
+  page["MediaBox"] = nums(0.0, 0.0, 400.0, 800.0)
+  page["VP"] = toPdf(@[toPdf(viewport)])
+  var w = initPdfWriter()
+  let pageRef = w.add(toPdf(page))
+  var pages: PdfDict
+  pages["Type"] = toPdf(PdfName("Pages"))
+  pages["Kids"] = toPdf(@[toPdf(pageRef)])
+  pages["Count"] = toPdf(1)
+  let pagesRef = w.add(toPdf(pages))
+  var catalog: PdfDict
+  catalog["Type"] = toPdf(PdfName("Catalog"))
+  catalog["Pages"] = toPdf(pagesRef)
+  w.finish(w.add(toPdf(catalog)))
+  w.take()
+
+var r = openPdf(smallMap())
 let sheets = r.readPages
 for map in r.mapPositions(r.page(sheets, 0)):
   echo "EPSG ", map.epsg, ", projected: ", map.projected
   for i, point in map.pagePoints:
+    let here: Point = point
     let world = map.worldPoints[i]
-    echo point.x, " ", point.y, " is latitude ", world.a, ", longitude ", world.b
+    echo here.x, " ", here.y, " is latitude ", world.a, ", longitude ", world.b
 ```
 
 The library reads what the file says and converts nothing. Working out the coordinates of

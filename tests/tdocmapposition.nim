@@ -13,9 +13,11 @@
 ## It is dropped only when it is the one extra pair: closedOutline.
 ## /Type and the well-known text disagreeing is noted, and the text is believed: systems.
 ## UserUnit is not applied: largerUnit.
+## Broke by giving mapposition its own Point again: samePoint failed to compile,
+## ambiguous identifier: 'Point' (geometry.Point, mapposition.Point).
 
 import std/[assertions, math, options, sequtils, strutils]
-import nimPDFio/[limits, mapposition, objects, reader]
+import nimPDFio/[geometry, limits, mapposition, objects, reader]
 import nimPDFio/doc/[mapread, pages]
 import ./fuzz/fdocmap
 
@@ -389,6 +391,13 @@ block damagedObjectNamedOften:
     mapFile("/VP[" & geo("/GPTS[" & repeat("4 0 R ", 100) & "]" & Wgs84) & "]", ")")
   let notes = [note(nkObjectUnreadable, 4), note(nkMapPointsFew)]
   doAssert pdf.read(notes, PdfLimits(maxMapBytes: toPdf().memoryBytes)).len == 0
+
+block samePoint:
+  let page = Point(x: 100, y: 200)
+  var asGeometry: geometry.Point = page
+  var asMap: mapposition.Point = asGeometry
+  doAssert asMap == page
+  doAssert asMap.x == 100 and asMap.y == 200
 
 block fuzzSeedsPass:
   for seed in mapSeeds():
