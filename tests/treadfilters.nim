@@ -1,12 +1,16 @@
-## Checks the unpacking of streams: which filters run, in what order, with which parameters,
-## and where the limits hold.
+## Checks the unpacking of streams: which filters run, in what order and with which parameters,
+## where the limits hold, and what comes back, with which notes, from faulty data.
 ##
-## Seen failing, one thing removed from `filters.nim` at a time: see each block's comment.
+## Seen failing with one thing at a time removed from `filters.nim`: every refusal in
+## `chainOf` and `filterOf`, the filter count, the row size, the output cap, the clamping and
+## the wholeness of a number, each note, the search for a zlib header, the checks of its
+## check bits and of the checksum, and the bounds before reading either. Without the
+## comparison in `numberOf` a fault is noted for another object with a similar stream.
 
 import std/[assertions, options, strutils]
 import nimPDFio/[filters, limits, objects, reader]
 import nimPDFio/codecs/deflate
-import ./fuzz/fcodec
+import ./fuzz/[fcodec, ffilters]
 
 const Text = "BT /F1 12 Tf (Layer one) Tj ET\n"
 
@@ -285,3 +289,168 @@ block rowSize:
         "maxPredictorRowBytes"
   # Without prediction the layout is of no interest.
   doAssert unpack(Claim % ["1", "9", "9"], packed(Text), limits = limits) == Text
+
+proc notes(
+    entries, data, expected: string,
+    faults: openArray[PdfNoteKind],
+    others: openArray[string] = [],
+) =
+  ## Object 2 is the stream, so that a note about object 1 or about none is noticed.
+  let pdf = pdfOf(@["null", streamOf(entries, data)] & @others)
+  let at = PdfRef(num: 2)
+  for byValue in [false, true]:
+    var r = openPdf(pdf)
+    let stream =
+      if byValue:
+        r.load(at)
+      else:
+        toPdf(at)
+    for pass in 1 .. 2:
+      let got = r.decoded(stream).toText
+      doAssert got == expected, entries & " gave " & escape(got)
+    var wanted: seq[PdfNote] = @[]
+    for fault in faults:
+      wanted.add PdfNote(what: fault, num: 2)
+    doAssert r.notes == wanted, entries & " noted " & $r.notes
+
+func without(data: string, count: int): string =
+  data.substr(0, data.high - count)
+
+block cutData:
+  # Stored, so that the bytes before the cut are known: a header of 2 and one of 5 bytes, the
+  # text, a checksum of 4.
+  let whole = deflate(bytes(Text), 0)
+  doAssert whole.len == Text.len + 11
+  notes("/Filter /Fl", whole.without(5), Text.without(1), [nkDataCut])
+  notes("/Filter /Fl", whole.without(14), Text.without(10), [nkDataCut])
+  notes("/Filter /Fl", "", "", [nkDataCut])
+  notes("/Filter /Fl", "x", "", [nkDataCut])
+  notes("/Filter /Fl", "x\x9c", "", [nkDataCut])
+  notes("/Filter /AHx", "6162", "ab", [nkDataCut])
+  notes("/Filter /A85", ascii85Encoded("abcdefgh").without(2), "abcdefgh", [nkDataCut])
+  notes("/Filter /RL", "\4abc", "abc", [nkDataCut])
+
+block damagedData:
+  # The second stored block's length does not match its complement.
+  let first = deflate(bytes(Text), 0).without(4)
+  var damaged = first & "\1\5\0\0\0hello"
+  damaged[2] = '\0' # the first block is no longer the last
+  notes("/Filter /Fl", damaged, Text, [nkDataDamaged])
+  notes("/Filter /AHx", "6162?63>", "ab", [nkDataDamaged])
+  notes(
+    "/Filter /A85",
+    ascii85Encoded("abcd").without(2) & "\x7f~>",
+    "abcd",
+    [nkDataDamaged],
+  )
+
+block faultAtEachStep:
+  # Fails when a step is not run on what a faulty one before it gave.
+  let inner = deflate(bytes("abcdefgh"), 0)
+  notes("/Filter [/AHx /Fl]", hexEncoded(inner).without(1), "abcdefgh", [nkDataCut])
+  notes("/Filter [/AHx /Fl]", hexEncoded(inner.without(6)), "abcdef", [nkDataCut])
+  notes(
+    "/Filter [/AHx /Fl]",
+    hexEncoded(inner.without(6)).without(1) & "?",
+    "abcdef",
+    [nkDataCut, nkDataDamaged],
+  )
+  const Parms = "/DecodeParms <</Predictor 12/Columns 4>>"
+  let rows = deflate(bytes(pngUp("abcdefgh", 4)), 0)
+  notes("/Filter /Fl" & Parms, rows.without(6), "abcdef", [nkDataCut])
+  # A last row that is short in whole Flate data, and a row with an unknown filter.
+  notes("/Filter /Fl" & Parms, packed("\2abcd\0ef"), "abcdef", [nkDataCut])
+  notes("/Filter /Fl" & Parms, packed("\0abcd\7efgh"), "abcd", [nkDataDamaged])
+  # A row that cannot be. Two negative sizes are no large row.
+  for layout in [
+    "/Colors 0", "/Columns -4/Colors -999999999", "/BitsPerComponent 7", "/Columns /X"
+  ]:
+    notes(
+      "/Filter /Fl/DecodeParms <</Predictor 12" & layout & ">>",
+      rows,
+      "",
+      [nkDataDamaged],
+    )
+
+block imageAfterFault:
+  let pdf = pdfOf([streamOf("/Filter [/AHx /DCT]", "6162")])
+  var r = openPdf(pdf)
+  let image = r.decodedForImage(toPdf(First))
+  doAssert image.data.toText == "ab" and image.imageFilter == some(fkDct)
+  doAssert r.notes == @[PdfNote(what: nkDataCut, num: 1)]
+
+block zlibFrame:
+  let whole = packed(Text)
+  let raw = whole.substr(2).without(4)
+  var wrongSum = whole
+  wrongSum[^1] = char(ord(wrongSum[^1]) xor 1)
+  var wrongHeader = whole
+  wrongHeader[1] = '\0'
+  notes("/Filter /Fl", whole & "\r\n", Text, [])
+  notes("/Filter /Fl", whole & "garbage", Text, [])
+  notes("/Filter /Fl", raw, Text, [nkFlateFrame])
+  notes("/Filter /Fl", wrongSum, Text, [nkFlateFrame])
+  notes("/Filter /Fl", wrongHeader, Text, [nkFlateFrame])
+  for missing in 1 .. 4:
+    notes("/Filter /Fl", whole.without(missing), Text, [nkFlateFrame])
+  # The method's four bits alone make no header: this is raw data whose window size is off.
+  notes("/Filter /Fl", "\x88\x1c" & raw, "", [nkDataDamaged])
+
+block mendedParms:
+  let rows = packed(pngUp("abcdefgh", 4))
+  const Parms = "<</Predictor 12/Columns 4>>"
+  notes(
+    "/Filter /Fl/DecodeParms <</Predictor 0/Columns 4>>",
+    packed(Text),
+    Text,
+    [nkPredictorZero],
+  )
+  notes(
+    "/Filter [/AHx /Fl]/DecodeParms " & Parms,
+    hexEncoded(rows),
+    "abcdefgh",
+    [nkDecodeParms],
+  )
+  for entry in ["7", "9 0 R", "[7]", "[9 0 R]"]:
+    notes("/Filter /Fl/DecodeParms " & entry, packed(Text), Text, [nkDecodeParms])
+  notes("/Filter /Fl/DecodeParms 3 0 R", packed(Text), Text, [nkDecodeParms], ["null"])
+  notes("/Filter /Fl/DecodeParms [null 7]", packed(Text), Text, [])
+  notes("/DecodeParms 7", Text, Text, [])
+
+block numbers:
+  # Two streams of one length and with the same first and last 64 bytes: the one that was
+  # loaded first is no longer known, and must not be taken for the other.
+  let ends = "61".repeat(40)
+  let pdf = pdfOf(
+    [
+      streamOf("/Filter /AHx", ends & "62" & ends),
+      streamOf("/Filter /AHx", ends & "63" & ends),
+      streamOf("/Filter /AHx", "6162"),
+      "3 0 R",
+    ]
+  )
+  var r = openPdf(pdf)
+  let first = r.load(First)
+  let second = r.load(PdfRef(num: 2))
+  let third = r.load(PdfRef(num: 3))
+  doAssert r.numberOf(third.streamData) == 3
+  doAssert r.numberOf(second.streamData) == 2
+  doAssert r.numberOf(first.streamData) == 0
+  doAssert r.numberOf("never loaded") == 0
+  # A reference always leads to the right number.
+  discard r.decoded(toPdf(First))
+  discard r.decoded(toPdf(PdfRef(num: 4)))
+  doAssert r.notes ==
+    @[PdfNote(what: nkDataCut, num: 1), PdfNote(what: nkDataCut, num: 3)]
+  var own = openPdf(pdf)
+  discard own.decoded(toPdf(initPdfDict(@{"Filter": toPdf(PdfName("AHx"))}), "61"))
+  doAssert own.notes == @[PdfNote(what: nkDataCut, num: 0)]
+
+block fuzzTwin:
+  for seed in filterSeeds():
+    checkFilters(seed)
+    for i in 0 ..< seed.len:
+      checkFilters(seed.substr(0, i))
+      var changed = seed
+      changed[i] = char(ord(changed[i]) xor (1 shl (i mod 8)))
+      checkFilters(changed)

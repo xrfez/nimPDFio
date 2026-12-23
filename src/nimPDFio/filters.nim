@@ -29,7 +29,12 @@ type
     kind: FilterKind
     parms: PdfDict
 
-const ImageFilters = {fkDct .. fkJbig2}
+  Faults = set[PdfNoteKind] ## What was worked around in one stream.
+
+const
+  ImageFilters = {fkDct .. fkJbig2}
+  HeaderSize = 2 ## Bytes of zlib data before the compressed ones.
+  ChecksumSize = 4 ## Bytes of zlib data after them.
 
 proc refuse(feature, reason: string) {.noreturn.} =
   let error = newException(
@@ -86,28 +91,40 @@ proc filtersOf(r: var PdfReader, dict: PdfDict): seq[FilterKind] =
     # A reference that leads to nothing is no absent filter: the data would pass for unpacked.
     result.add r.filterOf(value)
 
-proc parmsOf(r: var PdfReader, dict: PdfDict, count: int): seq[PdfDict] =
-  ## Returns the parameters of each of `count` filters, empty where the file gives none.
-  let key = if "DecodeParms" in dict: "DecodeParms" else: "DP"
-  let value = r.resolve(dict.getOrDefault(key))
-  result = newSeq[PdfDict](count)
-  for i in 0 ..< count:
-    let parms =
-      if value.kind == pkArray and i < value.arrayVal.len:
-        r.resolve(value.arrayVal[i])
-      elif value.kind == pkDict and count == 1:
-        value
-      else:
-        toPdf()
-    if parms.kind == pkDict:
-      result[i] = parms.dictVal
+proc parmsIn(r: var PdfReader, entry: PdfObject, faults: var Faults): PdfDict =
+  ## Returns the dictionary that `entry` is or leads to, and an empty one for null.
+  let value = r.resolve(entry)
+  result = PdfDict()
+  if value.kind == pkDict:
+    result = value.dictVal
+  elif entry.kind != pkNull:
+    faults.incl nkDecodeParms
 
-proc chainOf(r: var PdfReader, dict: PdfDict): seq[FilterStep] =
+proc parmsOf(
+    r: var PdfReader, dict: PdfDict, count: int, faults: var Faults
+): seq[PdfDict] =
+  ## Returns the parameters of each of `count` filters, empty where the file gives none.
+  ## One dictionary beside several filters goes to each: most filters take no parameters.
+  let key = if "DecodeParms" in dict: "DecodeParms" else: "DP"
+  let entry = dict.getOrDefault(key)
+  let value = r.resolve(entry)
+  result = newSeq[PdfDict](count)
+  if value.kind == pkArray:
+    for i in 0 ..< min(count, value.arrayVal.len):
+      result[i] = r.parmsIn(value.arrayVal[i], faults)
+  elif count > 0:
+    let shared = r.parmsIn(entry, faults)
+    for parms in result.mitems:
+      parms = shared
+    if count > 1 and value.kind == pkDict:
+      faults.incl nkDecodeParms
+
+proc chainOf(r: var PdfReader, dict: PdfDict, faults: var Faults): seq[FilterStep] =
   ## Reads the filters of a stream and refuses, before any is undone, those that cannot be.
   if r.resolve(dict.getOrDefault("F")).kind != pkNull:
     refuse("/F", "for stream data in another file")
   let kinds = r.filtersOf(dict)
-  let parms = r.parmsOf(dict, kinds.len)
+  let parms = r.parmsOf(dict, kinds.len, faults)
   result = newSeqOfCap[FilterStep](kinds.len)
   for i, kind in kinds:
     if kind in {fkLzw, fkCrypt}:
@@ -155,53 +172,91 @@ proc predictorOf(r: var PdfReader, parms: PdfDict): Predictor =
     if bits > 8.0 * float(r.limits.maxPredictorRowBytes):
       raise limitError("maxPredictorRowBytes")
 
-func outputCap(r: PdfReader): int =
-  max(0, r.limits.maxDecodedStreamBytes)
-
 proc replaceWith(target: var seq[byte], text: string) =
   ## Copies `text` into the memory `target` has, which only grows when that is too small.
   target.setLenUninit(text.len)
   if text.len > 0:
     copyMem(addr target[0], addr text[0], text.len)
 
-proc checkWhole(output: Decoded, kind: FilterKind) =
-  if output.status != dsWhole:
-    raise syntaxError(output.offset, "cannot undo " & $kind)
+func hasZlibHeader(src: openArray[byte]): bool =
+  ## Looks at the compression method alone, as the header's own check can be wrong. No
+  ## compressor starts raw deflate data like this: it would be a stored block with bits set
+  ## in its padding.
+  src.len >= HeaderSize and (src[0] and 0x0f) == 8 and src[0] shr 4 <= 7
 
-proc undoFlate(r: var PdfReader, src: openArray[byte], parms: PdfDict): seq[byte] =
-  let predictor = r.predictorOf(parms)
-  var inflated = inflate(src, r.outputCap)
-  if inflated.status == isTooLong:
+func frameFits(src: openArray[byte], used: int, output: openArray[byte]): bool =
+  ## Checks the zlib header of `src`, whose compressed data ends after `used` bytes, and the
+  ## checksum of `output` behind it.
+  let header = int(src[0]) * 256 + int(src[1])
+  result = false
+  if header mod 31 == 0 and src.len - used >= ChecksumSize:
+    var checksum = 0'u32
+    for value in src.toOpenArray(used, used + ChecksumSize - 1):
+      checksum = checksum shl 8 or value
+    result = checksum == adler32(output)
+
+proc undoFlate(src: openArray[byte], maxOut: int, faults: var Faults): seq[byte] =
+  ## Inflates `src` with or without the zlib header and checksum around it. Bytes that
+  ## follow the end are common and of no interest.
+  # `inflate` is no help here: it reports data that only lost its checksum as cut.
+  let framed = src.hasZlibHeader
+  var inflated =
+    if framed:
+      inflateRaw(src.toOpenArray(HeaderSize, src.high), maxOut)
+    else:
+      inflateRaw(src, maxOut)
+  case inflated.status
+  of isOk:
+    if not (framed and src.frameFits(HeaderSize + inflated.used, inflated.data)):
+      faults.incl nkFlateFrame
+  of isTooLong:
     raise limitError("maxDecodedStreamBytes")
-  if inflated.status != isOk:
-    raise syntaxError(inflated.used, inflated.status.describe)
-  result = move(inflated.data)
-  if predictor.predictor notin 0 .. 1:
-    let plain = unpredict(result, predictor, r.outputCap)
-    plain.checkWhole(fkFlate)
-    result.replaceWith(plain.data)
-
-proc undo(r: var PdfReader, src: openArray[byte], step: FilterStep): seq[byte] =
-  ## Undoes one filter, whose output may take up to `maxDecodedStreamBytes`.
-  result = @[]
-  if step.kind == fkFlate:
-    result = r.undoFlate(src, step.parms)
+  of isTruncated:
+    faults.incl nkDataCut
   else:
-    let plain =
-      case step.kind
-      of fkAsciiHex:
-        asciiHexDecode(src, r.outputCap)
-      of fkAscii85:
-        ascii85Decode(src, r.outputCap)
-      of fkRunLength:
-        runLengthDecode(src, r.outputCap)
-      else:
-        raiseAssert "chainOf lets no " & $step.kind & " through"
-    plain.checkWhole(step.kind)
-    result.replaceWith(plain.data)
+    faults.incl nkDataDamaged
+  result = move(inflated.data)
+
+proc take(target: var seq[byte], output: Decoded, faults: var Faults) =
+  ## Replaces `target` by what a decoder could read.
+  target.replaceWith(output.data)
+  case output.status
+  of dsWhole:
+    discard
+  of dsCut:
+    faults.incl nkDataCut
+  of dsDamaged:
+    faults.incl nkDataDamaged
+
+proc undo(
+    r: var PdfReader, src: openArray[byte], step: FilterStep, faults: var Faults
+): seq[byte] =
+  ## Undoes one filter, whose output may take up to `maxDecodedStreamBytes`. Of cut or
+  ## damaged data it returns what could be read.
+  result = @[]
+  let maxOut = max(0, r.limits.maxDecodedStreamBytes)
+  case step.kind
+  of fkFlate:
+    let predictor = r.predictorOf(step.parms)
+    result = undoFlate(src, maxOut, faults)
+    if predictor.predictor == 0:
+      faults.incl nkPredictorZero
+    elif predictor.predictor != 1:
+      result.take(unpredict(result, predictor, maxOut), faults)
+  of fkAsciiHex:
+    result.take(asciiHexDecode(src, maxOut), faults)
+  of fkAscii85:
+    result.take(ascii85Decode(src, maxOut), faults)
+  of fkRunLength:
+    result.take(runLengthDecode(src, maxOut), faults)
+  else:
+    raiseAssert "chainOf lets no " & $step.kind & " through"
 
 proc unpacked(
-    r: var PdfReader, stream: PdfObject, chain: openArray[FilterStep]
+    r: var PdfReader,
+    stream: PdfObject,
+    chain: openArray[FilterStep],
+    faults: var Faults,
 ): seq[byte] =
   template stored(): untyped =
     stream.streamData.toOpenArrayByte(0, stream.streamData.high)
@@ -212,9 +267,9 @@ proc unpacked(
   for i, step in chain:
     let output =
       if i == 0:
-        r.undo(stored, step)
+        r.undo(stored, step, faults)
       else:
-        r.undo(result, step)
+        r.undo(result, step, faults)
     result = output
 
 proc unpack(r: var PdfReader, stream: PdfObject, keepImage: bool): StreamData =
@@ -225,14 +280,17 @@ proc unpack(r: var PdfReader, stream: PdfObject, keepImage: bool): StreamData =
     result = r.unpack(r.resolve(stream), keepImage)
   of pkStream:
     result = StreamData()
-    var chain = r.chainOf(stream.streamDict)
+    var faults: Faults = {}
+    var chain = r.chainOf(stream.streamDict, faults)
     if chain.len > 0 and chain[^1].kind in ImageFilters:
       let last = chain.pop()
       if not keepImage:
         refuse($last.kind, "outside an image")
       result.imageFilter = some(last.kind)
       result.imageParms = last.parms
-    result.data = r.unpacked(stream, chain)
+    result.data = r.unpacked(stream, chain, faults)
+    for what in faults:
+      r.addNote PdfNote(what: what, num: r.numberOf(stream.streamData))
   else:
     raise newException(PdfValueError, "expected a PDF stream, found " & $stream.kind)
 
@@ -240,6 +298,10 @@ proc decodedForImage*(r: var PdfReader, stream: PdfObject): StreamData =
   ## Undoes the filters of `stream`, which is a stream or a reference to one, up to an image
   ## filter at the end of the chain. `imageFilter` names that one, and is none when all
   ## filters are undone. A stream without filters gives a copy of its data.
+  ##
+  ## Of data that is cut or damaged, each filter gives what could be read, and `notes` then
+  ## says so with the number of the object. A reference always gives that number, a loaded
+  ## stream unless its data was changed since.
   ##
   ## Raises `PdfUnsupportedError`, whose `feature` names it, for `LZWDecode`, `Crypt`, an
   ## unknown filter or predictor, an image filter before another filter, and `/F`, data in
@@ -254,6 +316,6 @@ proc decoded*(r: var PdfReader, stream: PdfObject): seq[byte] =
   ## bytes of page content, a font file and the like. `nextToken` and `parseObject` take
   ## them as they are.
   ##
-  ## Raises like `decodedForImage`, and `PdfUnsupportedError` for a stream whose last filter
+  ## Treats faults and raises like `decodedForImage`, and raises `PdfUnsupportedError` for a stream whose last filter
   ## is an image filter.
   r.unpack(stream, keepImage = false).data

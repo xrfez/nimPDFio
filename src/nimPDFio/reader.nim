@@ -22,6 +22,8 @@ type
     kept: Table[int32, ParsedObject]
     keptBytes, keptSlots: int
     noted: OrderedSet[PdfNote] ## A set, as an object can be parsed more than once.
+    loadedStreams: Table[Hash, tuple[num: int32, start: int]]
+      ## Object and place in the file of each stream loaded, by `fingerprint` of its data.
 
 proc `=copy`*(dest: var PdfReader, src: PdfReader) {.error.}
 proc `=dup`*(src: PdfReader): PdfReader {.error.}
@@ -71,10 +73,32 @@ func limits*(r: PdfReader): PdfLimits =
 
 func notes*(r: PdfReader): seq[PdfNote] =
   ## Lists the faults worked around so far, each once, in the order they were met.
-  ## Loading an object can add to the list.
+  ## Loading an object or unpacking its data can add to the list.
   result = newSeqOfCap[PdfNote](r.noted.len)
   for note in r.noted:
     result.add note
+
+proc addNote*(r: var PdfReader, note: PdfNote) =
+  ## Adds a fault that another module of the reading side worked around.
+  r.noted.incl note
+
+func fingerprint(data: string): Hash =
+  ## Mixes the length and both ends, so that a large stream takes no longer than a small one.
+  const Edge = 64
+  result = hash(data.len)
+  result = result !& hash(data, 0, min(Edge, data.len) - 1)
+  result = result !& hash(data, max(0, data.len - Edge), data.high)
+  result = !$result
+
+func numberOf*(r: PdfReader, streamData: string): int32 =
+  ## Tells which object a loaded stream is, as a `PdfObject` does not know its number.
+  ## `streamData` is its data as `load` returned it. Of objects with the same data it is the
+  ## one loaded last. Returns 0 when no loaded stream is known to hold this data.
+  let known = r.loadedStreams.getOrDefault(fingerprint(streamData))
+  if r.data.continuesWith(streamData, known.start):
+    result = known.num
+  else:
+    result = 0
 
 func entryOf(r: PdfReader, at: PdfRef): XrefEntry =
   ## Returns a free entry when the reference names no object.
@@ -332,12 +356,14 @@ proc keep(r: var PdfReader, num: int32, parsed: ParsedObject) =
     r.keptBytes += payload + (slots - r.keptSlots) * CacheSlotBytes
     r.keptSlots = slots
 
-func withData(r: PdfReader, parsed: sink ParsedObject): PdfObject =
-  ## Gives a stream its data, which stays in the file until a caller asks for it.
+proc withData(r: var PdfReader, num: int32, parsed: sink ParsedObject): PdfObject =
+  ## Gives a stream its data, which stays in the file until a caller asks for it, and
+  ## remembers whose data it is.
   let span = parsed.data
   result = parsed.value
   if result.kind == pkStream:
     result.streamData = r.data.substr(span.a, span.b)
+    r.loadedStreams[fingerprint(result.streamData)] = (num, span.a)
 
 proc load*(r: var PdfReader, at: PdfRef): PdfObject =
   ## Returns the object that `at` refers to, or null when the object is free or absent
@@ -360,11 +386,11 @@ proc load*(r: var PdfReader, at: PdfRef): PdfObject =
   if not r.entryOf(at).inUse:
     result = toPdf()
   elif at.num in r.kept:
-    result = r.withData(r.kept.getOrDefault(at.num))
+    result = r.withData(at.num, r.kept.getOrDefault(at.num))
   else:
     let parsed = r.parseWhole(at)
     r.keep(at.num, parsed)
-    result = r.withData(parsed)
+    result = r.withData(at.num, parsed)
 
 proc resolve*(r: var PdfReader, value: sink PdfObject): PdfObject =
   ## Follows `value` while it is a reference and returns the first object that is none.

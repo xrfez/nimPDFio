@@ -42,7 +42,8 @@ writer adds the entry again. "The data of a stream" below tells how to unpack it
 The reader budgets parsed objects and their allocated cache slots against
 `maxCachedBytes`, which defaults to 64 MiB. It empties the cache when the next
 object would exceed that budget. The data of a
-stream is copied from the file at each `load`.
+stream is copied from the file at each `load`. Outside the budget, the reader keeps a few
+dozen bytes for each stream loaded, to tell which object unpacked data belongs to.
 
 ### Updates and tables
 
@@ -107,7 +108,8 @@ its trailer is not recognised, and its strings come back as stored.
 ### Faults that are worked around
 
 `notes` lists each of these once, with the object's number or 0 for the file. Notes
-about objects appear when the object is loaded.
+about objects appear when the object is loaded, and the last five kinds when the data of
+a stream is unpacked.
 
 | Note | What the reader does |
 |---|---|
@@ -122,6 +124,10 @@ about objects appear when the object is loaded.
 | `nkEmptyObject` | Returns null when `endobj` appears where the object value should be. |
 | `nkRebuiltUnreadable`, `nkRebuiltTooLarge` | Finds the objects by a scan, because the tables cannot be read or exceed a limit. |
 | `nkRebuiltMisplaced` | Corrects the table by a scan, because an entry does not lead to its object. |
+| `nkDataCut`, `nkDataDamaged` | Unpacks what comes before the cut or the damage, and runs the filters that follow on it. |
+| `nkFlateFrame` | Uses Flate data whole, although its zlib header or checksum is missing or wrong. |
+| `nkPredictorZero` | Reads `/Predictor 0` as no prediction. |
+| `nkDecodeParms` | Gives one dictionary to each of several filters. Ignores parameters that are neither a dictionary nor null, or a reference to nothing. |
 
 The end of a stream is found in this order:
 
@@ -197,6 +203,12 @@ A `PdfUnsupportedError` carries the name of the filter in `feature`. It is raise
 anything is unpacked for a filter the table does not list or that raises, for an image
 filter before another filter, and for a stream with `/F`, whose data is in another file:
 that file is never opened.
+
+Cut or damaged data raises no error: the bytes that could be read come back, perhaps
+none, and `notes` says so. Bytes after the end of packed data are ignored without a note.
+The note carries the number of the object when `decoded` was given a reference. For a
+stream that `load` returned, the reader finds the number by its data: of two objects with the
+same data it names the one loaded last, and it gives 0 when it does not know the data.
 
 Three fields of `PdfLimits` apply, and passing one raises `PdfLimitError`. `maxFilters`
 bounds the filters of one stream, `maxDecodedStreamBytes` what each of them gives, and
