@@ -8,6 +8,9 @@
 |---|---|
 | `nimPDFio builds with C or C++, not JavaScript.` or `nimPDFio needs --mm:orc, --mm:arc, or --mm:atomicArc.` | Use `nim c` or `nim cpp` with `--mm:orc`, `--mm:arc`, or `--mm:atomicArc`. |
 
+`import nimPDFio` and each part that the README or the [guide](index.md) names say so before
+anything else. A part that they do not name may stop at another compiler error first.
+
 ### Read a file
 
 Each of these messages starts with `unsupported PDF feature: ` and comes with a

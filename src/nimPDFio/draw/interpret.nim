@@ -1,6 +1,8 @@
 ## Reads what a page draws: runs the operators of its content and of the forms in it, and
 ## lists the lines, areas and texts they paint, each with the layers that show it.
 
+include ../buildmode
+
 import std/[options, tables]
 import ../[filters, geometry, limits, objects, reader]
 import ../doc/[layers, pages]

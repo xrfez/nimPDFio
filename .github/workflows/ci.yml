@@ -50,6 +50,14 @@ jobs:
           sudo apt-get install -y qpdf poppler-utils mupdf-tools fonts-urw-base35
       - name: Tests (the format guard included)
         run: nim test
+      # The suite builds with C and orc. tests/tbuildmodes.nim only generates code for the
+      # other backends and memory managers; these two steps link and run a program with them.
+      - name: A writing and a reading test as C++
+        run: |
+          nim cpp -r --hints:off --warnings:off tests/tdocument.nim
+          nim cpp -r --hints:off --warnings:off tests/treadopen.nim
+      - name: A reading test with arc
+        run: nim c -r --mm:arc --hints:off --warnings:off tests/treadopen.nim
       - run: nim nimPortable
       - name: Docs build
         run: nim docs

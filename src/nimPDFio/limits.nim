@@ -1,5 +1,7 @@
 ## Resource limits and errors shared by PDF readers and decoders.
 
+include ./buildmode
+
 import ./objects
 
 const MaxPdfDepth* = 64 ## Maximum supported container nesting.

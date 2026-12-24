@@ -1,19 +1,23 @@
 ## With either build-mode guard removed, the first compiler error is wrong or absent.
-## With the include removed from a part, that part's first error is its own, not the guard's.
+## With the include moved below an import in a part that the guide names, or missing there,
+## or added to a part that nobody names, the list of doors differs.
 ## With the JavaScript check widened to every backend, `nim objc` is refused.
 ## With the nimscript exemption removed, `nim e` gets the memory message.
 ## Without a library's path, the consumer cannot find that library's package.
 ## Restoring mapread's math import brings back an unused import warning.
 ##
-## Each compiler run costs seconds, so only runs that can fail on their own are made. A refused
-## build stops at the guard's first line, so every part that imports alone gets its refusals
-## (refc and JavaScript). The allowed builds, `nim objc`, `nim e` and the memory-manager
-## checks use the root alone: it imports the lexer, and the suite builds the root with orc and C.
-## The two --os builds each carry a memory manager too (arc on Windows, atomicArc on macOS),
-## so one run proves a platform's warnings and that memory manager's allowance; `nim cpp` runs
-## once. Linux with arc or atomicArc is not built on its own.
+## The guard is promised for the root module and for each part that the README or the guide
+## names (docs/limits.md says so). Reading the files proves where it stands: Nim compiles an
+## import where it stands, so an include that is a file's first statement comes before every
+## other error. Each compiler run costs seconds, so only runs that can fail on their own are
+## made: the two refusals on the root, one on a part in a subfolder, `nim e`, and two allowed
+## builds that each carry a backend, a platform and a memory manager (C++ with arc for
+## Windows, Objective-C with atomicArc for macOS). The suite builds the root with orc and C.
+## Nothing is linked here: these runs stop after code generation. The CI workflow links and
+## runs a test with C++ and one with arc.
 
-import std/[assertions, os, osproc, strutils, tempfiles]
+import
+  std/[algorithm, assertions, os, osproc, parseutils, sequtils, strutils, tempfiles]
 
 const Root = currentSourcePath().parentDir.parentDir
 const BackendError = "nimPDFio builds with C or C++, not JavaScript."
@@ -24,12 +28,60 @@ const Libraries = [
   "deps/nimjpegio/src",
 ]
 
+proc doorsNamed(): seq[string] =
+  ## The parts that the README and the guide name, as files under src/ without `.nim`.
+  ## A name is `nimPDFio/` and a path, or `nimPDFio/dir/[a, b]`; what is no file is no part,
+  ## and neither is a link to a source file, which ends in `.nim`.
+  const Prefix = "nimPDFio/"
+  let pages =
+    @[Root / "README.md", Root / "docs" / "index.md", Root / "docs" / "limits.md"] &
+    toSeq(walkFiles(Root / "docs" / "guide" / "*.md"))
+  result = @["nimPDFio"]
+  for page in pages:
+    let text = readFile(page)
+    var at = text.find(Prefix)
+    while at >= 0:
+      let start = at + Prefix.len
+      let stop = start + text.skipWhile({'a' .. 'z', '0' .. '9', '_', '/'}, start)
+      let path = text[at ..< stop]
+      var names = @[path]
+      if text.continuesWith("[", stop):
+        let close = text.find(']', stop)
+        doAssert close > stop, page & ": no ] after " & path
+        names = text[stop + 1 ..< close].split(',').mapIt(path & it.strip)
+      if not text.continuesWith(".nim", stop):
+        for name in names:
+          if fileExists(Root / "src" / name & ".nim") and name notin result:
+            result.add name
+      at = text.find(Prefix, stop)
+  result.sort()
+
+proc isGuard(line: string): bool =
+  line.startsWith("include ") and line.endsWith("buildmode")
+
+proc doorsGuarded(): seq[string] =
+  ## The files under src/ that include the guard. It must be their first statement.
+  result = @[]
+  let sources = Root / "src"
+  for file in walkDirRec(sources):
+    if file.endsWith(".nim"):
+      let lines = readFile(file).splitLines
+      if lines.anyIt(it.isGuard):
+        let name = file.relativePath(sources).changeFileExt("").replace('\\', '/')
+        var first = 0
+        while lines[first].len == 0 or lines[first].startsWith("#"):
+          inc first
+        doAssert lines[first].isGuard, name & ": the guard is not the first statement"
+        result.add name
+  result.sort()
+
 proc compile(
     source, backend: string, options: openArray[string]
 ): (string, string, int) =
-  ## Runs the compiler on the consumer with the library's paths; returns the command, its
-  ## output and its exit code.
+  ## Runs the compiler on the consumer with the library's paths and no configuration of a
+  ## folder above it; returns the command, its output and its exit code.
   var args = @[getCurrentCompilerExe(), backend, "--hints:off", "--parallelBuild:1"]
+  args.add @["--skipParentCfg:on", "--noNimblePath"]
   args.add "--path:" & Root / "src"
   for library in Libraries:
     args.add "--path:" & Root / library
@@ -61,26 +113,21 @@ proc notRefused(source, backend: string, options: openArray[string]) =
     command & ":\n" & output
 
 proc main() =
+  doAssert doorsGuarded() == doorsNamed(),
+    "guarded: " & $doorsGuarded() & "\nnamed in the README and the guide: " &
+      $doorsNamed()
   let scratch = createTempDir("nimPDFio-buildmodes-", "")
   defer:
     removeDir(scratch)
   let source = scratch / "consumer.nim"
   writeFile(source, "import nimPDFio\n")
-  check(source, "c", ["--compileOnly", "--os:windows", "--mm:arc"])
-  check(source, "c", ["--compileOnly", "--os:macosx", "--mm:atomicArc"])
-  check(source, "cpp", ["--compileOnly"])
-  # Not refused: the guard names JavaScript only, and `nim e` skips the memory check.
-  check(source, "objc", ["--compileOnly"])
+  check(source, "cpp", ["--compileOnly", "--os:windows", "--mm:arc"])
+  check(source, "objc", ["--compileOnly", "--os:macosx", "--mm:atomicArc"])
+  check(source, "c", ["--mm:refc"], MemoryError)
+  check(source, "js", [], BackendError)
+  # Not refused: `nim e` skips the memory check.
   notRefused(source, "e", [])
-  notRefused(source, "e", ["--mm:orc"])
-  for module in [
-    "nimPDFio", "nimPDFio/lexer", "nimPDFio/write/fontface",
-    "nimPDFio/write/fontobjects", "nimPDFio/write/filelines", "nimPDFio/images/png",
-    "nimPDFio/images/dct", "nimPDFio/content", "nimPDFio/document",
-    "nimPDFio/filewriter", "nimPDFio/[filewriter, objects, reader]",
-  ]:
-    writeFile(source, "import " & module & "\n")
-    check(source, "c", ["--mm:refc"], MemoryError)
-    check(source, "js", [], BackendError)
+  writeFile(source, "import nimPDFio/doc/pages\n")
+  check(source, "js", [], BackendError)
 
 main()

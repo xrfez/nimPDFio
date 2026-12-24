@@ -1,8 +1,6 @@
 ## The parts of a PDF file that a new file and an update are both made of: objects with
 ## their number around them, and the lines of a classic cross-reference table.
 
-include ../buildmode
-
 from std/strutils import align
 import ../[objects, serialize]
 
