@@ -283,8 +283,9 @@ proc loadSimple*(
     kind: FontKind,
     baseFont: string,
     dict, descriptor: PdfDict,
-): tuple[codes: SimpleCodes, embedded: bool] =
-  ## Works out text, width and glyph of the 256 codes.
+): tuple[codes: SimpleCodes, program: FontProgram] =
+  ## Works out text, width and glyph of the 256 codes, and hands on the program that has
+  ## the shapes.
   var source = Source(
     kind: kind,
     dict: dict,
@@ -301,4 +302,4 @@ proc loadSimple*(
   r.fillWidths(state, source, names.names, result.codes)
   r.fillGlyphs(state, source, names, result.codes)
   r.fillTexts(state, source, names, result.codes)
-  result.embedded = source.embedded
+  result.program = source.program
