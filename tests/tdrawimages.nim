@@ -5,6 +5,7 @@
 ## badTransforms. Removing either stencil paint condition failed onlyImage or
 ## flagsAndPaint. Bypassing the resource and item limits failed resourceBudget and
 ## itemLimit. Suppressing unknown-object or inline-image notes failed otherObjects.
+## Removing any one min or max of the image bounds failed turned.
 
 import std/[assertions, strformat, strutils]
 import nimPDFio/[geometry, limits, objects, reader]
@@ -46,12 +47,19 @@ block onlyImage:
   doAssert picture(d.list, d.list.shown([]), view, 10000).skipped[dkImage] == 1
 
 block turned:
-  let d = draw("0 30 -20 0 40 25 cm /Im0 Do", [image()])
-  let item = d.list.items[0]
-  let m = d.list.images[item.data].m
-  doAssert m == [0.0, 30, -20, 0, 40, 25]
-  doAssert item.box == box([m.apply(0, 0), m.apply(1, 0), m.apply(0, 1), m.apply(1, 1)])
-  doAssert item.box == Box(x0: 20, y0: 25, x1: 40, y1: 55)
+  for (transform, wanted) in [
+    ([0.0, 30, -20, 0, 40, 25], Box(x0: 20, y0: 25, x1: 40, y1: 55)),
+    ([0.0, -30, 20, 0, 40, 60], Box(x0: 40, y0: 30, x1: 60, y1: 60)),
+    ([-30.0, 0, 0, -20, 95, 60], Box(x0: 65, y0: 40, x1: 95, y1: 60)),
+    ([20.0, 5, 10, 20, 5, 60], Box(x0: 5, y0: 60, x1: 35, y1: 85)),
+  ]:
+    let d = draw(transform.join(" ") & " cm /Im0 Do", [image()])
+    let item = d.list.items[0]
+    let m = d.list.images[item.data].m
+    doAssert m == transform
+    doAssert item.box ==
+      box([m.apply(0, 0), m.apply(1, 0), m.apply(0, 1), m.apply(1, 1)])
+    doAssert item.box == wanted, "wrong bounds for " & $transform
 
 block repeated:
   let d = draw(

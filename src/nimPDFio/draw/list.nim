@@ -176,8 +176,8 @@ type
     vis*: VisId
     clip*: ClipId
     paint*: int32
-      ## The fill paint of a glyph run or stencil image, -1 for a pattern.
-      ## For other images it is -1.
+      ## The fill paint, or that of the line for dkStroke. It is -1 for a glyph run or
+      ## stencil image filled with a pattern, and for every image that is no stencil.
     style*: int32
       ## Stroke style index for dkStroke, and for dkGlyphs when its run has a stroke.
     data*: int32 ## Path, image placement, glyph run, shading or group index.

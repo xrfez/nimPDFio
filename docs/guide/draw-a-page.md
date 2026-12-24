@@ -13,8 +13,9 @@ var r = openPdf(readFile("map.pdf"))
 let drawing = r.drawList(r.page(r.readPages, 0))
 ```
 
-This example makes its page in memory and prints each line and area. The page has no
-text, whose items are read in another way, [further down](#text):
+This example makes its page in memory and prints each line and area. The `data` of only these
+two kinds is a `PathId`. [Images](#images) and [texts](#text) are read in other ways, told
+further down:
 
 ```nim
 import nimPDFio
@@ -37,11 +38,12 @@ var r = openPdf(report.take())
 let drawing = r.drawList(r.page(r.readPages, 0))
 let page = drawing.list
 for item in page.items:
-  let path = PathId(item.data)
-  echo item.kind, " in ", page.paints[item.paint].rgb, ", ",
-    page.points(path).len, " points"
-  if item.kind == dkStroke:
-    echo "  ", page.styles[item.style].width, " wide"
+  if item.kind in {dkFill, dkStroke}:
+    let path = PathId(item.data)
+    echo item.kind, " in ", page.paints[item.paint].rgb, ", ",
+      page.points(path).len, " points"
+    if item.kind == dkStroke:
+      echo "  ", page.styles[item.style].width, " wide"
 for note in drawing.notes:
   echo "missing: ", note.count, " ", note.feature
 ```
@@ -63,16 +65,72 @@ for note in drawing.notes:
 
 ## Images
 
-For a `dkImage` item, `list.images[item.data]` gives its placement. The placement's
-`m` maps the unit square to the page, and its `image` indexes `list.sources`. Repeated
-uses of the same image reference have separate placements and share one source.
-The item carries the clipped bounds, the current clip, and the nonstroking opacity.
-A stencil uses the current fill paint, with `paint` set to -1 for a pattern.
+The `data` of a `dkImage` item is the index of its placement in `images`. The placement has
+a matrix `m`, which says where the image lies on the page, and the index `image` of its
+source in `sources`, which says what the image is. An image drawn many times has many
+placements and one source. This makes a page with an image of two pixels, reads it back,
+and prints the place, the size and what the data is:
 
-Each source gives the image's reference, dimensions, stencil flag and interpolation flag.
-A dimension of zero means to ask the image data for its size. The dictionary counts
-toward `maxResourceValues`, and the encoded data stays in the file. Placements with
-no finite inverse are omitted silently. `picture` counts picked images in `skipped[dkImage]`.
+```nim
+import std/options
+import nimPDFio
+import nimPDFio/[geometry, reader]
+import nimPDFio/doc/pages
+import nimPDFio/draw/[interpret, list]
+import nimPDFio/images/dct
+
+var report = initPdfDocument()
+let twoPixels = report.addImage(2, 1, 3, "\xFF\x00\x00" & "\x00\x00\xFF")
+var c: Content
+c.image(twoPixels, 10, 20, 80, 40)
+report.addPage(PageSize(width: 100, height: 100), c)
+report.finish()
+
+var r = openPdf(report.take())
+let page = r.drawList(r.page(r.readPages, 0)).list
+for item in page.items:
+  if item.kind == dkImage:
+    let place = page.images[item.data]
+    let source = page.sources[place.image]
+    echo "top left ", place.m.apply(0, 1), ", bottom right ", place.m.apply(1, 0)
+    if source.isStencil and item.paint >= 0:
+      echo "a stencil in ", page.paints[item.paint].rgb
+    let stream = r.decodedForImage(source.id)
+    if stream.imageFilter == some(fkDct):
+      let info = jpegInfo(stream.data)
+      echo "a JPEG file of ", info.width, " by ", info.height, " pixels"
+    elif stream.imageFilter.isSome:
+      echo "packed with ", stream.imageFilter.get
+    else:
+      echo source.width, " by ", source.height, " pixels, ", stream.data.len,
+        " bytes of samples"
+```
+
+- `m` maps a square with sides of 1 to the page, and the image fills that square. Its top
+  row lies at y = 1 and its left column at x = 0. The upper left corner of the pixel in
+  column `i` and row `j`, both counted from 0, is `m.apply(i / width, 1 - j / height)`.
+- The list holds no data of an image. `decodedForImage` reads it by the `id` of the source.
+  For a JPEG, `imageFilter` is `fkDct` and `data` is the JPEG file, still packed. When
+  `imageFilter` is none, `data` is plain samples, the top row first. How many bits and
+  which colours they are stands in the image's dictionary, `r.load(source.id).streamDict`,
+  under `/BitsPerComponent`, `/ColorSpace` and `/Decode`. `resolve` follows a value that
+  is a reference.
+  [The data of a stream](reading.md#the-data-of-a-stream) lists the other filters.
+- A `width` or `height` of 0 means that the dictionary gives no usable one. A JPEG file
+  knows its own size, and `jpegInfo` of `nimPDFio/images/dct` reads it. Plain samples do
+  not say how wide or high the image is.
+- `isStencil` means that the samples are no colours: each says whether its pixel is painted.
+  The colour is `paints[item.paint]`. A `paint` of -1 means that the stencil is painted with
+  a pattern, which the list does not hold and no note counts. For an image that is no
+  stencil `paint` is always -1.
+- `alpha` of the item is the opacity for the whole image. The masks of the image itself,
+  `/SMask` and `/Mask` in its dictionary, are not in the list yet, and no note tells of
+  them. The `alpha` given to `addImage` is such a mask.
+- `isSmooth` means that the file asks for smooth steps between the pixels when the image is
+  enlarged.
+- An image whose matrix has no inverse, such as one without any width on the page, is left
+  out without a note. `picture` does not paint images yet and counts them in
+  `skipped[dkImage]`.
 
 ## Clips
 
