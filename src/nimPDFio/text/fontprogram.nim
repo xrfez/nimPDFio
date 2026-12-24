@@ -1,11 +1,12 @@
 ## Reads the font program that a file holds for a font: TrueType, Type 1 or CFF. Tells the
-## encoding that a program brings along. In a TrueType program, finds the glyphs of one-byte
-## codes and gives their shapes.
+## encoding that a program brings along, finds the glyphs of one-byte codes and gives their
+## shapes.
 
 import std/[options, strutils, tables]
 from std/unicode import Rune, runeAt, runeLen
 import ../[limits, objects, reader]
-import ../fonts/[cff, encodings, glyf, glyphnames, sfnt, type1]
+import
+  ../fonts/[cff, charstring1, charstring2, encodings, glyf, glyphnames, sfnt, type1]
 import ./fontparts
 
 export GlyphOutline
@@ -18,9 +19,7 @@ type
     fkCff
 
   FontProgram* = object ## A program. It holds the bytes that it was read from.
-    status*: GlyphStatus
-      ## `gsFound` when glyphs can be asked for, which is so for `fkTrueType` alone, else why
-      ## not. A Type 1 or CFF program that was read has `gsUnsupported`.
+    status*: GlyphStatus ## `gsFound` when glyphs can be asked for, else why not.
     case kind*: ProgramKind
     of fkNone: discard
     of fkTrueType: font*: SfntFont
@@ -56,6 +55,9 @@ const
   Variants = [0xA0, 0xAD]
     ## The no-break space and the soft hyphen share the glyphs of the plain ones.
   PrivateUse = 0xE000 .. 0xF8FF
+  PartsWithoutGlyphs = ["Encoding", "FontName", "FontBBox", "Name INDEX"]
+    ## What a Type 1 or CFF program can have damaged with no harm to a glyph. The encoding
+    ## has a question of its own, `encodingSound`.
 
 # Reading the program
 
@@ -65,7 +67,7 @@ func readType1(file: sink string, maxGlyphs: int): FontProgram =
     if font.isCut:
       FontProgram(status: gsDamaged)
     else:
-      FontProgram(status: gsUnsupported, kind: fkType1, type1: font)
+      FontProgram(status: gsFound, kind: fkType1, type1: font)
 
 func readCff(file: sink string, maxGlyphs: int): FontProgram =
   let font = parseCff(file, maxGlyphs)
@@ -73,7 +75,7 @@ func readCff(file: sink string, maxGlyphs: int): FontProgram =
     if font.isCut:
       FontProgram(status: gsDamaged)
     else:
-      FontProgram(status: gsUnsupported, kind: fkCff, cff: font)
+      FontProgram(status: gsFound, kind: fkCff, cff: font)
 
 proc readSfnt(file: sink string, maxGlyphs: int): FontProgram =
   ## Reads a file with tables. Of one that wraps a CFF program, only that is kept.
@@ -154,14 +156,94 @@ func codeNames*(program: FontProgram): CodeNames =
 
 # Asking for a shape
 
-func outline*(program: FontProgram, glyph: int): Option[GlyphOutline] =
-  ## The shape of a glyph by its number, none past the end of the program. Only a TrueType
-  ## program gives shapes.
-  if program.kind == fkTrueType:
-    if glyph in 0 ..< program.font.glyphCount:
-      result = some(program.font.outline(glyph))
+func glyphCount(program: FontProgram): int =
+  case program.kind
+  of fkNone: 0
+  of fkTrueType: program.font.glyphCount
+  of fkType1: program.type1.glyphCount
+  of fkCff: program.cff.glyphCount
 
-# Asking its character tables
+func outline*(program: FontProgram, glyph: int): Option[GlyphOutline] =
+  ## The shape of a glyph by its number, none past the end of the program or when its status
+  ## is not `gsFound`.
+  if program.status == gsFound and glyph in 0 ..< program.glyphCount:
+    case program.kind
+    of fkNone:
+      discard
+    of fkTrueType:
+      result = some(program.font.outline(glyph))
+    of fkType1:
+      result = some(program.type1.outline(glyph))
+    of fkCff:
+      result = some(program.cff.outline(glyph))
+
+# Asking a Type 1 or CFF program by names
+
+func programName*(program: FontProgram, glyph: int): string =
+  ## The program's name for a glyph, "" when it has none that can be read.
+  case program.kind
+  of fkNone:
+    result = ""
+  of fkTrueType:
+    try:
+      result = program.font.glyphName(glyph)
+    except PdfUnsupportedError:
+      result = ""
+  of fkType1:
+    result = program.type1.glyphName(glyph)
+  of fkCff:
+    result = program.cff.glyphName(glyph)
+
+func ownGlyph(program: FontProgram, code: byte): int =
+  ## The glyph that the program's own encoding has for a code, 0 for none.
+  case program.kind
+  of fkType1:
+    program.type1.glyphOf(code)
+  of fkCff:
+    program.cff.glyphOf(code)
+  of fkNone, fkTrueType:
+    0
+
+func meaning(name: string, zapf: bool): string =
+  ## The character that a glyph name stands for, "" when that is not known. A name with a
+  ## suffix, as `A.alt`, or of several parts, as `f_i`, stands for a shape of its own.
+  if '.' notin name and '_' notin name:
+    result = glyphText(name, zapf).text
+
+func codeGlyphs*(program: FontProgram, names: CodeNames, zapf: bool): array[byte, int] =
+  ## Finds the glyph of every code in a Type 1 or CFF program, 0 where it has none: by the
+  ## code's name, else by what the name means, else by the program's own encoding. Of several
+  ## glyphs the first counts. `zapf` tells that the names are those of ZapfDingbats.
+  var byName, byMeaning = initTable[string, int]()
+  for glyph in 0 ..< program.glyphCount:
+    let name = program.programName(glyph)
+    discard byName.hasKeyOrPut(name, glyph)
+    # Glyph 0 is .notdef, so that all names without a meaning lead to it.
+    discard byMeaning.hasKeyOrPut(meaning(name, zapf), glyph)
+  byName.del "" # what a glyph without a name was put under
+  for code, name in names:
+    var glyph = byName.getOrDefault(name)
+    if glyph == 0:
+      glyph = byMeaning.getOrDefault(meaning(name, zapf))
+    if glyph == 0:
+      glyph = program.ownGlyph(code)
+    result[code] = glyph
+
+func glyphsSound*(program: FontProgram): bool =
+  ## False when a part of a Type 1 or CFF program was damaged on which its glyphs depend.
+  let damaged =
+    case program.kind
+    of fkType1:
+      program.type1.damagedParts
+    of fkCff:
+      program.cff.damagedParts
+    of fkNone, fkTrueType:
+      @[]
+  result = true
+  for part in damaged:
+    result = result and part in PartsWithoutGlyphs
+
+# Asking the character tables of a TrueType program
 
 template orNone(search: untyped): int =
   ## A table in a format not read here has no glyphs.
@@ -262,13 +344,6 @@ proc codeGlyphs*(font: SfntFont, names: CodeNames, byCode: bool): array[byte, in
         glyph = font.symbolGlyph(int(code))
       if glyph == 0 and names[code].len == 0:
         glyph = font.macGlyph(int(code))
-
-func programName*(font: SfntFont, glyph: int): string =
-  ## The program's name for a glyph, "" when it has none that can be read.
-  try:
-    result = font.glyphName(glyph)
-  except PdfUnsupportedError:
-    result = ""
 
 proc glyphCharacters*(font: SfntFont): seq[int32] =
   ## Turns the Unicode table around: the character of each glyph, 0 for a glyph without

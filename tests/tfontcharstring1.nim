@@ -434,8 +434,18 @@ block subroutines:
   # Depth is given back: many calls one after the other are no nesting.
   draws Start & "1 callsubr ".repeat(40) & "0 callsubr endchar",
     Second, subrs("50 vlineto return", "2 callsubr return", "return")
-  # FreeType runs an empty subroutine. A font does not tell it from a missing one.
-  marked Start & "0 callsubr 6 vlineto endchar", First, subrs("")
+  # An empty subroutine is not a missing one. One shorter than its random bytes is hidden.
+  draws Start & "0 callsubr 6 vlineto endchar", "M 30 30 L 70 30 L 70 36 Z", subrs("")
+  var short = programFont(
+    {
+      ".notdef": charstring1("endchar"),
+      "A": charstring1(Start & "0 callsubr 6 vlineto endchar"),
+    }
+  )
+  short.subrsHead = "/Subrs 1 array\ndup 0 3 RD abc NP\n"
+  let hidden = parseType1(type1Font(short), 100)
+  doAssert hidden.damagedParts == @["Subrs"] and hidden.outline(1).incomplete
+  doAssert not hidden.hasSubr(0) and not hidden.hasSubr(1)
 
 func flexPoints(count: int): string =
   ## Moves by (1, 1), (2, 2), (3, 0), (4, 1) and so on, each a point of a flex.
@@ -582,9 +592,9 @@ block composites:
   # A part has no parts, so a glyph that is its own part ends too.
   marked Text, AccentPath, Rest(letter: "5 300 hsbw 7 1 1 193 193 seac")
   marked "10 500 hsbw 7 50 60 65 193 seac", AccentPath
-  # FreeType does not show what was drawn before the parts either.
+  # What was drawn before the parts does not show, which is no fault.
   for ending in ["", "closepath "]:
-    marked Start & "50 vlineto " & ending & "7 50 60 66 193 seac", Both
+    draws Start & "50 vlineto " & ending & "7 50 60 66 193 seac", Both
 
 block fontMatrices:
   const Text = Start & "50 vlineto closepath endchar"

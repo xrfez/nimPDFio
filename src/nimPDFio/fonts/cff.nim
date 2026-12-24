@@ -133,6 +133,11 @@ func text(f: CffFont, sid: int): string =
   else:
     result = f.data[f.stringBytes(sid)]
 
+func shortText(f: CffFont, sid: int): string =
+  ## The string as `text` gives it, empty when it is too long for a name.
+  if f.stringBytes(sid).len <= MaxNameLength:
+    result = f.text(sid)
+
 func isText(f: CffFont, sid: int, text: string): bool =
   ## Compares as `text` does, without a copy.
   if sid < StandardStrings.len:
@@ -481,9 +486,10 @@ func data*(f: CffFont): lent string {.inline.} =
   f.data
 
 func glyphName*(f: CffFont, glyph: Natural): string =
-  ## The glyph's name, empty when the font does not name it or has CIDs.
+  ## The glyph's name, empty when the font does not name it or has CIDs. A name longer than
+  ## PostScript allows is left out: one string can name every glyph.
   if not f.isCid and glyph < f.sids.len:
-    result = f.text(int(f.sids[glyph]))
+    result = f.shortText(int(f.sids[glyph]))
 
 func cid*(f: CffFont, glyph: Natural): Option[int] =
   ## The glyph's CID, none when the font does not give it one or has names.
@@ -509,8 +515,8 @@ func codeName*(f: CffFont, code: byte): string =
   ## that name. Empty when the encoding leaves the code out, and in every font by CID. A
   ## name longer than PostScript allows is left out: one string can name every code.
   let sid = int(f.codeSids[code])
-  if sid > 0 and f.stringBytes(sid).len <= MaxNameLength:
-    result = f.text(sid)
+  if sid > 0:
+    result = f.shortText(sid)
 
 func glyphOfCid*(f: CffFont, cid: int): int =
   ## Finds the first glyph with the CID. Returns 0 when there is none, as in every font by

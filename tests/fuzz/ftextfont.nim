@@ -93,6 +93,14 @@ proc checkCode(font: PdfFont, code: CmapCode) =
   for number in [font.width(code), column.advance, column.originX, column.originY]:
     doAssert number.classify notin {fcNan, fcInf, fcNegInf}
 
+proc checkOutline(font: PdfFont, code: byte) =
+  ## Shapes have targets of their own, so that one of a simple font is enough here.
+  let one = CmapCode(value: uint32(code), size: 1, valid: true)
+  let shape = font.outline(one)
+  if font.kind <= ftType3:
+    let hasShapes = font.glyph(one).status in {gsNoGlyph, gsFound}
+    doAssert shape.isSome == hasShapes, "outline and status disagree"
+
 proc checkString(font: PdfFont, text: openArray[byte]) =
   var pos = 0
   while pos < text.len:
@@ -124,6 +132,7 @@ proc checkFonts*(input: string) {.raises: [].} =
       text.add [code, 0, code]
     loaded.get.checkString(text)
     loaded.get.checkString(input.toOpenArrayByte(0, input.high))
+    loaded.get.checkOutline(65)
 
 when isMainModule:
   when defined(fuzzSeeds):

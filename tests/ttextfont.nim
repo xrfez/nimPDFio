@@ -291,7 +291,7 @@ block widthsBeforeMetrics:
   font.lacksParts({fpProgram})
 
 block type1Program:
-  # Its text and widths are there although its glyphs are not told.
+  # The program has the glyphs A to D at their codes, and neither eacute nor Omega.
   let font = loaded(
     "<</Subtype/MMType1/BaseFont/Map_367" & Letters & Widths &
       "/FontDescriptor<</Flags 32/FontFile 2 0 R>>>>",
@@ -300,8 +300,11 @@ block type1Program:
   doAssert font.kind == ftMmType1 and font.embedded
   font.says(66, "é", tsEncoding)
   font.wide(66, 0.6)
-  font.lacks(66, gsUnsupported)
-  font.lacksParts({fpProgram})
+  for code in 65 .. 67:
+    let glyph = font.glyph(CmapCode(value: uint32(code), size: 1, valid: true))
+    doAssert glyph == CodeGlyph(number: code - 64, status: gsFound), $code
+  font.lacks(69, gsNoGlyph)
+  font.lacksParts({})
 
 block type1DamagedProgram:
   # A program that cannot be read has no encoding: the standard one is a guess.

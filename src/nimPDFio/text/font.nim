@@ -239,19 +239,27 @@ func verticalMetrics*(font: PdfFont, code: CmapCode): VerticalMetrics =
     result = font.parts.verticalMetrics(code)
 
 func glyph*(font: PdfFont, code: CmapCode): CodeGlyph =
-  ## The glyph of a code in the embedded TrueType program, or why there is none.
+  ## The glyph of a code in the embedded program, or why there is none: TrueType in any font,
+  ## Type 1 and CFF in a simple one.
+  ##
+  ## In a Type 1 or CFF program the name that the font's encoding has for the code leads to
+  ## the glyph. A name that the program lacks leads to a glyph whose name means the same
+  ## character, as `increment` for `Delta`. Last comes the glyph that the program's own
+  ## encoding has for the code.
   if font.composite:
     result = font.parts.glyph(code)
   elif code.isByte:
     result = font.codes[byte(code.value)].glyph
 
 func outline*(font: PdfFont, code: CmapCode): Option[GlyphOutline] =
-  ## The shape that a viewer draws for a code, in em, from the embedded TrueType program.
-  ## It is worked out anew by each call: keep what is drawn more than once.
+  ## The shape that a viewer draws for a code, in em, from the embedded program, for the same
+  ## kinds as `glyph`. It is worked out anew by each call: keep what is drawn more than once.
+  ##
+  ## Its `advance` is that of the program, also where `width`, by which text is set, differs.
   ##
   ## A code without a glyph shows glyph 0, the font's sign for a missing letter, often a
-  ## box; `glyph` tells the two apart. A space has a shape too, with an empty path. A
-  ## damaged glyph gives what could be read, marked `incomplete`.
+  ## box or an empty path; `glyph` tells the two apart. A space has a shape too, with an empty
+  ## path. A damaged glyph gives what could be read, marked `incomplete`.
   ##
   ## None when the file holds no program, or one that is damaged or of a kind not read here:
   ## the status of `glyph` says which. None too when a composite font asks for a glyph past

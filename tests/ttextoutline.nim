@@ -1,10 +1,11 @@
-## Checks the shape of each code of a font, with small programs built here and one real
-## font, if installed. Before `outline` of a font existed, this file did not compile.
+## Checks the shape of each code of a font, with small programs built here and some real
+## fonts, if installed. Before `outline` of a font existed, this file did not compile.
 ##
 ## Guards, each removed alone, under the block that failed first without it:
 ## notAByte: code of a simple font is one byte (font.nim, `outline`).
 ## pastTheEnd: number within the program (fontprogram.nim, `outline`).
-## noShapes: only a TrueType program gives shapes (fontprogram.nim, `outline`).
+## noShapes: a composite font tells no glyphs of a Type 1 or CFF program
+##   (compositefont.nim, `loadGlyphs`).
 ## mapToGlyphZero: CID covered by the map (compositefont.nim, `glyphNumber`).
 ## heldBytes: of an OpenType file with CFF shapes only the CFF program is kept
 ##   (fontprogram.nim, `readSfnt`).
@@ -12,14 +13,16 @@
 ## for an empty path, codeWithAGlyph with a font that does not keep its program, and
 ## damagedGlyph with none for an incomplete outline.
 
-import std/[assertions, options, os, syncio]
+import std/[assertions, options, os, strutils, syncio]
 from std/unicode import Rune
 import nimPDFio/[geometry, objects, reader]
-import nimPDFio/fonts/[glyf, sfnt]
+import nimPDFio/fonts/[charstring1, charstring2, cff, glyf, sfnt, type1]
 import nimPDFio/text/font
 from ./fuzz/fdocpages import fileOf
 import ./fuzz/ffontsfnt
-from ./fuzz/ffontcff import cffFont, namedFont
+from ./fuzz/ffontcff import OpFontMatrix, cffFont, namedFont, number, real
+from ./fuzz/ffontcharstring import charstring
+from ./fuzz/ffontcharstring1 import charstring1, programFont
 from ./fuzz/ffonttype1 import smallFont, type1Font
 
 const NoLimit = 0xFFFF
@@ -162,19 +165,106 @@ block damagedGlyph:
     let shape = font.outline(code).get
     doAssert shape.incomplete and shape.path.verbs.len == 4, $shape
 
+# Type 1 and CFF
+
+type Programs = tuple[type1, cff: string]
+
+const BoxGlyph = "20 0 rmoveto 100 hlineto 200 vlineto -100 hlineto"
+
+func programs(
+    notdef = "", matrix: array[4, string] = [".001", "0", "0", ".001"]
+): Programs =
+  ## Two programs with the glyphs .notdef and A, the latter 600 units wide.
+  const A = "10 0 rmoveto 300 hlineto 500 vlineto"
+  var parts = programFont(
+    {
+      ".notdef": charstring1("0 250 hsbw " & notdef & " endchar"),
+      "A": charstring1("0 600 hsbw " & A & " endchar"),
+    }
+  )
+  parts.matrix = "/FontMatrix[" & matrix.join(" ") & " 0 0]readonly def\n"
+  var cff = namedFont()
+  for item in matrix:
+    cff.top.add real(item)
+  cff.top.add number(0) & number(0) & OpFontMatrix
+  # The operators used have the same names and meaning in both kinds. The first number says
+  # how far the width is from 600.
+  cff.charstrings =
+    @[charstring("-350 " & notdef & " endchar"), charstring("0 " & A & " endchar")]
+  cff.charset = "\0\0\x22"
+  cff.encoding = "\0\1A"
+  result = (type1Font(parts), cffFont(cff))
+
+func rect(x0, y0, x1, y1: float32): Box =
+  Box(x0: x0, y0: y0, x1: x1, y1: y1)
+
+func outlines(programs: Programs, glyph: int): array[2, GlyphOutline] =
+  ## The shapes as the programs themselves give them.
+  [
+    parseType1(programs.type1, NoLimit).outline(glyph),
+    parseCff(programs.cff, NoLimit).outline(glyph),
+  ]
+
+proc fonts(
+    programs: Programs, entries = "/Encoding/WinAnsiEncoding"
+): array[2, PdfFont] =
+  for i, program in [programs.type1, programs.cff]:
+    result[i] = loaded(
+      "<</Subtype/Type1/BaseFont/Map" & entries &
+        "/FirstChar 65/LastChar 65/Widths[900]/FontDescriptor<</FontFile3 2 0 R>>>>",
+      streamOf(program),
+    )
+
+block namedGlyph:
+  let files = programs(BoxGlyph)
+  for i, font in files.fonts:
+    let shape = font.outline(letter(65))
+    doAssert shape == some(files.outlines(1)[i]), $shape
+    doAssert shape.get.path.points.box == rect(0.01, 0, 0.31, 0.5), $shape
+    doAssert shape.get.advance == 0.6'f32 and font.width(letter(65)) == 0.9
+    doAssert not shape.get.incomplete
+
+block notdefOfNames:
+  # Empty, a box, and missing.
+  for notdef in ["", BoxGlyph]:
+    let files = programs(notdef)
+    for i, font in files.fonts:
+      let shape = font.outline(letter(66))
+      doAssert font.glyph(letter(66)) == CodeGlyph(status: gsNoGlyph)
+      doAssert shape == some(files.outlines(0)[i]), $shape
+      doAssert (shape.get.path == Path()) == (notdef.len == 0), $shape
+  var parts = programFont({"A": charstring1("0 600 hsbw endchar")})
+  let missing = fonts((type1Font(parts), cffFont(namedFont())))[0]
+  doAssert missing.glyph(letter(65)).number == 1
+  doAssert missing.outline(letter(66)) == some(GlyphOutline())
+  doAssert missing.missing == {fpProgram} # The format requires the glyph.
+
+block matrixSizesTheShape:
+  # The program's matrix sizes and shears the shape. /Widths alone moves the pen.
+  for (matrix, box) in {
+    [".0005", "0", "0", ".0005"]: rect(0.005, 0, 0.155, 0.25),
+    [".002", "0", "0", ".001"]: rect(0.02, 0, 0.62, 0.5),
+    [".001", "0", ".0005", ".001"]: rect(0.01, 0, 0.56, 0.5),
+  }:
+    for font in programs(BoxGlyph, matrix).fonts:
+      let got = font.outline(letter(65)).get.path.points.box
+      for (a, b) in {got.x0: box.x0, got.y0: box.y0, got.x1: box.x1, got.y1: box.y1}:
+        doAssert abs(a - b) < 1e-5, $matrix & ": " & $got
+      doAssert font.width(letter(65)) == 0.9
+
 const PadSize = 1_000_000
 
 let
-  cff = cffFont(namedFont())
+  bareCff = cffFont(namedFont())
   openType = fontFile(
     requiredTables() &
-      @[(tag: "CFF ", bytes: cff), (tag: "pad ", bytes: newString(PadSize))]
+      @[(tag: "CFF ", bytes: bareCff), (tag: "pad ", bytes: newString(PadSize))]
   )
 
 block noShapes:
   let others = [
     streamOf("bad"),
-    streamOf(cff),
+    streamOf(bareCff),
     streamOf(openType, "/Subtype/OpenType"),
     streamOf(type1Font(smallFont())),
   ]
@@ -187,7 +277,8 @@ block noShapes:
     "/FontFile 5 0 R": gsUnsupported, # Type 1
   }:
     for code in [65, 66, 0]:
-      loaded(simple(file = file), others).showsNothing(letter(code), why)
+      if why != gsUnsupported:
+        loaded(simple(file = file), others).showsNothing(letter(code), why)
       loaded(composite(file = file), others).showsNothing(pair(code), why)
   let drawings = loaded("<</Subtype/Type3/CharProcs<<>>/Encoding<<>>>>")
   drawings.showsNothing(letter(65), gsUnsupported)
@@ -215,7 +306,7 @@ when declared(getOccupiedMem) and not defined(useMalloc):
     let padding = newString(PadSize)
     let large =
       streamOf(program(3, 1, characters(0x41, 1), @[(tag: "pad ", bytes: padding)]))
-    let largeCff = streamOf(cff & padding)
+    let largeCff = streamOf(bareCff & padding)
     let largeType1 = streamOf(type1Font(smallFont()) & padding)
     for file in [large, largeCff, largeType1]:
       for font in [simple(), composite()]:
@@ -227,6 +318,35 @@ when declared(getOccupiedMem) and not defined(useMalloc):
     ]:
       let bytes = font.held(shapeless)
       doAssert bytes < PadSize div 4, "the file around the program is kept: " & $bytes
+
+block installedType1Fonts:
+  const Folder = "/usr/share/fonts/type1/urw-base35"
+  var checked = 0
+  for name in ["Z003-MediumItalic", "D050000L", "NimbusSans-Regular"]:
+    let path = Folder / name & ".t1"
+    if fileExists(path):
+      let file = readFile(path)
+      let whole = parseType1(file, NoLimit)
+      let plain = fonts((file, file))[0]
+      if name != "D050000L":
+        let shape = plain.outline(letter(65))
+        doAssert shape == some(whole.outline(whole.glyphOf("A")))
+        doAssert shape.get.path.verbs.len > 0 and plain.missing == {}
+      # Every glyph by its name, as many at a time as there are codes.
+      for first in countup(1, whole.glyphCount - 1, 256):
+        let last = min(first + 255, whole.glyphCount - 1)
+        var names = "/Encoding<</Differences[0"
+        for glyph in first .. last:
+          names.add '/' & whole.glyphName(glyph)
+        let font = fonts((file, file), names & "]>>")[0]
+        for glyph in first .. last:
+          let code = letter(glyph - first)
+          let where = name & " " & whole.glyphName(glyph)
+          doAssert font.glyph(code) == CodeGlyph(number: glyph, status: gsFound), where
+          doAssert font.outline(code) == some(whole.outline(glyph)), where
+          inc checked
+  if checked == 0:
+    echo "no known Type 1 font installed: installedType1Fonts not checked"
 
 block installedFont:
   const Places = [
