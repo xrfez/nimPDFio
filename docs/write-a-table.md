@@ -91,7 +91,7 @@ Compare `textWidth` with `NumberRight - Left` for the number column.
 At size 12, that column holds 30 Courier characters.
 
 `StandardFont` has all 14 standard fonts. Courier, Helvetica and Times show the
-characters of WinAnsiEncoding; `sfSymbol` (α, ∑) and `sfZapfDingbats` (✓, ★)
+characters of WinAnsiEncoding; `sfSymbol` (α, ∑, €) and `sfZapfDingbats` (✓, ★, ❨❩)
 have their own, without Latin letters. `textWidth` applies no kerning, and
 neither does `text`. Both raise `PdfEncodingError` for a character the font
 cannot show, and `PdfValueError` for malformed UTF-8. For text from another source, call `firstUnencodable`

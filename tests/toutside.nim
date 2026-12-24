@@ -21,6 +21,7 @@
 ## with a palette said to be one colour shorter.
 ## The fonts' check caught Poppler giving no width to the euro and ornaments of
 ## the symbolic fonts, and MuPDF copying ZapfDingbats as its codes.
+## Without the named differences, pdftoppm draws ✓ and leaves € and ❨❩ blank.
 ## Raw pages have no resources. qpdf and the blue ticket check that page.
 import std/[algorithm, assertions, os, osproc, strutils, tempfiles, times]
 from std/unicode import Rune, runes, `$`, `==`
@@ -515,7 +516,8 @@ proc checkCopy(pdf: string, page: int, extracted: string, words: seq[Placed]) =
 proc checkWidths(boxes: string, words: seq[Placed]) =
   ## Each word Poppler reports is as wide as `textWidth` says.
   for word in words:
-    # Poppler's own Courier gives this sign 603 units in place of 600.
+    # Regular Courier ± is a fixed 600 units, 13.8 pt at size 23. Poppler
+    # reports 13.869 pt. The difference is Poppler's, so this sign is not compared.
     if not (word.font == sfCourier and word.text == "±"):
       var found = false
       for line in boxes.splitLines:
@@ -557,6 +559,53 @@ proc checkFonts(dir: string) =
       if name == "qpdf":
         run(tool, "--check", pdf)
 
+proc dark(p: Picture, x0, y0, x1, y1: int): bool =
+  ## True when the box holds a pixel that is not white.
+  result = false
+  for y in y0 .. y1:
+    for x in x0 .. x1:
+      let at = p.offset(x, y)
+      if ord(p.data[at]) < 250 or ord(p.data[at + 1]) < 250 or ord(p.data[at + 2]) < 250:
+        return true
+
+proc checkNamedSigns(dir: string) =
+  ## The 15 signs Poppler's list omits: Symbol euro and ZapfDingbats U+2768 to U+2775.
+  const
+    Size = 28.0
+    Page = PageSize(width: 640, height: 80)
+  var signs: seq[tuple[font: StandardFont, text: string, x: float64]] = @[]
+  signs.add (sfSymbol, "€", 24.0)
+  for code in 0x2768 .. 0x2775:
+    signs.add (sfZapfDingbats, $Rune(code), 24.0 + float64(signs.len) * 40)
+  doAssert signs.len == 15
+  var doc = initPdfDocument()
+  var c: Content
+  for sign in signs:
+    c.text(sign.x, 28, sign.font, Size, sign.text)
+  doc.addPage(Page, c)
+  doc.finish()
+  let pdf = dir / "signs.pdf"
+  writeFile(pdf, doc.take())
+  for (name, poppler) in [("pdftoppm", true), ("mutool", false)]:
+    let tool = findExe(name)
+    if tool.len == 0:
+      when defined(linux):
+        doAssert not existsEnv("CI"), name & " missing on Linux CI"
+      echo "Skipping ", name, " (not installed)"
+    else:
+      let prefix = pdf & (if poppler: ".poppler" else: ".mupdf")
+      if poppler:
+        run(tool, "-r", "72", pdf, prefix)
+      else:
+        run(tool, "draw", "-q", "-r", "72", "-o", prefix & "-%d.ppm", pdf)
+      let picture = readPicture(prefix & "-1.ppm", Page)
+      for sign in signs:
+        let
+          advance = int(sign.font.textWidth(Size, sign.text))
+          x = int(sign.x)
+        doAssert picture.dark(x + 1, 26, x + advance - 1, 50),
+          $sign.font & " " & sign.text & " is blank in " & picture.path
+
 proc checkDocuments() =
   let dir = createTempDir("pdf-", "")
   defer:
@@ -566,6 +615,7 @@ proc checkDocuments() =
   tickets(dir / "tickets.pdf")
   pictures(dir / "pictures.pdf")
   pngs(dir / "pngs.pdf")
+  checkNamedSigns(dir)
   checkFonts(dir)
   for name in ["qpdf", "pdfinfo", "pdftotext", "pdftoppm", "mutool"]:
     let tool = findExe(name)

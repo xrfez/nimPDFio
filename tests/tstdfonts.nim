@@ -131,7 +131,7 @@ block symbolicFonts:
       let s = $Rune(code)
       if code notin 0xD800 .. 0xDFFF and font.firstUnencodable(s) == -1:
         inc count
-        for b in font.winAnsiBytes(s):
+        for b in font.encodedBytes(s):
           seen.incl b
           doAssert font.textWidth(1000, s) == float(widths[ord(b)]),
             $font & " U+" & toHex(code, 4)
@@ -142,7 +142,7 @@ block symbolicFonts:
   for (font, text, bytes) in [
     (sfSymbol, "αβ∑", "ab\xE5"),
     (sfSymbol, "ΔΩμ", "DWm"),
-    (sfSymbol, "∆Ωµ", "DWm"),
+    (sfSymbol, "∆\u2126µ", "DWm"),
     (sfSymbol, "(∴)", "\\(\\\\\\)"),
     (sfZapfDingbats, "✓", "3"),
   ]:
@@ -164,3 +164,11 @@ block symbolicFonts:
     doAssert c.bytes == ""
     doAssertRaises PdfEncodingError:
       discard font.textWidth(10, lacking)
+
+block wideRun:
+  # 2,274,877 Helvetica W overflow a 32-bit int before scaling (944 * count).
+  const count = 2_274_877
+  var wide = newStringOfCap(count)
+  for _ in 1 .. count:
+    wide.add 'W'
+  doAssert sfHelvetica.textWidth(1000, wide) == 944.0 * count

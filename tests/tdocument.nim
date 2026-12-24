@@ -365,7 +365,9 @@ block fontResources:
   doAssert page == expected.len
 
 block symbolicFontObjects:
-  # Failed with /Encoding on every font, and without /ToUnicode or /Widths.
+  # Failed when a font object was found by the name followed by `/`, so Helvetica
+  # without /Encoding was skipped. Also failed without the named differences, and
+  # with /FirstChar, /LastChar or /Widths on Symbol or ZapfDingbats.
   var doc = initPdfDocument()
   var c: Content
   for font in StandardFont:
@@ -375,17 +377,38 @@ block symbolicFontObjects:
   let pdf = doc.take()
   doAssert pdf.count("/Type/Font/") == 14
   let objects = pdf.objectsByNumber()
+  var page = ""
+  for body in objects:
+    if "/Type/Page/" in body:
+      page = body
+  doAssert page.len > 0, "no page"
+  const DingbatDifferences =
+    "[128 /a89 /a90 /a93 /a94 /a91 /a92 /a205 /a85 /a206 /a86 /a87 /a88 /a95 /a96]"
   for font in StandardFont:
-    let name = "/Type/Font/Subtype/Type1/BaseFont/" & $font
-    for body in objects:
-      if name & "/" in body:
-        if font in {sfSymbol, sfZapfDingbats}:
-          doAssert "/Encoding" notin body, body
-          doAssert "/FirstChar 32/LastChar 255/Widths[" in body, body
-          let cmap = objects[body.numberAfter("/ToUnicode ")]
-          doAssert (if font == sfSymbol: "<61> <03B1>" else: "<33> <2713>") in cmap
-        else:
-          doAssert body == "<<" & name & "/Encoding/WinAnsiEncoding>>", body
+    let body = objects[page.numberAfter("/" & $font & " ")]
+    if font == sfSymbol:
+      doAssert body.startsWith(
+        "<</Type/Font/Subtype/Type1/BaseFont/Symbol/Encoding<</Type/Encoding/Differences[160 /Euro]>>/ToUnicode "
+      ), body
+      doAssert "/FirstChar" notin body and "/LastChar" notin body and
+        "/Widths" notin body, body
+      doAssert "/FontDescriptor" notin body, body
+      let cmap = objects[body.numberAfter("/ToUnicode ")]
+      doAssert "<61> <03B1>" in cmap, cmap
+    elif font == sfZapfDingbats:
+      doAssert body.startsWith(
+        "<</Type/Font/Subtype/Type1/BaseFont/ZapfDingbats/Encoding<</Type/Encoding/Differences" &
+          DingbatDifferences & ">>/ToUnicode "
+      ), body
+      doAssert "/FirstChar" notin body and "/LastChar" notin body and
+        "/Widths" notin body, body
+      doAssert "/FontDescriptor" notin body, body
+      let cmap = objects[body.numberAfter("/ToUnicode ")]
+      doAssert "<33> <2713>" in cmap, cmap
+    else:
+      doAssert body ==
+        "<</Type/Font/Subtype/Type1/BaseFont/" & $font & "/Encoding/WinAnsiEncoding>>",
+        body
 
 macro firstExample(file: static string): untyped =
   ## Compiles the first Nim block of a document, as a reader would paste it.
