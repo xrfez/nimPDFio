@@ -11,11 +11,18 @@
       "url": "https://github.com/xrfez/nimDeflate",
       "commit": "a30dad8124aeddbb8b964ec095fcc29e2d561b9a",
       "version": ""
+    },
+    "checksums": {
+      "dir": "$deps/checksums",
+      "url": "https://github.com/nim-lang/checksums",
+      "commit": "0845c735a9746188b2257ee2cff672eb6ec26e8a",
+      "version": ""
     }
   },
   "nimcfg": [
     "############# begin Atlas config section ##########",
     "--noNimblePath",
+    "--path:\"deps/checksums/src\"",
     "--path:\"deps/nimdeflate/src\"",
     "--path:\"deps/nimjpegio/src\"",
     "############# end Atlas config section   ##########",
@@ -37,6 +44,7 @@
       "requires \"nim >= 2.4.2\"",
       "requires \"https://github.com/xrfez/nimJPEGio >= 0.1.1\"",
       "requires \"https://github.com/xrfez/nimDeflate >= 0.3.0\"",
+      "requires \"https://github.com/nim-lang/checksums >= 0.2.2\"",
       ""
     ]
   }
