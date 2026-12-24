@@ -21,6 +21,9 @@ type
     maxObjectStreamObjects*: int = 1_000_000
     maxPages*: int = 1_000_000
     maxPageTreeDepth*: int = 64
+    maxMapBytes*: int = 64 * 1024 * 1024
+      ## Approximate memory of the objects looked up for the map positions of one page.
+      ## An object counts each time it is looked up.
     maxCachedBytes*: int = 64 * 1024 * 1024
       ## Approximate memory for parsed objects that a reader keeps. Exceeding it raises
       ## no error: the reader parses the objects again. 0 keeps none.

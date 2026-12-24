@@ -289,14 +289,14 @@ proc parseWhole(r: var PdfReader, at: PdfRef): ParsedObject =
   elif not token.isKeyword(ObjectEnd):
     r.noted.incl PdfNote(what: nkEndobjMissing, num: at.num)
 
-func memoryBytes(o: PdfObject): int {.raises: [].}
+func memoryBytes*(o: PdfObject): int {.raises: [].}
 
 func memoryBytes(dict: PdfDict): int =
   result = 0
   for key, value in dict:
     result += sizeof(string) + key.len + memoryBytes(value)
 
-func memoryBytes(o: PdfObject): int =
+func memoryBytes*(o: PdfObject): int =
   ## Estimates the memory an object takes, without what the allocator adds.
   result = sizeof(PdfObject)
   case o.kind

@@ -59,6 +59,19 @@ type
     nkUserUnitWrong = "/UserUnit is not a positive number"
     nkResourcesWrong = "/Resources is not a dictionary"
     nkContentsWrong = "the page's /Contents holds something that is not a stream"
+    nkViewportWrong = "the page's /VP holds something that is no viewport or measure"
+    nkMapBox = "the map is left out, as its viewport's /BBox is not a usable box"
+    nkMapBounds = "the map's /Bounds is no outline, so its viewport's box is the frame"
+    nkMapPairs = "some of the map's control points are not usable and are left out"
+    nkMapPointsFew =
+      "the map is left out, as it has fewer than three usable control points"
+    nkMapSystem = "what the map says of its coordinate system is not wholly usable"
+    nkMapTerraGo = "/LGIDict holds something that is no dictionary"
+    nkMapMatrix = "the map is left out, as its /CTM places no points"
+    nkMapNeatline =
+      "the map is left out, as its /Neatline, or else the crop box, is no outline"
+    nkMapRegistration = "the map's /Registration differs from its /CTM, which is used"
+    nkMapParams = "some of the map's /Projection or /Display is left out"
 
   PdfNote* = object ## One fault that was worked around.
     what*: PdfNoteKind
