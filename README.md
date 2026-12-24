@@ -9,8 +9,8 @@ Its API may still change.
   page lies in the world, and the objects and streams. A damaged file is mended
   where that is possible, and `notes` tells what was worked around.
 - It does not draw pages, extract text or change files yet.
-- A password-protected file, and one whose cross-reference table is compressed,
-  is refused with a `PdfUnsupportedError` that names the feature.
+- A password-protected file is refused with a `PdfUnsupportedError` that names the
+  feature, and so is one that has compressed objects and a damaged table of them.
 
 Release 0.1.0 only writes: it does not open files.
 

@@ -2,6 +2,7 @@
 
 import std/[algorithm, hashes, options, sets, strutils, tables]
 import ./[lexer, limits, objects, parser, repair, streamdata, xref]
+import ./read/[objectstream, unpack]
 
 export PdfNote, PdfNoteKind
 
@@ -9,6 +10,12 @@ type
   ParsedObject = object
     value: PdfObject ## A stream is here without its data.
     data: Slice[int] ## Where the data of a stream lies in the file.
+
+  Container = ref object ## An object stream that was opened.
+    objects: ObjectStream ## Holds no object when the stream cannot be read.
+    error: ref PdfError
+      ## A limit or an unsupported filter, raised for each object in the stream. Kept, as
+      ## meeting a limit again can take as long as unpacking the whole stream.
 
   PdfReader* = object
     ## An open file that owns its bytes and cache. Construct with `openPdf`.
@@ -21,6 +28,9 @@ type
     places: seq[int] ## Where objects and tables start. Empty until a search needs it.
     kept: Table[int32, ParsedObject]
     keptBytes, keptSlots: int
+    containers: Table[int32, Container]
+    containerBytes: int ## Counts against `maxCachedBytes` together with `keptBytes`.
+    isOpening: bool ## An object stream is being opened. See `entryOf`.
     noted: OrderedSet[PdfNote] ## A set, as an object can be parsed more than once.
 
   PdfFound* = object ## What `lookUp` found.
@@ -93,16 +103,23 @@ func refs*(r: PdfReader): seq[PdfRef] =
 
 func entryOf(r: PdfReader, at: PdfRef): XrefEntry =
   ## Returns a free entry when the reference names no object.
+  # Opening an object stream can ask for its /Length, /N or /Filter. These cannot lie in an
+  # object stream themselves, whichever it is: a circle of them would never end, and what
+  # an object gives would depend on where the circle was entered.
   result = XrefEntry()
   if at.num > 0:
     let entry = r.table.entryOf(at.num)
-    if entry.gen == int64(at.gen):
+    if entry.gen == int64(at.gen) and not (r.isOpening and entry.holder > 0):
       result = entry
 
 proc forgetKept(r: var PdfReader) =
   r.kept = default(Table[int32, ParsedObject])
   r.keptBytes = 0
   r.keptSlots = 0
+
+proc forgetContainers(r: var PdfReader) =
+  r.containers = default(Table[int32, Container])
+  r.containerBytes = 0
 
 proc correctTable(r: var PdfReader) =
   ## Corrects the table by a scan of the file, unless that was done before.
@@ -112,6 +129,7 @@ proc correctTable(r: var PdfReader) =
       r.noted.incl PdfNote(what: nkRebuiltMisplaced)
       # A stream may have been read without the object that holds its length.
       r.forgetKept()
+      r.forgetContainers()
       r.places.setLen(0)
 
 proc readHeader(r: PdfReader, at: PdfRef, entry: XrefEntry): int =
@@ -137,12 +155,8 @@ proc findBody(r: var PdfReader, at: PdfRef): int =
     result = r.readHeader(at, r.entryOf(at))
 
 proc parseValue(r: var PdfReader, at: PdfRef, pos: var int): PdfObject =
-  ## Reads an object in use without the data of a stream, and leaves `pos` after its
-  ## value.
-  # An object in an object stream has no bytes of its own in the file. Whoever asks for
-  # one, `streamLength` included, comes through here, so this is the place to unpack it.
-  if r.entryOf(at).holder > 0:
-    refuse("object stream")
+  ## Reads an object that lies in the file, without the data of a stream, and leaves
+  ## `pos` after its value.
   pos = r.findBody(at)
   pos = afterTrivia(r.data, pos, r.data.len)
   if keywordAt(r.data, ObjectEnd, pos, r.data.len):
@@ -154,19 +168,27 @@ proc parseValue(r: var PdfReader, at: PdfRef, pos: var int): PdfObject =
     if nulInName:
       r.noted.incl PdfNote(what: nkNulInName, num: at.num)
 
+proc parsePacked(r: var PdfReader, at: PdfRef): PdfObject {.raises: [PdfError].}
+
 proc streamLength(r: var PdfReader, dict: PdfDict): Option[int64] =
   ## Returns the value of `/Length`, or none when no number can be found.
   # Only the values of the objects on the way are read and never their stream data, so
-  # a stream whose length refers to a stream cannot recurse.
+  # a stream whose length refers to a stream cannot recurse. An object stream that has to
+  # be opened for one can, but only once: `entryOf` hides what lies in the next.
   var length = dict.getOrDefault("Length")
   var hops = 0
   while length.kind == pkRef:
     # A chain that is too long, as a circle is, gives no number either.
-    if r.entryOf(length.refVal).inUse and hops < r.limits.maxReferenceHops:
+    let entry = r.entryOf(length.refVal)
+    if entry.inUse and hops < r.limits.maxReferenceHops:
       inc hops
       var pos = 0
       try:
-        length = r.parseValue(length.refVal, pos)
+        length =
+          if entry.holder > 0:
+            r.parsePacked(length.refVal)
+          else:
+            r.parseValue(length.refVal, pos)
       except PdfSyntaxError:
         length = toPdf()
     else:
@@ -338,7 +360,7 @@ func slotsAfterInsert(r: PdfReader): int =
 
 proc keep(r: var PdfReader, num: int32, parsed: ParsedObject) =
   ## Budgets the table's full allocation and the payloads outside its slots.
-  let cap = r.limits.maxCachedBytes
+  let cap = r.limits.maxCachedBytes - r.containerBytes
   let payload = memoryBytes(parsed.value) - sizeof(PdfObject)
   let minimum = InitialCacheSlots * CacheSlotBytes
   if cap >= minimum and payload <= cap - minimum:
@@ -368,12 +390,19 @@ proc fetch(r: var PdfReader, at: PdfRef): ParsedObject =
   ## Returns an object without the data of a stream, or null when it is not in use.
   ## Every object asked for by its reference is read here, so that a wrong entry has the
   ## file scanned whoever asks.
-  if not r.entryOf(at).inUse:
+  let entry = r.entryOf(at)
+  if not entry.inUse:
     result = ParsedObject()
+  elif r.isOpening:
+    # Nothing is kept of what is read now, as `entryOf` hides some objects from it.
+    result = r.parseWhole(at)
   elif at.num in r.kept:
     result = r.kept.getOrDefault(at.num)
   else:
-    result = r.parseWhole(at)
+    if entry.holder > 0:
+      result = ParsedObject(value: r.parsePacked(at))
+    else:
+      result = r.parseWhole(at)
     r.keep(at.num, result)
 
 proc load*(r: var PdfReader, at: PdfRef): PdfObject =
@@ -393,8 +422,13 @@ proc load*(r: var PdfReader, at: PdfRef): PdfObject =
   ## table starts at a wrong number can be loaded from then on.
   ## Raises `PdfSyntaxError` when the scan does not find the object either, or would
   ## refuse the file, or when the object is damaged, and `PdfLimitError` when it exceeds
-  ## a limit. Raises `PdfUnsupportedError` for an object inside an object stream, and for
-  ## a stream whose `/Length` is one.
+  ## a limit.
+  ## An object that lies in an object stream is null instead, and noted, when it cannot be
+  ## read there. The object stream is unpacked at the first call for one of its objects and
+  ## kept up to `maxCachedBytes`, together with the parsed objects. Raises `PdfLimitError`
+  ## when it takes more than `maxDecodedStreamBytes` or lists more than
+  ## `maxObjectStreamObjects` objects, and `PdfUnsupportedError`, whose `feature` names it,
+  ## for a filter that `decoded` refuses.
   r.withData(r.fetch(at))
 
 proc resolve*(r: var PdfReader, value: sink PdfObject): PdfObject =
@@ -414,7 +448,7 @@ proc lookUp*(r: var PdfReader, value: sink PdfObject): PdfFound =
   ## file. A damaged object, or a circle of references, counts as null and is noted.
   ## Raises `PdfLimitError` when an object exceeds a limit, and after
   ## `maxReferenceHops` references that form no circle. Raises `PdfUnsupportedError` for
-  ## an object inside an object stream.
+  ## an object whose object stream has a filter that `decoded` refuses.
   result = PdfFound(value: value)
   var followed: seq[PdfRef] = @[]
   while result.value.kind == pkRef:
@@ -431,3 +465,70 @@ proc lookUp*(r: var PdfReader, value: sink PdfObject): PdfFound =
       except PdfSyntaxError:
         r.addNote(nkObjectUnreadable, result.id.num)
         result.value = toPdf()
+
+proc fill(r: var PdfReader, container: Container, num: int32) =
+  ## Unpacks the object stream `num` into `container`, which stays empty when the stream
+  ## cannot be read. What was worked around, or that, is noted.
+  let entry = r.table.entryOf(num)
+  var isOpen = false
+  if entry.isPlaced and entry.gen <= int64(high(uint16)):
+    try:
+      let stream = r.withData(r.parseWhole(PdfRef(num: num, gen: uint16(entry.gen))))
+      if stream.kind == pkStream:
+        var faults: Faults = {}
+        var data = r.unpackStream(stream, keepImage = false, faults).data
+        for what in faults:
+          r.addNote(what, num)
+        let first = wholeNumber(r.lookUp(stream.streamDict.getOrDefault("First")).value)
+        if first.isSome and first.get in 0'i64 .. int64(data.len):
+          isOpen = true
+          container.objects = initObjectStream(move(data), int(first.get), r.limits)
+          let count = wholeNumber(r.lookUp(stream.streamDict.getOrDefault("N")).value)
+          if count != some(int64(container.objects.count)):
+            r.addNote(nkPackedCount, num)
+    except PdfSyntaxError:
+      discard
+  if not isOpen:
+    r.addNote(nkObjectUnreadable, num)
+
+proc keep(r: var PdfReader, num: int32, container: Container) =
+  ## Keeps an object stream if `maxCachedBytes` allows. The objects kept so far make room
+  ## first, as reading one again costs less, and then the other object streams.
+  const Overhead = 256 ## About what the table and the allocator take for one.
+  let cap = r.limits.maxCachedBytes
+  let size = container.objects.memoryBytes + Overhead
+  if size <= cap:
+    if size > cap - r.containerBytes - r.keptBytes:
+      r.forgetKept()
+    if size > cap - r.containerBytes:
+      r.forgetContainers()
+    r.containers[num] = container
+    r.containerBytes += size
+
+proc containerOf(r: var PdfReader, num: int32): Container =
+  ## Returns the object stream `num`, opened at the first call for all of its objects.
+  result = r.containers.getOrDefault(num)
+  if result.isNil:
+    result = Container()
+    r.isOpening = true
+    try:
+      r.fill(result, num)
+    except PdfLimitError as error:
+      result.error = error
+    except PdfUnsupportedError as error:
+      result.error = error
+    finally:
+      r.isOpening = false
+    r.keep(num, result)
+  if not result.error.isNil:
+    raise result.error
+
+proc parsePacked(r: var PdfReader, at: PdfRef): PdfObject =
+  ## Reads an object in use that lies in an object stream. One that cannot be read there
+  ## is null and noted.
+  let entry = r.entryOf(at)
+  let container = r.containerOf(entry.holder)
+  var packed = container.objects.read(at.num, entry.offset, r.limits)
+  for what in packed.faults:
+    r.addNote(what, at.num)
+  result = move(packed.value)

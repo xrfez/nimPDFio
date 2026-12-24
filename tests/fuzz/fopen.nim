@@ -60,6 +60,24 @@ proc hybridSeed(): string =
   result.add "0000000000 00000 f \ntrailer\n<</Size 10/Root 1 0 R/XRefStm " & $two.len
   result.add ">>\nstartxref\n" & $stream.len & "\n%%EOF\n"
 
+proc objectStreamSeed(): string =
+  ## An object stream with a value of each kind, and streams that need what lies in it. It
+  ## names one of its own objects as its length.
+  let values = ["<</A 4 0 R/B[1 2.5 null]>>", "(two)", "3", "1 0 R"]
+  var pairs, text = ""
+  for i, value in values:
+    pairs.add $(i + 4) & " " & $text.len & " "
+    text.add value & "\n"
+  let holder =
+    "<</Type/ObjStm/N 4/First " & $pairs.len & "/Length 6 0 R>>\nstream\n" & pairs & text
+  let first = "%PDF-1.5\n"
+  let second = first & "1 0 obj\n<</Length 6 0 R>>\nstream\nabc\nendstream\nendobj\n"
+  let body = second & "2 0 obj\n" & holder & "endstream\nendobj\n"
+  var rows = row(1, first.len, 0) & row(1, second.len, 0)
+  for i in 0 .. values.high:
+    rows.add row(2, 2, i)
+  result = streamTable(body, rows, "/Index[1 2 4 4]/Root 4 0 R")
+
 proc pageSeed(): string =
   var d = initPdfDocument("Title")
   d.addPage(PageSize(width: 10, height: 20), "0 0 m")
@@ -67,8 +85,16 @@ proc pageSeed(): string =
   result = d.take()
 
 proc openSeeds*(): seq[string] =
-  ## Small files made by the writer, and two with tables that are streams.
-  @[objectsSeed(), updatedSeed(), pageSeed(), streamTableSeed(), hybridSeed()]
+  ## Small files made by the writer, two with tables that are streams, and one with an
+  ## object stream.
+  @[
+    objectsSeed(),
+    updatedSeed(),
+    pageSeed(),
+    streamTableSeed(),
+    hybridSeed(),
+    objectStreamSeed(),
+  ]
 
 proc tryOpen(data: string, options: PdfLimits): Option[PdfReader] {.raises: [].} =
   try:

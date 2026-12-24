@@ -48,6 +48,11 @@ type
       "the zlib header or checksum of the stream's data is missing or wrong"
     nkDataCut = "the stream's packed data is incomplete"
     nkDataDamaged = "the stream's packed data is damaged"
+    nkPackedCount = "the object stream's /N is not the number of objects it lists"
+    nkPackedIndex =
+      "the file's table gives a wrong index for the object in its object stream"
+    nkPackedHeader =
+      "a header stands before the object in its object stream, and its number was read"
     nkObjectUnreadable = "the object cannot be read and counts as null"
     nkRootWrong = "/Root leads to no catalog, so this one was taken by its /Type"
     nkCatalogType = "the catalog has a missing or wrong /Type"
