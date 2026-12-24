@@ -13,7 +13,7 @@ modules; a module it does not name is shared.
 - Shared modules can import only other shared modules.
 - Writers can use shared modules and other writers. Readers can use shared modules and other readers.
 - Only the root module and modules in `edit/` may import both sides. The root only re-exports APIs.
-  Only the root and tests may import `edit/`. There is no `edit/` yet.
+  Only the root and tests may import `edit/`. The root does not yet.
 - Optional modules may use shared modules and at most one side. The root never imports them.
 
 ## Modules
@@ -140,3 +140,7 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5 and SHA-2 from checks
 - `src/nimPDFio/paint/cie.nim` turns colours measured by the CIE into the sRGB of screens.
 - `src/nimPDFio/paint/cmyk.nim` turns amounts of the four printing inks into RGB.
 - `src/nimPDFio/paint/images.nim` turns the samples of an image into pixels that can be drawn.
+
+### Changing
+
+- `src/nimPDFio/edit/edit.nim` holds an opened file together with its changed and new objects.
