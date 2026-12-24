@@ -97,6 +97,9 @@ type
     nkLayerSearchCut = "the search for unlisted layers left something out at a limit"
     nkLayerRuleWrong = "an /OC value holds something unusable, or no listed layer"
     nkLayerRuleLoop = "the visibility expression is a part of itself"
+    nkNamesWrong = "the lists of named places hold something that cannot be used"
+    nkNamesRepeated =
+      "the tree of named places holds an object or a name more than once"
 
   PdfNote* = object ## One fault that was worked around.
     what*: PdfNoteKind

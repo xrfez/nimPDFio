@@ -605,6 +605,16 @@ Returns the number of pages found, whatever number the file claims.
 
 Raises nothing.
 
+### `find`
+
+```text
+func find(pages: PdfPages; id: PdfRef): int
+```
+
+Returns the number, from 0, of the page that is object `id`, or -1 when no page is. Of a page that is listed twice it is the first. Takes the same time for any file.
+
+Raises nothing.
+
 ### `page`
 
 ```text
@@ -614,6 +624,122 @@ proc page(r: var PdfReader; pages: PdfPages; i: int): PdfPage
 Returns page `i`, counted from 0. `pages` must come from the same reader. Resources, media box, crop box and rotation come from the page or the nearest node above it that has them. A value that cannot be used is noted and counts as absent. Without a media box the page is Letter, with a note. The crop box defaults to the media box, and the bleed, trim and art box to the crop box. Raises `PdfError` when there is no page `i`, and `PdfLimitError` when an object the page needs exceeds a limit.
 
 Raises: PdfError, PdfLimitError.
+
+## nimPDFio/doc/targets
+
+### `PlaceView`
+
+```text
+PlaceView = enum
+  pvXyz = "XYZ",            ## With `left` and `top` in the window's upper left corner, at `zoom`.
+  pvFit = "Fit",            ## The whole page.
+  pvFitH = "FitH",          ## Its full width, with `top` at the upper edge of the window.
+  pvFitV = "FitV",          ## Its full height, with `left` at the left edge of the window.
+  pvFitR = "FitR",          ## The rectangle `left`, `bottom`, `right`, `top`.
+  pvFitB = "FitB",          ## The box around all that the page draws.
+  pvFitBH = "FitBH",        ## The width of that box, with `top` at the upper edge.
+  pvFitBV = "FitBV"          ## The height of that box, with `left` at the left edge.
+```
+
+How a page is brought into the window.
+
+### `PagePlace`
+
+```text
+PagePlace = object
+  view*: PlaceView
+  left*, bottom*, right*, top*: Option[float64] ## In the page's own units. None means that the window keeps what it has.
+  zoom*: Option[float64]     ## 1 is the natural size. None keeps the zoom.
+```
+
+The part of a page to show. By default the window stays as it is. The numbers that `view` does not name are none.
+
+### `FilePlace`
+
+```text
+FilePlace = object
+  file*: string ## The file's name as written, with `/` between folders. Valid UTF-8 when the file
+                ## gives it as Unicode, and otherwise the bytes that stand there.
+  page*: Option[int]         ## Counted from 0. None when only `name` can tell it.
+  name*: string              ## The bytes of a name to look up in that file. Empty for a `page`.
+  place*: PagePlace
+```
+
+A place in another PDF file.
+
+### `TargetFault`
+
+```text
+TargetFault = enum
+  tfPlaceWrong = "the place is no array that begins with a page",
+  tfNameUnknown = "the file has no place of this name",
+  tfPageGone = "the page is not among the pages of the file",
+  tfViewWrong = "the way to show the page is missing, unknown or incomplete",
+  tfNumberWrong = "a number of the place is not usable and counts as left out",
+  tfActionWrong = "the action lacks its kind or what that kind needs",
+  tfActionUnknown = "the action is of a kind that is not read",
+  tfFileWrong = "the file to open is not named", tfBaseWrong = "the web address is relative, and the file gives no usable base for it"
+```
+
+What was wrong with a target. The text says it to a user.
+
+### `TargetKind`
+
+```text
+TargetKind = enum
+  tgNone,                   ## Nowhere. Without a fault, there was neither a `/Dest` nor an `/A`.
+  tgPage,                   ## A page of this file.
+  tgFile,                   ## A place in another file.
+  tgWeb,                    ## A web address.
+  tgNamed,                  ## A command to the viewer, such as `NextPage`.
+  tgLaunch,                 ## A program to start, or a file to open with its program.
+  tgScript                   ## JavaScript, which is not read.
+```
+
+### `Target`
+
+```text
+Target = object
+  faults*: set[TargetFault]
+  case kind*: TargetKind
+  of tgNone:
+    name*: string ## The bytes of what a fault is about: the name of the place, or else the kind of
+                  ## the action. Empty when it has none.
+  of tgPage:
+    page*: Option[int]       ## Counted from 0. None when the page is gone.
+    place*: PagePlace
+  of tgFile:
+    other*: FilePlace
+  of tgWeb:
+    address*: string         ## The bytes that stand there, joined with the file's base.
+  of tgNamed:
+    command*: string
+  of tgLaunch:
+    program*: string         ## Named as in `FilePlace.file`.
+  of tgScript:
+    nil
+```
+
+Where a link or a bookmark leads. Construct with `target`.
+
+### `PdfNames`
+
+```text
+PdfNames = object
+```
+
+The named places of one file and the base of its web addresses. Starts empty, and `target` reads each of them once, when it first needs it. Use one for all targets of a file.
+
+### `target`
+
+```text
+proc target(r: var PdfReader; pages: PdfPages; names: var PdfNames;
+            dict: PdfDict): Target
+```
+
+Tells where a bookmark or a link leads, from its dictionary. `/Dest` counts before `/A`. `pages` and `names` must belong to the same reader. What is wrong is told by `faults`, and the usable rest is there all the same: a page without a usable view is shown as it is, and one that is gone never becomes another page. A fault in the lists of named places is noted once, in the reader's `notes`. Of an action only what stands in it is told: its `/Next` is not followed. An object beyond a limit counts as null, with a note. Raises `PdfLimitError` when all that was looked up for `names` exceeds `maxTargetBytes`, `PdfSyntaxError` when the file has no catalog, and `PdfUnsupportedError` like `lookUp`.
+
+Raises: PdfError, PdfLimitError, PdfSyntaxError.
 
 ## nimPDFio/document
 
@@ -1006,6 +1132,8 @@ PdfLimits = object
   maxLayerTextBytes*: int = 16777216 ## The names and labels of all layers together, as stored in the file.
   maxLayerSearch*: int = 10000000 ## Resources looked at in the search for unlisted layers. The search ends there and
                                   ## raises no error.
+  maxTargetBytes*: int = 536870912 ## Approximate memory of the objects looked up for the named places of a file and
+                                   ## for all targets read with them. An object counts each time it is looked up.
   maxGlyphs*: int = 65535    ## Glyphs in one font program.
   maxFontEntries*: int = 1000000 ## Work on the lists of one font: an element of `/Differences`, `/W` or `/W2`, and
                                  ## each character number that a range in `/W` or `/W2` covers, count as one.
@@ -1867,7 +1995,7 @@ PdfNoteKind = enum
   nkLayerRepeated = "the lists of layers hold the object more than once",
   nkLayerOnAndOff = "the layer is both in /ON and in /OFF",
   nkLayerUnlisted = "pages use layers that /OCProperties does not list", nkLayerSearchCut = "the search for unlisted layers left something out at a limit", nkLayerRuleWrong = "an /OC value holds something unusable, or no listed layer",
-  nkLayerRuleLoop = "the visibility expression is a part of itself"
+  nkLayerRuleLoop = "the visibility expression is a part of itself", nkNamesWrong = "the lists of named places hold something that cannot be used", nkNamesRepeated = "the tree of named places holds an object or a name more than once"
 ```
 
 The faults a reader works around instead of refusing the file. The text of each says to a user what is wrong. At most one `nkRebuilt` note is given for a file.

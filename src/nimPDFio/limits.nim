@@ -47,6 +47,9 @@ type
     maxLayerSearch*: int = 10_000_000
       ## Resources looked at in the search for unlisted layers. The search ends there and
       ## raises no error.
+    maxTargetBytes*: int = 512 * 1024 * 1024
+      ## Approximate memory of the objects looked up for the named places of a file and
+      ## for all targets read with them. An object counts each time it is looked up.
     maxGlyphs*: int = 65_535 ## Glyphs in one font program.
     maxFontEntries*: int = 1_000_000
       ## Work on the lists of one font: an element of `/Differences`, `/W` or `/W2`, and
