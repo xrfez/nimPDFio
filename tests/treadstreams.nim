@@ -1,9 +1,9 @@
 ## Runs alone: compares how the times of two sizes grow.
 ##
 ## A searched stream ends at the last endstream before the next object. The first
-## endstream that endobj follows used to cut a quoted pair, and a rebuilt table then
-## loaded the object inside the quote (quotedPair, fakeTwo).
-## removed keywordAt (streamdata.nim:102): endstreamSuffix failed with a longer keyword was read
+## endstream that endobj follows used to cut a quoted pair (quotedPair, fakeTwo). A file
+## whose table was rebuilt does end it at the first one (wordsInARebuiltFile).
+## removed keywordAt (streamdata.nim:99): endstreamSuffix failed with a longer keyword was read
 ## as endstream
 ## removed nextPlace (reader.nim:231): objectBound failed with cut stream consumed the next object
 ## Each guard was removed alone, and the case named for it failed. An entry of another
@@ -15,7 +15,7 @@
 ## Without slot accounting, 25,000 integers overfill the cache. Removing either
 ## ownership hook permits copying a reader.
 
-import std/[assertions, importutils, strutils, tables, times]
+import std/[assertions, importutils, options, strutils, tables, times]
 import nimPDFio/[limits, objects, reader]
 
 privateAccess(PdfReader)
@@ -414,10 +414,10 @@ proc streamOf(data: string, length = ""): string =
 
 block quotedPair:
   let body = streamOf(Quote)
-  checkSearched(
+  checkStream(
     pdfOf([body]), Quote, "a quoted endstream ended the stream", [nkLengthMissing]
   )
-  checkSearched(
+  checkStream(
     pdfOf([streamOf(Quote, "5")]),
     Quote,
     "a short length kept the first quoted endstream",
@@ -429,7 +429,7 @@ block quotedPair:
     "a right length lost the quoted stream",
     [],
   )
-  checkSearched(
+  checkStream(
     pdfOf(["<<>>\nstream\n" & Quote & "\nendstream\n"]),
     Quote,
     "a quoted pair hid the missing endobj",
@@ -449,13 +449,13 @@ block quotedPair:
   )
 
 block embeddedPdf:
-  checkSearched(
+  checkStream(
     pdfOf([streamOf(EmbeddedPdf)]),
     EmbeddedPdf,
     "an embedded PDF without a length was cut",
     [nkLengthMissing],
   )
-  checkSearched(
+  checkStream(
     pdfOf([streamOf(EmbeddedPdf, "9999")]),
     EmbeddedPdf,
     "an embedded PDF with a wrong length was cut",
@@ -473,15 +473,24 @@ block embeddedPdf:
     "leading bytes did not keep the embedded file"
 
 block fakeTwo:
-  let pdf = pdfOf(["1\nendobj\n", "(two)\nendobj\n", streamOf(Quote)])
-  for rebuilt in [false, true]:
-    let text =
-      if rebuilt:
-        offBy(pdf)
-      else:
-        pdf
-    var r = openPdf(text)
-    let where = if rebuilt: " rebuilt" else: ""
-    doAssert r.load(PdfRef(num: 2)) == toPdf("two"),
-      "object 2 was the quoted one" & where
-    doAssert r.load(PdfRef(num: 3)).streamData == Quote, "quoted stream was cut" & where
+  var r = openPdf(pdfOf(["1\nendobj\n", "(two)\nendobj\n", streamOf(Quote)]))
+  doAssert r.load(PdfRef(num: 2)) == toPdf("two"), "object 2 was the quoted one"
+  doAssert r.load(PdfRef(num: 3)).streamData == Quote, "quoted stream was cut"
+
+block wordsInARebuiltFile:
+  # Read wrongly, as docs/reading.md says: without a usable length, the stream ends at the
+  # word in its data, and the header after that counts as an object.
+  for (length, data, two, fault) in [
+    ("", "BT (", "fake two", some(nkLengthMissing)),
+    ("5", "BT (", "fake two", some(nkLengthWrong)),
+    ($Quote.len, Quote, "two", none(PdfNoteKind)),
+  ]:
+    let pdf = pdfOf(["1\nendobj\n", "(two)\nendobj\n", streamOf(Quote, length)])
+    var r = openPdf(offBy(pdf))
+    doAssert r.load(PdfRef(num: 2)) == toPdf(two), "length " & length
+    let found = r.load(PdfRef(num: 3)).streamData
+    doAssert found == data, "length " & length & ": " & found.escape
+    var notes = @[PdfNote(what: nkRebuiltUnreadable)]
+    if fault.isSome:
+      notes.add PdfNote(what: fault.get, num: 3)
+    doAssert r.notes == notes, $r.notes

@@ -79,15 +79,12 @@ What the scan takes from the file:
 - The last object of a number counts. One that the end of the file cuts does not replace
   a whole one.
 - Headers inside strings, comments and streams do not count. A stream ends where its
-  `/Length` leads to `endstream`. Otherwise the last `endstream` before the next stream
-  starts is the end, whatever stands around it. The objects of a PDF file embedded in a
-  stream are left out even when the stream has no usable `/Length`, when the data starts
-  with `%PDF-` and the file has a `%%EOF` of its own. An embedded file without that end
-  does not run on into the next one: the search stops at this stream's own end. An
-  embedded file after other bytes, in a file whose table was rebuilt, stays cut at the
-  first object inside it, and those objects can be read as this file's.
-  A stream start the scan cannot see, `>>` then a comment then `stream`, is taken into
-  the stream before it, and the object that holds it is lost.
+  `/Length` leads to `endstream`, else behind the first `endstream` after its start. If
+  `endobj` comes before that word, the stream has lost its end and the scan reads on
+  inside it. So data that holds one of the two words, in a stream whose `/Length` cannot
+  be used, is read as part of the file from there on: a header in it counts as an object
+  and replaces an earlier one of its number. A PDF file attached without compression is
+  read so, and its objects can take the place of this file's.
 - The trailer is the last one whose `/Root` leads to a dictionary of the type `Catalog`.
   If none does, `/Root` is set to the last catalog in the file. In a file without a
   catalog the last trailer stays as it is, or is empty.
@@ -95,9 +92,10 @@ What the scan takes from the file:
 An object number above `maxObjects` raises `PdfLimitError` in the scan as in a table.
 Damaged files with cross-reference streams or object streams are not rebuilt, because the
 scan does not look for the objects inside. They raise `PdfUnsupportedError`, and so does
-an encrypted file: a trailer `/Encrypt` entry, or an encryption dictionary the scan meets
-(`/Filter` and `/V`, `/R`, or both `/O` and `/U`), whoever names it or nobody. Strings of
-that file are not returned.
+an encrypted file: a trailer `/Encrypt` entry, or a dictionary with `/Filter /Standard`,
+`/O` and `/U` anywhere in the file, whether a trailer names it or not. A file encrypted
+for certificates that lost its trailer is not recognised, and its strings come back as
+stored.
 
 ### Faults that are worked around
 

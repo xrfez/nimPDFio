@@ -7,8 +7,6 @@ const
   TableMark = "xref"
   TrailerMark = "trailer"
   HeaderEnd = "obj"
-  EmbeddedStart = "%PDF-"
-  EmbeddedEnd = "%%EOF"
   Digits = {'0' .. '9'}
   LineEnds = {'\r', '\n'}
   RepeatedReads = 4
@@ -48,8 +46,7 @@ type
       ## Before this position `(` starts a string: the parser has read these bytes as
       ## a part of a damaged object or trailer. Elsewhere it is stray text.
     spare: int ## Bytes that may still be read again.
-    nextEndobj, nextStream: NextPlace
-    noEmbeddedEnd: bool ## No embedded file ends after `pos`.
+    nextEndobj, nextEndstream: NextPlace
     numbers: Table[int32, int64] ## The objects that are integers, for `/Length`.
     objects: seq[FoundObject]
     trailers: seq[FoundTrailer]
@@ -71,24 +68,6 @@ func findKeyword(data, word: string, start: int): int =
     result = data.find(word, result + word.len)
   if result < 0:
     result = data.len
-
-func findStreamStart(data: string, start: int): int =
-  ## Finds the next keyword `stream` that follows a dictionary, or returns `data.len`.
-  result = start
-  var found = false
-  while not found:
-    result = data.find(StreamMark, result)
-    if result < 0:
-      result = data.len
-      found = true
-    else:
-      var before = result
-      while before > start and data[before - 1] in PdfWhite:
-        dec before
-      found =
-        before - 2 >= start and data[before - 1] == '>' and data[before - 2] == '>'
-      if not found:
-        result += StreamMark.len
 
 func endobjAfter(s: var Scanner, data: string, start: int): int =
   ## The position of the next `endobj`, or the end of the file.
@@ -153,42 +132,6 @@ proc readValue(s: var Scanner, data: string, value: var PdfObject): bool =
   if not result:
     s.stringsEnd = read.reached
 
-func nextEmbeddedData(data: string, start: int): int =
-  ## Where a later embedded file's data starts, or the end of `data`.
-  ## This stream's end is not that file's `%%EOF`.
-  result = start
-  var found = false
-  while not found:
-    let streamAt = findStreamStart(data, result)
-    if streamAt >= data.len:
-      result = data.len
-      found = true
-    else:
-      let dataAt = afterLineEnd(data, streamAt + StreamMark.len)
-      if data.continuesWith(EmbeddedStart, dataAt):
-        result = dataAt
-        found = true
-      else:
-        result = streamAt + StreamMark.len
-
-func embeddedEnd(s: var Scanner, data: string, start: int): int =
-  ## The `endstream` after this embedded file's own `%%EOF`, or -1.
-  ## A file without that end does not run on into the next one. The search of the
-  ## last `endstream` before the next stream then stops at this stream's own end.
-  result = -1
-  if data.continuesWith(EmbeddedStart, start) and not s.noEmbeddedEnd:
-    let bound = nextEmbeddedData(data, start + EmbeddedStart.len)
-    var mark = data.find(EmbeddedEnd, start)
-    while mark >= 0 and mark < bound and result < 0:
-      let next = afterTrivia(data, mark, bound)
-      if keywordAt(data, StreamEnd, next, bound):
-        result = next
-      else:
-        mark = data.find(EmbeddedEnd, mark + EmbeddedEnd.len)
-    # Only a search that reached the end of the file can say no embedded file ends.
-    if result < 0 and bound == data.len:
-      s.noEmbeddedEnd = true
-
 func statedStop(data: string, afterMark: int, length: int64): int =
   ## The position after the `endstream` that `/Length` leads to, or -1.
   let span = statedSpan(data, afterMark, length)
@@ -198,18 +141,16 @@ func statedStop(data: string, afterMark: int, length: int64): int =
     result = -1
 
 func searchedStop(s: var Scanner, data: string, afterMark: int): int =
-  ## The position after the `endstream` that a search finds, or -1.
-  let start = afterLineEnd(data, afterMark)
-  var mark = s.embeddedEnd(data, start)
-  if mark < 0:
-    # An endstream after the start of another stream belongs to that one.
-    let bound = s.nextStream.place(start, findStreamStart(data, start))
-    mark = findStreamEnd(data, start, bound)
+  ## The position after the first `endstream` behind `afterMark`, or -1 when `endobj`
+  ## comes first: the stream then has lost its end, and other objects may follow in it.
+  ## What the data is does not count, so data that holds the word is cut there.
+  # Each place is kept until the scan has passed it, so that the file is searched once.
+  let mark = s.nextEndstream.place(afterMark, findKeyword(data, StreamEnd, afterMark))
   result =
-    if mark < 0:
-      -1
-    else:
+    if mark < s.endobjAfter(data, afterMark):
       mark + StreamEnd.len
+    else:
+      -1
 
 proc skipStream(s: var Scanner, data: string, dict: PdfDict, afterMark: int): bool =
   ## Moves past the data of a stream. Returns false when nothing closes it, and then
@@ -234,12 +175,12 @@ func hasType(dict: PdfDict, name: string): bool =
   kind.kind == pkName and string(kind.nameVal) == name
 
 func isEncryptionDict(dict: PdfDict): bool =
-  ## An encryption dictionary: `/Filter` and `/V`, `/R`, or both `/O` and `/U`.
-  ## A trailer need not name it. The strings of that file are not content.
+  ## The dictionary of the standard security handler: `/Filter/Standard`, `/O` and `/U`.
+  ## A signature has a `/Filter` and `/R` as well, and a hint stream `/Filter` and `/V`.
   let filter = dict.getOrDefault("Filter")
   result =
-    filter.kind == pkName and
-    ("V" in dict or "R" in dict or ("O" in dict and "U" in dict))
+    filter.kind == pkName and string(filter.nameVal) == "Standard" and "O" in dict and
+    "U" in dict
 
 func wordStop(data: string, start: int): tuple[stop: int, isNumber: bool] =
   ## Finds the end of a word, and whether it holds nothing but digits.
@@ -448,11 +389,17 @@ proc rebuildXref*(data: string, limits = PdfLimits()): XrefTable =
   ## Headers and trailers inside strings, comments and streams do not count. The trailer
   ## is the last one whose `/Root` leads to a catalog. If none does, `/Root` of the last
   ## one is set to the last object of the type `Catalog`.
+  ## A stream ends where its `/Length` leads to `endstream`, else behind the first
+  ## `endstream` after its start. If `endobj` comes before that word, the stream has lost
+  ## its end and the scan reads on inside it. So data that holds one of the two words, in
+  ## a stream whose `/Length` cannot be used, is read as part of the file from there on.
   ## Takes time and memory in step with the size of `data`.
   ## Raises `PdfUnsupportedError` for a file with cross-reference or object streams and
-  ## for an encrypted one. An encryption dictionary met in the scan refuses the file,
-  ## whether a trailer names it or nobody does. Raises `PdfLimitError` for an object
-  ## number above `maxObjects`.
+  ## for an encrypted one: a trailer `/Encrypt` entry, or a dictionary with
+  ## `/Filter/Standard`, `/O` and `/U` anywhere in the file, whether a trailer names it or
+  ## not. A file encrypted for certificates that lost its trailer is not recognised, and
+  ## its strings come back as stored. Raises `PdfLimitError` for an object number above
+  ## `maxObjects`.
   let base = max(0, headerPosition(data))
   var s = scan(data, base, limits)
   if s.missedLength(data):

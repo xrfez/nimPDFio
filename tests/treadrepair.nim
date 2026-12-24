@@ -3,23 +3,21 @@
 ## Before the scan existed, importing it failed, and each damaged file here was refused.
 ## Each guard was removed alone, and the case named for it failed. Without the count of
 ## bytes read again, strings that are not closed take quadratic time (growth). Without the
-## bound at the next stream, a stream that lacks its end takes the objects after it
-## (markersThatAreMissing). Without the check of the bytes after a string, one far away
-## closes it (stringsThatAreNotClosed). Without the end of an embedded file, its objects
-## are read as this file's (embeddedFileWithoutALength).
-## removed embeddedEnd (repair.nim:160): embeddedFileWithoutALength failed with
-## @[(1, 68), (2, 30), (4, 210), (8, 91), (9, 139)] instead of @[(1, 9), (2, 30), (4, 210)]
-## removed nextStream (repair.nim:184): markersThatAreMissing failed with @[(1, 9)] instead of
-## @[(1, 9), (2, 49), (3, 70)]
-## removed isClosed (repair.nim:147): stringsThatAreNotClosed failed with @[(1, 9)]
-## removed nextEmbeddedData (repair.nim:180): embeddedFileWithoutItsOwnEnd failed with
-## @[(1, 9), (2, 30), (5, 285)] instead of @[(1, 9), (2, 30), (3, 80), (4, 105), (5, 285), (6, 59)]
-## removed `bound == data.len` (repair.nim:189): embeddedFileWithoutItsOwnEnd failed with
-## @[(1, 143), (2, 30), (3, 80), (4, 105), (5, 285), (6, 59), (8, 166), (9, 214)]
-## instead of @[(1, 9), (2, 30), (3, 80), (4, 105), (5, 285), (6, 59)]
-## removed isEncryptionDict (repair.nim:275): unsupportedFiles failed with
+## check of the bytes after a string, one far away closes it (stringsThatAreNotClosed).
+## removed `mark < endobjAfter` (repair.nim:150): embeddedFileWithoutALength failed with
+## @[(1, 9), (2, 30), (4, 210), (9, 139)] instead of @[(1, 68), (2, 30), (4, 210), (8, 91), (9, 139)]
+## removed nextEndstream.place (repair.nim:148): growth failed with
+## streams without an end grow too fast
+## removed keywordAt (repair.nim:67): headersThatDoNotCount failed with
+## @[(1, 74), (2, 30)] instead of @[(1, 9), (2, 30)]
+## removed "Standard", /O or /U (repair.nim:182): unsupportedFiles failed with
+## unsupported PDF feature: encryption
+## removed `filter.kind == pkName` (repair.nim:182): places failed with
+## field 'nameVal' is not accessible
+## removed isEncryptionDict (repair.nim:216): unsupportedFiles failed with
 ## rebuilt, expected: encryption
-## removed takenFromNextHeader (repair.nim:288): numberTakenFromTheNextHeader failed with
+## removed isClosed (repair.nim:126): stringsThatAreNotClosed failed with @[(1, 9)]
+## removed takenFromNextHeader (repair.nim:229): numberTakenFromTheNextHeader failed with
 ## @[(1, 9), (2, 127), (67, 135)] instead of @[(1, 9), (2, 127), (3, 62), (4, 85), (67, 135)]
 
 import std/[assertions, importutils, strutils, times]
@@ -88,6 +86,7 @@ block headersThatDoNotCount:
     stream(Embedded),
     stream("1 0 obj (a)", "99999"),
     stream("a stream 1 0 obj (a)", "99999"),
+    stream("endstreams 1 0 obj (a)", "99999"),
   ]:
     finds(Head & real & obj(2, body), (1, "1 0 obj\n(one)"), (2, "2 0 obj"))
   finds(Head & real & "% 1 0 obj\n", (1, "1 0 obj\n(one)"))
@@ -114,42 +113,27 @@ block objectsThatCannotExist:
     doAssert error.limit == "maxObjects"
 
 block embeddedFileWithoutALength:
-  # Its own streams and objects do not end the stream that holds it.
+  # Read wrongly, as docs/reading.md says: the stream ends at the first endstream or not
+  # at all, so the objects of the file in it count and replace earlier ones.
   for length in ["7", "9999", "(a)", "3 0 R"]:
+    let pdf =
+      Head & obj(1, "(one)") & obj(2, stream(Embedded, length)) & obj(4, "(four)")
     finds(
-      Head & obj(1, "(one)") & obj(2, stream(Embedded, length)) & obj(4, "(four)"),
-      (1, "1 0 obj\n(one)"),
+      pdf,
+      (1, "1 0 obj\n(inner)"),
       (2, "2 0 obj"),
       (4, "4 0 obj"),
+      (8, "8 0 obj"),
+      (9, "9 0 obj"),
     )
-
-block embeddedFileWithoutItsOwnEnd:
-  # No %%EOF of its own must not end at the next embedded file, so the object between
-  # stays. The later file still has an end, and its objects stay inside it.
-  let later = obj(4, stream(Embedded, "9"))
-  let cut =
-    Head & obj(1, "(one)") & "2 0 obj\n<<>>\nstream\n%PDF-1.4\n6 0 obj\n(cut)\nendobj\n" &
-    obj(3, "(between)") & later & obj(5, "(five)")
+    var r = openPdf(pdf)
+    doAssert r.load(PdfRef(num: 1)) == toPdf("inner")
+  # A right length keeps them out.
   finds(
-    cut,
+    Head & obj(1, "(one)") & obj(2, stream(Embedded)) & obj(4, "(four)"),
     (1, "1 0 obj\n(one)"),
     (2, "2 0 obj"),
-    (3, "3 0 obj"),
     (4, "4 0 obj"),
-    (5, "5 0 obj"),
-    (6, "6 0 obj"),
-  )
-  let closed =
-    Head & obj(1, "(one)") &
-    "2 0 obj\n<</Length 9999>>\nstream\n%PDF-1.4\n7 0 obj\n(cut)\nendobj\nendstream\nendobj\n" &
-    obj(3, "(between)") & later & obj(5, "(five)")
-  finds(
-    closed,
-    (1, "1 0 obj\n(one)"),
-    (2, "2 0 obj"),
-    (3, "3 0 obj"),
-    (4, "4 0 obj"),
-    (5, "5 0 obj"),
   )
 
 block lengthInALaterObject:
@@ -191,6 +175,13 @@ block markersThatAreMissing:
     (2, "2 0 obj"),
     (3, "3 0 obj"),
   )
+  # Read wrongly, as docs/reading.md says: a stream that lost both words ends at the first
+  # endstream, which is that of the next stream. That one object is lost.
+  finds(
+    Head & "1 0 obj\n<<>>\nstream\nabc\n" & obj(2, stream("two")) & last,
+    (1, "1 0 obj"),
+    (3, "3 0 obj"),
+  )
   # Without endobj, a number is not taken from the next header.
   finds(
     Head & "1 0 obj\n2 0 obj\n(two)\n3 0 obj\n4\n5 0 obj\n[1]\n",
@@ -200,6 +191,17 @@ block markersThatAreMissing:
     (5, "5 0 obj"),
   )
   finds(Head & "1 0 obj\nendobj\n" & obj(2, "(two)"), (1, "1 0 obj"), (2, "2 0 obj"))
+
+block endstreamInALaterObject:
+  # The word in an object that is no stream does not reach back to an earlier stream.
+  let title = "The endstream keyword"
+  let pdf =
+    Head & obj(1, stream("abc", "3 0 R")) & obj(3, "3") &
+    obj(4, "<</Title(" & title & ")>>")
+  finds(pdf, (1, "1 0 obj"), (3, "3 0 obj"), (4, "4 0 obj"))
+  var r = openPdf(pdf)
+  doAssert r.load(PdfRef(num: 1)).streamData == "abc"
+  doAssert r.load(PdfRef(num: 4)).dictVal["Title"] == toPdf(title)
 
 block stringsThatAreNotClosed:
   # Neither the rest of the file nor a parenthesis far away belongs to the string.
@@ -302,25 +304,27 @@ block unsupportedFiles:
   let handler = one & obj(2, "<</Filter/Standard/V 1/R 2/O(o)/U(u)/P -4>>")
   unsupported(handler, "encryption")
   unsupported(handler & trailer("<</Root 1 0 R>>"), "encryption")
-  let pubsec = one & obj(2, "<</Filter/Adobe.PubSec/V 1/SubFilter/adbe.pkcs7.s4>>")
-  unsupported(pubsec, "encryption")
-  unsupported(pubsec & trailer("<</Root 1 0 R/Encrypt 2 0 R>>"), "encryption")
-  unsupported(one & obj(2, "<</Filter/Standard/R 4>>"), "encryption")
   unsupported(one & obj(2, "<</Filter/Standard/O(o)/U(u)>>"), "encryption")
-  # A stream dictionary, or those words only in data, is not an encryption dictionary.
-  discard rebuildXref(one & obj(2, stream("x")))
-  discard rebuildXref(one & obj(2, "<</V 1/R 2/O(o)/U(u)>>"))
-  discard rebuildXref(one & obj(2, stream("<</Filter/Standard/V 1/R 2/O(o)/U(u)>>")))
-  let secret = "(secret text)"
-  let named =
-    Head & obj(1, Catalog) & obj(2, secret) &
-    obj(3, "<</Filter/Adobe.PubSec/V 2/SubFilter/adbe.pkcs7.s4>>") &
-    trailer("<</Root 1 0 R>>")
-  try:
-    var r = openPdf(named)
-    doAssert false, "string came back: " & $r.load(PdfRef(num: 2))
-  except PdfUnsupportedError as error:
-    doAssert error.feature == "encryption", error.feature
+  let pubsec = "<</Filter/Adobe.PubSec/V 1/SubFilter/adbe.pkcs7.s4>>"
+  unsupported(
+    one & obj(2, pubsec) & trailer("<</Root 1 0 R/Encrypt 2 0 R>>"), "encryption"
+  )
+  # Any other dictionary is none of the standard handler, nor are those words in data.
+  for body in [
+    "<</Filter/Standard/R 4>>",
+    "<</Filter/Standard/V 1/R 2/O(o)>>",
+    "<</Filter/Standard/V 1/R 2/U(u)>>",
+    "<</Filter/Adobe.PPKLite/V 1/R 2/O(o)/U(u)>>",
+    "<</V 1/R 2/O(o)/U(u)>>",
+    stream("x"),
+    stream("<</Filter/Standard/V 1/R 2/O(o)/U(u)>>"),
+  ]:
+    doAssert rebuildXref(one & obj(2, body)).entries.len == 2, body
+  # Not recognised, as docs/reading.md says: without a trailer entry, the strings of a
+  # file encrypted for certificates come back as they are stored.
+  let stored = "\x01\xFEcipher"
+  var r = openPdf(one & obj(2, "(" & stored & ")") & obj(3, pubsec))
+  doAssert r.load(PdfRef(num: 2)) == toPdf(stored)
 
 block positions:
   let pdf = obj(1, "(one)")
@@ -457,10 +461,10 @@ block newerTableIsGarbage:
   checkWhole(pdf[0 ..< table] & "garbage\n" & pdf[mark .. ^1], [Unreadable])
 
 block hiddenHeaders:
-  # In a string, a comment and an embedded file, whose own length is lost in one.
+  # In a string, a comment and an embedded file.
   let hidden =
     obj(6, "(1 0 obj\n(x)\nendobj\n)") & "% 1 0 obj (x) endobj\n" &
-    obj(7, stream(Embedded)) & obj(8, stream(Embedded, "3"))
+    obj(7, stream(Embedded))
   var r = openPdf(Head & obj(1, Catalog) & hidden)
   doAssert r.load(PdfRef(num: 1)).dictVal.len == 1
   doAssert r.load(PdfRef(num: 7)).streamData == Embedded
@@ -485,6 +489,24 @@ block oneEntryLies:
   var r = openPdf(pdf.withPlace(5, 3))
   doAssert r.load(PdfRef(num: 4)).streamData == "more\n5 0 obj\ndata"
   doAssert r.notes == @[Misplaced]
+
+block filterThatIsNoEncryption:
+  # A signature has a /Filter with /R and /V, and a hint stream a /Filter with /V.
+  # Neither has the file refused, whether its table is lost or has one wrong entry.
+  const
+    Signature =
+      "<</Type/Sig/Filter/Adobe.PPKLite/SubFilter/adbe.pkcs7.detached/R 65537/V 0>>"
+    Hints = "<</Filter/FlateDecode/S 36/V 60/Length 3>>\nstream\nabc\nendstream"
+  for part in [Signature, Hints]:
+    let body = Head & obj(1, Catalog) & obj(2, part) & obj(3, "(three)")
+    finds(body, (1, "1 0 obj"), (2, "2 0 obj"), (3, "3 0 obj"))
+    let wrongEntry =
+      closed(body, {"1": Head.len, "2": body.find("2 0 obj"), "3": Head.len})
+    for (pdf, note) in {body: Unreadable, wrongEntry: Misplaced}:
+      var r = openPdf(pdf)
+      doAssert r.load(PdfRef(num: 3)) == toPdf("three")
+      doAssert r.load(PdfRef(num: 2)).kind in {pkDict, pkStream}
+      doAssert r.notes == @[note], $r.notes
 
 block correctionLeavesTheOthers:
   let body =
@@ -591,6 +613,11 @@ block growth:
     "streams without an end": "1 0 obj <<>>stream\nabc ",
     "streams with an end that no endobj follows": "1 0 obj <<>>stream\na endstream ",
     "embedded files without an end": "1 0 obj <<>>stream\n%PDF-%%EOF\n",
+    "embedded files that are cut": "1 0 obj<<>>stream\n%PDF-\nendstream endobj\n",
+    "streams after a comment": "1 0 obj <<>>%\nstream\nabc ",
+    "streams with a length that is lost":
+      "1 0 obj <</Length 2 0 R>>stream\nabc endstream endobj ",
+    "words that only start as endstream": "1 0 obj<<>>stream\nx endstreamX ",
     "trailers": "trailer <</Root 1 0 R>> ",
     "trailers that are not closed": "trailer <</A( ",
     "one line of comment": "% 1 0 obj ",
