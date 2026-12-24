@@ -10,11 +10,164 @@
 ## string in the locked transitive requirement case.
 ## Without `run`'s leak assertion, a leak on a path where the tool is expected to fail
 ## passed, its exit code taken for the refusal.
+##
+## Submodules, on local repositories: fetched (nested ones too) in the clone `sync` or `add`
+## has just made, never in a folder that was there, and `check` names one that is off.
+## Seen to fail: without either call of fetchSubmodules or without --recursive (files
+## missing); without `if fresh` in sync, or with a fetch where `add` reuses a folder (the
+## user's commit left, their file overwritten); without either .gitmodules test (a git call
+## more, which fails outside a repository); without the `-`, the `+` or the exit code in
+## submoduleProblems (check passes, or does not name the link).
 
-import std/[json, os, osproc, strutils]
+import std/[json, os, osproc, sequtils, strutils]
 
 type Dep = tuple[key, url, nimble: string]
   ## nimble: the package's own nimble text ("" = none)
+
+proc git(dir: string, args: varargs[string]): string {.discardable.} =
+  ## Runs git in `dir` as a test user; returns its trimmed output.
+  let all =
+    @["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t"] &
+    @["-c", "init.defaultBranch=main"] & @args
+  let (output, code) = execCmdEx("git " & all.map(quoteShell).join(" "))
+  doAssert code == 0, all.join(" ") & ":\n" & output
+  output.strip
+
+proc commitFile(repo, name, text: string): string {.discardable.} =
+  ## Commits `name` holding `text`, with all else that changed, in `repo` (made when it is
+  ## not there); returns the commit. No line end in `text`: git may change it on Windows.
+  if not dirExists(repo):
+    createDir(repo)
+    git(repo, "init", "-q")
+  writeFile(repo / name, text)
+  git(repo, "add", "-A")
+  git(repo, "commit", "-q", "-m", name)
+  git(repo, "rev-parse", "HEAD")
+
+proc lockAt(root, url, commit: string) =
+  ## A project in `root` that locks the package at `url`, in deps/vendor, at `commit`.
+  createDir(root)
+  let cfg = [
+    "############# begin Atlas config section ##########", "--noNimblePath",
+    "--path:\"deps/vendor\"", "############# end Atlas config section   ##########", "",
+  ]
+  let item = %*{"dir": "$deps/vendor", "url": url, "commit": commit, "version": ""}
+  writeFile(root / "atlas.lock", $ %*{"items": {"vendor": item}, "nimcfg": cfg})
+  writeFile(root / "nim.cfg", cfg.join("\n"))
+
+type
+  Tool = proc(command, root: string): (string, int)
+    ## Runs the tool on the project in `root`; returns its output and exit code.
+  Package = object
+    ## The package vendor has the submodule csrc, which has the submodule nested.
+    vendor, sources, inner: string ## the repositories
+    first, second: string ## vendor's commits
+    code: string
+      ## the commit of csrc that `first` links; `second` links the default head
+
+proc makePackage(base: string): Package =
+  result = Package(
+    vendor: base & "/vendor", sources: base & "/sources", inner: base & "/inner"
+  )
+  commitFile(result.inner, "n.c", "inner")
+  commitFile(result.sources, "code.c", "one")
+  git(result.sources, "submodule", "add", "-q", result.inner, "nested")
+  result.code = commitFile(result.sources, "code.c", "one, nested")
+  commitFile(result.sources, "code.c", "two")
+  commitFile(result.vendor, "vendor.nimble", "")
+  git(result.vendor, "submodule", "add", "-q", result.sources, "csrc")
+  git(result.vendor / "csrc", "checkout", "-q", result.code)
+  result.first = commitFile(result.vendor, "v", "first")
+  git(result.vendor / "csrc", "checkout", "-q", "main")
+  result.second = commitFile(result.vendor, "v", "second")
+
+proc checkNames(tool: Tool, root, what: string) =
+  ## `check` fails, names `what` and says what to do.
+  let (o, c) = tool("check", root)
+  doAssert c == 1 and what in o and "move deps/vendor aside" in o, what & ":\n" & o
+  doAssert "delete" notin o, o
+
+proc testNewClones(tool: Tool, p: Package, root: string) =
+  ## `sync` at a commit that is not the default head, and `add`, with --dry and without.
+  lockAt(root, p.vendor, p.first)
+  let csrc = root / "deps" / "vendor" / "csrc"
+  var (o, c) = tool("sync", root)
+  doAssert c == 0 and readFile(csrc / "code.c") == "one, nested", o
+  doAssert readFile(csrc / "nested" / "n.c") == "inner", o
+  (o, c) = tool("check", root)
+  doAssert c == 0, "a package just synced:\n" & o
+
+  let added = root & "-added"
+  createDir(added / "deps")
+  writeFile(added / "atlas.lock", "{}")
+  (o, c) = tool("add " & quoteShell(p.vendor) & " --dry", added)
+  doAssert c == 0 and toSeq(walkDir(added / "deps")).len == 0, o
+  (o, c) = tool("add " & quoteShell(p.vendor), added)
+  doAssert c == 0 and readFile(added / "deps/vendor/csrc/code.c") == "two", o
+  doAssert readFile(added / "deps/vendor/csrc/nested/n.c") == "inner", o
+  (o, c) = tool("check", added)
+  doAssert c == 0, "a package just added:\n" & o
+
+proc testExistingFolder(tool: Tool, p: Package, root: string) =
+  ## In a folder that was there, what the user has in a submodule stays: a commit on no
+  ## branch, and a file in an emptied one.
+  lockAt(root, p.vendor, p.first)
+  let vendor = root / "deps" / "vendor"
+  let csrc = vendor / "csrc"
+  var (o, c) = tool("sync", root)
+  doAssert c == 0, o
+  let mine = commitFile(csrc, "code.c", "mine")
+  (o, c) = tool("sync", root)
+  doAssert c == 0 and git(csrc, "rev-parse", "HEAD") == mine, o
+  tool.checkNames(root, "+" & mine & " csrc")
+
+  git(vendor, "submodule", "deinit", "-q", "-f", "csrc")
+  createDir(csrc)
+  writeFile(csrc / "code.c", "own")
+  (o, c) = tool("sync", root)
+  doAssert c == 0 and readFile(csrc / "code.c") == "own", "sync, same commit:\n" & o
+  tool.checkNames(root, "-" & p.code & " csrc")
+  lockAt(root, p.vendor, p.second)
+  (o, c) = tool("sync", root)
+  doAssert c == 0 and "moved vendor" in o, o
+  doAssert readFile(csrc / "code.c") == "own", "sync, another commit:\n" & o
+
+  writeFile(root / "atlas.lock", "{}")
+  for dry in [" --dry", ""]:
+    (o, c) = tool("add " & quoteShell(p.vendor) & dry, root)
+    doAssert c == 0 and "reuse deps/vendor" in o, o
+    doAssert readFile(csrc / "code.c") == "own", "add" & dry & ", reused:\n" & o
+  tool.checkNames(root, " csrc")
+
+  # A link that .gitmodules does not know: git cannot tell, so check does not pass.
+  git(vendor, "update-index", "--add", "--cacheinfo", "160000," & p.code & ",lost")
+  tool.checkNames(root, "lost")
+
+proc testNoSubmodules(tool: Tool, p: Package, root: string) =
+  ## A package without submodules costs no git call more.
+  lockAt(root, p.inner, git(p.inner, "rev-parse", "HEAD"))
+  let trace = root & "-trace"
+  putEnv("GIT_TRACE", trace)
+  let (syncOut, syncCode) = tool("sync", root)
+  let (checkOut, checkCode) = tool("check", root)
+  delEnv("GIT_TRACE")
+  doAssert syncCode == 0 and checkCode == 0, syncOut & checkOut
+  let calls = readFile(trace)
+  doAssert "clone" in calls and "submodule" notin calls, calls
+
+proc testFailedFetch(tool: Tool, p: Package, root: string) =
+  ## Submodules that cannot be fetched: `add` leaves nothing; `sync` fails, and `check`
+  ## names what its clone lacks.
+  moveDir(p.sources, p.sources & "-gone")
+  createDir(root / "deps")
+  writeFile(root / "atlas.lock", "{}")
+  var (o, c) = tool("add " & quoteShell(p.vendor), root)
+  doAssert c == 1 and "nothing was changed" in o, o
+  doAssert toSeq(walkDir(root / "deps")).len == 0, "a failed add left its clone"
+  lockAt(root, p.vendor, p.first)
+  (o, c) = tool("sync", root)
+  doAssert c == 1 and "submodule update" in o, o
+  tool.checkNames(root, "-" & p.code & " csrc")
 
 proc main() =
   let fx = getTempDir() / "nimPDFio-tdeps-" & $getCurrentProcessId()
@@ -241,6 +394,16 @@ proc main() =
     )
     doAssert c != 0 and "foo~ is already in the lock" in o,
       "add did not keep the trailing tilde:\n" & o
+
+    # Submodules: git refuses local ones unless told, and then has no network either.
+    putEnv("GIT_ALLOW_PROTOCOL", "file")
+    let onProject: Tool = proc(command, root: string): (string, int) =
+      run(command & " --root:" & quoteShell(root))
+    let package = makePackage(fx.replace('\\', '/') & "/sub")
+    testNewClones(onProject, package, fx / "new")
+    testExistingFolder(onProject, package, fx / "existing")
+    testNoSubmodules(onProject, package, fx.replace('\\', '/') & "/plain")
+    testFailedFetch(onProject, package, fx / "failed")
   finally:
     removeDir(fx)
 
