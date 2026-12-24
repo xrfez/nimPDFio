@@ -246,9 +246,13 @@ proc readTable(
 ): PdfDict =
   ## Reads the subsections after `xref` and returns the trailer that follows them.
   var ahead = pos
-  while not nextToken(data.bytes, ahead, limits).isKeyword("trailer"):
+  # Read outside the condition: Nim 2.4.2 never frees what a call there had put into its
+  # result when it raises.
+  var token = nextToken(data.bytes, ahead, limits)
+  while not token.isKeyword("trailer"):
     table.readSubsection(data, pos, section, limits)
     ahead = pos
+    token = nextToken(data.bytes, ahead, limits)
   pos = ahead
   var nulInName = false
   let trailer = parseObject(data.bytes, pos, limits, nulInName)

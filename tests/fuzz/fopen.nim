@@ -78,6 +78,12 @@ proc objectStreamSeed(): string =
     rows.add row(2, 2, i)
   result = streamTable(body, rows, "/Index[1 2 4 4]/Root 4 0 R")
 
+func brokenTableSeed(): string =
+  ## A table that breaks off inside a string, where a row or the trailer has to stand.
+  let body = "%PDF-1.4\n1 0 obj\n(one)\nendobj\n"
+  body & "xref\n0 1\n0000000000 65535 f \n(a string that never ends\nstartxref\n" &
+    $body.len & "\n%%EOF\n"
+
 proc pageSeed(): string =
   var d = initPdfDocument("Title")
   d.addPage(PageSize(width: 10, height: 20), "0 0 m")
@@ -85,8 +91,8 @@ proc pageSeed(): string =
   result = d.take()
 
 proc openSeeds*(): seq[string] =
-  ## Small files made by the writer, two with tables that are streams, and one with an
-  ## object stream.
+  ## Small files made by the writer, two with tables that are streams, one with an object
+  ## stream, and one with a damaged table.
   @[
     objectsSeed(),
     updatedSeed(),
@@ -94,6 +100,7 @@ proc openSeeds*(): seq[string] =
     streamTableSeed(),
     hybridSeed(),
     objectStreamSeed(),
+    brokenTableSeed(),
   ]
 
 proc tryOpen(data: string, options: PdfLimits): Option[PdfReader] {.raises: [].} =
