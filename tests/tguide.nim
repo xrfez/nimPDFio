@@ -6,6 +6,8 @@
 ## is outside the scan.
 ## Removing the checks for file operation names, the writeFile allowance or leading tabs
 ## and spaces makes example_rules fail. Refusing file access in fragments fails it too.
+## Refusing open with fmWrite on saving pages fails example_rules. Allowing open there
+## without fmWrite, or allowing it on other pages, fails it too.
 ## A `nim fragment` block is a whole program that is compiled and never run, so it may
 ## name a file of the reader's. Full Nim blocks are compiled and run.
 ## Without the leading blank lines, the compiler reports the temporary file's line.
@@ -36,12 +38,23 @@ const
 
 func namesFileOperation(line, page: string): bool =
   # This also catches command calls, UFCS and references to the proc without parentheses.
+  let maySave = page in WriteFilePages
+  var opensFile, writesMode = false
   for (token, isIdentifier) in line.tokenize(IdentChars + {'\x80' .. '\xFF'}):
     if isIdentifier:
-      let name = token.normalize()
-      if name in ["readfile", "open", "newfilestream"] or
-          (name == "writefile" and page notin WriteFilePages):
+      case token.normalize()
+      of "readfile", "newfilestream":
         return true
+      of "writefile":
+        if not maySave:
+          return true
+      of "open":
+        opensFile = true
+      of "fmwrite":
+        writesMode = true
+      else:
+        discard
+  result = opensFile and not (maySave and writesMode)
 
 func codeIndent(line: string): bool =
   var spaces = 0
@@ -150,6 +163,7 @@ block example_rules:
   let read = "discard read_file (\"report.pdf\")"
   let write = "\"report.pdf\".writeFile(bytes)"
   let openFile = "let f = system.open(path, fmRead)"
+  let openWrite = "let f = system.open(path, fmWrite)"
   let stream = "let f = newFileStream path"
   let input = [
     (Guide, read, FileProblem),
@@ -161,6 +175,10 @@ block example_rules:
     (OtherWritingGuide, write, FileProblem),
     (NimPage.name, read, FileProblem),
     (SavingGuide, openFile, FileProblem),
+    (SavingGuide, "let f = open(path)", FileProblem),
+    (SavingGuide, openWrite, ""),
+    (NimPage.name, openWrite, ""),
+    (OtherWritingGuide, openWrite, FileProblem),
     (SavingGuide, stream, FileProblem),
     (Guide, "discard openPdf(bytes)", ""),
   ]

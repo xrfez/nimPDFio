@@ -19,7 +19,7 @@ is 8½ × 11 inches. The origin is at the lower left. Increasing `x` moves right
 increasing `y` moves up. The `y` you pass to `text` is the text baseline, so the
 program subtracts from it to move down the rows.
 
-```nim fragment
+```nim
 import nimPDFio
 
 const
