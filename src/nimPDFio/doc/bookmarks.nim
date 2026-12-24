@@ -14,9 +14,10 @@ type
       ## 0 for the outermost ones. A bookmark stands below the nearest one before it whose
       ## level is one less.
     isOpen*: bool ## Whether the bookmarks below it show before anybody opens it.
-    bold*, italic*: bool
+    bold*: bool ## Whether the title is drawn bold.
+    italic*: bool ## Whether the title is drawn italic.
     color*: Option[Rgb] ## Of the title. None when the file gives no usable one.
-    target*: Target
+    target*: Target ## Where it leads.
 
   Part = object ## A piece of the list.
     value: PdfObject
@@ -30,7 +31,6 @@ type
     found: seq[Bookmark]
     met: HashSet[PdfRef]
       ## The objects loaded so far as the root or a bookmark, or on the way to one.
-    nulls: HashSet[PdfRef] ## Those of them that led to nothing.
     waiting: seq[Step] ## The next one last, and at most one of each level.
     seen: Lookups ## What the bookmarks hold besides their targets.
     names: PdfNames
@@ -39,28 +39,15 @@ proc takeDict(walk: var Walk, r: var PdfReader, next: sink Part): Part =
   ## Looks up the root of the list or a bookmark. It is null where a chain ends: with a
   ## note when what stands there is no dictionary or was used before.
   result = next
-  # Not by `lookUp`: many references can lead to one large or damaged object, which must
-  # not be parsed for each of them.
-  var passed: seq[PdfRef] = @[]
-  while result.value.kind == pkRef:
-    let at = result.value.refVal
-    result = Part(num: at.num)
-    passed.add at
-    if at notin walk.nulls:
-      if walk.met.containsOrIncl(at):
-        r.addNote(nkBookmarkRepeated, at.num)
-      else:
-        try:
-          result.value = r.load(at)
-        except PdfSyntaxError, PdfLimitError:
-          r.addNote(nkObjectUnreadable, at.num)
-  if passed.len == 0:
+  if result.value.kind == pkRef:
+    # One walk with titles and colours, so a damaged object is parsed once for the file.
+    var found = walk.seen.followChain(r, move(result.value), walk.met, checkMet = true)
+    result.num = found.id.num
+    result.value = move(found.value)
+  else:
     # It was copied out of all that it stands in.
     walk.seen.count(r, result.value.memoryBytes)
-  if result.value.kind == pkNull:
-    for at in passed:
-      walk.nulls.incl at
-  elif result.value.kind != pkDict:
+  if result.value.kind != pkNull and result.value.kind != pkDict:
     r.addNote(nkBookmarkList, result.num)
     result.value = toPdf()
 
@@ -102,16 +89,20 @@ func share(value: PdfObject): float64 =
 proc readColor(walk: var Walk, r: var PdfReader, item: Part): Option[Rgb] =
   let color = walk.entry(r, item, "C")
   result = none(Rgb)
+  var noted = color.num
   if color.value.kind == pkArray and color.value.arrayVal.len == 3:
     var shares: array[3, float64]
     var areUsable = true
     for i, value in color.value.arrayVal:
-      shares[i] = walk.seen.peek(r, value).value.share
+      let found = walk.seen.peek(r, value)
+      shares[i] = found.value.share
+      if shares[i] notin 0.0 .. 1.0 and found.id.num != 0:
+        noted = found.id.num
       areUsable = areUsable and shares[i] in 0.0 .. 1.0
     if areUsable:
       result = some(Rgb(red: shares[0], green: shares[1], blue: shares[2]))
   if result.isNone and color.value.kind != pkNull:
-    r.addNote(nkBookmarkEntry, color.num)
+    r.addNote(nkBookmarkEntry, noted)
 
 func textBytes(target: Target): int =
   ## What the texts of a target take. They can come from a small packed object.
@@ -162,11 +153,11 @@ proc bookmarks*(r: var PdfReader, pages: PdfPages): seq[Bookmark] =
   ## the same reader.
   ## Only `/First` and `/Next` are followed, and each bookmark is listed once. A chain ends
   ## where it leads to one listed before or to something that is no bookmark: what would
-  ## follow there cannot be reached, and the rest of the list goes on. Bookmarks below
-  ## `maxDepth` levels are left out. An unusable title, colour, style or open state counts
-  ## as absent. Each of these adds a note, but for a null or missing object, which ends a
-  ## chain like no entry at all. What is wrong with a target is told by its `faults`, and
-  ## the bookmark is there all the same.
+  ## follow there cannot be reached, and the rest of the list goes on. A bookmark at a
+  ## 0-based level at or past `maxDepth` is left out. An unusable title, colour, style or
+  ## open state counts as absent. Each of these adds a note, but for a null or missing
+  ## object, which ends a chain like no entry at all. What is wrong with a target is told
+  ## by its `faults`, and the bookmark is there all the same.
   ## Raises `PdfLimitError` when the list with all that was looked up for it exceeds
   ## `maxTargetBytes`, or when that is so for its targets, `PdfSyntaxError` when the file
   ## has no catalog, and `PdfUnsupportedError` like `lookUp`.

@@ -402,6 +402,34 @@ Sets both opacities inside `saved`. Values outside the range from 0 to 1 inclusi
 
 Raises: PdfValueError.
 
+## nimPDFio/doc/bookmarks
+
+### `Bookmark`
+
+```text
+Bookmark = object
+  title*: string             ## Valid UTF-8, with any line ends it has. Empty when the file gives no usable one.
+  level*: int ## 0 for the outermost ones. A bookmark stands below the nearest one before it whose
+              ## level is one less.
+  isOpen*: bool              ## Whether the bookmarks below it show before anybody opens it.
+  bold*: bool                ## Whether the title is drawn bold.
+  italic*: bool              ## Whether the title is drawn italic.
+  color*: Option[Rgb]        ## Of the title. None when the file gives no usable one.
+  target*: Target            ## Where it leads.
+```
+
+One line of the list. Construct with `bookmarks`.
+
+### `bookmarks`
+
+```text
+proc bookmarks(r: var PdfReader; pages: PdfPages): seq[Bookmark]
+```
+
+Lists the bookmarks from the catalog's `/Outlines` in the order in which a viewer shows them when all are open. Empty when the file has none. `pages` must belong to the same reader. Only `/First` and `/Next` are followed, and each bookmark is listed once. A chain ends where it leads to one listed before or to something that is no bookmark: what would follow there cannot be reached, and the rest of the list goes on. A bookmark at a 0-based level at or past `maxDepth` is left out. An unusable title, colour, style or open state counts as absent. Each of these adds a note, but for a null or missing object, which ends a chain like no entry at all. What is wrong with a target is told by its `faults`, and the bookmark is there all the same. Raises `PdfLimitError` when the list with all that was looked up for it exceeds `maxTargetBytes`, or when that is so for its targets, `PdfSyntaxError` when the file has no catalog, and `PdfUnsupportedError` like `lookUp`.
+
+Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError.
+
 ## nimPDFio/doc/catalog
 
 ### `PdfCatalog`
@@ -774,7 +802,8 @@ FilePlace = object
                 ## gives it as Unicode, and otherwise the bytes that stand there.
   page*: Option[int]         ## Counted from 0. None when only `name` can tell it.
   name*: string              ## The bytes of a name to look up in that file. Empty for a `page`.
-  place*: PagePlace
+  place*: PagePlace ## The part of that page to show. The default, which leaves the window as it is, when
+                    ## there is no usable view (`tfViewWrong`) and when `name` tells the place.
 ```
 
 A place in another PDF file.
@@ -812,7 +841,9 @@ TargetKind = enum
 
 ```text
 Target = object
-  faults*: set[TargetFault]
+  faults*: set[TargetFault] ## What was wrong with it. Empty for a sound one. Without a usable view it holds
+                            ## `tfViewWrong`, and the place is then the default, whose `pvXyz` without numbers
+                            ## does not come from the file.
   case kind*: TargetKind
   of tgNone:
     name*: string ## The bytes of what a fault is about: the name of the place, or else the kind of
@@ -1412,7 +1443,10 @@ PdfLimits = object
   maxLayerTextBytes*: int = 16777216 ## The names and labels of all layers together, as stored in the file.
   maxLayerSearch*: int = 10000000 ## Things looked at in the search for layers that no list names. The search ends
                                   ## there with the note `nkLayerSearchCut` and raises no error.
-  maxTargetBytes*: int = 536870912 ## Approximate memory of the objects looked up for the named places of a file.
+  maxTargetBytes*: int = 536870912 ## Approximate memory of the objects looked up for the named places of a file and
+                                   ## for all targets read with them. An object counts each time it is looked up.
+                                   ## Counted apart, it also bounds the list of bookmarks together with the titles,
+                                   ## colours and other entries looked up for it.
   maxGlyphs*: int = 65535    ## Glyphs in one font program.
   maxFontEntries*: int = 1000000 ## Entries read from the lists of one font.
   maxCmapEntries*: int = 262144 ## Mappings and code space ranges in one character map.
@@ -1834,6 +1868,17 @@ func `==`(a, b: PdfObject): bool
 ```
 
 Raises nothing.
+
+## nimPDFio/paint/color
+
+### `Rgb`
+
+```text
+Rgb = object
+  red*, green*, blue*: float64
+```
+
+A colour of the screen (sRGB), each part 0 to 1.
 
 ## nimPDFio/read/unpack
 
@@ -2299,7 +2344,7 @@ PdfNoteKind = enum
   nkInfoWrong = "/Info leads to no dictionary, so it gives nothing",
   nkInfoText = "an entry of /Info is no text string, or is partly unreadable",
   nkInfoDate = "a date in /Info is no date, so only its text is given", nkLangWrong = "the catalog\'s /Lang is no text string, or is partly unreadable",
-  nkVersionWrong = "the header or the catalog\'s /Version gives no version"
+  nkVersionWrong = "the header or the catalog\'s /Version gives no version", nkBookmarkList = "the list of bookmarks ends early at something that is no dictionary", nkBookmarkEntry = "the title, colour, style or open state of the bookmark is not wholly usable", nkBookmarkRepeated = "the list of bookmarks leads back to an object already used, and ends there", nkBookmarkDepth = "what stands below the bookmark is nested too deep and is left out"
 ```
 
 The faults a reader works around instead of refusing the file. The text of each says to a user what is wrong. At most one `nkRebuilt` note is given for a file.

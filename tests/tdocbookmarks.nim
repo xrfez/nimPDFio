@@ -1,34 +1,36 @@
 ## Before the module existed, importing it failed. Each line is one guard removed alone,
 ## and the case that failed first.
 ##
-## removed own number of an object (bookmarks.nim:47): openOrClosed
-## removed object that led to nothing (bookmarks.nim:49): freedObjects
-## removed object used before (bookmarks.nim:50): circles
-## removed damaged object caught (bookmarks.nim:55): noItems
-## removed object beyond a limit caught (bookmarks.nim:55): objectBeyondALimit
-## removed what is written in place counted (bookmarks.nim:57): nestedInPlace
-## removed way to nothing remembered whole (bookmarks.nim:61): freedObjects
-## removed what is no dictionary noted (bookmarks.nim:63): noItems
-## removed own number of a wrong entry (bookmarks.nim:70): titles
-## removed title is a string (bookmarks.nim:76): openOrClosed
-## removed note on unreadable bytes (bookmarks.nim:78): titles
-## removed note on a title of another kind (bookmarks.nim:81): titles
-## removed note on a wrong number (bookmarks.nim:89): openOrClosed
-## removed /C is an array (bookmarks.nim:105): orderAndLevels
-## removed three numbers in /C (bookmarks.nim:105): colors
-## removed numbers from 0 to 1 (bookmarks.nim:110): colors
-## removed note on a wrong colour (bookmarks.nim:113): colors
-## removed name of a target counted (bookmarks.nim:120): textsLimited
-## removed file and place counted, each (bookmarks.nim:122): textsLimited
-## removed address counted (bookmarks.nim:124): textsLimited
-## removed command counted (bookmarks.nim:126): textsLimited
-## removed program counted (bookmarks.nim:128): textsLimited
-## removed /Count above 0 (bookmarks.nim:141): openOrClosed
-## removed bookmark, title and target counted, each (bookmarks.nim:147): textsLimited
-## removed null leads nowhere (bookmarks.nim:153): deepList
-## removed maxDepth (bookmarks.nim:154): deepList
-## removed root is a dictionary (bookmarks.nim:177): noList
-## removed bookmark is a dictionary (bookmarks.nim:182): circles
+## removed own number of an object (bookmarks.nim:45): openOrClosed
+## removed object that led to nothing (nametree.nim:60): freedObjects
+## removed object used before (nametree.nim:62): circles
+## removed damaged object caught (nametree.nim:70): noItems
+## removed object beyond a limit caught (nametree.nim:70): objectBeyondALimit
+## removed what is written in place counted (bookmarks.nim:49): nestedInPlace
+## removed way to nothing remembered whole (nametree.nim:77): freedObjects
+## removed what is no dictionary noted (bookmarks.nim:51): noItems
+## removed own number of a wrong entry (bookmarks.nim:57): titles
+## removed title is a string (bookmarks.nim:63): openOrClosed
+## removed note on unreadable bytes (bookmarks.nim:65): titles
+## removed note on a title of another kind (bookmarks.nim:68): titles
+## removed note on a wrong number (bookmarks.nim:76): openOrClosed
+## removed /C is an array (bookmarks.nim:93): orderAndLevels
+## removed three numbers in /C (bookmarks.nim:93): colors
+## removed numbers from 0 to 1 (bookmarks.nim:101): colors
+## removed note on a wrong colour (bookmarks.nim:105): colors
+## removed component's number (bookmarks.nim:100): colors
+## removed every reference of a chain (nametree.nim:77): oneObjectNamedOften
+## removed name of a target counted (bookmarks.nim:111): textsLimited
+## removed file and place counted, each (bookmarks.nim:113): textsLimited
+## removed address counted (bookmarks.nim:115): textsLimited
+## removed command counted (bookmarks.nim:117): textsLimited
+## removed program counted (bookmarks.nim:119): textsLimited
+## removed /Count above 0 (bookmarks.nim:132): openOrClosed
+## removed bookmark, title and target counted, each (bookmarks.nim:138): textsLimited
+## removed null leads nowhere (bookmarks.nim:144): deepList
+## removed maxDepth (bookmarks.nim:145): deepList
+## removed root is a dictionary (bookmarks.nim:168): noList
+## removed bookmark is a dictionary (bookmarks.nim:173): circles
 ##
 ## Following references by `lookUp` as well parsed one object for every bookmark that led
 ## to it: oneObjectBehindManyReferences. A walk that calls itself for each level ended in
@@ -263,8 +265,9 @@ block colors:
     "/C 1", "/C[0 null 0]",
   ]:
     doAssert only(entries, [EntryWrong]).color.isNone, entries
-  # An array of its own, whose last number is 42.
-  doAssert only("/C 9 0 R", [note(nkBookmarkEntry, 9)]).color.isNone
+  # An array of its own, whose last number is 42: the note is that component.
+  doAssert only("/C 9 0 R", [note(nkBookmarkEntry, 8)]).color.isNone
+  doAssert only("/C[1 0 8 0 R]", [note(nkBookmarkEntry, 8)]).color.isNone
 
 block styles:
   for (entries, italic, bold) in [
@@ -426,6 +429,33 @@ block nestedInPlace:
   for _ in 0 ..< 30:
     nested = "<</Next" & nested & ">>"
   limited(fileWith("/Outlines<</First" & nested & ">>"), 1_000_000)
+
+block oneObjectNamedOften:
+  # Eight titles lead to one object beyond a limit. The last title is that object, so a
+  # second parse would be counted again and pass maxTargetBytes.
+  const Count = 8
+  let damaged = int32(7 + 2 * Count - 1)
+  var refs: seq[string] = @[]
+  for i in 0 ..< Count - 1:
+    refs.add $damaged & " 0 R"
+  refs.add "(too long)"
+  let nullBytes = toPdf().memoryBytes
+  let room = (Count - 1) * nullBytes + Count * sizeof(Bookmark)
+  let (list, notes) = read(
+    chain(Count, "/Title #", refs), PdfLimits(maxStringBytes: 4, maxTargetBytes: room)
+  )
+  doAssert list.len == Count, "the object was parsed again"
+  for bookmark in list:
+    doAssert bookmark.title == ""
+  doAssert notes == @[note(nkObjectUnreadable, damaged)], "noted: " & $notes
+  # A chain that ends at nothing is the same walk. Missing and null add no note.
+  let gone = chain(2, "/Title #", @["11 0 R", "11 0 R"])
+  let ended = chain(2, "/Title #", @["11 0 R", "11 0 R", "null"])
+  let (quiet, quietNotes) = read(gone)
+  let (empty, emptyNotes) = read(ended)
+  doAssert quiet.len == 2 and quiet[0].title == "" and quiet[1].title == ""
+  doAssert empty.len == 2 and empty[0].title == "" and empty[1].title == ""
+  doAssert quietNotes.len == 0 and emptyNotes.len == 0
 
 block damagedObjectNamedOften:
   # It never is in the cache, so it would be parsed for each bookmark.

@@ -154,7 +154,7 @@ fault in a target is in its `faults`, and not in the notes.
 | `nkBookmarkRepeated` | The list leads back to a bookmark that it already has. It ends there, and each bookmark is listed once. |
 | `nkBookmarkDepth` | Bookmarks more than `maxDepth` levels deep, 64 by default, are left out. |
 | `nkBookmarkEntry` | An unusable colour, style or open state counts as absent. A title that is no text is empty, and unreadable bytes in one became U+FFFD. |
-| `nkObjectUnreadable` | A bookmark that is damaged or beyond a limit is left out, with what would follow it. |
+| `nkObjectUnreadable` | An unreadable object counts as null. The bookmark is left out, with what would follow it, only when it is that object. |
 
 The end of the list, or of one level, is not told apart from an object that the file does
 not have: neither adds a note.
