@@ -86,6 +86,8 @@
 ## damagedDescendant: list of descendants not empty (font.nim:79); descendant is a
 ##   dictionary (font.nim:81); absent descendant noted (font.nim:108); composite font
 ##   without its kind (font.nim:114).
+## pageValues: a font takes 1,024 (font.nim:143); a list takes from what is left
+##   (fontparts.nim:20).
 ## compositeLimits: cost of a list (cidvalues.nim:58); range backwards
 ##   (cidvalues.nim:76); cost of a range (cidvalues.nim:77); cost of an entry
 ##   (cidvalues.nim:111).
@@ -1364,6 +1366,26 @@ block nothingAllocated:
   # The counter runs only with the define in this file's .nims.
   discard newSeq[int](int(sum))
   doAssert getAllocStats() != asked, "allocations are not counted"
+
+block pageValues:
+  # N plain fonts raise below N x 1,024 and pass at N x 1,024. A list of 100 numbers
+  # takes 101 more, so 1,125 passes and 1,124 does not.
+  const Plain = "<</Subtype/Type1/BaseFont/Courier>>"
+  proc take(font: string, left, times: int) =
+    var r = openPdf(fileOf([font]))
+    var
+      bytesLeft = r.limits.maxDecodedStreamBytes
+      valuesLeft = left
+    for _ in 1 .. times:
+      discard r.loadFont(toPdf(PdfRef(num: 1)), bytesLeft, valuesLeft)
+
+  take(Plain, 2 * 1024, 2)
+  limited("maxResourceValues"):
+    take(Plain, 2 * 1024 - 1, 2)
+  let widths = "/W[1[" & "1 ".repeat(100) & "]]"
+  take(composite(widths), 1024 + 101, 1)
+  limited("maxResourceValues"):
+    take(composite(widths), 1024 + 100, 1)
 
 block fuzzTwin:
   for seed in fontSeeds():

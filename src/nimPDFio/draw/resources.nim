@@ -377,14 +377,21 @@ func `[]`*(fonts: PageFonts, index: int32): PdfFont {.inline.} =
   ## A font by the index that `font` gave, but not by `NoFont`.
   fonts.fonts[index]
 
-proc load(fonts: var PageFonts, r: var PdfReader, value: sink PdfObject): int32 =
+proc load(
+    fonts: var PageFonts, r: var PdfReader, budget: ValueBudget, value: sink PdfObject
+): int32 =
+  ## A font takes 1,024 from the page's `maxResourceValues`, then the entries of its lists.
+  ## What it does not use is handed back, also when loading it raises.
+  var valuesLeft = r.limits.maxResourceValues - budget.valuesRead
   try:
-    fonts.fonts.add r.loadFont(value, fonts.bytesLeft)
+    fonts.fonts.add r.loadFont(value, fonts.bytesLeft, valuesLeft)
     result = int32(fonts.fonts.high)
   except PdfLimitError:
     raise
   except PdfError:
     result = NoFont
+  finally:
+    budget.valuesRead = r.limits.maxResourceValues - valuesLeft
 
 proc findFont(
     res: var Resources, r: var PdfReader, fonts: var PageFonts, name: string
@@ -399,7 +406,7 @@ proc findFont(
   if key in fonts.known:
     result = fonts.known.getOrDefault(key)
   else:
-    result = fonts.load(r, move(found.value))
+    result = fonts.load(r, res.budget, move(found.value))
     if key.id.num != 0:
       fonts.known[key] = result
 

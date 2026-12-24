@@ -10,13 +10,17 @@ export CodeGlyph, CodeText, FontKind, FontPart, GlyphStatus, TextSource
 type Loading* = object ## What the reading of one font has met so far.
   missing*: set[FontPart]
   entriesLeft*: int
+  valuesLeft*: int ## What of `maxResourceValues` the font's lists may still take.
   bytesLeft*: int ## How much the streams of the font may still unpack to.
 
 proc spend*(state: var Loading, entries: int) =
-  ## Counts work on the font's lists against `maxFontEntries`.
+  ## Counts work on the font's lists against `maxFontEntries` and `maxResourceValues`.
   if entries > state.entriesLeft:
     raise limitError("maxFontEntries")
+  if entries > state.valuesLeft:
+    raise limitError("maxResourceValues")
   state.entriesLeft -= entries
+  state.valuesLeft -= entries
 
 func weight(value: PdfObject): int =
   ## How much there is to copy in a value, counted in elements and bytes.

@@ -24,13 +24,16 @@
 ## outOfReach: the pen, the transform, a width that is no number, a box out of reach
 ## limits: the letters of one operator, counted as they come
 ## fontsOnce: a font put into the list once, and the resources shared by page and form
+## fontsCountTogether: two fonts share one list (fontparts.nim:20); a font takes 1,024
+##   (font.nim:143); what a font does not use is handed back (resources.nim:371); a lone
+##   loadFont starts at the whole limit (font.nim:174)
 
 import std/[assertions, importutils, options, os, sequtils, strformat, strutils, syncio]
 import nimPDFio/[geometry, limits, objects, reader]
 import nimPDFio/doc/[layers, pages]
 import nimPDFio/draw/[interpret, list, resources]
 import nimPDFio/text/font
-import ./fuzz/[fdrawpage, ffontsfnt]
+import ./fuzz/[fdocpages, fdrawpage, ffontsfnt]
 
 const
   Plain = "<</Subtype/Type1/BaseFont/Courier/Encoding/WinAnsiEncoding>>"
@@ -453,8 +456,11 @@ block noShapes:
   for name in ["P", "T1", "C1", "T3"]:
     let d = page([At & &"/{name} 20 Tf (AA) Tj (A) Tj ET"])
     doAssert d.shown == @["AA 80 92", "A 104"], name & $d.shown
-    doAssert d.told == "2 text", name & d.told
-    doAssert d.list.glyphInfo.len == 1 and d.list.glyphInfo[0].outline == -1, name
+    # T1 and C1 name a TrueType file. It is read by its first bytes, so the shapes are there.
+    let missing = name in ["P", "T3"]
+    doAssert d.told == (if missing: "2 text" else: ""), name & d.told
+    doAssert d.list.glyphInfo.len == 1, name
+    doAssert (d.list.glyphInfo[0].outline == -1) == missing, name
   # Only what the font has no shape for is told.
   check("BT /W 20 Tf 80 100 Td <0001> Tj <0009> Tj ET", ["A 80", "? 90"], Lost)
 
@@ -575,3 +581,63 @@ block noAllocation:
     many = allocations(4000)
   # The pools double their room twice: items, runs, glyphs and what holds the content.
   doAssert many - few < 40, $few & " and " & $many
+
+block fontsCountTogether:
+  # Two fonts name one /W of 100 numbers. The limit sits between one reading and two.
+  func numbers(): string =
+    result = "[1["
+    for i in 1 .. 100:
+      result.add "1 "
+    result.add "]]"
+
+  func type0(widths: string): string =
+    "<</Subtype/Type0/BaseFont/F/Encoding/Identity-H/DescendantFonts[" &
+      "<</Subtype/CIDFontType2/BaseFont/F/W " & widths & ">>]>>"
+
+  proc draw(shows: string, limit: int, inPlace: bool) =
+    let widths =
+      if inPlace:
+        numbers()
+      else:
+        "8 0 R"
+    let file = fileOf(
+      [
+        "<</Type/Catalog/Pages 2 0 R>>",
+        "<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 100 100]>>",
+        "<</Type/Page/Parent 2 0 R/Resources 4 0 R/Contents 5 0 R>>",
+        "<</Font<</A 6 0 R/B 7 0 R>>>>",
+        stream("BT " & shows & " ET", ""),
+        type0(widths),
+        type0(widths),
+        numbers(),
+        "<</Subtype/Type1/BaseFont/Courier>>",
+      ]
+    )
+    var r = openPdf(file, PdfLimits(maxResourceValues: limit))
+    discard r.drawList(r.page(r.readPages, 0))
+
+  draw("/A 1 Tf", 2_000, false)
+  draw("/A 1 Tf", 2_000, true)
+  limited("maxResourceValues"):
+    draw("/A 1 Tf /B 1 Tf", 2_000, false)
+  limited("maxResourceValues"):
+    draw("/A 1 Tf /B 1 Tf", 2_000, true)
+  var r = openPdf(
+    fileOf(
+      [
+        "<</Type/Catalog/Pages 2 0 R>>",
+        "<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 100 100]>>",
+        "<</Type/Page/Parent 2 0 R/Resources 4 0 R/Contents 5 0 R>>",
+        "<</Font<</A 6 0 R/B 7 0 R>>>>",
+        stream("BT /A 1 Tf /B 1 Tf ET", ""),
+        type0("8 0 R"),
+        type0("8 0 R"),
+        numbers(),
+        "<</Subtype/Type1/BaseFont/Courier>>",
+      ]
+    ),
+    PdfLimits(maxResourceValues: 2_000),
+  )
+  limited("maxResourceValues"):
+    discard r.drawList(r.page(r.readPages, 0))
+  doAssert r.loadFont(toPdf(PdfRef(num: 9))).name == "Courier"
