@@ -6,7 +6,7 @@
 
 import std/[options, sequtils, strbasics, tables]
 import ../[limits, objects]
-import ./[cff, charstring2, sfntcmap]
+import ./[cff, cffdict, charstring2, sfntcmap]
 
 const
   # The operators whose numbers say where a part of the font lies.
