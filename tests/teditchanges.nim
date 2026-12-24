@@ -483,6 +483,21 @@ proc compiled(folder, statement: string): tuple[output: string, exitCode: int] =
   ## Compiles a proc that lends an edit out and then does `statement` with it.
   let root = currentSourcePath().parentDir.parentDir
   let program = folder / "ownership.nim"
+  var paths: seq[string] = @[]
+  for line in lines(root / "nim.cfg"):
+    if line.startsWith("--path:"):
+      paths.add "--path:" &
+        absolutePath(line["--path:".len .. ^1].strip(chars = {'"'}), root)
+  var args = @[
+    getCurrentCompilerExe(),
+    "c",
+    "--compileOnly",
+    "--hints:off",
+    "--warnings:off",
+    "--nimcache:" & folder / "cache",
+  ]
+  args.add paths
+  args.add program
   writeFile(
     program,
     """
@@ -499,21 +514,7 @@ proc run(data: string) =
 run("")
 """,
   )
-  execCmdEx(
-    quoteShellCommand(
-      [
-        getCurrentCompilerExe(),
-        "c",
-        "--compileOnly",
-        "--hints:off",
-        "--warnings:off",
-        "--nimcache:" & folder / "cache",
-        "--path:" & root / "src",
-        "--path:" & root / "deps" / "nimdeflate" / "src",
-        program,
-      ]
-    )
-  )
+  execCmdEx(quoteShellCommand(args))
 
 block movedNotCopied:
   let folder = createTempDir("edit", "")
