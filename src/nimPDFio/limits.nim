@@ -5,26 +5,33 @@ import ./objects
 const MaxPdfDepth* = 64 ## Maximum supported container nesting.
 
 type
-  PdfLimits* = object ## Bounds for reading PDF data. Sizes are in bytes.
-    maxDepth*: int = MaxPdfDepth ## Nesting of arrays, dictionaries and tagged values.
+  PdfLimits* = object
+    ## Bounds for reading PDF data. Sizes are in bytes. Each comment names the chief thing
+    ## that its field counts; a like thing elsewhere in a file may be held to the same
+    ## field, and `PdfLimitError.limit` then names that field.
+    maxDepth*: int = MaxPdfDepth
+      ## Nesting of arrays and dictionaries, where a value above `MaxPdfDepth` counts as
+      ## `MaxPdfDepth`, and of the values in the data of a signature.
     maxNameBytes*: int = 1024 ## Decoded bytes in one name.
     maxStringBytes*: int = 16 * 1024 * 1024 ## Decoded bytes in one string.
-    maxNumberBytes*: int = 512
-      ## Bytes in one number token. The writer uses up to 327 for a real.
+    maxNumberBytes*: int = 512 ## Bytes in one number token.
     maxDictEntries*: int = 1_000_000
       ## Input pairs in one dictionary, including repeated keys.
-    maxObjects*: int = 8_388_607
+    maxObjects*: int = 8_388_607 ## Highest object number.
     maxPrevHops*: int = 256
+      ## Steps from the newest cross-reference table to older ones, by `/Prev`.
     maxReferenceHops*: int = 32
-    maxFilters*: int = 8
+      ## References followed one after another to reach one value.
+    maxFilters*: int = 8 ## Entries in the `/Filter` array of one stream.
     maxDecodedStreamBytes*: int = 256 * 1024 * 1024
+      ## Bytes that undoing one filter of a stream may give.
     maxPredictorRowBytes*: int = 16 * 1024 * 1024
+      ## Bytes in one row that a predictor undoes, by the stream's parameters.
     maxObjectStreamObjects*: int = 1_000_000 ## Objects that one object stream lists.
-    maxPages*: int = 1_000_000
-    maxPageTreeDepth*: int = 64
+    maxPages*: int = 1_000_000 ## Pages in the page tree.
+    maxPageTreeDepth*: int = 64 ## Nesting of the nodes of the page tree.
     maxMapBytes*: int = 64 * 1024 * 1024
       ## Approximate memory of the objects looked up for the map positions of one page.
-      ## An object counts each time it is looked up.
     maxContentBytes*: int = 256 * 1024 * 1024
       ## Unpacked content of one page: all its streams, and its forms each time that they
       ## are drawn.
@@ -33,32 +40,27 @@ type
     maxFormDepth*: int = 64 ## Nesting of the form XObjects that a page draws.
     maxStateDepth*: int = 4096 ## Graphics states that a page's content saves at a time.
     maxResourceValues*: int = 10_000_000
-      ## Values read to look up the names in a page's content, and for its forms and
-      ## layer rules. An object counts each time it is read, with all it holds. A colour
-      ## space that was kept counts once, when it is read, not when it is found.
+      ## Values read to look up the names in a page's content. An object counts each time
+      ## it is read, with all it holds.
     maxColourBytes*: int = 64 * 1024 * 1024
-      ## Memory for the colour spaces of one page: the streams of their functions, each
-      ## as long as it is packed or unpacked, whichever is more, and what the spaces that
-      ## are kept hold beside a fixed size, such as names and functions. A space counts
-      ## when it is read, not when it is found.
+      ## Memory for the colour spaces of one page, above all for the functions of its spot
+      ## colours.
     maxPoolLen*: int = 20_000_000
-      ## Entries in each list of a page's drawing: its items, points, styles and so on.
-    maxLayers*: int = 100_000
+      ## Entries in one list of a page's drawing, such as its points.
+    maxLayers*: int = 100_000 ## Layers of one file.
     maxLayerDepth*: int = 64
-      ## Nesting of the layer panel, of visibility expressions and of form XObjects
-      ## searched for layers. The search leaves out what lies deeper and raises no error.
+      ## Nesting of the layer panel and of visibility expressions. The search for layers
+      ## that no list names goes no deeper either: it leaves the note `nkLayerSearchCut`
+      ## and raises no error.
     maxLayerTextBytes*: int = 16 * 1024 * 1024
       ## The names and labels of all layers together, as stored in the file.
     maxLayerSearch*: int = 10_000_000
-      ## Resources looked at in the search for unlisted layers. The search ends there and
-      ## raises no error.
+      ## Things looked at in the search for layers that no list names. The search ends
+      ## there with the note `nkLayerSearchCut` and raises no error.
     maxTargetBytes*: int = 512 * 1024 * 1024
-      ## Approximate memory of the objects looked up for the named places of a file and
-      ## for all targets read with them. An object counts each time it is looked up.
+      ## Approximate memory of the objects looked up for the named places of a file.
     maxGlyphs*: int = 65_535 ## Glyphs in one font program.
-    maxFontEntries*: int = 1_000_000
-      ## Work on the lists of one font: an element of `/Differences`, `/W` or `/W2`, and
-      ## each character number that a range in `/W` or `/W2` covers, count as one.
+    maxFontEntries*: int = 1_000_000 ## Entries read from the lists of one font.
     maxCmapEntries*: int = 262_144
       ## Mappings and code space ranges in one character map.
     maxCmapTextBytes*: int = 16 * 1024 * 1024
@@ -66,19 +68,20 @@ type
     maxSigners*: int = 100 ## Signers in the data of one signature.
     maxCertificates*: int = 100 ## Certificates in the data of one signature.
     maxAttributes*: int = 1000
-      ## Attributes of all signers in the data of one signature together, signed or not.
+      ## Attributes of all signers in the data of one signature together.
     maxCachedBytes*: int = 64 * 1024 * 1024
-      ## Approximate memory for parsed objects, unpacked object streams and colour spaces
-      ## that a reference leads to, which a reader keeps together. A colour space written
-      ## in place is kept with the resources it stands in, not here: those can take up to
-      ## as much again for each resource dictionary. Exceeding it raises no error: they
-      ## are read again. 0 keeps none.
+      ## Approximate memory for the parsed objects that a reader keeps. A colour space
+      ## written in place is kept with the resources it stands in, not here: those can
+      ## take up to as much again for each resource dictionary. Exceeding it raises no
+      ## error: what is not kept is read again.
 
   PdfSyntaxError* = object of PdfError ## Invalid PDF syntax or input offset.
     offset*: int ## Zero-based byte offset into the input.
 
   PdfLimitError* = object of PdfError ## A reader resource limit was exceeded.
-    limit*: string ## Name of the corresponding PdfLimits field.
+    limit*: string
+      ## Name of the limit: a field of `PdfLimits`, a parameter of the call, or a ceiling
+      ## built into the library.
 
   PdfUnsupportedError* = object of PdfError ## A PDF feature is unsupported.
     feature*: string ## Name of the feature.

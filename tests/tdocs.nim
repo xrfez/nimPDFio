@@ -6,8 +6,27 @@
 ## A path listed twice was accepted. Duplicating the lexer.nim line in
 ## docs/architecture.md failed as "Repeated in docs/architecture.md:
 ## src/nimPDFio/lexer.nim".
+## docs/limits.md keeps what these four questions hold. Each failed as said here:
+## - Every field of `PdfLimits` has a row in the table with the column "Field". Without the
+##   row of maxForms: "Fields of PdfLimits without a row in docs/limits.md: maxForms". A name
+##   in a sentence or in another table is not enough: the page still spoke of maxCachedBytes
+##   when its row was gone.
+## - Every exported error type under src/ is named in backticks. With `PdfEncodingError`,
+##   which stdfonts.nim declares, taken out: "Error types that docs/limits.md does not name:
+##   PdfEncodingError".
+## - No other limit is named, in a table, a sentence or an example. With `maxClipDepth` in a
+##   sentence: "No fields of PdfLimits, but named in docs/limits.md: maxClipDepth". A row for
+##   it failed the same way, and so did `MaxClipDepth`.
+## - What a column "The message names" quotes is a string literal in another test. With
+##   `FooDecode` changed to `BarDecode`: "Messages in docs/limits.md that no test asserts:
+##   BarDecode". A cell without backticks is reported whole. The line of dashes under the
+##   headings is no row: written `| --- | --- | --- |` it failed as "Messages in
+##   docs/limits.md that no test asserts: ---".
+## Keeping `type ` in a standalone declaration's name made standaloneError fail as
+## "standalone error declaration was missed".
 
 import std/[algorithm, assertions, os, sequtils, sets, strutils]
+import nimPDFio/limits
 
 proc addModuleLine(
     line: string, listed: var HashSet[string], repeated: var seq[string]
@@ -45,3 +64,108 @@ block pathListedTwice:
   addModuleLine(line, listed, repeated)
   doAssert repeated == @["src/nimPDFio/lexer.nim"],
     "a path listed twice was not reported"
+
+func isRule(cell: string): bool =
+  ## Whether a cell belongs to the line of dashes under a table's headings.
+  cell.len > 0 and cell.allCharsInSet({'-', ':'})
+
+func columnCells(page, heading: string): seq[string] =
+  ## The cells below `heading` in every table of the page that has such a column, without
+  ## the line of dashes under the headings.
+  result = @[]
+  var inTable = false
+  var column = -1
+  for line in page.splitLines():
+    if line.startsWith("|"):
+      let cells = line.split('|').mapIt(it.strip)
+      if not inTable:
+        inTable = true
+        column = cells.find(heading)
+      elif column in 0 ..< cells.len and not cells[column].isRule:
+        result.add cells[column]
+    else:
+      inTable = false
+
+func rowNames(page: string): HashSet[string] =
+  ## The names in backticks that open the cells of the column "Field".
+  result = initHashSet[string]()
+  for cell in page.columnCells("Field"):
+    if cell.startsWith("`"):
+      result.incl cell.split('`')[1]
+
+func limitNames(page: string): HashSet[string] =
+  ## The words of a page that are spelled like a limit, such as maxDepth or MaxPdfDepth.
+  result = initHashSet[string]()
+  for word in page.split(AllChars - IdentChars):
+    if word.len > 3 and word[0] in {'m', 'M'} and word.continuesWith("ax", 1) and
+        word[3] in UppercaseLetters:
+      result.incl word
+
+func quotedMessages(page: string): seq[string] =
+  ## What stands in backticks in the columns headed "The message names". A cell that
+  ## quotes nothing is given whole, so that no test can hold it.
+  result = @[]
+  for cell in page.columnCells("The message names"):
+    let parts = cell.split('`')
+    if parts.len < 3:
+      result.add cell
+    for i in countup(1, parts.high, 2):
+      result.add parts[i]
+
+func errorTypes(source: string): HashSet[string] =
+  ## The exported types of a module whose names end in `Error`.
+  result = initHashSet[string]()
+  for line in source.splitLines():
+    var declaration = line.strip
+    declaration.removePrefix("type ")
+    let name = declaration.split('*', maxsplit = 1)[0]
+    if name.endsWith("Error") and declaration.startsWith(name & "* = object of "):
+      result.incl name
+
+block standaloneError:
+  let errors = errorTypes(
+    """
+type
+  PdfError* = object of CatchableError
+
+type PdfExtraError* = object of PdfError
+"""
+  )
+  doAssert errors == ["PdfError", "PdfExtraError"].toHashSet,
+    "standalone error declaration was missed"
+
+block limitsPage:
+  let root = currentSourcePath().parentDir.parentDir
+  let page = readFile(root / "docs" / "limits.md")
+  var fields = initHashSet[string]()
+  for name, _ in PdfLimits().fieldPairs:
+    fields.incl name
+  let missing = sorted(toSeq(fields - rowNames(page)))
+  doAssert missing.len == 0,
+    "Fields of PdfLimits without a row in docs/limits.md: " & missing.join(", ")
+  let others = sorted(toSeq(limitNames(page) - fields))
+  doAssert others.len == 0,
+    "No fields of PdfLimits, but named in docs/limits.md: " & others.join(", ")
+
+  var errors = initHashSet[string]()
+  for path in walkDirRec(root / "src"):
+    if path.endsWith(".nim"):
+      errors.incl errorTypes(readFile(path))
+  doAssert ["PdfError", "PdfLimitError", "PdfEncodingError"].toHashSet <= errors,
+    "error types under src/ were not found"
+  let unnamed = sorted(toSeq(errors).filterIt("`" & it & "`" notin page))
+  doAssert unnamed.len == 0,
+    "Error types that docs/limits.md does not name: " & unnamed.join(", ")
+
+block limitsPageMessages:
+  let tests = currentSourcePath().parentDir
+  let quoted = quotedMessages(readFile(tests.parentDir / "docs" / "limits.md"))
+  doAssert "encryption" in quoted and "wOFF" in quoted,
+    "the tables of refusals were not found in docs/limits.md"
+  var sources = ""
+  for path in walkFiles(tests / "t*.nim"):
+    if path.extractFilename != "tdocs.nim":
+      sources.add readFile(path)
+  let unasserted = quoted.filterIt(escape(it) notin sources)
+  doAssert unasserted.len == 0,
+    "Messages in docs/limits.md that no test asserts: " & unasserted.join(", ")
