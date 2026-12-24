@@ -8,6 +8,8 @@ A `PdfReader` can be moved or passed to a proc. Copying one is a compile-time er
 A program that reads a file passes the file's bytes:
 
 ```nim fragment
+import nimPDFio/reader
+
 var r = openPdf(readFile("report.pdf"))
 ```
 
