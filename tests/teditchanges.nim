@@ -18,6 +18,8 @@
 ##   (correctedTable); stream data left in the file (largeStreamStaysInTheFile).
 ##   What the file has: freed numbers (unknownNumbers); the kind of /Size (deadLength),
 ##   both of its bounds (sizes).
+## manyObjects holds the first new object against loading every object once, at three
+## times that reading. A quadratic walk of those objects failed that check.
 
 import
   std/[
@@ -424,15 +426,21 @@ block oneWalk:
   doAssert e.notes.len == 0, "the file was walked again"
 
 block manyObjects:
-  const
-    Count = 200_000
-    # The time that counts is that of a release build.
-    Bound = when defined(release): 1.0 else: 10.0
+  # An absolute time says how fast the machine is. The first new object reads every
+  # object once, so it is held against that reading in a second reader: three times it.
+  # 50,000 objects still show a walk that grows faster than the file.
+  const Count = 50_000
   var bodies = @[Catalog]
   for num in 2 .. Count:
     bodies.add (num, "<</Next " & $(num mod Count + 1) & " 0 R/Box[0 0 612 792]>>")
-  var e = editPdf(fileOf(bodies, "/Size " & $(Count + 1)))
+  let data = fileOf(bodies, "/Size " & $(Count + 1))
+  var other = openPdf(data)
   var start = cpuTime()
+  for at in other.refs:
+    discard other.load(at)
+  let reading = cpuTime() - start
+  var e = editPdf(data)
+  start = cpuTime()
   doAssert e.add(toPdf()).num == Count + 2
   let first = cpuTime() - start
   start = cpuTime()
@@ -442,8 +450,18 @@ block manyObjects:
   for num in 1'i32 .. 2_000:
     e.put(PdfRef(num: num), toPdf())
   let changes = cpuTime() - start
-  echo "first new object ", first, " s, second ", second, " s, 2,000 changes ", changes
-  doAssert first < Bound, $first
+  echo "first new object ",
+    first,
+    " s, reading ",
+    reading,
+    " s, factor ",
+    first / reading,
+    ", second ",
+    second,
+    " s, 2,000 changes ",
+    changes
+  doAssert first < 3 * reading,
+    "the first new object took " & $first & " against reading " & $reading
   doAssert second < first / 100, "the second new object took " & $second
   doAssert changes < first / 2, "2,000 changes took " & $changes
 
