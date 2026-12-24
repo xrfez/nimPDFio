@@ -10,9 +10,10 @@
 ## the zero difference there, and clipping the product, not the power alone: `powerOverflow`;
 ## refusing a program that no way gets through: `calculatorStackCheck`; the largest radix value,
 ## the base range, the digit below the base, and for a number with an exponent the characters,
-## the full length, the finiteness and the digit before it, and the length limit of both forms:
-## `calculatorPostScriptNumbers`; the end of a word at a vertical tab: `calculatorSyntax`; reading
-## a program whose computed count can never fit: `calculatorStackCheck`.
+## the full length, the finiteness, the digit before it and an exponent of any length, and the
+## length limit of both forms: `calculatorPostScriptNumbers`; the end of a word at a
+## vertical tab: `calculatorSyntax`; reading a program whose computed count can never fit:
+## `calculatorStackCheck`.
 
 import std/[assertions, math, strutils]
 import nimPDFio/[limits, objects, parser]
@@ -719,10 +720,15 @@ block calculatorPostScriptNumbers:
   computes("16#10 8#17 2#101 36#z 16#fF", 16, 15, 5, 35, 255)
   computes("16#FFFFFFFF 16#80000000 16#7FFFFFFF", -1, -2147483648.0, 2147483647)
   computes("1e2% note\n1e-400\v", 100, 0)
+  # In 64 bits the exponents are 1, 2 and 2.
+  computes(
+    "1e-18446744073709551617 0e18446744073709551618 1e0000000000000000000002", 0, 0, 100
+  )
   for word in [
     "1e", "1e+", ".e1", "1e1.5", "1ee1", "1_0e1", "1e400", "-1e400", "16#", "#1", "1#0",
     "37#1", "16#G", "2#2", "-16#1", "+16#1", "16#1.0", "16#100000000",
-    "99999999999999999999#1",
+    "99999999999999999999#1", "1e18446744073709551618", "-1e18446744073709551618",
+    "1e999999999999999999999999999999",
   ]:
     refused(" at byte 1"):
       discard calculator("{" & word & "}")

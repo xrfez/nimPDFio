@@ -3,7 +3,8 @@
 ## Nothing is run. Comments are passed over, and so is a string or a procedure when the caller
 ## asks for it. Every byte is looked at a fixed number of times at most, whatever the text.
 
-import std/[math, options, parseutils, strutils]
+import std/[math, options, strutils]
+import ../decimal
 
 type
   TokenKind* = enum
@@ -139,7 +140,7 @@ func number*(s: Scanner, token: Token): Option[float64] =
     result = some(float64(whole.get))
   elif token.kind == tkWord:
     var value = 0.0
-    let size = parseFloat(s.text.toOpenArray(token.bytes.a, token.bytes.b), value)
+    let size = parseDecimal(s.text.toOpenArray(token.bytes.a, token.bytes.b), value)
     if size == token.bytes.len and value.classify notin {fcInf, fcNegInf, fcNan}:
       result = some(value)
 

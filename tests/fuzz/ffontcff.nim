@@ -206,6 +206,16 @@ func cffSeeds*(): seq[string] =
     cffFont(listed),
   ]
 
+func cffFindings*(): seq[string] =
+  ## Inputs that failed here once. In the first a real number has an exponent of more digits
+  ## than an int holds.
+  const LongExponent =
+    "010004270001010104416E6E000101016E000101012559FB5CFA7CFA3118051CFFFD004D111D00D1070C1D00" &
+    "00005F128C0F02000200000000000101064A617C70686162657461FA7CFA3118051CFFFD004D111D00D1070C" &
+    "1D0000005F128C0F8C10FB5C1EE1A5C3010004010001010104426F620001010122F81BF8F7C0141D00000000" &
+    "000009130002010102040B8C0B000201FF0C011C920C021E1D000000490F00021D0000"
+  result = @[parseHexStr(LongExponent)]
+
 func isInside(font: CffFont, bytes: Slice[int]): bool =
   bytes.len == 0 or (bytes.a >= 0 and bytes.b < font.data.len)
 
@@ -259,7 +269,7 @@ when isMainModule:
     import std/[os, syncio]
     let corpus = paramStr(1)
     createDir(corpus)
-    for i, seed in cffSeeds():
+    for i, seed in cffSeeds() & cffFindings():
       writeFile(corpus / ("cff-" & $i), seed)
   else:
     proc initialize(

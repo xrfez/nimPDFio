@@ -1,8 +1,8 @@
 ## Reads where the maps on a page lie in the world, from the page's `/LGIDict`, the form
 ## TerraGo's tools write. `mapPositions` in `mapread` returns these maps with the others.
 
-import std/[math, options, parseutils, sequtils, strutils]
-import ../[geometry, mapposition, objects, reader]
+import std/[math, options, sequtils, strutils]
+import ../[decimal, geometry, mapposition, objects, reader]
 import ./[mapwork, pages]
 
 type Tie = array[4, float64]
@@ -17,9 +17,9 @@ const
 func parseNumber(text: string): float64 =
   ## Returns NaN unless the whole text is one decimal number. A huge one is infinite.
   var number = 0.0
-  # `parseFloat` also takes "nan", "inf" and digits parted by underscores.
+  # `parseDecimal` also takes "nan", "inf" and digits parted by underscores.
   let isDecimal = text.allCharsInSet({'0' .. '9', '+', '-', '.', 'e', 'E'})
-  if isDecimal and text.len > 0 and parseFloat(text, number) == text.len:
+  if isDecimal and text.len > 0 and parseDecimal(text, number) == text.len:
     result = number
   else:
     result = NaN

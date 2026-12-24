@@ -10,6 +10,9 @@
 ## sound font. Passing over a `(` or `{` that never ends without a word left the damaged
 ## encoding untold.
 ##
+## With `parseFloat` in the place of `parseDecimal`, an exponent of 2^64 and more counted as a
+## small one: the cases of /FontMatrix fail.
+##
 ## Where Poppler and MuPDF both draw a glyph for an odd font, the case expects that glyph.
 ## Where both give the font up, it expects what the font still says, and that it is told.
 
@@ -502,12 +505,18 @@ block clearKeys:
     ("[0.002 0 0.0003 -.002 1 2.]", [0.002, 0, 0.0003, -0.002, 1, 2]),
     ("{1e-3 0 0 1E-3 0 0}", Thousandth),
     ("[1 0 0 1 0 0]", IdentityMatrix),
+    # In 64 bits the exponents are 1, 2 and 2.
+    (
+      "[1 1e-18446744073709551617 0E18446744073709551618 1 1e0000000000000000000002 0]",
+      [1.0, 0, 0, 1, 100, 0],
+    ),
   ]:
     doAssert read(Small.matrix, "/FontMatrix" & text & "def\n").fontMatrix == matrix,
       text
   for text in [
     "", "[0.002 0 0 0.002 0]", "[0 0 0 0.002 0 0]", "[a 0 0 0.002 0 0]",
     "[0.002 0 0 0.002 0 0", "[0.002 0 0 0.002 nan 0]", "[2 0 0 2 1e999 0]", "[]", "get",
+    "[2 0 0 2 1e18446744073709551618 0]", "[2 0 0 2 1e999999999999999999999999999999 0]",
   ]:
     let font = read(Small.matrix, "/FontMatrix " & text & " def\n", "FontMatrix")
     doAssert font.fontMatrix == Thousandth, text

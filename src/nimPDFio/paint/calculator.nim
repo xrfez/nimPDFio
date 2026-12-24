@@ -6,8 +6,8 @@
 ## Integers and reals are not told apart: an operator for integers takes any whole number.
 ## Numbers may be written as PostScript writes them, `1.5e-2` and `16#1F` included.
 
-import std/[algorithm, fenv, math, options, parseutils, sequtils, strutils]
-import ../[lexer, limits, objects]
+import std/[algorithm, fenv, math, options, sequtils, strutils]
+import ../[decimal, lexer, limits, objects]
 
 const
   MaxCalculatorLength* = 32_768
@@ -182,7 +182,7 @@ func exponentNumber(word: string): Option[float64] =
   let mark = word.find({'e', 'E'})
   if mark >= 0 and word.substr(0, mark - 1).find({'0' .. '9'}) >= 0 and
       word.allCharsInSet({'0' .. '9', '+', '-', '.', 'e', 'E'}) and
-      parseutils.parseFloat(word, value) == word.len and abs(value) <= MaxReal:
+      parseDecimal(word, value) == word.len and abs(value) <= MaxReal:
     result = some(value)
 
 func readPostScriptNumber(
