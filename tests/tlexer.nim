@@ -2,6 +2,8 @@
 ## numeric conversion, delimiter, string termination, or byte validation checks breaks these cases.
 ## So does counting the vertical tab as white space, raising for an integer outside int64, or
 ## leaving its token unmarked. A name with `#00` was refused, and its token must be marked.
+## Without its bound of 18 digits, its check for a digit or that there is one, the short way of
+## reading an integer fails numbers and longIntegers.
 ## stringBytes: `readStringBytes` did not exist. Without its check of the first bytes, its
 ## emptied buffer or its own cursor the block fails.
 
@@ -55,6 +57,20 @@ block numbers:
   for s in ["1e3", "1_2", ".", "++5", "--"]:
     syntaxAt(s, 0)
 
+block longIntegers:
+  # Up to 18 digits are read in one pass, longer ones another way.
+  for (s, expected) in {
+    "999999999999999999": 999_999_999_999_999_999,
+    "-999999999999999999": -999_999_999_999_999_999,
+    "+1000000000000000000": 1_000_000_000_000_000_000,
+    "00000000000000000000012": 12,
+    "-007": -7,
+  }:
+    let number = token(s)
+    doAssert number.kind == tkInteger and number.intVal == expected, s
+  for s in ["12a", "-", "+", "-+1", "99999999999999999x"]:
+    syntaxAt(s, 0)
+
 block integersOutsideInt64:
   for (s, expected) in {
     "9223372036854775808": 9223372036854775808.0,
@@ -103,7 +119,9 @@ block limits:
   doAssert token("(\\123)", PdfLimits(maxStringBytes: 1)).text == "S"
   doAssert token("<A>", PdfLimits(maxStringBytes: 1)).text == "\xA0"
   doAssert token("99", PdfLimits(maxNumberBytes: 2)).intVal == 99
+  doAssert token("/a#41c", PdfLimits(maxNameBytes: 3)).text == "aAc"
   limitIs("/ab", PdfLimits(maxNameBytes: 1), "maxNameBytes")
+  limitIs("/ab#41", PdfLimits(maxNameBytes: 2), "maxNameBytes")
   limitIs("(ab)", PdfLimits(maxStringBytes: 1), "maxStringBytes")
   limitIs("<AB0>", PdfLimits(maxStringBytes: 1), "maxStringBytes")
   limitIs("+99", PdfLimits(maxNumberBytes: 2), "maxNumberBytes")

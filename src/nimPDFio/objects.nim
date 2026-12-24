@@ -133,10 +133,16 @@ proc `[]=`*(d: var PdfDict, key: string, value: sink PdfObject) =
   else:
     d.entries.add (key, value)
 
-func initPdfDict*(entries: sink seq[tuple[key: string, value: PdfObject]]): PdfDict =
-  ## Builds a dictionary from raw keys and values. A repeated key keeps its first
-  ## position and its last value. Takes ownership when the caller no longer needs
-  ## `entries`. Takes O(n log n) time for bounded key lengths.
+func repeatsKey(entries: openArray[DictEntry]): bool =
+  ## Compares every key with all before it, which suits a few entries only.
+  result = false
+  for i in 1 ..< entries.len:
+    for earlier in 0 ..< i:
+      if entries[earlier].key == entries[i].key:
+        return true
+
+func mergeRepeats(entries: sink seq[DictEntry]): seq[DictEntry] =
+  ## Gives each key its first position and its last value.
   var order = toSeq(0 ..< entries.len)
   # The sort is stable, so pairs with equal keys stay in input order.
   order.sort do(a, b: int) -> int:
@@ -153,10 +159,20 @@ func initPdfDict*(entries: sink seq[tuple[key: string, value: PdfObject]]): PdfD
   var count = 0
   for last in lastPositions:
     count += ord(last != 0)
-  result.entries = newSeqOfCap[DictEntry](count)
+  result = newSeqOfCap[DictEntry](count)
   for position, last in lastPositions:
     if last != 0:
-      result.entries.add (move(entries[position].key), move(entries[last - 1].value))
+      result.add (move(entries[position].key), move(entries[last - 1].value))
+
+func initPdfDict*(entries: sink seq[tuple[key: string, value: PdfObject]]): PdfDict =
+  ## Builds a dictionary from raw keys and values. A repeated key keeps its first
+  ## position and its last value. Takes ownership when the caller no longer needs
+  ## `entries`. Takes O(n log n) time for bounded key lengths.
+  const FewEntries = 16 # Up to here comparing all keys costs less than sorting them.
+  if entries.len <= FewEntries and not entries.repeatsKey:
+    result = PdfDict(entries: entries)
+  else:
+    result = PdfDict(entries: mergeRepeats(entries))
 
 func getOrDefault*(d: PdfDict, key: string, default = PdfObject()): PdfObject =
   ## Returns the value for `key`, or `default` if it is absent.
