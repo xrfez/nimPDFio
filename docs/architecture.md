@@ -136,6 +136,7 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5, SHA-1 and SHA-2 from
 - `src/nimPDFio/draw/visibility.nim` tells which layers each part of a page belongs to.
 - `src/nimPDFio/picture/picture.nim` draws a rectangle of a page's drawing list as pixels in memory.
 - `src/nimPDFio/picture/clipmask.nim` works out what the clips of a drawing list let through.
+- `src/nimPDFio/picture/letters.nim` fills the letters of a page's texts.
 - `src/nimPDFio/picture/stroke.nim` turns lines, their joins, ends and dashes into outlines.
 - `src/nimPDFio/picture/coverage.nim` works out how much of each pixel an outline covers.
 - `src/nimPDFio/picture/composite.nim` lays the coverage of a row onto pixels or a clip's mask.

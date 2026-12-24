@@ -1,7 +1,7 @@
 ## Render a rectangle of a drawing list into memory.
 import std/options
 import ../geometry, ../draw/list
-import ./[clipmask, coverage, stroke]
+import ./[clipmask, coverage, letters, stroke]
 
 type
   PictureView* = object
@@ -13,7 +13,9 @@ type
     ## A transparent backdrop with the visible paint operations applied in order.
     rgba*: seq[byte] ## Premultiplied RGBA bytes, top row first, without padding.
     skipped*: array[DrawKind, int]
-      ## Picked operations that could not be painted, by kind.
+      ## Picked operations that could not be painted, by kind. For dkGlyphs one count is
+      ## either a whole run or, in a run whose other letters are painted, one letter that
+      ## has no outline. Such a letter counts also where it stands outside the picture.
 
 func bounds(inv: Matrix, view: PictureView, margin: float64): Box =
   # The part of the page under the view and a margin of pixels around it.
@@ -31,8 +33,10 @@ func bounds(inv: Matrix, view: PictureView, margin: float64): Box =
 
 func supported(list: DrawList, item: DrawItem, depth: int): bool =
   # Its clip aside.
-  depth == 0 and item.kind in {dkFill, dkStroke} and item.blend == bmNormal and
-    list.paints[item.paint].kind == pkColour
+  depth == 0 and item.blend == bmNormal and (
+    item.kind in {dkFill, dkStroke} or
+    (item.kind == dkGlyphs and list.inkOf(item) == tiFill)
+  ) and list.paints[item.paint].kind == pkColour
 
 proc render(
     list: DrawList, shown: openArray[bool], view: PictureView, inv: Matrix
@@ -45,15 +49,22 @@ proc render(
     clips = initClips(c)
     points: seq[Vec] = @[]
     stroker: Stroker
+    letters = initLetters(view.toPixels, query)
     depth = 0
   result.rgba = newSeq[byte](view.width * view.height * 4)
   for item in list.pick(shown, query):
-    if not (list.supported(item, depth) and clips.select(c, list, item.clip, points)):
+    if item.kind == dkGlyphs and list.inkOf(item) == tiNothing:
+      discard # Nothing is missing from the picture either.
+    elif not (list.supported(item, depth) and clips.select(c, list, item.clip, points)):
       inc result.skipped[item.kind]
       if item.kind == dkGroupBegin:
         inc depth
       elif item.kind == dkGroupEnd:
         dec depth
+    elif item.kind == dkGlyphs:
+      result.skipped[dkGlyphs] += letters.fill(
+        c, clips, list, item, points, result.rgba
+      )
     else:
       clips.begin(c, item.box)
       if item.kind == dkStroke:
@@ -76,9 +87,10 @@ proc render(
 proc picture*(
     list: DrawList, shown: openArray[bool], view: PictureView, maxPixels: Natural
 ): Picture =
-  ## Draw colour fills and strokes through clips of any shape. Count unsupported
-  ## operations, including all picked members of compositing groups and all items under
-  ## a clip of text or a soft mask, in `skipped`.
+  ## Draw colour fills, strokes and filled text through clips of any shape. Count
+  ## unsupported operations, such as text that is stroked or filled with a pattern, all
+  ## picked members of compositing groups and all items under a clip of text or a soft
+  ## mask, in `skipped`.
   ## Invalid pens or dash patterns are counted as skipped. Strokes under a pixel
   ## wide fade to preserve their ink, and their caps and joins keep only their area.
   ## Every dash is drawn by itself, with its own two caps. Joins appear only inside a
@@ -98,6 +110,10 @@ proc picture*(
   ## one column and row. One edge may reach 1/1000 of a pixel into the next. Of clips
   ## inside one another the smallest coverage counts in each pixel, so a repeated clip
   ## changes nothing. A clip path without area lets nothing through.
+  ## Letters are filled one by one, by the nonzero rule and at their exact places: with
+  ## opacity, letters that overlap are darker there. A font's sign for a missing letter is
+  ## painted. Invisible text, blanks and filled text squeezed flat paint nothing and are
+  ## not counted.
   ## Beyond 2^30 pixels from the page's origin, rounding can make lines disappear.
   ## The work space takes about eight bytes for every pixel of the largest item's
   ## or clip's visible box. The coverage of clips is kept for the items that follow, in up to half
