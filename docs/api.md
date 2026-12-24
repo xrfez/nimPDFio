@@ -134,7 +134,7 @@ proc text(c: var Content; x, y: float64; font: StandardFont; size: float64;
 
 Draws one line of UTF-8 text in the fill colour with baseline at (x, y). Raises `PdfEncodingError` for an unsupported character and `PdfValueError` for malformed UTF-8, a size outside 0.000001 to 1e12 points or a non-finite coordinate or magnitude above 1e12. On failure `c` stays unchanged.
 
-Raises: PdfValueError, PdfValueError.
+Raises: PdfValueError.
 
 ### `text`
 
@@ -149,7 +149,7 @@ Each letter stands for itself, from left to right, as `textWidth` measures it. W
 
 Raises `PdfEncodingError` for a character that the font lacks, `PdfUnsupportedError` for one of a script that runs from right to left or whose letters join or change places, and `PdfValueError` for malformed UTF-8, a `FontFace` without a font, a size outside 0.000001 to 1e12 points or a non-finite coordinate or magnitude above 1e12. On failure `c` stays unchanged. A `saved` block that a `PdfUnsupportedError` leaves keeps what it drew before.
 
-Raises: PdfValueError, PdfError.
+Raises: PdfError, PdfValueError.
 
 ### `line`
 
@@ -199,7 +199,7 @@ proc lineTo(p: var PdfPath; x, y: float64)
 
 Adds a straight segment from the current point to (x, y).
 
-Raises: PdfValueError, PdfValueError.
+Raises: PdfValueError.
 
 ### `curveTo`
 
@@ -209,7 +209,7 @@ proc curveTo(p: var PdfPath; x1, y1, x2, y2, x, y: float64)
 
 Adds a cubic Bézier to (x, y) with two control points in traversal order.
 
-Raises: PdfValueError, PdfValueError.
+Raises: PdfValueError.
 
 ### `close`
 
@@ -269,7 +269,7 @@ proc polyline(c: var Content; points: openArray[tuple[x, y: float64]])
 
 Strokes at least two points, writing directly into the stream in one pass.
 
-Raises: PdfValueError, PdfValueError.
+Raises: PdfValueError.
 
 ### `clip`
 
@@ -289,7 +289,7 @@ proc transform(c: var Content; a, b, u, v, tx, ty: float64)
 
 Maps (x, y) to (a*x + u*y + tx, b*x + v*y + ty) in the current coordinate system for the rest of the `saved` block. The scale and turn numbers a, b, u and v are written without rounding, so that a map far from its origin stays in place and a tiny scale stays above zero. Nonzero magnitudes below 1e-38 among those four numbers raise `PdfValueError`.
 
-Raises: PdfValueError, PdfValueError.
+Raises: PdfValueError.
 
 ### `setLine`
 
@@ -300,7 +300,7 @@ proc setLine(c: var Content; width = 1.0; cap = capButt; join = joinMitre;
 
 Sets stroke geometry inside `saved`. Zero width is a device hairline. The mitre limit is a ratio of at least one.
 
-Raises: PdfValueError, PdfValueError.
+Raises: PdfValueError.
 
 ### `setDash`
 
@@ -310,7 +310,7 @@ proc setDash(c: var Content; lengths: openArray[float64]; phase = 0.0)
 
 Sets alternating dash and gap lengths inside `saved`. An empty array restores solid lines. Lengths and phase must be non-negative and a non-empty array must have a positive length after rounding.
 
-Raises: PdfValueError, PdfValueError.
+Raises: PdfValueError.
 
 ### `grey`
 
@@ -392,7 +392,7 @@ proc catalog(r: var PdfReader): PdfCatalog
 
 Returns the catalog that the trailer's `/Root` leads to. One without `/Type /Catalog` is taken when it has pages, with a note. When `/Root` leads to no catalog, every object is searched for one by its `/Type`, at each call, and the one found is noted. If the search meets a wrong entry, which has the file scanned, `/Root` is followed again, as the object it names may have been hidden. Raises `PdfSyntaxError` when the file has no catalog, and `PdfLimitError` when the one `/Root` names exceeds a limit.
 
-Raises: PdfLimitError, PdfError, PdfSyntaxError.
+Raises: PdfError, PdfLimitError, PdfSyntaxError.
 
 ## nimPDFio/doc/layers
 
@@ -492,7 +492,7 @@ proc layers(r: var PdfReader; pages: PdfPages; look: openArray[int]): PdfLayers
 
 Lists the layers of a file, each once: those of `/OCProperties` in its order, then the unlisted ones that the pages numbered in `look`, from 0, use. These are found in the resources of the pages and of the form XObjects drawn there. They are on, not locked and not in the panel, and there is one note for all of them. No content is read. With an empty `look` nothing is searched. States, locks, panel and radio groups are those of the default configuration. `/AS` and `/Usage` are not read: states that a viewer sets by itself for zoom, print or export are not applied. What cannot be used is left out with a note. `pages` must come from the same reader. Raises `PdfSyntaxError` when the file has no catalog, `PdfError` when there is no such page, and `PdfLimitError` beyond `maxLayers`, `maxLayerDepth` levels of `/Order`, `maxLayerTextBytes`, or a limit in the lists of `/OCProperties`.
 
-Raises: PdfLimitError, PdfError, PdfSyntaxError.
+Raises: PdfError, PdfLimitError, PdfSyntaxError.
 
 ### `layers`
 
@@ -502,7 +502,7 @@ proc layers(r: var PdfReader): PdfLayers
 
 Lists the layers of a file and searches all its pages for unlisted ones. Raises like `readPages` too.
 
-Raises: PdfLimitError, PdfError, PdfSyntaxError.
+Raises: PdfError, PdfLimitError, PdfSyntaxError.
 
 ### `layerRule`
 
@@ -547,7 +547,7 @@ A map in `/LGIDict` has `/Neatline` as its frame, or the page's crop box when th
 
 Raises `PdfLimitError` when an object the maps need exceeds a limit, and when all of them together exceed `maxMapBytes`.
 
-Raises: PdfLimitError, PdfError.
+Raises: PdfError, PdfLimitError.
 
 ## nimPDFio/doc/pages
 
@@ -593,7 +593,7 @@ proc readPages(r: var PdfReader): PdfPages
 
 Walks the page tree once and returns its pages in order. Reads each page's dictionary, but neither its resources nor its contents. `/Count` is not relied on. A dictionary with `/Type /Page` is a page unless it has kids and no contents. Kids of that page, and the `/Contents` of a node, are left out with a note. Whatever is no page or node, and a node met a second time, is left out with a note, so a file without a usable tree has no pages. A page or node written inside the tree is noted under the nearest numbered node above it, or else under the catalog, or under 0 when the catalog has no number either. One note then stands for all faults of that kind there. Raises `PdfSyntaxError` when the file has no catalog, and `PdfLimitError` beyond `maxPages` pages, `maxPageTreeDepth` levels of nodes or another limit.
 
-Raises: PdfLimitError, PdfError, PdfSyntaxError.
+Raises: PdfError, PdfLimitError, PdfSyntaxError.
 
 ### `pageCount`
 
@@ -642,7 +642,7 @@ proc initPdfDocument(title = ""; compressionLevel: range[0 .. 9] = 1): PdfDocume
 
 Starts a PDF 1.7 document. Encodes a nonempty UTF-8 title as PDFDocEncoding or UTF-16BE. Malformed UTF-8 or U+001B raises `PdfValueError`. `compressionLevel` controls how hard page content, font files and the pixels of `addImage`, and of the PNG files that `addPng` unpacks, are packed with Flate. Level 0 writes them as given. Level 1 is the fastest compression and the default. Higher levels take longer and usually give a smaller file.
 
-Raises: PdfValueError, Exception, ValueError.
+Raises: Exception, PdfValueError, ValueError.
 
 ### `initPdfDocument`
 
@@ -653,7 +653,7 @@ proc initPdfDocument(title = ""; creationDate: DateTime;
 
 Starts a document that says when it was made, for example `initPdfDocument(creationDate = now())` with `now` from std/times. Writes the instant in UTC through seconds (`D:...Z`). The zone is not kept. An unset date, a UTC year outside 0 to 9999, or invalid title text raises `PdfValueError`. `compressionLevel` sets how hard page content, font files and the pixels of `addImage`, and of the PNG files that `addPng` unpacks, are packed with Flate, from 0 (as given) through 1 (fastest, the default) to 9 (slowest, usually smallest).
 
-Raises: PdfValueError, Exception, ValueError.
+Raises: Exception, PdfValueError, ValueError.
 
 ### `addJpeg`
 
@@ -665,7 +665,7 @@ Writes a JPEG file's bytes into the document at once and unchanged, and returns 
 
 Raises `PdfValueError` before anything is written when the bytes are no JPEG or of a kind that is not supported. Adding a picture after `finish` is a programming error. A last use of a local `bytes` is moved, not copied. A variable of a module needs `move`. Read width and height with `jpegInfo` of `nimPDFio/images/dct` before the bytes are given away: the handle does not carry them.
 
-Raises: Exception, ValueError, PdfValueError.
+Raises: Exception, PdfValueError, ValueError.
 
 ### `addImage`
 
@@ -678,7 +678,7 @@ Writes a picture into the document at once and returns the handle that `Content.
 
 Raises `PdfValueError` before anything is written for a width or height below 1, another number of channels, pixels of another length than the picture needs, or a mask with bytes of another length. Adding a picture after `finish` is a programming error. A last use of a local is moved, not copied. A variable of a module needs `move`.
 
-Raises: PdfValueError, Exception, ValueError.
+Raises: Exception, PdfValueError, ValueError.
 
 ### `addPng`
 
@@ -691,7 +691,7 @@ Writes the picture of a PNG file into the document at once and returns the handl
 
 Raises `PdfValueError` before anything is written when the bytes are no PNG file, are cut, have a header, palette or chunks that do not fit, or unpack to too much. Rows that are written unchanged are not unpacked to look for damage. Adding a picture after `finish` is a programming error. A last use of a local `bytes` is moved, not copied. A variable of a module needs `move`. Read width and height with `pngInfo` of `nimPDFio/images/png` before the bytes are given away: the handle does not carry them.
 
-Raises:  PdfValueError, Exception, ValueError, PdfLimitError, PdfUnsupportedError.
+Raises: Exception, PdfLimitError, PdfUnsupportedError, PdfValueError, ValueError.
 
 ### `addPage`
 
@@ -701,7 +701,7 @@ proc addPage(d: var PdfDocument; size: PageSize; content: sink string)
 
 Writes a page and its content immediately. `content` holds PDF content operators such as `0 0 m 72 72 l S`, not text to show, and is not checked. It is given unpacked: the document packs it at its compression level when that makes the file smaller. The page has no resources, so `content` can use only operators that need none; text, opacity and pictures need a Content. The media box starts at (0, 0). Non-finite dimensions or dimensions outside 0.000001 to 1e12 points raise `PdfValueError`. Adding a page after `finish` is a programming error.
 
-Raises: PdfValueError, Exception, ValueError, KeyError.
+Raises: Exception, KeyError, PdfValueError, ValueError.
 
 ### `addPage`
 
@@ -711,7 +711,7 @@ proc addPage(d: var PdfDocument; size: PageSize; content: sink Content)
 
 Writes a page immediately with exactly the fonts, opacity pairs and pictures used by `content`. Each resource is shared across pages in this document. A picture that is not in this document raises `PdfValueError`. Of a font file the document notes the letters shown, and `finish` writes them. The content is packed at the document's compression level if the file shrinks. Finish all `saved` blocks before calling or `PdfValueError` is raised. The media box starts at (0, 0). Non-finite dimensions or dimensions outside 0.000001 to 1e12 points raise `PdfValueError`. Adding after `finish` is a programming error. A last use of `content` transfers its bytes to the writer.
 
-Raises: PdfValueError, Exception, ValueError, KeyError.
+Raises: Exception, KeyError, PdfValueError, ValueError.
 
 ### `take`
 
@@ -731,7 +731,7 @@ proc finish(d: var PdfDocument)
 
 Writes the font files that pages use, each once with only the letters shown, then the remaining page tree, catalog, cross-reference table and trailer. Raises `PdfValueError` for an empty document or an object offset exceeding ten digits. An offset error is final and the document cannot be completed. Only `take` may follow a successful call.
 
-Raises: PdfValueError, PdfSyntaxError, PdfUnsupportedError, Exception, ValueError.
+Raises: Exception, PdfSyntaxError, PdfUnsupportedError, PdfValueError, ValueError.
 
 ## nimPDFio/filewriter
 
@@ -771,7 +771,7 @@ proc put(w: var PdfWriter; at: PdfRef; o: PdfObject)
 
 Writes a reserved object. An invalid or reused reservation or writing after `finish` is a programming error. A `PdfValueError` from serialization leaves the reservation open. For every stream, room for its data and 1,024 bytes is set aside first, so writing it needs memory for one copy of the stream while all the bytes of the object that are not data fit in that margin. Pending bytes grow by half.
 
-Raises: Exception, ValueError, PdfValueError.
+Raises: Exception, PdfValueError, ValueError.
 
 ### `add`
 
@@ -781,7 +781,7 @@ proc add(w: var PdfWriter; o: PdfObject): PdfRef
 
 Reserves and writes an object. On `PdfValueError` the number remains available. Writing after `finish` is a programming error.
 
-Raises: Exception, ValueError, PdfValueError.
+Raises: Exception, PdfValueError, ValueError.
 
 ### `take`
 
@@ -801,7 +801,7 @@ proc finish(w: var PdfWriter; root: PdfRef; info = PdfRef())
 
 Appends the cross-reference table and trailer. Supply the catalog as `root` and optionally the information dictionary as `info`. Raises `PdfValueError` for unwritten objects, unknown trailer references or object offsets exceeding ten digits. Only `take` may follow success.
 
-Raises: PdfValueError, Exception, ValueError.
+Raises: Exception, PdfValueError, ValueError.
 
 ## nimPDFio/filters
 
@@ -819,7 +819,7 @@ A `Crypt` filter named `Identity`, or with no name, changes nothing and is passe
 
 Raises `PdfUnsupportedError`, whose `feature` names it, for `LZWDecode`, an unknown filter or predictor, an image filter before another filter, and `/F`, data in another file. Raises `PdfLimitError` when there are more than `maxFilters` filters, when any one of them gives more than `maxDecodedStreamBytes`, and when a predictor's row takes more than `maxPredictorRowBytes`. Raises `PdfValueError` when `at` is no stream, and like `load` when the object cannot be read.
 
-Raises:  PdfSyntaxError, PdfLimitError, PdfError, PdfValueError, PdfUnsupportedError.
+Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 
 ### `decoded`
 
@@ -831,7 +831,7 @@ Undoes all filters of the stream `at` refers to, and returns the bytes of page c
 
 Treats faults and raises like `decodedForImage`, and raises `PdfUnsupportedError` for a stream whose last filter is an image filter.
 
-Raises: PdfSyntaxError, PdfLimitError, PdfError, PdfValueError, PdfUnsupportedError.
+Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 
 ## nimPDFio/geometry
 
@@ -1371,18 +1371,6 @@ PdfFound = object
 
 What `lookUp` found.
 
-### `=copy`
-
-```text
-proc `=copy`(dest: var PdfReader; src: PdfReader)
-```
-
-### `=dup`
-
-```text
-proc `=dup`(src: PdfReader): PdfReader
-```
-
 ### `openPdf`
 
 ```text
@@ -1391,7 +1379,7 @@ proc openPdf(data: sink string; limits = PdfLimits()): PdfReader
 
 Opens a file from its bytes and takes ownership of them. Reads the header, the cross-reference tables and the trailers, but no object. If these cannot be read or exceed a limit, the whole file is scanned for its objects and its trailer, and `notes` says so. The last object of a number counts, and an object that an update freed is there again. Up to 1,024 bytes may precede the header. Offsets in the file count from the header, while the `offset` of a `PdfSyntaxError` counts from the start of `data`. Raises the first error, a `PdfSyntaxError` or `PdfLimitError`, when the scan finds no object, and `PdfLimitError` for an object number above `maxObjects`. Raises `PdfUnsupportedError` for a trailer `/Encrypt` entry, and for a damaged file with cross-reference streams or object streams.
 
-Raises: PdfUnsupportedError, PdfLimitError, PdfSyntaxError, PdfError.
+Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError.
 
 ### `trailer`
 
@@ -1439,7 +1427,7 @@ proc load(r: var PdfReader; at: PdfRef): PdfObject
 
 Returns the object that `at` refers to, or null when the object is free or absent or has another generation. An empty object returns null and adds a note. An object that is itself a reference comes back as one, which `resolve` follows. A stream comes back with its data as stored, still encoded, and without its `/Length`: the length of `streamData` says it, even where the file's was wrong. A `/Length` that leads to `endstream` is believed. Otherwise the end of the data is searched for up to the next object or cross-reference table. Notes record any repaired length, start or missing closing marker. Parsed objects and their cache slots are kept up to about `maxCachedBytes`. A cached stream holds the position of its data. The first entry that leads to no object, or to another one, has the whole file scanned for its objects, once. The entries that are wrong then lead to the last object of their number, and `notes` says so. An object that was null because its table starts at a wrong number can be loaded from then on. Raises `PdfSyntaxError` when the scan does not find the object either, or would refuse the file, or when the object is damaged, and `PdfLimitError` when it exceeds a limit. An object that lies in an object stream is null instead, and noted, when it cannot be read there. The object stream is unpacked at the first call for one of its objects and kept up to `maxCachedBytes`, together with the parsed objects. Raises `PdfLimitError` when it takes more than `maxDecodedStreamBytes` or lists more than `maxObjectStreamObjects` objects, and `PdfUnsupportedError`, whose `feature` names it, for a filter that `decoded` refuses.
 
-Raises: PdfSyntaxError, PdfLimitError, PdfError.
+Raises: PdfError, PdfLimitError, PdfSyntaxError.
 
 ### `resolve`
 
@@ -1449,7 +1437,7 @@ proc resolve(r: var PdfReader; value: sink PdfObject): PdfObject
 
 Follows `value` while it is a reference and returns the first object that is none. Any other value comes back as it is. Raises like `load`, and `PdfLimitError` after `maxReferenceHops` references, which also ends a circle of them.
 
-Raises: PdfLimitError, PdfSyntaxError, PdfError.
+Raises: PdfError, PdfLimitError, PdfSyntaxError.
 
 ### `lookUp`
 
@@ -1459,7 +1447,7 @@ proc lookUp(r: var PdfReader; value: sink PdfObject): PdfFound
 
 Follows `value` while it is a reference, and leaves the data of a stream in the file. A damaged object, or a circle of references, counts as null and is noted. Raises `PdfLimitError` when an object exceeds a limit, and after `maxReferenceHops` references that form no circle. Raises `PdfUnsupportedError` for an object whose object stream has a filter that `decoded` refuses.
 
-Raises: PdfLimitError, PdfError, PdfLimitError.
+Raises: PdfError, PdfLimitError.
 
 ## nimPDFio/serialize
 
@@ -1521,7 +1509,7 @@ func textWidth(font: StandardFont; size: float64; s: string): float64
 
 Returns the advance in points for UTF-8 text at the given point size, without kerning, as `Content.text` draws it. Raises `PdfEncodingError` for an unsupported character and `PdfValueError` for invalid UTF-8 or a size outside 0.000001 to 1e12 points.
 
-Raises: PdfValueError, PdfEncodingError.
+Raises: PdfEncodingError, PdfValueError.
 
 ## nimPDFio/write/fontface
 
@@ -1603,7 +1591,7 @@ Every glyph is looked at here, so that the font itself cannot fail later. A char
 
 Raises `PdfSyntaxError` for a damaged file and when a glyph lacks a width. A left side bearing that hmtx does not hold does not refuse the font: the outline moves nothing. `PdfUnsupportedError` is raised for CFF outlines, a WOFF file and a font without a Unicode table, as symbol fonts are. A table of only letters this build does not write is kept; `textWidth` refuses them by the script's name.
 
-Raises:  PdfSyntaxError, PdfUnsupportedError, PdfLimitError, PdfValueError.
+Raises: PdfLimitError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 
 ### `name`
 
@@ -1675,7 +1663,7 @@ Returns the advance in points for UTF-8 text at the given point size: the widths
 
 Raises `PdfEncodingError` for a character that the font lacks and for a control character such as a line end, including U+2028 and U+2029, `PdfUnsupportedError` for one of a script that runs from right to left or whose letters join or change places, and `PdfValueError` for invalid UTF-8 or a size outside 0.000001 to 1e12 points.
 
-Raises:  PdfValueError, PdfUnsupportedError, PdfEncodingError, PdfSyntaxError.
+Raises: PdfEncodingError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 
 ## nimPDFio/write/image
 

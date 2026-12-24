@@ -1,29 +1,229 @@
-## A link to a missing file, an unlinked page and stale API text each fail this test.
+## A link to a missing file or heading, an unlinked page and stale API text fail this test.
+## The old scanner accepted an absent heading and read a title or sample code as a filename.
+## Stripping every pragma and copying effects and singly exported names as-is broke the API fixture.
 ## Guide examples are checked independently in tguide.nim.
 
-import std/[assertions, os, sets, strutils]
+import std/[assertions, os, sets, sequtils, strutils, tempfiles, uri]
+from std/unicode import Rune, `$`, `==`, isAlpha, runes, size, toLower
 import ../tools/apidoc
 
 # The current README needs 180 lines until its rewrite.
 const ReadmeLines = 180
 
-proc links(page: string): seq[string] =
-  ## The files the Markdown links of `page` name, code blocks left out.
+iterator proseLines(page: string): string =
   var fenced = false
   for line in lines(page):
     if line.startsWith("```"):
       fenced = not fenced
     elif not fenced:
-      var at = line.find("](")
-      while at >= 0:
-        let stop = line.find(')', at + 2)
-        if stop < 0:
+      yield line
+
+proc backtickEnd(line: string, start: int): int =
+  result = start
+  while result < line.len and line[result] == '`':
+    inc result
+
+proc linkDestination(line: string, start: int): tuple[target: string, next: int] =
+  var first = start
+  while first < line.len and line[first] in Whitespace:
+    inc first
+  var stop = first
+  let bracketed = first < line.len and line[first] == '<'
+  if bracketed:
+    inc first
+    stop = line.find('>', first)
+    if stop < 0:
+      return ("", start)
+  else:
+    var depth = 0
+    while stop < line.len and line[stop] notin Whitespace:
+      case line[stop]
+      of '(':
+        inc depth
+      of ')':
+        if depth == 0:
           break
-        let anchor = line.find('#', at + 2, stop - 1)
-        let target = line[at + 2 ..< (if anchor < 0: stop else: anchor)]
-        if target.len > 0 and ":" notin target:
+        dec depth
+      else:
+        discard
+      inc stop
+  var close = stop + ord(bracketed)
+  let endOfTarget = close
+  while close < line.len and line[close] in Whitespace:
+    inc close
+  if close > endOfTarget and close < line.len and line[close] in {'"', '\'', '('}:
+    let quote =
+      if line[close] == '(':
+        ')'
+      else:
+        line[close]
+    close = line.find(quote, close + 1)
+    if close < 0:
+      return ("", start)
+    inc close
+    while close < line.len and line[close] in Whitespace:
+      inc close
+  result = ("", start)
+  if close < line.len and line[close] == ')':
+    result = (line.substr(first, stop - 1), close + 1)
+
+proc links(page: string): seq[string] =
+  ## Local inline link destinations, including fragments, outside code.
+  for line in page.proseLines:
+    var i = 0
+    while i < line.len:
+      if line[i] == '`':
+        let after = line.backtickEnd(i)
+        var close = line.find('`', after)
+        let width = after - i
+        i = after
+        while close >= 0:
+          let stop = line.backtickEnd(close)
+          if stop - close == width:
+            i = stop
+            break
+          close = line.find('`', stop)
+      elif line.continuesWith("](", i):
+        let (target, next) = line.linkDestination(i + 2)
+        if target.len > 0 and ':' notin target and not target.startsWith("//"):
           result.add target
-        at = line.find("](", stop + 1)
+        i = next
+      else:
+        inc i
+
+proc headings(page: string): HashSet[string] =
+  ## GitHub-style anchors for the ATX headings used by the guides.
+  for line in page.proseLines:
+    let title = line.strip(trailing = false, chars = {'#'})
+    let level = line.len - title.len
+    if level in 1 .. 6 and title.startsWith(" "):
+      let trimmed = title.strip
+      let bare = trimmed.strip(trailing = true, leading = false, chars = {'#'})
+      let text = if bare.endsWith(" "): bare.strip else: trimmed
+      var name = ""
+      for letter in text.runes:
+        if letter == Rune(' '):
+          name.add '-'
+        elif letter.isAlpha or letter.size > 1 or char(letter) in Digits + {'-', '_'}:
+          name.add $letter.toLower
+      var anchor = name
+      var suffix = 0
+      while anchor in result:
+        inc suffix
+        anchor = name & "-" & $suffix
+      result.incl anchor
+
+proc linkTarget(page, link: string): string =
+  let path = link.split('#', maxsplit = 1)[0]
+  result =
+    if path.len == 0:
+      page
+    else:
+      normalizedPath(page.parentDir / decodeUrl(path, false))
+
+proc linkProblem(page, link: string): string =
+  let target = page.linkTarget(link)
+  let fragment = link.find('#')
+  if not (fileExists(target) or dirExists(target)):
+    result = "which is not there"
+  elif fragment >= 0 and fragment + 1 < link.len and target.endsWith(".md"):
+    if decodeUrl(link.substr(fragment + 1), false) notin target.headings:
+      result = "a heading that is not there"
+
+block inlineLinks:
+  let scratch = createTempDir("nimPDFio-link-fixture-", "")
+  defer:
+    removeDir(scratch)
+  let page = scratch / "page.md"
+  let other = scratch / "other page.md"
+  writeFile(
+    page,
+    """
+# A heading with `code`!
+# A heading with `code`!
+[here](#a-heading-with-code) [again](#a-heading-with-code-1)
+[there](<other page.md#caf%C3%A9> "A title (with parentheses)")
+[there again](other%20page.md#caf%C3%A9 'A title')
+`[missing](absent.md)`
+``shown: `[missing](absent.md)``
+```text
+# A heading in a fence
+[missing](absent.md)
+```
+[absent](#a-heading-in-a-fence)
+[external](https://example.com/page#some-heading)
+""",
+  )
+  writeFile(other, "# Café ##\n")
+  let links = page.links
+  doAssert "other page.md#caf%C3%A9" in links and "other%20page.md#caf%C3%A9" in links,
+    "the link scanner should read destinations with titles"
+  doAssert "absent.md" notin links, "the link scanner should skip sample code"
+  doAssert links ==
+    @[
+      "#a-heading-with-code", "#a-heading-with-code-1", "other page.md#caf%C3%A9",
+      "other%20page.md#caf%C3%A9", "#a-heading-in-a-fence",
+    ], "the link scanner should keep local destinations"
+  for link in links[0 ..^ 2]:
+    doAssert page.linkProblem(link).len == 0, "should resolve " & link
+  doAssert page.linkProblem(links[^1]) == "a heading that is not there",
+    "the link checker should reject a missing heading"
+
+when not defined(windows): # the compiler words some effects by platform
+  block apiSignature:
+    let scratch = createTempDir("nimPDFio-api-fixture-", "")
+    defer:
+      removeDir(scratch)
+    let src = scratch / "src"
+    createDir(src)
+    writeFile(
+      src / "nimPDFio.nim",
+      """
+import owner, relay
+import masked except chosen
+from decoy import unrelated
+export owner except chosen
+export chosen, forwarded
+""",
+    )
+    writeFile(
+      src / "owner.nim",
+      """
+const chosen* = 1
+proc blocked*() {.error: "Use current instead".}
+proc old*() {.deprecated: "Use current instead, please. See {.error.}".} = discard
+proc ordered*() {.raises: [ValueError, IOError].} = discard
+proc unique*() {.raises: [ValueError, ValueError].} = discard
+""",
+    )
+    writeFile(
+      src / "decoy.nim",
+      """
+const
+  chosen* = 2
+  unrelated* = 3
+""",
+    )
+    writeFile(src / "masked.nim", "const chosen* = 4\n")
+    writeFile(src / "relay.nim", "import upstream\nexport forwarded\n")
+    writeFile(src / "upstream.nim", "const forwarded* = 5\n")
+    let api = apiText(scratch)
+    var failures: seq[string]
+    if "proc blocked(" in api:
+      failures.add "the API lists an error pragma declaration"
+    let oldSignature =
+      """proc old() {.deprecated: "Use current instead, please. See {.error.}".}"""
+    if "\n" & oldSignature & "\n" notin api:
+      failures.add "the API drops the deprecated pragma"
+    if "Raises: IOError, ValueError." notin api:
+      failures.add "the API should sort the errors"
+    if "Raises: ValueError." notin api:
+      failures.add "the API should list each error once"
+    if "chosen = 1" notin api or "chosen = 2" in api or "chosen = 4" in api:
+      failures.add "the API should list the singly exported name from its own module"
+    if "## upstream" notin api or "forwarded = 5" notin api:
+      failures.add "the API should follow a singly exported name through a re-export"
+    doAssert failures.len == 0, failures.join("\n")
 
 block documentationPages:
   let root = currentSourcePath().parentDir.parentDir
@@ -35,16 +235,16 @@ block documentationPages:
 
   for page in pages:
     for link in page.links:
-      let target = page.parentDir / link
-      doAssert fileExists(target) or dirExists(target),
-        page.relativePath(root) & " links to " & link & ", which is not there"
+      let problem = page.linkProblem(link)
+      doAssert problem.len == 0,
+        page.relativePath(root) & " links to " & link & ", " & problem
 
   var reached = [index].toHashSet
   var next = @[index]
   while next.len > 0:
     let page = next.pop
     for link in page.links:
-      let target = normalizedPath(page.parentDir / link)
+      let target = page.linkTarget(link)
       if target.endsWith(".md") and fileExists(target) and
           not reached.containsOrIncl(target):
         next.add target
@@ -58,8 +258,11 @@ block documentationPages:
     inc lineCount
   doAssert lineCount <= ReadmeLines,
     "README.md has over " & $ReadmeLines & " lines: move detail to docs/"
-  doAssert "docs/index.md" in readme.links, "README.md does not lead to docs/index.md"
+  doAssert readme.links.anyIt(readme.linkTarget(it) == index),
+    "README.md does not lead to docs/index.md"
 
   when not defined(windows): # the compiler words some effects by platform
-    doAssert readFile(root / "docs" / "api.md") == apiText(root),
+    let api = apiText(root)
+    doAssert "\nRaises:  " notin api, "the API should put one space after Raises:"
+    doAssert readFile(root / "docs" / "api.md") == api,
       "docs/api.md is out of date: run `nim apidoc`"
