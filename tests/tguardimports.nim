@@ -5,7 +5,7 @@
 ## import each other or a crossing is reported again within the same group.
 ## compilerExample fails if other options count as paths or if genDepend
 ## cannot find guarddep through a path relative to nim.cfg.
-## windowsDotExample fails with the old host-native path conversion.
+## windowsDotExample fails if drive paths are not converted to the /d/dir form.
 ## Its path checks fail if the Windows conversion runs on POSIX or short labels.
 ## dotExample fails if the missing-module diagnostic omits or floods the DOT sample.
 
@@ -85,6 +85,7 @@ proc dotPath(path: string, windowsPaths: bool): string =
       result[1] = result[0]
       result[0] = '/'
     if result[0] == '/' and result[2] == '/':
+      # The path examples also run on Linux, where relativePath compares case.
       result[1] = result[1].toLowerAscii()
 
 proc modulePath(path, projectDir, src: string, windowsPaths: bool): string =
