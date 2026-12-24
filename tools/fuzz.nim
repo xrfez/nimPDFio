@@ -5,7 +5,9 @@
 ##
 ## A target is a file of tests/fuzz that has a libFuzzer entry point. Its seeds come from its
 ## own `-d:fuzzSeeds` build, or from that of the test file which imports it. Binary, corpus and
-## findings are under .scratch/fuzz/<target>/. It needs clang with libFuzzer.
+## findings are under .scratch/fuzz/<target>/. A finding is also printed as hex, the first
+## 4096 bytes when it is longer, with its length and one shell line that writes those bytes
+## to finding.bin. It needs clang with libFuzzer.
 ##
 ## A target that needs more than the common settings says so in one line of its head comment,
 ## naming any of `release`, `max_len=<bytes>` and `timeout=<seconds>`:
@@ -20,6 +22,8 @@ const
   SettingsMark = "## Fuzz settings:"
   Sanitizers = "-fsanitize=fuzzer,address,undefined"
   FindingPrefixes = ["crash-", "leak-", "oom-", "timeout-"]
+  ShownBytes = 4096
+    ## How much of a finding a log prints. A longer input gives this and its length.
 
 type Settings = object
   release: bool
@@ -98,6 +102,28 @@ proc buildFuzzer(target, binary: string, settings: Settings): bool =
     flags.add "-d:release"
   compile(sourceOf(target), binary, flags)
 
+proc restoreLine(hex: string): string =
+  ## One shell line that writes `hex` back to finding.bin.
+  let code = "open(\"finding.bin\",\"wb\").write(bytes.fromhex(\"" & hex & "\"))"
+  result = "python3 -c " & quoteShell(code)
+
+proc describeFinding(path: string): string =
+  ## The path, the input as hex up to 4096 bytes, and a shell line that writes those
+  ## bytes back. A longer input also gives its full length.
+  let data = readFile(path)
+  let shown =
+    if data.len > ShownBytes:
+      data[0 ..< ShownBytes]
+    else:
+      data
+  let hex = shown.toHex
+  let note =
+    if data.len > ShownBytes:
+      "first " & $ShownBytes & " of " & $data.len & " bytes"
+    else:
+      $data.len & " bytes"
+  result = path & " (" & note & "): " & hex & "\n" & restoreLine(hex)
+
 proc findings(folder: string): Table[string, Time] =
   ## The inputs libFuzzer has saved as failures, with the time each was written.
   result = initTable[string, Time]()
@@ -138,7 +164,8 @@ proc fuzz(target: string, seconds: int): string =
       if inputs.len == 0:
         result = "the run failed without saving an input"
       else:
-        result = "a finding, its input is in " & inputs.join(", ")
+        result =
+          "a finding, its input is in " & inputs.mapIt(describeFinding(it)).join("\n")
 
 proc usage(known: seq[string]) =
   quit "Usage: nim fuzz <target> [seconds] | nim fuzzAll [seconds]\nTargets:\n  " &
