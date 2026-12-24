@@ -31,6 +31,7 @@
 ## hyphen for the minus sign.
 ## A page that mixes both kinds of font: with `fontResources` building the dictionary
 ## of a standard font itself, not by `fontObject`, pdftotext lost the Ω of Symbol.
+## The layers: pdftoppm drew the hidden one over the page when /OFF was left out.
 ## The scanned page: pdfimages showed other pixels when a movable pixel or the place of the
 ## second region was wrong.
 ## The subsets of CFF fonts, with installed fonts where they are there: a page with the subset
@@ -904,6 +905,56 @@ proc checkCertificates(openssl, dir: string) =
     doAssert status == 0, shown
     compareCertificate(certificate, shown)
 
+proc checkLayers(dir: string, programs: Table[string, string]) =
+  ## A green page, and a red layer over all of it that is hidden or not. A blue square
+  ## belongs to a layer that shows, a black one to that layer inside the red one.
+  const Red = [255, 0, 0]
+  for visible in [false, true]:
+    let pdf = dir / "layers" & $visible & ".pdf"
+    var doc = initPdfDocument()
+    let
+      cover = doc.addLayer("Cover", visible = visible)
+      marks = doc.addLayer("Marks", locked = true, parent = cover)
+    var c: Content
+    c.fillRect(0, 0, 40, 20, rgb(0, 1, 0))
+    c.layer(cover):
+      c.fillRect(0, 0, 40, 20, rgb(1, 0, 0))
+      c.layer(marks):
+        c.fillRect(25, 5, 10, 10, grey(0))
+    c.layer(marks):
+      c.fillRect(5, 5, 10, 10, rgb(0, 0, 1))
+    doc.addPage(Ticket, c)
+    doc.finish()
+    writeFile(pdf, doc.take())
+    if programs["qpdf"].len > 0:
+      run(programs["qpdf"], "--check", pdf)
+    for (name, poppler) in [("pdftoppm", true), ("mutool", false)]:
+      let tool = programs[name]
+      if tool.len > 0:
+        let prefix = pdf & "." & name
+        if poppler:
+          run(tool, "-r", "72", pdf, prefix)
+        else:
+          run(tool, "draw", "-q", "-r", "72", "-o", prefix & "-%d.ppm", pdf)
+        let picture = readPicture(prefix & "-1.ppm", Ticket)
+        picture.pixel(
+          20,
+          10,
+          if visible:
+            Red
+          else:
+            [0, 255, 0],
+        )
+        picture.pixel(
+          30,
+          10,
+          if visible:
+            Black
+          else:
+            [0, 255, 0],
+        )
+        picture.pixel(10, 10, [0, 0, 255])
+
 proc checkDocuments() =
   let dir = createTempDir("pdf-", "")
   defer:
@@ -917,6 +968,7 @@ proc checkDocuments() =
   if programs["openssl"].len > 0:
     checkCertificates(programs["openssl"], dir)
   checkNamedSigns(dir, programs)
+  checkLayers(dir, programs)
   checkFonts(dir, programs)
   if programs["qpdf"].len > 0:
     checkVersions(programs["qpdf"], dir)
