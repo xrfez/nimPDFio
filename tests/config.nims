@@ -1,2 +1,3 @@
-# Tests import the package's modules as `import nimPDFio/...` or `import nimPDFio`.
-switch("path", "$projectDir/../src")
+# Tests and the fuzz targets one folder deeper import the package as `import nimPDFio/...` or
+# `import nimPDFio`, also where nim.cfg has lost `src` (`atlas rep`, as in CI, writes that file anew).
+switch("path", thisDir() & "/../src")
