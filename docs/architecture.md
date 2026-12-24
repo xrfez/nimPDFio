@@ -186,3 +186,4 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5, SHA-1 and SHA-2 from
 - `tools/benchfiles.nim`: deterministic report, map and small-object PDF fixtures for the benchmark.
 - `tools/benchlist.js`: MuPDF's side of the drawing jobs, for `mutool run`.
 - `src/nimPDFio/edit/update.nim` writes new and changed objects behind the bytes of a file.
+- `src/nimPDFio/edit/whole.nim` saves an opened file and its changes as a whole new file.

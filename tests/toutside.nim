@@ -51,6 +51,8 @@
 ## qpdf protects files too: reading them caught strings and streams left encrypted, and
 ## what lies in an object stream decrypted a second time. qpdf --linearize --encrypt caught
 ## a one-writing file noted as an update that added /Encrypt.
+## The documents of the guides, saved whole, are drawn as before: this caught arrays that
+## were written backwards, and streams without their first byte.
 import
   std/[
     algorithm, assertions, base64, options, os, osproc, sets, strutils, tables,
@@ -59,6 +61,7 @@ import
 from std/unicode import Rune, runes, `$`, `==`
 import nimPDFio
 import nimPDFio/crypto/[chain, cms, x509]
+import nimPDFio/edit/[edit, whole]
 import nimPDFio/images/jbig2
 import nimPDFio/fonts/[cff, cffsubset, sfnt]
 import ./fuzz/[ffontsfnt, fpng, fsignchain]
@@ -1449,8 +1452,99 @@ proc checkCffSubsets() =
         glyphs.add 34 + glyph
       checkCffSubset(font, glyphs, dir)
 
+proc guideDocuments(dir: string): seq[string] =
+  ## Runs the examples of the guides that make a document, and gives the paths of these.
+  ## Each example becomes a module of one program, so that they are compiled together.
+  const
+    Root = currentSourcePath().parentDir.parentDir
+    Makers = {
+      "var r = openPdf(": "r.bytes",
+      "let pdf = doc.take()": "pdf",
+      "let tablePdf = report.take()": "tablePdf",
+      "writeSquares(\"squares.pdf\")": "readFile(\"squares.pdf\")",
+    }
+  result = @[]
+  var program = ""
+  var pages = @[Root / "README.md"]
+  for page in walkFiles(Root / "docs" / "guide" / "*.md"):
+    pages.add page
+  pages.sort()
+  for page in pages:
+    let parts = readFile(page).replace("\r\n", "\n").split("\n```nim\n")
+    for i in 1 .. parts.high:
+      let code = parts[i].split("\n```\n")[0]
+      for (line, bytes) in Makers:
+        if "\n" & line in code:
+          let name = "guide" & $result.len
+          let pdf = dir / name & ".pdf"
+          writeFile(
+            dir / name & ".nim",
+            code & "\nwriteFile(" & pdf.escape & ", " & bytes & ")\n",
+          )
+          program.add "import ./" & name & "\n"
+          result.add pdf
+  writeFile(dir / "guides.nim", program)
+  var args = @[getCurrentCompilerExe(), "c", "-r", "--hints:off", "--warnings:off"]
+  args.add ["--nimcache:" & dir / "cache", "--path:" & Root / "src"]
+  for library in ["checksums", "nimdeflate", "nimjpegio"]:
+    args.add "--path:" & Root / "deps" / library / "src"
+  let (output, status) =
+    execCmdEx(quoteShellCommand(args & (dir / "guides.nim")), workingDir = dir)
+  doAssert status == 0, output
+
+proc drawn(pdf: string, programs: Table[string, string]): seq[string] =
+  ## What each program draws or reads of all pages, in the same order for every file, and
+  ## how it ends: one guide has a document without a page, which Poppler refuses to draw.
+  let folder = pdf & ".drawn"
+  createDir(folder)
+  result = @[]
+  for (name, args) in {
+    "pdftoppm": @["-r", "72", pdf, folder / "poppler"],
+    "mutool": @["draw", "-q", "-r", "72", "-o", folder / "mupdf-%d.ppm", pdf],
+    "pdftotext": @[pdf, folder / "text"],
+    "qpdf": @["--check", pdf],
+  }:
+    if programs[name].len > 0:
+      let command = quoteShellCommand(@[programs[name]] & args)
+      result.add name & " ends with " & $execCmdEx(command).exitCode
+  var paths: seq[string] = @[]
+  for path in walkFiles(folder / "*"):
+    paths.add path
+  paths.sort()
+  for path in paths:
+    result.add path.extractFilename & "\n" & readFile(path)
+
+proc checkSavedWhole() =
+  ## Saves documents as whole new files, which must look as they did.
+  let dir = createTempDir("pdf-", "")
+  defer:
+    removeDir(dir)
+  let programs = findPrograms()
+  var documents = guideDocuments(dir)
+  # The README and all guides but the one that needs a font file have such an example.
+  doAssert documents.len >= 13, $documents.len
+  report(dir / "report.pdf", "Cités 東京", 1)
+  pictures(dir / "pictures.pdf")
+  pngs(dir / "pngs.pdf")
+  discard fonts(dir / "fonts.pdf")
+  for name in ["report", "pictures", "pngs", "fonts"]:
+    documents.add dir / name & ".pdf"
+  for pdf in documents:
+    let saved = pdf & ".saved.pdf"
+    var e = editPdf(readFile(pdf))
+    var whole = ""
+    for part in e.wholeFile:
+      whole.add part
+    writeFile(saved, whole)
+    let before = pdf.drawn(programs)
+    let after = saved.drawn(programs)
+    doAssert before.len == after.len, pdf & " has other pages"
+    for i in 0 .. before.high:
+      doAssert before[i] == after[i], pdf & ": " & after[i].splitLines[0]
+
 block outside:
   checkCffSubsets()
+  checkSavedWhole()
   checkSharedGlyph()
   checkScan()
   checkFontFiles()

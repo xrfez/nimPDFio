@@ -7,20 +7,34 @@ from ../parser import parseObject
 const MaxFileNumber = 8_388_607
   ## The highest object number that the standard lets a file have (ISO 32000-1, annex C).
 
-type PdfEdit* = object
-  ## An opened file and its changes. Construct with `editPdf`.
-  ## It owns the reader, and holds only the objects that were changed or made new: all
-  ## others stay in the bytes of the file. The changes are in memory alone, and the bytes
-  ## of the file are never touched.
-  ## It can be moved or borrowed by a proc. It cannot be copied.
-  reader: PdfReader
-  changed: Table[PdfRef, PdfObject] ## The changed and the new objects.
-  inFile: seq[PdfRef] ## What `refs` of the reader gave last, ascending by number.
-  highest: int32
-    ## No number up to this one is given to a new object. The part of the file in it is
-    ## known once `isWalked`.
-  isWalked: bool
-  walked: int ## Objects that the walk of the first `add` has read, for the tests.
+type
+  PdfEdit* = object
+    ## An opened file and its changes. Construct with `editPdf`.
+    ## It owns the reader, and holds only the objects that were changed or made new: all
+    ## others stay in the bytes of the file. The changes are in memory alone, and the bytes
+    ## of the file are never touched.
+    ## It can be moved or borrowed by a proc. It cannot be copied.
+    reader: PdfReader
+    changed: Table[PdfRef, PdfObject] ## The changed and the new objects.
+    inFile: seq[PdfRef] ## What `refs` of the reader gave last, ascending by number.
+    highest: int32
+      ## No number up to this one is given to a new object. The part of the file in it is
+      ## known once `isWalked`.
+    isWalked: bool
+    walked: int ## Objects that the walk of the first `add` has read, for the tests.
+
+  SaveWay* = enum ## How a changed file is saved.
+    saveWhole ## As a new file, which holds nothing that is no longer reached.
+
+  SaveLoss* = enum
+    ## What saving would lose or leave behind. The text of each says it to a user.
+    lossSignature = "a digital signature in the file breaks"
+    lossUnreadable = "an object that cannot be read is replaced by null"
+    lossRemovedStays = "removed content can still be read from the saved file"
+
+  PdfLossError* = object of PdfError
+    ## Saving would lose what the caller did not accept. Nothing was written.
+    losses*: set[SaveLoss] ## What was not accepted.
 
 proc editPdf*(reader: sink PdfReader): PdfEdit =
   ## Starts changing a file that is open already, and takes ownership of its reader.
@@ -30,6 +44,18 @@ proc editPdf*(data: sink string, limits = PdfLimits()): PdfEdit =
   ## Opens a file from its bytes to change it, and takes ownership of them. Raises like
   ## `openPdf`.
   editPdf(openPdf(data, limits))
+
+func reader*(e: PdfEdit): lent PdfReader =
+  ## Borrows the reader, which knows nothing of the changes.
+  e.reader
+
+proc reader*(e: var PdfEdit): var PdfReader =
+  ## Borrows the reader to look objects of the file up, as it notes and keeps what it reads.
+  e.reader
+
+func changes*(e: PdfEdit): lent Table[PdfRef, PdfObject] =
+  ## Borrows the changed and the new objects, so that a large one is not copied.
+  e.changed
 
 func notes*(e: PdfEdit): seq[PdfNote] =
   ## Lists the faults of the file that were worked around so far, as `notes` of the
