@@ -2,12 +2,18 @@
 ## ones with odd entries, and decrypts their strings and streams. Before the module existed,
 ## importing it failed.
 ##
+## Judging /CFM by /V and /R as written, not by the revision that opened, answers "the
+## password does not open the PDF file" to "user" on an R5 file whose /R says 3, and refuses
+## an RC4 file with /V 4, /CFM /V2 and /R 6 as "/CFM /V2 with /V 4 and /R 6".
+##
 ## Each of these was removed alone, and the block named failed:
 ## the names in /Filter: `handlers`; the known /V, whole and bounded reals: `versions`; the
-## known /R, the usual one after it, both notes: `revisions`; the bounds and whole bytes of
+## known /R, the usual ones after it, both notes: `revisions`; the bounds and whole bytes of
 ## /Length, 40 bits after 128, /Length with /V 1, its note: `keyLengths`, `versionOfAnother`;
-## /CFM missing or /None, their note, AES by the key, its note: `oddFilters`; the refusals of
-## /V2 and of an unknown /CFM, before a password is tried: `refusedMethods`; /StmF and /StrF
+## a key other than 128 under /V 4: `refusedMethods`;
+## /CFM missing or /None, their note, AES by the key, its note: `oddFilters`; /V2 only when
+## the key is made for AES-256, an unknown /CFM, and the lowest revision for that check,
+## before a password is tried: `refusedMethods`; /StmF and /StrF
 ## missing: `clearHalves`; entries that are no strings, damage told from a wrong password, the
 ## notes on short ones: `passwordEntries`; the range, the note and the need of /P:
 ## `permissionNumbers`; the note on /Perms: `perms`; /EncryptMetadata below /V 4, its kind, and
@@ -246,10 +252,10 @@ proc checkReads(c: FileCipher, name: string, notes: set[CryptNote]) =
   let page = c.decryptStream(PageId, PdfDict(), s.page)
   doAssert page == ClearData(data: Page), name & ": " & $page
 
-proc refused(encrypt: PdfDict): string =
-  ## The feature that is refused, even with a password that does not fit.
+proc refused(encrypt: PdfDict, password = "wrong"): string =
+  ## The feature that is refused when the file is opened with `password`.
   try:
-    discard encrypt.open("wrong")
+    discard encrypt.open(password)
     doAssert false, "opened"
   except PdfUnsupportedError as error:
     result = error.feature
@@ -324,7 +330,7 @@ block revisions:
       changed(name, ("R", r)).open.checkReads(name, {cnRevision})
   for r in ["1", "7", "0", "4294967300"]:
     doAssert changed("aes128", ("R", r)).refused == "/R " & r
-  # One that belongs to another /V is tried as it stands, then the usual one is.
+  # One that belongs to another /V is tried as it stands, then the usual ones are.
   for (name, r) in {
     "rc128": "2",
     "rc128": "4",
@@ -383,10 +389,33 @@ block oddFilters:
 
 block refusedMethods:
   doAssert withCfm("aes256r5", "/CFM/V2").refused == "/CFM /V2 with /V 5 and /R 5"
-  # The key is made for AES-256 here too.
-  doAssert changed("aes256r5", ("V", "4"), ("CF", "<</StdCF<</CFM/V2>>>>")).refused ==
-    "/CFM /V2 with /V 4 and /R 5"
-  doAssert changed("rc128v4", ("V", "5")).refused == "/CFM /V2 with /V 5 and /R 4"
+  # Revision 4 could do with /V2, so the password is asked for before the method is refused.
+  let mixed = changed("aes256r5", ("V", "4"), ("CF", "<</StdCF<</CFM/V2>>>>"))
+  mixed.checkLocked "wrong"
+  doAssert mixed.refused("user") == "/CFM /V2 with /V 4 and /R 5"
+  # The revision that opened says whether /V2 can be, not /V or /R as written.
+  let shifted = changed("rc128v4", ("V", "5"))
+  shifted.open.checkReads("rc128v4", {cnRevision})
+  shifted.checkLocked "wrong"
+  for r in ["3", "5", "6"]:
+    let encrypt = changed("rc128v4", ("R", r))
+    encrypt.open.checkReads("rc128v4", {cnRevision})
+    encrypt.checkLocked "wrong"
+  for r in ["2", "3", "4", ""]:
+    let encrypt = changed("aes256r5", ("R", r))
+    encrypt.open.checkReads("aes256r5", {cnRevision})
+    encrypt.checkLocked "wrong"
+  # /V 4 states 128 bits; a key of 40 that opens is told.
+  let short = changed(
+    "rc40r3",
+    ("V", "4"),
+    ("R", "4"),
+    ("CF", "<</StdCF<</CFM/V2>>>>"),
+    ("StmF", "/StdCF"),
+    ("StrF", "/StdCF"),
+  )
+  short.open.checkReads("rc40r3", {cnKeyLength})
+  short.checkLocked "wrong"
   for name in ["aes128", "aes256r5"]:
     doAssert withCfm(name, "/CFM/AESV4").refused == "/CFM /AESV4"
     for key in ["StmF", "StrF"]:

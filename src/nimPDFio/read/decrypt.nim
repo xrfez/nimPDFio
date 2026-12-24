@@ -22,11 +22,13 @@ type
     cnMethod ## /CFM names AES with the wrong length of key. The right one was used.
     cnRevision
       ## /R is missing, or does not belong to /V. What opened the file is /R as it stands or
-      ## the usual one for /V.
+      ## a usual one for /V.
     cnKeyLength
-      ## /Length is missing, impossible, or not what opened the file: 128 or 40 bits did, or
-      ## with /V 1 the /Length that counts for nothing there.
-    cnNumber ## /P is written without its sign, or a whole number as a real.
+      ## /Length is missing, impossible, or not what opened the file: 128 or 40 bits did,
+      ## with /V 4 a key other than 128, or with /V 1 the /Length that counts for nothing
+      ## there.
+    cnNumber
+      ## /V, /R, /Length or /P is a whole number as a real, or /P is written without its sign.
     cnMetadata ## /EncryptMetadata is no boolean and counts as true.
     cnPermissions ## /P is missing or damaged: nothing is allowed.
     cnPerms ## /Perms is missing, damaged, or differs from /P or /EncryptMetadata.
@@ -112,28 +114,28 @@ func versionOf(encrypt: PdfDict, notes: var set[CryptNote]): int =
   result = int(written.get)
 
 func revisionsOf(encrypt: PdfDict, version: int, notes: var set[CryptNote]): seq[int] =
-  ## The revisions to try: /R, and the usual one when /R is missing or belongs to another /V.
+  ## The revisions to try: /R, and the usual ones when /R is missing or belongs to another /V.
   let (usual, known) =
     case version
     of 1:
-      (2, {2, 3})
+      (@[2], {2, 3})
     of 2:
-      (3, {3})
+      (@[3], {3})
     of 4:
-      (4, {4})
+      (@[4], {4})
     else:
-      (6, {5, 6})
+      (@[6, 5], {5, 6})
   let written = encrypt.wholeNumber("R", notes)
   if written.isNone:
     notes.incl cnRevision
-    result = @[usual]
+    result = usual
   elif written.get notin 2'i64 .. 6'i64:
     raise unsupported("/R " & $written.get)
   elif int(written.get) in known:
     result = @[int(written.get)]
   else:
     notes.incl cnRevision
-    result = @[int(written.get), usual]
+    result = @[int(written.get)] & usual
 
 func attemptsOf(
     version: int, revisions: openArray[int], length: Option[int64]
@@ -155,6 +157,8 @@ func attemptsOf(
       sizes.add [UsualKeyBits, OldKeyBits]
   else:
     sizes.add UsualKeyBits
+    if possible and length.get != UsualKeyBits:
+      sizes.add int(length.get)
   result = @[]
   for revision in revisions:
     if revision in 3 .. 4:
@@ -241,7 +245,7 @@ func methodNamed(c: FileCipher, cfm: string): Choice =
     if (cfm == "AESV3") != (usual == cmAesV3):
       result.notes.incl cnMethod
   of "V2":
-    if c.version == 5 or usual == cmAesV3:
+    if usual == cmAesV3:
       raise unsupported("/CFM /V2 with /V " & $c.version & " and /R " & $c.revision)
     result = (cmRc4, {})
   else:
@@ -360,12 +364,14 @@ func keyNotes(
     EntryLen = 48
     WrappedKeyLen = 32
   result = {}
-  if used.keyBits > 0 and c.version < 4:
+  if used.keyBits > 0:
     let expected =
       if c.version == 1:
         some(int64(OldKeyBits))
-      else:
+      elif c.version < 4:
         length
+      else:
+        some(int64(UsualKeyBits))
     if expected != some(int64(used.keyBits)):
       result.incl cnKeyLength
   if used.revision >= 5:
@@ -377,7 +383,8 @@ func keyNotes(
 proc initFileCipher*(encrypt: PdfDict, id0, password: string): FileCipher =
   ## Opens the file with this /Encrypt dictionary. `id0` is the first string of /ID in the
   ## trailer, empty without one. The empty password is tried after `password`, which `fileKey`
-  ## says how to spell.
+  ## says how to spell. Strings and streams use the method the revision that opened the file
+  ## allows.
   ##
   ## Raises `PdfPasswordError` when neither password fits, `PdfUnsupportedError` for another
   ## /Filter than /Standard, for an unknown /V or /R and for an unknown method of all strings or
@@ -389,13 +396,14 @@ proc initFileCipher*(encrypt: PdfDict, id0, password: string): FileCipher =
   let length = encrypt.wholeNumber("Length", notes)
   result = FileCipher(
     version: version,
-    revision: revisions[0],
+    revision: min(revisions),
     encryptMetadata: encrypt.metadataFlag(version, notes),
     filters: encrypt.filtersOf,
   )
   if version >= 4:
     result.attachments = encrypt.getOrDefault("EFF")
-  # Refuses an unknown method before anybody is asked for a password.
+  # Refuses a method that no revision to try allows, before anybody is asked for a password.
+  # The lowest revision refuses least: only a key of 256 bits, from revision 5 on, rules /V2 out.
   discard result.chooseDefaults(encrypt)
 
   let params = EncryptParams(
