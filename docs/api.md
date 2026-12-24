@@ -1,0 +1,1745 @@
+# nimPDFio: the API
+
+Everything `import nimPDFio` gives you. Written by `nim apidoc` from the doc comments in `src/`: change those, not this page.
+For tasks and examples start at [index.md](index.md).
+
+## nimPDFio/content
+
+### `Opacity`
+
+```text
+Opacity = object
+  fill*, stroke*: float64
+```
+
+Fill and stroke alpha values from transparent (0) to opaque (1).
+
+### `Content`
+
+```text
+Content = object
+```
+
+A page's uncompressed operators and the fonts, opacity pairs and pictures they use. Assignment copies the drawing and any open blocks, but no font file.
+
+### `PdfPath`
+
+```text
+PdfPath = object
+```
+
+Reusable geometry. Start with `moveTo` or `rect` before drawing a segment.
+
+### `FillRule`
+
+```text
+FillRule = enum
+  frNonZero, frEvenOdd
+```
+
+Count signed crossings or alternate inside and outside at each crossing.
+
+### `LineCap`
+
+```text
+LineCap = enum
+  capButt, capRound, capSquare
+```
+
+Shape of the ends of open strokes and dashes.
+
+### `LineJoin`
+
+```text
+LineJoin = enum
+  joinMitre, joinRound, joinBevel
+```
+
+Shape at the meeting of two segments.
+
+### `PdfColor`
+
+```text
+PdfColor = object
+```
+
+Device colour with components from 0 to 1 inclusive. The default is black.
+
+### `==`
+
+```text
+func `==`(a, b: Content): bool
+```
+
+Compares operators, resources and open scopes independently of cache layout.
+
+Raises nothing.
+
+### `bytes`
+
+```text
+func bytes(c: Content): lent string
+```
+
+Raises: PdfValueError.
+
+### `fonts`
+
+```text
+func fonts(c: Content): set[StandardFont]
+```
+
+Returns the standard fonts selected by the stream's text operators.
+
+Raises nothing.
+
+### `faces`
+
+```text
+func faces(c: Content): lent seq[FontFace]
+```
+
+Raises nothing.
+
+### `opacities`
+
+```text
+func opacities(c: Content): lent seq[Opacity]
+```
+
+Raises nothing.
+
+### `images`
+
+```text
+func images(c: Content): lent seq[ImageHandle]
+```
+
+Raises nothing.
+
+### `saved`
+
+```text
+template saved(c: var Content; body: untyped)
+```
+
+Saves the current graphics state and restores it on leaving the block, however it is left. A `PdfValueError` leaving it discards the whole block. After `return`, `break` or any other exception, what was drawn stays. `c` is worked out on entering and on leaving, as in every call inside the block. Keep that expression on the same `Content` throughout. A target missing the matching open block raises `PdfValueError` and leaves the original unfinished. A copy made inside the block has the same block open, so ending on the copy succeeds and leaves the original unfinished. The exit error takes precedence over an exception from the body.
+
+### `text`
+
+```text
+proc text(c: var Content; x, y: float64; font: StandardFont; size: float64;
+          s: string)
+```
+
+Draws one line of UTF-8 text in the fill colour with baseline at (x, y). Raises `PdfEncodingError` for an unsupported character and `PdfValueError` for malformed UTF-8, a size outside 0.000001 to 1e12 points or a non-finite coordinate or magnitude above 1e12. On failure `c` stays unchanged.
+
+Raises: PdfValueError, PdfValueError.
+
+### `text`
+
+```text
+proc text(c: var Content; x, y: float64; font: FontFace; size: float64;
+          s: string)
+```
+
+Draws one line of UTF-8 text in the fill colour with baseline at (x, y), in the letters of a font file. `addPage` takes the font along, and `finish` writes it into the file once, with only the letters used, so that every viewer shows them and the text can be searched and copied. Two characters that the font draws with one glyph, such as the space and U+00A0, are both copied as the lower one. An empty text draws nothing.
+
+Each letter stands for itself, from left to right, as `textWidth` measures it. Whether the font may be put into documents is not judged: see `embedding`.
+
+Raises `PdfEncodingError` for a character that the font lacks, `PdfUnsupportedError` for one of a script that runs from right to left or whose letters join or change places, and `PdfValueError` for malformed UTF-8, a `FontFace` without a font, a size outside 0.000001 to 1e12 points or a non-finite coordinate or magnitude above 1e12. On failure `c` stays unchanged. A `saved` block that a `PdfUnsupportedError` leaves keeps what it drew before.
+
+Raises: PdfValueError, PdfError.
+
+### `line`
+
+```text
+proc line(c: var Content; x0, y0, x1, y1, width: float64)
+```
+
+Strokes a line of the given width between two points in the current stroke colour, which is black until `setStroke`. The dashes, line caps, stroke opacity, clip and transform in force apply too. The width set by `setLine` does not, and stays as it was. Raises `PdfValueError` without changing `c` for non-finite operands, magnitudes above 1e12 or a width below 0.000001 points.
+
+Raises: PdfValueError.
+
+### `fillRect`
+
+```text
+proc fillRect(c: var Content; x, y, w, h: float64; color: PdfColor)
+```
+
+Fills a rectangle from its lower left corner in `color` and leaves the current fill colour as it was. Components of `color` must be between 0 and 1 inclusive, and each dimension at least 0.000001 points. All numbers must be finite with magnitude at most 1e12. Invalid input raises `PdfValueError` without changing `c`.
+
+Raises: PdfValueError.
+
+### `image`
+
+```text
+proc image(c: var Content; handle: ImageHandle; x, y, w, h: float64)
+```
+
+Draws a picture of the document, stretched to `w` by `h` points, with its lower left corner at (x, y). The fill opacity, clip and transform in force apply. Each dimension must be at least 0.000001 points. Invalid numbers raise `PdfValueError` without changing `c`. The handle is checked by `addPage`, which knows the document.
+
+Raises: PdfValueError.
+
+### `moveTo`
+
+```text
+proc moveTo(p: var PdfPath; x, y: float64)
+```
+
+Starts a new subpath at (x, y).
+
+Raises: PdfValueError.
+
+### `lineTo`
+
+```text
+proc lineTo(p: var PdfPath; x, y: float64)
+```
+
+Adds a straight segment from the current point to (x, y).
+
+Raises: PdfValueError, PdfValueError.
+
+### `curveTo`
+
+```text
+proc curveTo(p: var PdfPath; x1, y1, x2, y2, x, y: float64)
+```
+
+Adds a cubic Bézier to (x, y) with two control points in traversal order.
+
+Raises: PdfValueError, PdfValueError.
+
+### `close`
+
+```text
+proc close(p: var PdfPath)
+```
+
+Joins the current point to the start of its subpath.
+
+Raises: PdfValueError.
+
+### `rect`
+
+```text
+proc rect(p: var PdfPath; x, y, w, h: float64)
+```
+
+Adds a closed rectangle. Both dimensions must be at least 0.000001 points.
+
+Raises: PdfValueError.
+
+### `stroke`
+
+```text
+proc stroke(c: var Content; p: PdfPath)
+```
+
+Outlines the path using the current line style and stroke colour. An empty path draws nothing.
+
+Raises nothing.
+
+### `fill`
+
+```text
+proc fill(c: var Content; p: PdfPath; rule = frNonZero)
+```
+
+Fills the path, implicitly closing open subpaths. An empty path draws nothing.
+
+Raises nothing.
+
+### `fillStroke`
+
+```text
+proc fillStroke(c: var Content; p: PdfPath; rule = frNonZero)
+```
+
+Fills and outlines the path in one drawing operation. An empty path draws nothing.
+
+Raises nothing.
+
+### `polyline`
+
+```text
+proc polyline(c: var Content; points: openArray[tuple[x, y: float64]])
+```
+
+Strokes at least two points, writing directly into the stream in one pass.
+
+Raises: PdfValueError, PdfValueError.
+
+### `clip`
+
+```text
+proc clip(c: var Content; p: PdfPath; rule = frNonZero)
+```
+
+Intersects the clip with the path for the rest of the current `saved` block. Raises `PdfValueError` for an empty path.
+
+Raises: PdfValueError.
+
+### `transform`
+
+```text
+proc transform(c: var Content; a, b, u, v, tx, ty: float64)
+```
+
+Maps (x, y) to (a*x + u*y + tx, b*x + v*y + ty) in the current coordinate system for the rest of the `saved` block. The scale and turn numbers a, b, u and v are written without rounding, so that a map far from its origin stays in place and a tiny scale stays above zero. Nonzero magnitudes below 1e-38 among those four numbers raise `PdfValueError`.
+
+Raises: PdfValueError, PdfValueError.
+
+### `setLine`
+
+```text
+proc setLine(c: var Content; width = 1.0; cap = capButt; join = joinMitre;
+             mitreLimit = 10.0)
+```
+
+Sets stroke geometry inside `saved`. Zero width is a device hairline. The mitre limit is a ratio of at least one.
+
+Raises: PdfValueError, PdfValueError.
+
+### `setDash`
+
+```text
+proc setDash(c: var Content; lengths: openArray[float64]; phase = 0.0)
+```
+
+Sets alternating dash and gap lengths inside `saved`. An empty array restores solid lines. Lengths and phase must be non-negative and a non-empty array must have a positive length after rounding.
+
+Raises: PdfValueError, PdfValueError.
+
+### `grey`
+
+```text
+func grey(value: float64): PdfColor
+```
+
+Makes a grey from black (0) to white (1). Checked when selected.
+
+Raises nothing.
+
+### `rgb`
+
+```text
+func rgb(r, g, b: float64): PdfColor
+```
+
+Makes a red, green, blue colour. Components are checked when selected.
+
+Raises nothing.
+
+### `cmyk`
+
+```text
+func cmyk(cyan, magenta, yellow, black: float64): PdfColor
+```
+
+Makes a process colour. Components are checked when selected.
+
+Raises nothing.
+
+### `setFill`
+
+```text
+proc setFill(c: var Content; color: PdfColor)
+```
+
+Sets the fill and text colour inside `saved`. Components must be from 0 to 1 inclusive.
+
+Raises: PdfValueError.
+
+### `setStroke`
+
+```text
+proc setStroke(c: var Content; color: PdfColor)
+```
+
+Sets the stroke colour inside `saved`. Components must be from 0 to 1 inclusive.
+
+Raises: PdfValueError.
+
+### `setOpacity`
+
+```text
+proc setOpacity(c: var Content; fill = 1.0; stroke = 1.0)
+```
+
+Sets both opacities inside `saved`. Values outside the range from 0 to 1 inclusive raise `PdfValueError`. Each omitted value defaults to fully opaque.
+
+Raises: PdfValueError.
+
+## nimPDFio/doc/catalog
+
+### `PdfCatalog`
+
+```text
+PdfCatalog = object
+  id*: PdfRef                ## Its number is 0 when the catalog stands in the trailer itself.
+  dict*: PdfDict
+```
+
+The document catalog.
+
+### `catalog`
+
+```text
+proc catalog(r: var PdfReader): PdfCatalog
+```
+
+Returns the catalog that the trailer's `/Root` leads to. One without `/Type /Catalog` is taken when it has pages, with a note. When `/Root` leads to no catalog, every object is searched for one by its `/Type`, at each call, and the one found is noted. If the search meets a wrong entry, which has the file scanned, `/Root` is followed again, as the object it names may have been hidden. Raises `PdfSyntaxError` when the file has no catalog, and `PdfLimitError` when the one `/Root` names exceeds a limit.
+
+Raises: PdfLimitError, PdfError, PdfSyntaxError.
+
+## nimPDFio/doc/layers
+
+### `PdfLayer`
+
+```text
+PdfLayer = object
+  id*: PdfRef                ## The object that marked content names.
+  name*: string              ## Valid UTF-8. Empty when the file gives no usable name.
+  on*: bool
+  locked*: bool              ## A viewer should not let the reader switch it.
+  radioGroups*: seq[int]     ## Indices into `PdfLayers.radioGroups`.
+  entry*: int = -1           ## Index into `PdfLayers.panel`, or -1 when it is not shown there.
+```
+
+One layer, with its state in the default configuration.
+
+### `PanelEntry`
+
+```text
+PanelEntry = object
+  layer*: LayerId = -1'i32   ## `NoLayer` for a label.
+  label*: string             ## Valid UTF-8. Empty for a layer.
+  parent*: int = -1          ## Index of the entry it stands below, or -1.
+```
+
+One line of a layer panel: a layer, or a label without one.
+
+### `PdfLayers`
+
+```text
+PdfLayers = object
+  list*: seq[PdfLayer]       ## A `LayerId` is an index into it.
+  panel*: seq[PanelEntry]    ## From top to bottom, so a parent comes before its children.
+  radioGroups*: seq[seq[LayerId]] ## At most one layer of each should be on.
+  configs*: seq[string]      ## Names of the configurations besides the default one. Empty for one without a name.
+```
+
+The layers of a file. Construct with `layers`.
+
+### `LayerOp`
+
+```text
+LayerOp = enum
+  loLayer,                  ## The switch of one layer.
+  loAll,                    ## Whether all earlier steps it names are true.
+  loAny,                    ## Whether at least one of them is.
+  loNot                      ## Whether the one earlier step it names is false.
+```
+
+What a step of a `LayerRule` looks at.
+
+### `LayerStep`
+
+```text
+LayerStep = object
+  op*: LayerOp
+  layer*: LayerId = -1'i32   ## For `loLayer` only.
+  first*, count*: int32      ## For the others, a range of `LayerRule.args`.
+```
+
+One step of a `LayerRule`.
+
+### `LayerRule`
+
+```text
+LayerRule = object
+  steps*: seq[LayerStep]     ## Each names only steps before it.
+  args*: seq[int32]          ## Indices into `steps`.
+```
+
+When something marked with an `/OC` entry shows. The last step decides. Without any step, as by default, it always shows. Construct with `layerRule`.
+
+### `[]`
+
+```text
+func `[]`(layers: PdfLayers; id: LayerId): lent PdfLayer
+```
+
+Raises nothing.
+
+### `states`
+
+```text
+func states(layers: PdfLayers): seq[bool]
+```
+
+Returns which layers are on by default, one state per `LayerId`.
+
+Raises nothing.
+
+### `layers`
+
+```text
+proc layers(r: var PdfReader; pages: PdfPages; look: openArray[int]): PdfLayers
+```
+
+Lists the layers of a file, each once: those of `/OCProperties` in its order, then the unlisted ones that the pages numbered in `look`, from 0, use. These are found in the resources of the pages and of the form XObjects drawn there. They are on, not locked and not in the panel, and there is one note for all of them. No content is read. With an empty `look` nothing is searched. States, locks, panel and radio groups are those of the default configuration. `/AS` and `/Usage` are not read: states that a viewer sets by itself for zoom, print or export are not applied. What cannot be used is left out with a note. `pages` must come from the same reader. Raises `PdfSyntaxError` when the file has no catalog, `PdfError` when there is no such page, and `PdfLimitError` beyond `maxLayers`, `maxLayerDepth` levels of `/Order`, `maxLayerTextBytes`, or a limit in the lists of `/OCProperties`.
+
+Raises: PdfLimitError, PdfError, PdfSyntaxError.
+
+### `layers`
+
+```text
+proc layers(r: var PdfReader): PdfLayers
+```
+
+Lists the layers of a file and searches all its pages for unlisted ones. Raises like `readPages` too.
+
+Raises: PdfLimitError, PdfError, PdfSyntaxError.
+
+### `layerRule`
+
+```text
+proc layerRule(r: var PdfReader; layers: PdfLayers; oc: PdfObject;
+               holder = 0'i32): LayerRule
+```
+
+Reads the value of an `/OC` entry, or of the entry of `/Properties` that marked content names: a layer, or a membership dictionary with `/VE` or with `/P` and `/OCGs`. Pass it as written, since only the reference tells which layer it is. `layers` must come from the same reader. Notes on a value that is written in place have the number `holder`, that of the object it stands in. `/VE` wins over `/P`, unless nothing in it can be used. What cannot be used, and a layer that `layers` lacks, is left out with a note. When nothing is left, and for a null, the rule always shows. Raises `PdfLimitError` for an expression of more than `maxLayerDepth` levels.
+
+Raises: PdfError.
+
+### `visible`
+
+```text
+func visible(rule: LayerRule; states: openArray[bool]): bool
+```
+
+Tells whether content under this rule shows when the layers are switched as `states` says, one per `LayerId`. A layer beyond the end of `states` is off.
+
+Raises nothing.
+
+## nimPDFio/doc/mapread
+
+### `mapPositions`
+
+```text
+proc mapPositions(r: var PdfReader; page: PdfPage): seq[MapPosition]
+```
+
+Returns the position of every map on the page: first those of the viewports in `/VP` that have a geospatial measure (`mfIso`), then those of the page's `/LGIDict` (`mfTerraGo`), each form in the file's order. A file can state one map in both forms, and then both are returned. `page` must come from the same reader.
+
+A sheet often has an inset that lies on the main map, and where viewports overlap, the last one that contains a point is the one that counts there.
+
+Page points and the frame are in the page's own units, as its boxes and its drawing are. UserUnit is not applied. `MapPosition` tells what the numbers of the world points are in each form. Nothing is converted, and neither the range of the numbers nor the spread of the points is checked. A key that is there and gives nothing usable is noted.
+
+`/LPTS` and `/Bounds` are places in a unit square, in which (0, 0) is the first corner of `/BBox` as written and (1, 1) the second.
+
+A viewport's map needs a usable `/BBox`, `/GPTS` and `/LPTS`, with three control points at least. Without them it is left out, and nothing stands in for a list that is missing or cannot be read. A control point without a usable partner is left out.
+
+A map in `/LGIDict` has `/Neatline` as its frame, or the page's crop box when the key is absent. A `/Neatline` that is there needs three corners at least, all usable. With `/CTM` the control points are the corners of the frame, and the map is left out when the CTM is not six numbers of an invertible matrix, whatever else the dictionary holds. `/Registration` counts only when the key `/CTM` is absent, and then needs three usable points. Numbers may be written as strings.
+
+Raises `PdfLimitError` when an object the maps need exceeds a limit, and when all of them together exceed `maxMapBytes`.
+
+Raises: PdfLimitError, PdfError.
+
+## nimPDFio/doc/pages
+
+### `PdfBox`
+
+```text
+PdfBox = object
+  left*, bottom*, right*, top*: float64
+```
+
+A rectangle in the page's own units, with `left < right` and `bottom < top`.
+
+### `PdfPage`
+
+```text
+PdfPage = object
+  id*: PdfRef                ## Its number is 0 when the page stands in the page tree itself.
+  dict*: PdfDict             ## The page's own entries as written, without inherited ones.
+  mediaBox*: PdfBox
+  cropBox*: PdfBox           ## The part a viewer shows. Every box lies within the media box.
+  bleedBox*, trimBox*, artBox*: PdfBox
+  rotation*: int             ## Clockwise turn for display: 0, 90, 180 or 270 degrees.
+  userUnit*: float64         ## Size of one unit in points (1/72 inch).
+  resources*: PdfDict        ## The page's own or inherited ones. Empty when it has none.
+  contents*: seq[PdfRef]     ## The streams that together, in order, draw the page.
+```
+
+One page. Construct with `page`.
+
+### `PdfPages`
+
+```text
+PdfPages = object
+```
+
+The order of a file's pages. Construct with `readPages`.
+
+### `readPages`
+
+```text
+proc readPages(r: var PdfReader): PdfPages
+```
+
+Walks the page tree once and returns its pages in order. Reads each page's dictionary, but neither its resources nor its contents. `/Count` is not relied on. A dictionary with `/Type /Page` is a page unless it has kids and no contents. Kids of that page, and the `/Contents` of a node, are left out with a note. Whatever is no page or node, and a node met a second time, is left out with a note, so a file without a usable tree has no pages. A page or node written inside the tree is noted under the nearest numbered node above it, or else under the catalog, or under 0 when the catalog has no number either. One note then stands for all faults of that kind there. Raises `PdfSyntaxError` when the file has no catalog, and `PdfLimitError` beyond `maxPages` pages, `maxPageTreeDepth` levels of nodes or another limit.
+
+Raises: PdfLimitError, PdfError, PdfSyntaxError.
+
+### `pageCount`
+
+```text
+func pageCount(pages: PdfPages): int
+```
+
+Returns the number of pages found, whatever number the file claims.
+
+Raises nothing.
+
+### `page`
+
+```text
+proc page(r: var PdfReader; pages: PdfPages; i: int): PdfPage
+```
+
+Returns page `i`, counted from 0. `pages` must come from the same reader. Resources, media box, crop box and rotation come from the page or the nearest node above it that has them. A value that cannot be used is noted and counts as absent. Without a media box the page is Letter, with a note. The crop box defaults to the media box, and the bleed, trim and art box to the crop box. Raises `PdfError` when there is no page `i`, and `PdfLimitError` when an object the page needs exceeds a limit.
+
+Raises: PdfError, PdfLimitError.
+
+## nimPDFio/document
+
+### `PageSize`
+
+```text
+PageSize = object
+  width*, height*: float64
+```
+
+Page dimensions in points (1/72 inch).
+
+### `PdfDocument`
+
+```text
+PdfDocument = object
+```
+
+Owns a file writer, shared resource references and one unfinished page tree node per level. Start with `initPdfDocument` and write at least one page before `finish`. Using a document before initialization raises `AssertionDefect`.
+
+### `initPdfDocument`
+
+```text
+proc initPdfDocument(title = ""; compressionLevel: range[0 .. 9] = 1): PdfDocument
+```
+
+Starts a PDF 1.7 document. Encodes a nonempty UTF-8 title as PDFDocEncoding or UTF-16BE. Malformed UTF-8 or U+001B raises `PdfValueError`. `compressionLevel` controls how hard page content, font files and the pixels of `addImage`, and of the PNG files that `addPng` unpacks, are packed with Flate. Level 0 writes them as given. Level 1 is the fastest compression and the default. Higher levels take longer and usually give a smaller file.
+
+Raises: PdfValueError, Exception, ValueError.
+
+### `initPdfDocument`
+
+```text
+proc initPdfDocument(title = ""; creationDate: DateTime;
+                     compressionLevel: range[0 .. 9] = 1): PdfDocument
+```
+
+Starts a document that says when it was made, for example `initPdfDocument(creationDate = now())` with `now` from std/times. Writes the instant in UTC through seconds (`D:...Z`). The zone is not kept. An unset date, a UTC year outside 0 to 9999, or invalid title text raises `PdfValueError`. `compressionLevel` sets how hard page content, font files and the pixels of `addImage`, and of the PNG files that `addPng` unpacks, are packed with Flate, from 0 (as given) through 1 (fastest, the default) to 9 (slowest, usually smallest).
+
+Raises: PdfValueError, Exception, ValueError.
+
+### `addJpeg`
+
+```text
+proc addJpeg(d: var PdfDocument; bytes: sink string): ImageHandle
+```
+
+Writes a JPEG file's bytes into the document at once and unchanged, and returns the handle that `Content.image` draws it by. Grey, colour and CMYK files are accepted, baseline or progressive. Only the headers are read: a file cut or damaged after them is written as it is.
+
+Raises `PdfValueError` before anything is written when the bytes are no JPEG or of a kind that is not supported. Adding a picture after `finish` is a programming error. A last use of a local `bytes` is moved, not copied. A variable of a module needs `move`. Read width and height with `jpegInfo` of `nimPDFio/images/dct` before the bytes are given away: the handle does not carry them.
+
+Raises: Exception, ValueError, PdfValueError.
+
+### `addImage`
+
+```text
+proc addImage(d: var PdfDocument; width, height, channels: int;
+              pixels: sink string; alpha: sink string = ""): ImageHandle
+```
+
+Writes a picture into the document at once and returns the handle that `Content.image` draws it by. `pixels` holds one byte for each of the `channels`, 1 for grey or 3 for RGB, of each pixel: rows from the top, pixels from the left, no padding. `alpha` holds one byte a pixel in the same order, from transparent (0) to opaque (255). An empty `alpha` means opaque. A mask with bytes is checked: it must be one byte a pixel. Both are packed at the document's compression level if the file shrinks.
+
+Raises `PdfValueError` before anything is written for a width or height below 1, another number of channels, pixels of another length than the picture needs, or a mask with bytes of another length. Adding a picture after `finish` is a programming error. A last use of a local is moved, not copied. A variable of a module needs `move`.
+
+Raises: PdfValueError, Exception, ValueError.
+
+### `addPng`
+
+```text
+proc addPng(d: var PdfDocument; bytes: sink string;
+            maxPixelBytes: Natural = 262144 * 1024): ImageHandle
+```
+
+Writes the picture of a PNG file into the document at once and returns the handle that `Content.image` draws it by. Every colour type and depth is accepted. Without transparency and interlacing the packed rows are written unchanged. Otherwise they are unpacked and written as `addImage` does, with 8 bits a channel. Such a picture may take `maxPixelBytes` bytes unpacked, one for each channel and the alpha of each pixel: a small file can hold a huge one.
+
+Raises `PdfValueError` before anything is written when the bytes are no PNG file, are cut, have a header, palette or chunks that do not fit, or unpack to too much. Rows that are written unchanged are not unpacked to look for damage. Adding a picture after `finish` is a programming error. A last use of a local `bytes` is moved, not copied. A variable of a module needs `move`. Read width and height with `pngInfo` of `nimPDFio/images/png` before the bytes are given away: the handle does not carry them.
+
+Raises:  PdfValueError, Exception, ValueError, PdfLimitError, PdfUnsupportedError.
+
+### `addPage`
+
+```text
+proc addPage(d: var PdfDocument; size: PageSize; content: sink string)
+```
+
+Writes a page and its content immediately. `content` holds PDF content operators such as `0 0 m 72 72 l S`, not text to show, and is not checked. It is given unpacked: the document packs it at its compression level when that makes the file smaller. The page has no resources, so `content` can use only operators that need none; text, opacity and pictures need a Content. The media box starts at (0, 0). Non-finite dimensions or dimensions outside 0.000001 to 1e12 points raise `PdfValueError`. Adding a page after `finish` is a programming error.
+
+Raises: PdfValueError, Exception, ValueError, KeyError.
+
+### `addPage`
+
+```text
+proc addPage(d: var PdfDocument; size: PageSize; content: sink Content)
+```
+
+Writes a page immediately with exactly the fonts, opacity pairs and pictures used by `content`. Each resource is shared across pages in this document. A picture that is not in this document raises `PdfValueError`. Of a font file the document notes the letters shown, and `finish` writes them. The content is packed at the document's compression level if the file shrinks. Finish all `saved` blocks before calling or `PdfValueError` is raised. The media box starts at (0, 0). Non-finite dimensions or dimensions outside 0.000001 to 1e12 points raise `PdfValueError`. Adding after `finish` is a programming error. A last use of `content` transfers its bytes to the writer.
+
+Raises: PdfValueError, Exception, ValueError, KeyError.
+
+### `take`
+
+```text
+proc take(d: var PdfDocument): string
+```
+
+Transfers pending file bytes. Store each chunk in order, including the last chunk returned after `finish`.
+
+Raises nothing.
+
+### `finish`
+
+```text
+proc finish(d: var PdfDocument)
+```
+
+Writes the font files that pages use, each once with only the letters shown, then the remaining page tree, catalog, cross-reference table and trailer. Raises `PdfValueError` for an empty document or an object offset exceeding ten digits. An offset error is final and the document cannot be completed. Only `take` may follow a successful call.
+
+Raises: PdfValueError, PdfSyntaxError, PdfUnsupportedError, Exception, ValueError.
+
+## nimPDFio/filewriter
+
+### `PdfWriter`
+
+```text
+PdfWriter = object
+```
+
+Owns the pending bytes and one absolute offset per indirect object. Construct with `initPdfWriter` and append each chunk in order. An operation on a writer that has not been initialized raises `AssertionDefect`.
+
+### `initPdfWriter`
+
+```text
+func initPdfWriter(): PdfWriter
+```
+
+Starts a PDF 1.7 file with a binary marker.
+
+Raises nothing.
+
+### `reserve`
+
+```text
+proc reserve(w: var PdfWriter): PdfRef
+```
+
+Allocates a generation-zero reference to write later with `put`. Reserving after `finish` is a programming error.
+
+Raises nothing.
+
+### `put`
+
+```text
+proc put(w: var PdfWriter; at: PdfRef; o: PdfObject)
+```
+
+Writes a reserved object. An invalid or reused reservation or writing after `finish` is a programming error. A `PdfValueError` from serialization leaves the reservation open. For every stream, room for its data and 1,024 bytes is set aside first, so writing it needs memory for one copy of the stream while all the bytes of the object that are not data fit in that margin. Pending bytes grow by half.
+
+Raises: Exception, ValueError, PdfValueError.
+
+### `add`
+
+```text
+proc add(w: var PdfWriter; o: PdfObject): PdfRef
+```
+
+Reserves and writes an object. On `PdfValueError` the number remains available. Writing after `finish` is a programming error.
+
+Raises: Exception, ValueError, PdfValueError.
+
+### `take`
+
+```text
+proc take(w: var PdfWriter): string
+```
+
+Transfers all bytes since the previous call, including the header on the first call. Take once more after `finish` to collect the trailer.
+
+Raises nothing.
+
+### `finish`
+
+```text
+proc finish(w: var PdfWriter; root: PdfRef; info = PdfRef())
+```
+
+Appends the cross-reference table and trailer. Supply the catalog as `root` and optionally the information dictionary as `info`. Raises `PdfValueError` for unwritten objects, unknown trailer references or object offsets exceeding ten digits. Only `take` may follow success.
+
+Raises: PdfValueError, Exception, ValueError.
+
+## nimPDFio/filters
+
+### `decodedForImage`
+
+```text
+proc decodedForImage(r: var PdfReader; at: PdfRef): StreamData
+```
+
+Undoes the filters of the stream `at` refers to, up to an image filter at the end of the chain. `imageFilter` names that one, and is none when all filters are undone. A stream without filters gives a copy of its data. A stream with no bytes gives no bytes and no note, whatever its filters.
+
+Of data that is cut or damaged, each filter gives what could be read, and `notes` then says so with the number of the stream object. A reference to a reference is followed, and the note names the stream.
+
+A `Crypt` filter named `Identity`, or with no name, changes nothing and is passed over. Any other name raises `PdfUnsupportedError`, whose `feature` is that name.
+
+Raises `PdfUnsupportedError`, whose `feature` names it, for `LZWDecode`, an unknown filter or predictor, an image filter before another filter, and `/F`, data in another file. Raises `PdfLimitError` when there are more than `maxFilters` filters, when any one of them gives more than `maxDecodedStreamBytes`, and when a predictor's row takes more than `maxPredictorRowBytes`. Raises `PdfValueError` when `at` is no stream, and like `load` when the object cannot be read.
+
+Raises:  PdfSyntaxError, PdfLimitError, PdfError, PdfValueError, PdfUnsupportedError.
+
+### `decoded`
+
+```text
+proc decoded(r: var PdfReader; at: PdfRef): seq[byte]
+```
+
+Undoes all filters of the stream `at` refers to, and returns the bytes of page content, a font file and the like. `nextToken` and `parseObject` take them as they are.
+
+Treats faults and raises like `decodedForImage`, and raises `PdfUnsupportedError` for a stream whose last filter is an image filter.
+
+Raises: PdfSyntaxError, PdfLimitError, PdfError, PdfValueError, PdfUnsupportedError.
+
+## nimPDFio/geometry
+
+### `Point`
+
+```text
+Point = object
+  x*, y*: float32
+```
+
+A point in page coordinates.
+
+## nimPDFio/layerid
+
+### `LayerId`
+
+```text
+LayerId = distinct int32
+```
+
+Index into the list of a file's layers.
+
+### `==`
+
+```text
+func `==`(a, b: LayerId): bool
+```
+
+Compare two layer IDs.
+
+Raises nothing.
+
+### `NoLayer`
+
+```text
+NoLayer = -1'i32
+```
+
+Stands where no layer is meant.
+
+## nimPDFio/limits
+
+### `MaxPdfDepth`
+
+```text
+MaxPdfDepth = 64
+```
+
+Maximum supported container nesting.
+
+### `PdfLimits`
+
+```text
+PdfLimits = object
+  maxDepth*: int = 64        ## Nesting of arrays, dictionaries and tagged values.
+  maxNameBytes*: int = 1024  ## Decoded bytes in one name.
+  maxStringBytes*: int = 16777216 ## Decoded bytes in one string.
+  maxNumberBytes*: int = 512 ## Bytes in one number token. The writer uses up to 327 for a real.
+  maxDictEntries*: int = 1000000 ## Input pairs in one dictionary, including repeated keys.
+  maxObjects*: int = 8388607
+  maxPrevHops*: int = 256
+  maxReferenceHops*: int = 32
+  maxFilters*: int = 8
+  maxDecodedStreamBytes*: int = 268435456
+  maxPredictorRowBytes*: int = 16777216
+  maxObjectStreamObjects*: int = 1000000 ## Objects that one object stream lists.
+  maxPages*: int = 1000000
+  maxPageTreeDepth*: int = 64
+  maxMapBytes*: int = 67108864 ## Approximate memory of the objects looked up for the map positions of one page.
+                               ## An object counts each time it is looked up.
+  maxContentBytes*: int = 268435456 ## Unpacked content of one page: all its streams, and its forms each time that they
+                                    ## are drawn.
+  maxForms*: int = 1000000   ## Form XObjects drawn on one page. One counts each time that it is drawn.
+  maxFormDepth*: int = 64    ## Nesting of the form XObjects that a page draws.
+  maxStateDepth*: int = 4096 ## Graphics states that a page's content saves at a time.
+  maxResourceValues*: int = 10000000 ## Values read to look up the names in a page's content, and for its forms and
+                                     ## layer rules. An object counts each time it is read, with all it holds.
+  maxPoolLen*: int = 20000000 ## Entries in each list of a page's drawing: its items, points, styles and so on.
+  maxLayers*: int = 100000
+  maxLayerDepth*: int = 64 ## Nesting of the layer panel, of visibility expressions and of form XObjects
+                           ## searched for layers. The search leaves out what lies deeper and raises no error.
+  maxLayerTextBytes*: int = 16777216 ## The names and labels of all layers together, as stored in the file.
+  maxLayerSearch*: int = 10000000 ## Resources looked at in the search for unlisted layers. The search ends there and
+                                  ## raises no error.
+  maxGlyphs*: int = 65535    ## Glyphs in one font program.
+  maxFontEntries*: int = 1000000 ## Work on the lists of one font: an element of `/Differences`, `/W` or `/W2`, and
+                                 ## each character number that a range in `/W` or `/W2` covers, count as one.
+  maxCmapEntries*: int = 262144 ## Mappings and code space ranges in one character map.
+  maxCmapTextBytes*: int = 16777216 ## UTF-8 bytes of all texts in one character map.
+  maxCachedBytes*: int = 67108864 ## Approximate memory for parsed objects and unpacked object streams that a reader
+                                  ## keeps. Exceeding it raises no error: the reader parses the objects and unpacks the
+                                  ## streams again. 0 keeps none.
+```
+
+Bounds for reading PDF data. Sizes are in bytes.
+
+### `PdfSyntaxError`
+
+```text
+PdfSyntaxError = object of PdfError
+  offset*: int               ## Zero-based byte offset into the input.
+```
+
+Invalid PDF syntax or input offset.
+
+### `PdfLimitError`
+
+```text
+PdfLimitError = object of PdfError
+  limit*: string             ## Name of the corresponding PdfLimits field.
+```
+
+A reader resource limit was exceeded.
+
+### `PdfUnsupportedError`
+
+```text
+PdfUnsupportedError = object of PdfError
+  feature*: string           ## Name of the feature.
+```
+
+A PDF feature is unsupported.
+
+## nimPDFio/mapposition
+
+### `MapForm`
+
+```text
+MapForm = enum
+  mfIso,                    ## The geospatial measure of ISO 32000-2.
+  mfTerraGo                  ## The older `/LGIDict` on the page, which TerraGo's tools write.
+```
+
+How the file states the position.
+
+### `WorldPoint`
+
+```text
+WorldPoint = object
+  a*, b*: float64
+```
+
+A place in the world, with the numbers the file gives or, for a TerraGo map with a `/CTM`, those the matrix gives. Zero is a real coordinate, not an unknown one.
+
+In the ISO form, `a` is the latitude and `b` the longitude in degrees, even when the map's system is a projected one. In the TerraGo form, `a` is x (east) and `b` is y (north) in the units of the map's `/Projection`: degrees of longitude and latitude only when that is GEODETIC, else the projection's own linear units.
+
+### `MapSystemKind`
+
+```text
+MapSystemKind = enum
+  mkUnstated,               ## Not said, or nothing that is known.
+  mkGeographic,             ## `/GEOGCS`, or GEODETIC.
+  mkProjected                ## `/PROJCS`, or any other projection type.
+```
+
+What the file says a coordinate system is: its `/Type` in the ISO form, its `/ProjectionType` in the TerraGo form. It is not checked against anything else in the file, which can say otherwise.
+
+### `MapSystem`
+
+```text
+MapSystem = object
+  kind*: MapSystemKind
+  epsg*: int                 ## 0 when the file gives none, or none that can be used.
+  wkt*: string               ## Well-known text, as stored. Empty when the file gives none.
+```
+
+A coordinate system as the file names it.
+
+### `MapPosition`
+
+```text
+MapPosition = object
+  form*: MapForm             ## Which of the two forms the position was read from.
+  frame*: seq[Point] ## The map's outline on the page, in the page's own units, from the origin of its
+                     ## coordinates and before its rotation. UserUnit is not applied. It need not be a
+                     ## rectangle. Up to 2,048 units from the origin, a `float32` is up to about
+                     ## 0.00006 units off. At the default user unit of 1 that is 0.5 mm on the ground at
+                     ## 1:24,000. A larger user unit scales that ground error by the same amount. Zero
+                     ## is a real place, not an unknown one.
+  pagePoints*: seq[Point] ## Control points on the page, in the page's own units, from the origin of its
+                          ## coordinates and before its rotation. UserUnit is not applied. Up to 2,048 units
+                          ## from the origin, a `float32` is up to about 0.00006 units off. At the default user
+                          ## unit of 1 that is 0.5 mm on the ground at 1:24,000. A larger user unit scales
+                          ## that ground error by the same amount. Zero is a real place, not an unknown one.
+  worldPoints*: seq[WorldPoint] ## The same points in the world, in the same order.
+  kind*: MapSystemKind ## The kind of the map's own system. In the ISO form, the world points are degrees
+                       ## in the geographic system that system is based on, whatever the kind. In the
+                       ## TerraGo form they are in the map's own system, which `params` describes.
+  epsg*: int ## 0 when the file gives none, or none that can be used. Always 0 in the TerraGo
+             ## form.
+  wkt*: string ## Well-known text, as stored. Empty when the file gives none, and always in the
+               ## TerraGo form.
+  display*: Option[MapSystem] ## ISO form only: the system in which the file asks for positions to be shown.
+  params*: seq[(string, string)] ## TerraGo form only: what `/Projection` and `/Display` say, in the file's order.
+                                 ## A name is the path of keys and array indexes joined by dots, such as
+                                 ## `Projection.Zone`. A value is the bytes of a string or name as stored, or a
+                                 ## number or boolean as Nim writes it. `Projection` is the system of the world
+                                 ## points; `Display` is the one the file asks positions to be shown in.
+```
+
+The position of one map.
+
+## nimPDFio/objects
+
+### `PdfError`
+
+```text
+PdfError = object of CatchableError
+```
+
+Base exception for PDF errors.
+
+### `PdfValueError`
+
+```text
+PdfValueError = object of PdfError
+```
+
+A value cannot be represented in a PDF file.
+
+### `PdfName`
+
+```text
+PdfName = distinct string
+```
+
+Raw bytes of a PDF name, without its leading slash.
+
+### `PdfRef`
+
+```text
+PdfRef = object
+  num*: int32                ## The object number.
+  gen*: uint16               ## The generation number.
+```
+
+An indirect reference. Object number zero represents an absent reference.
+
+### `PdfKind`
+
+```text
+PdfKind = enum
+  pkNull, pkBool, pkInt, pkReal, pkName, pkString, pkArray, pkDict, pkStream,
+  pkRef
+```
+
+The kinds of values a PDF object can hold.
+
+### `PdfDict`
+
+```text
+PdfDict = object
+```
+
+A dictionary of raw name keys and PDF values in insertion order.
+
+### `PdfObject`
+
+```text
+PdfObject = object
+  case kind*: PdfKind
+  of pkNull:
+    nil
+  of pkBool:
+    boolVal*: bool           ## The boolean.
+  of pkInt:
+    intVal*: int64           ## The integer.
+  of pkReal:
+    realVal*: float64        ## The real number.
+  of pkName:
+    nameVal*: PdfName        ## The name.
+  of pkString:
+    strVal*: string          ## The bytes of the string, unescaped.
+  of pkArray:
+    arrayVal*: seq[PdfObject] ## The elements in order.
+  of pkDict:
+    dictVal*: PdfDict        ## The dictionary.
+  of pkStream:
+    streamDict*: PdfDict     ## The dictionary of the stream.
+    streamData*: string      ## The data bytes as stored, still encoded.
+  of pkRef:
+    refVal*: PdfRef          ## The object referred to.
+```
+
+A PDF object with value semantics. The default value is null.
+
+### `==`
+
+```text
+func `==`(a, b: PdfName): bool
+```
+
+Compares the raw bytes of two names.
+
+Raises nothing.
+
+### `$`
+
+```text
+func `$`(name: PdfName): string
+```
+
+Returns the stored bytes verbatim, without adding a slash or decoding `#` escapes.
+
+Raises nothing.
+
+### `toPdf`
+
+```text
+func toPdf(): PdfObject
+```
+
+Returns a PDF null.
+
+Raises nothing.
+
+### `toPdf`
+
+```text
+func toPdf(v: bool): PdfObject
+```
+
+Wraps a boolean.
+
+Raises nothing.
+
+### `toPdf`
+
+```text
+func toPdf(v: int64): PdfObject
+```
+
+Wraps a signed integer.
+
+Raises nothing.
+
+### `toPdf`
+
+```text
+func toPdf(v: float64): PdfObject
+```
+
+Wraps a real number. Serialization checks its range.
+
+Raises nothing.
+
+### `toPdf`
+
+```text
+func toPdf(v: sink PdfName): PdfObject
+```
+
+Wraps a raw name. Serialization checks its bytes. Takes ownership when the caller no longer needs `v`.
+
+Raises nothing.
+
+### `toPdf`
+
+```text
+func toPdf(v: sink string): PdfObject
+```
+
+Wraps the bytes of a PDF string. Takes ownership when the caller no longer needs `v`.
+
+Raises nothing.
+
+### `toPdf`
+
+```text
+func toPdf(v: sink seq[PdfObject]): PdfObject
+```
+
+Wraps a sequence as a PDF array. Takes ownership when the caller no longer needs `v`.
+
+Raises nothing.
+
+### `toPdf`
+
+```text
+func toPdf(v: sink PdfDict): PdfObject
+```
+
+Wraps a dictionary. Takes ownership when the caller no longer needs `v`.
+
+Raises nothing.
+
+### `toPdf`
+
+```text
+func toPdf(dict: sink PdfDict; data: sink string): PdfObject
+```
+
+Wraps a stream dictionary and its encoded data bytes. Takes ownership of each argument the caller no longer needs.
+
+Raises nothing.
+
+### `toPdf`
+
+```text
+func toPdf(v: PdfRef): PdfObject
+```
+
+Wraps an indirect reference. Serialization checks its object number.
+
+Raises nothing.
+
+### `len`
+
+```text
+func len(d: PdfDict): int
+```
+
+Returns the number of entries.
+
+Raises nothing.
+
+### `contains`
+
+```text
+func contains(d: PdfDict; key: string): bool
+```
+
+Checks for a key by its exact bytes.
+
+Raises nothing.
+
+### `[]`
+
+```text
+func `[]`(d: PdfDict; key: string): lent PdfObject
+```
+
+Borrows the value for `key`. Raises `KeyError` if the key is absent.
+
+Raises: KeyError.
+
+### `[]=`
+
+```text
+proc `[]=`(d: var PdfDict; key: string; value: sink PdfObject)
+```
+
+Replaces a value in place or appends an entry for a new key.
+
+Raises nothing.
+
+### `initPdfDict`
+
+```text
+func initPdfDict(entries: sink seq[tuple[key: string, value: PdfObject]]): PdfDict
+```
+
+Builds a dictionary from raw keys and values. A repeated key keeps its first position and its last value. Takes ownership when the caller no longer needs `entries`. Takes O(n log n) time for bounded key lengths.
+
+Raises nothing.
+
+### `getOrDefault`
+
+```text
+func getOrDefault(d: PdfDict; key: string; default = PdfObject()): PdfObject
+```
+
+Returns the value for `key`, or `default` if it is absent.
+
+Raises nothing.
+
+### `del`
+
+```text
+proc del(d: var PdfDict; key: string)
+```
+
+Removes `key` if present, preserving the order of the other entries.
+
+Raises nothing.
+
+### `pairs`
+
+```text
+iterator pairs(d: PdfDict): (string, lent PdfObject)
+```
+
+Iterates over raw keys and their values in insertion order.
+
+Raises nothing.
+
+### `==`
+
+```text
+func `==`(a, b: PdfObject): bool
+```
+
+Raises: Exception.
+
+## nimPDFio/read/unpack
+
+### `FilterKind`
+
+```text
+FilterKind = enum
+  fkAsciiHex = "ASCIIHexDecode", fkAscii85 = "ASCII85Decode",
+  fkLzw = "LZWDecode", fkFlate = "FlateDecode", fkRunLength = "RunLengthDecode",
+  fkCrypt = "Crypt", fkDct = "DCTDecode", fkJpx = "JPXDecode",
+  fkCcitt = "CCITTFaxDecode", fkJbig2 = "JBIG2Decode"
+```
+
+The filters of the PDF standard. `$` gives the full name.
+
+### `StreamData`
+
+```text
+StreamData = object
+  data*: seq[byte]           ## Bytes, not text: inflated data comes in this form and is moved here, never copied.
+  imageFilter*: Option[FilterKind] ## `fkDct` to `fkJbig2` when `data` is still packed for that image decoder.
+  imageParms*: PdfDict       ## The parameters of `imageFilter`. Values inside can be references.
+```
+
+A stream after its byte filters.
+
+## nimPDFio/reader
+
+### `PdfReader`
+
+```text
+PdfReader = object
+```
+
+An open file that owns its bytes and cache. Construct with `openPdf`. A reader can be moved or borrowed by a proc. It cannot be copied.
+
+### `PdfFound`
+
+```text
+PdfFound = object
+  id*: PdfRef                ## The last reference followed. Its number is 0 for a direct value.
+  value*: PdfObject          ## Never a reference. A stream is here without its data.
+```
+
+What `lookUp` found.
+
+### `=copy`
+
+```text
+proc `=copy`(dest: var PdfReader; src: PdfReader)
+```
+
+### `=dup`
+
+```text
+proc `=dup`(src: PdfReader): PdfReader
+```
+
+### `openPdf`
+
+```text
+proc openPdf(data: sink string; limits = PdfLimits()): PdfReader
+```
+
+Opens a file from its bytes and takes ownership of them. Reads the header, the cross-reference tables and the trailers, but no object. If these cannot be read or exceed a limit, the whole file is scanned for its objects and its trailer, and `notes` says so. The last object of a number counts, and an object that an update freed is there again. Up to 1,024 bytes may precede the header. Offsets in the file count from the header, while the `offset` of a `PdfSyntaxError` counts from the start of `data`. Raises the first error, a `PdfSyntaxError` or `PdfLimitError`, when the scan finds no object, and `PdfLimitError` for an object number above `maxObjects`. Raises `PdfUnsupportedError` for a trailer `/Encrypt` entry, and for a damaged file with cross-reference streams or object streams.
+
+Raises: PdfUnsupportedError, PdfLimitError, PdfSyntaxError, PdfError.
+
+### `trailer`
+
+```text
+func trailer(r: PdfReader): lent PdfDict
+```
+
+Raises nothing.
+
+### `limits`
+
+```text
+func limits(r: PdfReader): PdfLimits
+```
+
+Returns the limits the file was opened with.
+
+Raises nothing.
+
+### `notes`
+
+```text
+func notes(r: PdfReader): seq[PdfNote]
+```
+
+Lists the faults worked around so far, each once, in the order they were met. Loading an object or unpacking its data can add to the list.
+
+Raises nothing.
+
+### `refs`
+
+```text
+func refs(r: PdfReader): seq[PdfRef]
+```
+
+Lists the objects in use, ascending by number. None of them is loaded, so some may turn out to be damaged. A scan that corrects the table can add to the list.
+
+Raises nothing.
+
+### `load`
+
+```text
+proc load(r: var PdfReader; at: PdfRef): PdfObject
+```
+
+Returns the object that `at` refers to, or null when the object is free or absent or has another generation. An empty object returns null and adds a note. An object that is itself a reference comes back as one, which `resolve` follows. A stream comes back with its data as stored, still encoded, and without its `/Length`: the length of `streamData` says it, even where the file's was wrong. A `/Length` that leads to `endstream` is believed. Otherwise the end of the data is searched for up to the next object or cross-reference table. Notes record any repaired length, start or missing closing marker. Parsed objects and their cache slots are kept up to about `maxCachedBytes`. A cached stream holds the position of its data. The first entry that leads to no object, or to another one, has the whole file scanned for its objects, once. The entries that are wrong then lead to the last object of their number, and `notes` says so. An object that was null because its table starts at a wrong number can be loaded from then on. Raises `PdfSyntaxError` when the scan does not find the object either, or would refuse the file, or when the object is damaged, and `PdfLimitError` when it exceeds a limit. An object that lies in an object stream is null instead, and noted, when it cannot be read there. The object stream is unpacked at the first call for one of its objects and kept up to `maxCachedBytes`, together with the parsed objects. Raises `PdfLimitError` when it takes more than `maxDecodedStreamBytes` or lists more than `maxObjectStreamObjects` objects, and `PdfUnsupportedError`, whose `feature` names it, for a filter that `decoded` refuses.
+
+Raises: PdfSyntaxError, PdfLimitError, PdfError.
+
+### `resolve`
+
+```text
+proc resolve(r: var PdfReader; value: sink PdfObject): PdfObject
+```
+
+Follows `value` while it is a reference and returns the first object that is none. Any other value comes back as it is. Raises like `load`, and `PdfLimitError` after `maxReferenceHops` references, which also ends a circle of them.
+
+Raises: PdfLimitError, PdfSyntaxError, PdfError.
+
+### `lookUp`
+
+```text
+proc lookUp(r: var PdfReader; value: sink PdfObject): PdfFound
+```
+
+Follows `value` while it is a reference, and leaves the data of a stream in the file. A damaged object, or a circle of references, counts as null and is noted. Raises `PdfLimitError` when an object exceeds a limit, and after `maxReferenceHops` references that form no circle. Raises `PdfUnsupportedError` for an object whose object stream has a filter that `decoded` refuses.
+
+Raises: PdfLimitError, PdfError, PdfLimitError.
+
+## nimPDFio/serialize
+
+### `addPdf`
+
+```text
+proc addPdf(dst: var string; o: PdfObject)
+```
+
+Appends the file bytes of one PDF object. Supply any separator needed between the existing bytes in `dst` and the object. A real is written without an exponent, in the fewest digits that read back as the same float64. That takes at most 327 bytes. A whole one below 1e17 has no point, so it reads back as an integer. A zero byte in a name is written as `#00`. Raises `PdfValueError` for non-finite reals, nested streams, and non-positive reference numbers. On error, `dst` retains its original bytes. A stream's `/Length` is written from its data. Stream data is appended directly after the stream dictionary is validated. Use a separate destination string when appending a stream.
+
+Raises: Exception, PdfValueError, ValueError.
+
+## nimPDFio/stdfonts
+
+### `StandardFont`
+
+```text
+StandardFont = enum
+  sfCourier = "Courier", sfCourierBold = "Courier-Bold",
+  sfCourierOblique = "Courier-Oblique",
+  sfCourierBoldOblique = "Courier-BoldOblique", sfHelvetica = "Helvetica",
+  sfHelveticaBold = "Helvetica-Bold", sfHelveticaOblique = "Helvetica-Oblique",
+  sfHelveticaBoldOblique = "Helvetica-BoldOblique",
+  sfTimesRoman = "Times-Roman", sfTimesBold = "Times-Bold",
+  sfTimesItalic = "Times-Italic", sfTimesBoldItalic = "Times-BoldItalic", sfSymbol = "Symbol", ## Also takes Δ (U+0394), Ω (U+03A9) and μ (U+03BC). They share the glyphs
+                                                                                                ## of increment (U+2206), ohm (U+2126) and micro (U+00B5), and copy out as those.
+  sfZapfDingbats = "ZapfDingbats"
+```
+
+The 14 fonts every PDF viewer has, so none is stored in the file. The Courier ones give every character 600 units per thousand of the font size; the others have a width for each character, taken from Adobe's metrics. No kerning is applied. Poppler reports regular Courier ± a little wider: 13.869 pt at size 23, against these 13.8.
+
+Courier, Helvetica and Times show the characters of WinAnsiEncoding. `sfSymbol` shows Greek letters and mathematical signs, including €. `sfZapfDingbats` shows ornaments such as ✓, ★ and ❨❩. Each of these two has its own set of characters, which has no Latin letters. The space is in both.
+
+### `PdfEncodingError`
+
+```text
+PdfEncodingError = object of PdfValueError
+  rune*: Rune                ## The first unsupported character.
+```
+
+A font cannot write a character: a standard font has no code for it, a font file no sound glyph.
+
+### `firstUnencodable`
+
+```text
+func firstUnencodable(font: StandardFont; s: string): int
+```
+
+Returns the UTF-8 byte index of the first character `font` cannot show, or -1 if all fit. Invalid UTF-8 raises `PdfValueError`.
+
+Raises: PdfValueError.
+
+### `textWidth`
+
+```text
+func textWidth(font: StandardFont; size: float64; s: string): float64
+```
+
+Returns the advance in points for UTF-8 text at the given point size, without kerning, as `Content.text` draws it. Raises `PdfEncodingError` for an unsupported character and `PdfValueError` for invalid UTF-8 or a size outside 0.000001 to 1e12 points.
+
+Raises: PdfValueError, PdfEncodingError.
+
+## nimPDFio/write/fontface
+
+### `FontFace`
+
+```text
+FontFace = object
+```
+
+A TrueType font file, read once to measure text and to write it with `Content.text`.
+
+A copy is another name for the same font and equal to it. It costs no memory, and any number of threads may use copies at once, each its own, because nothing in the font changes. The font is freed with its last copy. The default value is no font: every call raises `PdfValueError` for it.
+
+### `EmbeddingLevel`
+
+```text
+EmbeddingLevel = enum
+  elUnstated,               ## The file does not say, or the table that would is missing or damaged.
+  elInstallable,            ## Without limit.
+  elRestricted,             ## Not without leave of the font's maker.
+  elPreviewPrint,           ## In documents that are read and printed.
+  elEditable                 ## Also in documents that are edited.
+```
+
+How far a font file lets itself be put into documents: fsType in its OS/2 table.
+
+### `EmbeddingRights`
+
+```text
+EmbeddingRights = object
+  level*: EmbeddingLevel
+  wholeFontOnly*: bool       ## The font asks not to be cut down to the letters used.
+  bitmapsOnly*: bool         ## Only bitmaps may be embedded, not the outlines.
+```
+
+What a font file says about being embedded.
+
+### `=destroy`
+
+```text
+proc `=destroy`(font: FontFace)
+```
+
+Raises nothing.
+
+### `=wasMoved`
+
+```text
+proc `=wasMoved`(font: var FontFace)
+```
+
+Raises nothing.
+
+### `=dup`
+
+```text
+proc `=dup`(source: FontFace): FontFace
+```
+
+Raises nothing.
+
+### `=copy`
+
+```text
+proc `=copy`(target: var FontFace; source: FontFace)
+```
+
+Raises nothing.
+
+### `newFontFace`
+
+```text
+proc newFontFace(data: sink string; index: Natural = 0): FontFace
+```
+
+Reads a TrueType font file and keeps its bytes. `index` picks a font of a collection.
+
+Every glyph is looked at here, so that the font itself cannot fail later. A character whose glyph is damaged counts as one that the font lacks: ask `firstUnencodable`. Reading the same bytes twice gives two fonts, each with bytes of its own. Whether the font may be embedded is not judged: see `embedding`.
+
+Raises `PdfSyntaxError` for a damaged file and when a glyph lacks a width. A left side bearing that hmtx does not hold does not refuse the font: the outline moves nothing. `PdfUnsupportedError` is raised for CFF outlines, a WOFF file and a font without a Unicode table, as symbol fonts are. A table of only letters this build does not write is kept; `textWidth` refuses them by the script's name.
+
+Raises:  PdfSyntaxError, PdfUnsupportedError, PdfLimitError, PdfValueError.
+
+### `name`
+
+```text
+func name(font: FontFace): string
+```
+
+The font's PostScript name, such as `DejaVuSans-Bold`, empty when the file has none.
+
+Raises: PdfValueError.
+
+### `embedding`
+
+```text
+func embedding(font: FontFace): EmbeddingRights
+```
+
+What the font file says about being embedded in documents. Nothing in the library acts on it: whether the font may be embedded is the caller's to decide.
+
+Raises: PdfValueError.
+
+### `ascent`
+
+```text
+func ascent(font: FontFace; size: float64): float64
+```
+
+How far the font reaches above the baseline, in points at the given size. Raises `PdfValueError` for a size outside 0.000001 to 1e12 points.
+
+Raises: PdfValueError.
+
+### `descent`
+
+```text
+func descent(font: FontFace; size: float64): float64
+```
+
+How far the font reaches below the baseline, in points: a negative number. Raises as `ascent` does.
+
+Raises: PdfValueError.
+
+### `lineGap`
+
+```text
+func lineGap(font: FontFace; size: float64): float64
+```
+
+The room in points that the font wants between the descent of one line and the ascent of the next, often 0. Raises as `ascent` does.
+
+Raises: PdfValueError.
+
+### `firstUnencodable`
+
+```text
+func firstUnencodable(font: FontFace; s: string): int
+```
+
+Returns the UTF-8 byte index of the first character that `textWidth` refuses, or -1 if it takes them all. Invalid UTF-8 raises `PdfValueError`.
+
+Raises: PdfValueError.
+
+### `textWidth`
+
+```text
+func textWidth(font: FontFace; size: float64; s: string): float64
+```
+
+Returns the advance in points for UTF-8 text at the given point size: the widths that the font file has for the letters, added up. Each letter stands for itself, from left to right: there is no kerning, and there are no ligatures. Marks of Thai, Lao, Tai Viet and New Tai Lue, and U+200D, may sit poorly.
+
+Raises `PdfEncodingError` for a character that the font lacks and for a control character such as a line end, including U+2028 and U+2029, `PdfUnsupportedError` for one of a script that runs from right to left or whose letters join or change places, and `PdfValueError` for invalid UTF-8 or a size outside 0.000001 to 1e12 points.
+
+Raises:  PdfValueError, PdfUnsupportedError, PdfEncodingError, PdfSyntaxError.
+
+## nimPDFio/write/image
+
+### `ImageHandle`
+
+```text
+ImageHandle = object
+```
+
+Stands for one picture of one document, from `addJpeg`, `addPng` or `addImage`. A plain value to copy, compare and hand to other threads. The default value stands for no picture.
+
+## nimPDFio/xref
+
+### `PdfNote`
+
+```text
+PdfNote = object
+  what*: PdfNoteKind
+  num*: int32 ## Number of the object to look at: the faulty one, or the one that holds it when
+              ## the faulty one has no number of its own. 0 when the note is about the file as a
+              ## whole, or about a stream that the reader did not load, or when nothing with a
+              ## number holds the faulty one.
+```
+
+One fault that was worked around.
+
+### `PdfNoteKind`
+
+```text
+PdfNoteKind = enum
+  nkFileEnd = "the file does not end with startxref, an offset and %%EOF",
+  nkPrevLoop = "/Prev leads back to a cross-reference table already read",
+  nkRepeatedEntry = "one cross-reference table gives the object two places",
+  nkStreamStart = "the stream keyword is not followed by CR LF or LF",
+  nkLengthMissing = "the stream has no usable /Length",
+  nkLengthWrong = "the stream\'s /Length does not lead to endstream",
+  nkEndobjMissing = "the object is not followed by endobj",
+  nkStreamCut = "the stream ends without endstream",
+  nkEmptyObject = "the object has no value before endobj",
+  nkNulInName = "a name holds #00, which the standard forbids",
+  nkPrevZero = "/Prev 0 ends the chain of cross-reference tables", nkTableType = "the stream of a cross-reference table has a missing or wrong /Type",
+  nkTableIndex = "the /Index of a cross-reference stream ends in half a pair", nkTableRows = "a cross-reference stream holds more entries than its /Index or /Size says", nkTableRow = "a cross-reference stream has entries of unknown kinds, whose objects count as null", nkRebuiltUnreadable = "the file\'s table of objects cannot be read, so it was rebuilt from the objects", nkRebuiltTooLarge = "the file\'s table of objects exceeds a limit, so it was rebuilt from the objects", nkRebuiltMisplaced = "the file\'s table gives a wrong place for an object, so it was rebuilt from the objects", nkDecodeParms = "/DecodeParms does not give each filter a dictionary or null",
+  nkPredictorZero = "/Predictor 0 is no predictor and is read as none", nkFlateFrame = "the zlib header or checksum of the stream\'s data is missing or wrong",
+  nkDataCut = "the stream\'s packed data is incomplete",
+  nkDataDamaged = "the stream\'s packed data is damaged", nkPackedCount = "the object stream\'s /N is not the number of objects it lists", nkPackedIndex = "the file\'s table gives a wrong index for the object in its object stream", nkPackedHeader = "a header stands before the object in its object stream, and its number was read",
+  nkObjectUnreadable = "the object cannot be read and counts as null", nkRootWrong = "/Root leads to no catalog, so this one was taken by its /Type",
+  nkCatalogType = "the catalog has a missing or wrong /Type", nkPageNode = "the page tree holds something that is neither a page nor a node",
+  nkPageType = "the page or page tree node has a missing or wrong /Type",
+  nkPageKids = "the page tree node has no usable /Kids",
+  nkPageKidsLeft = "a page has /Kids, which only a node can show", nkPageCount = "the page tree node\'s /Count is not the number of pages found below it", nkNodeContents = "the page tree node has /Contents, which only a page can show",
+  nkPageLoop = "the page tree node is its own ancestor",
+  nkPageRepeated = "the page tree holds the object more than once", nkBoxWrong = "a page box is not four numbers around an area, or is off the media box", nkMediaBoxMissing = "the page has no usable media box and is taken as Letter",
+  nkRotateWrong = "/Rotate is not a multiple of 90",
+  nkUserUnitWrong = "/UserUnit is not a positive number",
+  nkResourcesWrong = "/Resources is not a dictionary", nkContentsWrong = "the page\'s /Contents holds something that is not a stream", nkViewportWrong = "the page\'s /VP holds something that is no viewport or measure", nkMapBox = "the map is left out, as its viewport\'s /BBox is not a usable box", nkMapBounds = "the map\'s /Bounds is no outline, so its viewport\'s box is the frame", nkMapPairs = "some of the map\'s control points are not usable and are left out", nkMapPointsFew = "the map is left out, as it has fewer than three usable control points", nkMapSystem = "what the map says of its coordinate system is not wholly usable",
+  nkMapTerraGo = "/LGIDict holds something that is no dictionary",
+  nkMapMatrix = "the map is left out, as its /CTM places no points", nkMapNeatline = "the map is left out, as its /Neatline, or else the crop box, is no outline", nkMapRegistration = "the map\'s /Registration differs from its /CTM, which is used",
+  nkMapParams = "some of the map\'s /Projection or /Display is left out",
+  nkLayerList = "/OCProperties or its /OCGs cannot be used",
+  nkLayerGroup = "a layer is no dictionary with an object number of its own", nkLayerType = "the layer or membership dictionary has a missing or wrong /Type", nkLayerName = "a layer or configuration has a missing or partly unreadable /Name", nkLayerConfig = "a configuration of the layers has an entry that cannot be used", nkLayerOrder = "/Order holds something that is no listed layer, label or array",
+  nkLayerRepeated = "the lists of layers hold the object more than once",
+  nkLayerOnAndOff = "the layer is both in /ON and in /OFF",
+  nkLayerUnlisted = "pages use layers that /OCProperties does not list", nkLayerSearchCut = "the search for unlisted layers left something out at a limit", nkLayerRuleWrong = "an /OC value holds something unusable, or no listed layer",
+  nkLayerRuleLoop = "the visibility expression is a part of itself"
+```
+
+The faults a reader works around instead of refusing the file. The text of each says to a user what is wrong. At most one `nkRebuilt` note is given for a file.

@@ -478,7 +478,7 @@ block fakeTwo:
   doAssert r.load(PdfRef(num: 3)).streamData == Quote, "quoted stream was cut"
 
 block wordsInARebuiltFile:
-  # Read wrongly, as docs/reading.md says: without a usable length, the stream ends at the
+  # Read wrongly, as docs/guide/reading.md says: without a usable length, the stream ends at the
   # word in its data, and the header after that counts as an object.
   for (length, data, two, fault) in [
     ("", "BT (", "fake two", some(nkLengthMissing)),

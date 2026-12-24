@@ -130,7 +130,7 @@ names together, `layers` raises `PdfLimitError`. The search raises none for its 
 
 What is worked around is in the reader's `notes`. A fault in a part written inside another
 object has the number of that object. Reading the pages adds the notes of
-[the pages](doc-pages.md).
+[the pages](pages.md).
 
 | Note | What is done |
 |---|---|

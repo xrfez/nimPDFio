@@ -106,12 +106,11 @@ for i in 0 ..< pages.pageCount:
 ```
 
 A box is in the page's own units and as the page lies before it is turned.
-[docs/doc-pages.md](docs/doc-pages.md) has the size as a viewer shows it.
+[docs/guide/pages.md](docs/guide/pages.md) has the size as a viewer shows it.
 
-Use `layers` to list the layers of a file
-([docs/doc-list-the-layers.md](docs/doc-list-the-layers.md)), `mapPositions` for the maps
-of a page ([docs/doc-map-position.md](docs/doc-map-position.md)), and `load` and `decoded`
-for any object and the data of a stream ([docs/reading.md](docs/reading.md)).
+Use `layers` to list the layers of a file ([docs/guide/list-the-layers.md](docs/guide/list-the-layers.md)), `mapPositions` for the maps
+of a page ([docs/guide/map-position.md](docs/guide/map-position.md)), and `load` and `decoded`
+for any object and the data of a stream ([docs/guide/reading.md](docs/guide/reading.md)).
 
 All guides: [docs/index.md](docs/index.md)
 
@@ -132,11 +131,11 @@ drawing. All three reject malformed UTF-8 with `PdfValueError`.
 For other letters, read a TrueType font file with `newFontFace` and use the
 `FontFace` in the same calls. The document holds the letters used, so that the text
 shows everywhere and can be searched and copied
-([docs/write-text-in-a-font.md](docs/write-text-in-a-font.md)).
+([docs/guide/write-text-in-a-font.md](docs/guide/write-text-in-a-font.md)).
 
 Use `addJpeg`, `addPng` or `addImage` to put a JPEG file, a PNG file or pixels into
 the document once, and `Content.image` to draw it on any page
-([docs/write-images.md](docs/write-images.md)).
+([docs/guide/write-images.md](docs/guide/write-images.md)).
 
 Use `initPdfWriter()` to write indirect objects. Call `reserve` for forward
 references and `put` to fill them, or `add` to write an object immediately.
