@@ -279,6 +279,18 @@ func enter*(value: DerValue): DerCursor =
     raise syntaxError(value.whole.a, $value.tag & " holds no values")
   DerCursor(pos: value.content.a, stop: value.content.b + 1, levels: value.levels)
 
+func enter*(value: DerValue, tag: DerTag): DerCursor =
+  ## Goes into a value that must have this tag.
+  if value.tag != tag:
+    raise wrongTag(value.whole.a, tag, value.tag)
+  value.enter
+
+func unwrapped*(value: DerValue, data: openArray[byte]): DerValue =
+  ## The one value that this one holds. Raises when it holds none, or more.
+  var rest = value.enter
+  result = rest.next(data)
+  rest.expectEnd()
+
 # Contents. Each reads what is there, and leaves it to `isStrictDer` how it is written.
 
 func checkTag(value: DerValue, tag: DerTag) =

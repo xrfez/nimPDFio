@@ -4,7 +4,8 @@
 ##
 ## Each of these was removed alone, and the block named failed:
 ## the end of the range in `next`, `optional` and `expectEnd`, the tag in `expect` and `optional`,
-## entering a plain value: `walking`; an INTEGER without content: `partOfTheData`; the end, the
+## entering a plain value: `walking`; the tag to enter, and that a wrapper holds one value:
+## `wrappers`; an INTEGER without content: `partOfTheData`; the end, the
 ## size, padding and needless length of a tag in several bytes: `tagNumbers`; the same of a
 ## length, nine bytes, a value longer than its parent: `lengths`; a missing, a halved and a stray
 ## end mark, an unknown length on a plain value: `unknownLengths`; both checks of the depth:
@@ -87,6 +88,16 @@ block walking:
   doAssert inner.optional(data.bytes, DerNull).isNone
   refused(13, "a value is missing", inner.next(data.bytes))
   refused(0, "holds no values", hex"04 00".only.enter)
+
+block wrappers:
+  let wrapped = tlv(0xa0, hex"02 01 05")
+  doAssert wrapped.only.unwrapped(wrapped.bytes).readInt(wrapped.bytes) == 5
+  refused(2, "a value is missing", tlv(0xa0).only.unwrapped(tlv(0xa0).bytes))
+  let two = tlv(0xa0, hex"05 00", hex"05 00")
+  refused(4, "unexpected bytes", two.only.unwrapped(two.bytes))
+  doAssert wrapped.only.enter(contextTag(0)).hasMore
+  refused(0, "expected universal tag 16, found context tag 0"):
+    wrapped.only.enter(DerSequence)
 
 block partOfTheData:
   # The place of an error counts from the start of the data, not of the range.
