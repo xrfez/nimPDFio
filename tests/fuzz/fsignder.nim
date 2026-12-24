@@ -69,6 +69,13 @@ func derSeeds*(): seq[string] =
     ),
     # Lengths and tags in more bytes than needed, and tags of several bytes.
     tlv(0x30, hex"04 81 01 00", hex"04 82 00 01 00", hex"1f 05 00", hex"9f 8f 7f 01 02"),
+    # Strict times with fractions, and strings in parts of their own tag.
+    tlv(0x30, tlv(0x18, "20261224101112.5Z"), tlv(0x18, "20261224101112.000000000125Z")),
+    tlv(
+      0x30,
+      tlv(0x2c, hex"0c 01 41", hex"04 01 42"),
+      tlv(0x37, tlv(0x17, "261224101112Z")),
+    ),
     # Times that are read and not strict.
     tlv(
       0x30,
@@ -171,7 +178,18 @@ proc rewritten(value: DerValue, data: string): string =
   elif value.tag == DerUtcTime:
     result = written(value.readTime(data.bytes), 2)
   elif value.tag == DerGeneralizedTime:
-    result = written(value.readTime(data.bytes), 4)
+    let time = value.readTime(data.bytes)
+    result = written(time, 4)
+    result.setLen result.len - 1 # The Z comes after the fraction.
+    var fraction = align($time.nanosecond, 9, '0')
+    if input.len > result.len + 11:
+      # Digits past the nanoseconds are not read.
+      fraction.add input[result.len + 10 ..< ^1]
+    else:
+      fraction = fraction.strip(leading = false, chars = {'0'})
+    if fraction.len > 0:
+      result.add '.' & fraction
+    result.add 'Z'
 
 proc rewrite*(value: DerValue, data: string): string =
   ## Writes a strict value again, header and all.

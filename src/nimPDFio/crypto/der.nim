@@ -64,9 +64,11 @@ type
     isSet: bool
     previous: Option[DerValue]
     byBytes, byTag: bool = true ## Whether they are in this order so far.
+    shared: bool ## Two of them that follow each other have the same tag.
 
 const
   DerBoolean* = DerTag(number: 1)
+    ## `DerBoolean` to `DerBmpString` are the universal tags that X.680 gives these kinds.
   DerInteger* = DerTag(number: 2)
   DerBitString* = DerTag(number: 3)
   DerOctetString* = DerTag(number: 4)
@@ -300,17 +302,19 @@ func addBytes(s: var string, data: openArray[byte]) =
     s[start + i] = char(b)
 
 iterator parts(
-    value: DerValue, data: openArray[byte], partTag: DerTag
+    value: DerValue, data: openArray[byte], partTag, otherTag: DerTag
 ): Slice[int] {.inline.} =
   ## The content of a string, or in order the contents of the parts that it is written in, which
-  ## can have parts themselves.
+  ## can have parts themselves. Each part has one of the two tags.
   if not value.constructed:
     yield value.content
   else:
     var open = @[value.enter]
     while open.len > 0:
       if open[^1].hasMore:
-        let part = open[^1].expect(data, partTag)
+        let part = open[^1].next(data)
+        if part.tag != partTag and part.tag != otherTag:
+          raise wrongTag(part.whole.a, partTag, part.tag)
         if part.constructed:
           open.add part.enter
         else:
@@ -318,10 +322,11 @@ iterator parts(
       else:
         discard open.pop()
 
-func joined(value: DerValue, data: openArray[byte]): string =
-  ## The bytes of any string but a BIT STRING.
+func joined(value: DerValue, data: openArray[byte], kind: DerTag): string =
+  ## The bytes of a string of this kind, which is not a BIT STRING. Its parts are tagged as the
+  ## kind or as OCTET STRING: openssl reads both.
   result = ""
-  for part in value.parts(data, DerOctetString):
+  for part in value.parts(data, kind, DerOctetString):
     result.addBytes data.slice(part)
 
 func checkNull*(value: DerValue) =
@@ -412,7 +417,7 @@ func readBytes*(value: DerValue, data: openArray[byte]): string =
   ## Reads an OCTET STRING, and joins one that is written in parts. One that is not
   ## `constructed` can be used without a copy: it is the `content`.
   value.checkTag(DerOctetString)
-  value.joined(data)
+  value.joined(data, DerOctetString)
 
 func unusedMask(unused: int): byte =
   byte((1 shl unused) - 1)
@@ -421,7 +426,7 @@ func readBits*(value: DerValue, data: openArray[byte]): DerBits =
   ## Reads a BIT STRING, and joins one that is written in parts.
   value.checkTag(DerBitString)
   result = DerBits()
-  for part in value.parts(data, DerBitString):
+  for part in value.parts(data, DerBitString, DerBitString):
     if result.unused > 0:
       raise syntaxError(part.a, "a BIT STRING goes on after unused bits")
     if part.len == 0:
@@ -497,11 +502,12 @@ func readText*(value: DerValue, data: openArray[byte], kind: DerTag): string =
   ## Reads a string of the given kind as UTF-8: a UTF8String, PrintableString, IA5String,
   ## TeletexString (taken as Latin-1) or BMPString. For values whose own tag hides what they are.
   ##
-  ## Any ASCII character is taken in a PrintableString.
+  ## Any ASCII character is taken in a PrintableString. A string in parts is joined, whether
+  ## they are tagged as `kind` or as OCTET STRING.
   value.checkTag(kind)
   if kind notin Texts:
     raise syntaxError(value.whole.a, "expected text, found " & $kind)
-  let text = decodeText(value.joined(data), kind)
+  let text = decodeText(value.joined(data, kind), kind)
   if text.isNone:
     raise syntaxError(value.whole.a, "damaged text of " & $kind)
   text.get
@@ -582,7 +588,9 @@ func parseTime(s: string, general: bool): Option[WrittenTime] =
   if general and toTheSecond:
     t.nanosecond = s.takeFraction(pos)
   # The one character that is left can only be a Z: an offset is longer.
-  t.strict = toTheSecond and pos == fraction and pos == s.high
+  t.strict = toTheSecond and pos == s.high
+  if t.strict and pos > fraction:
+    t.strict = s[fraction] == '.' and s[pos - 1] != '0'
   if general:
     t.minute = max(t.minute, 0)
   t.second = max(t.second, 0)
@@ -600,11 +608,12 @@ proc readTime*(value: DerValue, data: openArray[byte], kind: DerTag): Time =
   ## they are. A year of two digits is one from 1950 to 2049.
   ##
   ## Seconds may be missing, and in a GeneralizedTime minutes too. Fractions of a second are cut
-  ## to nanoseconds. Raises for a time that does not tell its distance from UTC.
+  ## to nanoseconds. Raises for a time that does not tell its distance from UTC. A time in parts
+  ## is joined, whether they are tagged as `kind` or as OCTET STRING.
   value.checkTag(kind)
   if kind notin [DerUtcTime, DerGeneralizedTime]:
     raise syntaxError(value.whole.a, "expected a time, found " & $kind)
-  let written = parseTime(value.joined(data), kind == DerGeneralizedTime)
+  let written = parseTime(value.joined(data, kind), kind == DerGeneralizedTime)
   if written.isNone:
     raise syntaxError(value.whole.a, "a damaged time")
   let t = written.get
@@ -652,9 +661,9 @@ func isStrictPlain(value: DerValue, data: openArray[byte], kind: DerTag): bool =
   elif kind in [DerOid, RelativeOid]:
     result = data.slice(content).areArcs
   elif kind in Texts:
-    result = isStrictText(value.joined(data), kind)
+    result = isStrictText(value.joined(data, kind), kind)
   elif kind in [DerUtcTime, DerGeneralizedTime]:
-    let written = parseTime(value.joined(data), kind == DerGeneralizedTime)
+    let written = parseTime(value.joined(data, kind), kind == DerGeneralizedTime)
     result = written.isSome and written.get.strict
   else:
     result = true
@@ -683,24 +692,35 @@ func comesFirst(data: openArray[byte], a, b: Slice[int]): bool =
       a.len <= b.len
 
 func inOrder(s: var Siblings, value: DerValue, data: openArray[byte]): bool =
-  ## Whether a SET is still in order with its next value. A SET OF is sorted by the bytes of its
-  ## values, and a SET with a definition for each value by their tags. Which one it is does not
-  ## show, so either will do.
+  ## Whether a SET can still be in order with its next value, see `isSorted`.
   if s.isSet and s.previous.isSome:
     let previous = s.previous.get
     let (a, b) = (previous.tag, value.tag)
     s.byBytes = s.byBytes and data.comesFirst(previous.whole, value.whole)
     s.byTag = s.byTag and (a.class, a.number) < (b.class, b.number)
+    s.shared = s.shared or a == b
   s.previous = some(value)
   result = s.byBytes or s.byTag
+
+func isSorted(s: Siblings): bool =
+  ## Whether all the values of a SET were in order. One with a definition for each value has no
+  ## tag twice and is sorted by tag. A tag that comes twice shows a SET OF, which is sorted by
+  ## the bytes of its values.
+  s.byTag or (s.shared and s.byBytes)
 
 func isStrictDer*(value: DerValue, data: openArray[byte], kind: DerTag): bool =
   ## Whether a value and all that it holds are written in the only way that DER allows, taken
   ## as one of the given kind: `DerSet` for signed attributes, whose own tag hides that they
   ## are a SET and have an order. False also when anything inside is damaged.
   ##
-  ## A time must be as certificates and signatures need it: in UTC, to the second and without a
-  ## fraction. Of a value inside with a tag that is not a universal one, and of a universal kind
+  ## A SET whose values all have different tags must be sorted by tag, and one in which a tag
+  ## comes twice by the bytes of its values.
+  ##
+  ## A time must be in UTC and to the second. A GeneralizedTime may have a fraction, after a
+  ## point and with no zero at its end (X.690 11.7). Certificates allow none: a caller who reads
+  ## a certificate checks this itself.
+  ##
+  ## Of a value inside with a tag that is not a universal one, and of a universal kind
   ## that no `read` call here takes, only the header is checked, and the values that it holds.
   ##
   ## Raises `PdfLimitError` when the values are nested too deeply.
@@ -716,7 +736,7 @@ func isStrictDer*(value: DerValue, data: openArray[byte], kind: DerTag): bool =
         if inner.constructed:
           open.add Siblings(rest: inner.enter, isSet: inner.tag == DerSet)
       else:
-        discard open.pop()
+        result = open.pop().isSorted
   except PdfSyntaxError:
     result = false
 
