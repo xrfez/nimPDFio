@@ -335,10 +335,8 @@ An integer outside the range of `int64` becomes a `tkReal` token with
 `beyondInt64` set. The vertical tab is not white space in PDF, so it is part of
 the name or keyword it stands in.
 
-`nimPDFio/limits` defines `PdfLimits` and the reader errors. A
-`PdfSyntaxError` carries a zero-based byte offset. A `PdfLimitError` names
-the exceeded field of `PdfLimits`. A `PdfUnsupportedError` names the PDF
-feature. All three derive from `PdfError` in `nimPDFio/objects`.
+`nimPDFio/limits` defines `PdfLimits` and the reader errors.
+[What its errors mean](../limits.md#the-errors) tells what each says.
 
 ## Reading one object
 
@@ -355,8 +353,6 @@ whole-valued real below 1e17. A reference to an object that cannot exist, becaus
 is 0 or above 2,147,483,647 or its generation is above 65,535, becomes null.
 A negative number in a reference is a syntax error.
 
-`PdfLimits` caps names at 1,024 decoded bytes, strings at 16 MiB of decoded
-bytes, and numbers at 512 token bytes by default. A single object can have up
-to 64 levels of arrays and dictionaries; `maxDepth` can lower that cap but not
-raise it. Each dictionary can have up to 1,000,000 input pairs by default,
-including repeated keys, and `maxDictEntries` can raise or lower that number.
+`PdfLimits` caps the bytes of a name, a string and a number, counted decoded but for
+a number, the nesting, and the pairs of a dictionary, repeated keys included.
+[The limits](../limits.md#the-limits) lists the fields.

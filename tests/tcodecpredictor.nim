@@ -2,6 +2,7 @@
 ## columns or their product, of a PNG row's filter, or of either cap breaks these cases.
 ## An unknown filter and an impossible layout used to raise, a cut row went unsaid and predictor
 ## 0 was refused: the `damaged`, `cut` and predictor 0 cases fail without those rules.
+## With 7 taken as a PNG predictor: "expected predictor 7 to be refused".
 
 import std/[assertions, random, strutils]
 import nimPDFio/limits
@@ -148,6 +149,11 @@ block unknownPredictors:
       doAssert false, "expected predictor " & $number & " to be refused"
     except PdfUnsupportedError as error:
       doAssert error.feature == "predictor " & $number
+  try:
+    discard undone("\0a", Predictor(predictor: 7))
+    doAssert false, "expected predictor 7 to be refused"
+  except PdfUnsupportedError as error:
+    doAssert error.feature == "predictor 7"
 
 block randomRoundTrips:
   var rng = initRand(20261223)

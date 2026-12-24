@@ -11,7 +11,8 @@
 ## behind a refused table was hidden: adobeTransform was none, not some(2)),
 ## `colorTransform` always 0 or always 1 ("writer /ColorTransform"), a stream without
 ## a frame header accepted ("nothing_to_show"), and with the "no picture" refusal
-## gone as well a DivByZeroDefect (the sweep of damaged streams).
+## gone as well a DivByZeroDefect (the sweep of damaged streams). With "JPG: " for "JPEG: "
+## in the message, the arithmetic_coding case failed.
 ##
 ## JPEG pictures as PDF image samples (`nimPDFio/images/dct`): every stream of
 ## tests/data/jpeg against its stored samples, /ColorTransform against the Adobe
@@ -409,6 +410,18 @@ block nothing_to_show:
   doAssert jpegInfo(data[0 ..< p]).width == 64
   doAssertRaises PdfError:
     discard decode(data[0 ..< p])
+
+block arithmetic_coding:
+  var data = fixture("grey_64x48_q75")
+  var p = 0
+  while not (data[p] == 0xFF and data[p + 1] == 0xC0):
+    inc p
+  data[p + 1] = 0xC9 # the frame of a sequential picture with arithmetic coding
+  try:
+    discard jpegInfo(data)
+    doAssert false, "arithmetic coding was accepted"
+  except PdfError as e:
+    doAssert e.msg == "JPEG: arithmetic coding is not supported"
 
 block pixel_limit:
   let data = fixture("grey_64x48_q75")

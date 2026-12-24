@@ -179,18 +179,10 @@ for states in [known.states, @[true, false], @[false, true]]:
 ## What it takes
 
 `drawList` unpacks all of the page's own content first, and each form when it is first
-drawn. These limits of `PdfLimits` raise `PdfLimitError` when a page passes them:
-
-| Limit | What it bounds |
-|---|---|
-| `maxContentBytes` | The unpacked content of the page, and of each form as often as it is drawn |
-| `maxForms` | How many forms are drawn, each counted as often as it is drawn |
-| `maxFormDepth` | How deep forms are nested |
-| `maxStateDepth` | How many states are saved at a time, by `q` and by each form that is being drawn |
-| `maxPoolLen` | Items, points, styles and other entries of the list, each counted alone |
-| `maxResourceValues` | What is read to look up the names in the content, with what the forms and the layer rules refer to |
-| `maxColourBytes` | What the functions of colour spaces take, packed or unpacked, with what the spaces that are kept hold. `drawList` does not read these spaces yet, only `readSpace` of `nimPDFio/draw/spaces` does |
-| `maxLayerDepth` | How deep a layer rule nests its expressions |
+drawn. A page that passes one of these fields of `PdfLimits` raises `PdfLimitError`:
+`maxContentBytes`, `maxForms`, `maxFormDepth`, `maxStateDepth`, `maxPoolLen`,
+`maxResourceValues`, `maxColourBytes` or `maxLayerDepth`. [Its fields](../api.md#pdflimits) say
+what each bounds, and [the limits](../limits.md#the-limits) when to raise it.
 
 More than 1,024 clips within each other raise `PdfLimitError` as well. Rectangles directly
 within each other count as one.
