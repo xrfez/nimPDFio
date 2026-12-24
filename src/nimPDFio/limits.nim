@@ -19,7 +19,7 @@ type
     maxFilters*: int = 8
     maxDecodedStreamBytes*: int = 256 * 1024 * 1024
     maxPredictorRowBytes*: int = 16 * 1024 * 1024
-    maxObjectStreamObjects*: int = 1_000_000
+    maxObjectStreamObjects*: int = 1_000_000 ## Objects that one object stream lists.
     maxPages*: int = 1_000_000
     maxPageTreeDepth*: int = 64
     maxMapBytes*: int = 64 * 1024 * 1024
@@ -55,8 +55,9 @@ type
     maxCmapTextBytes*: int = 16 * 1024 * 1024
       ## UTF-8 bytes of all texts in one character map.
     maxCachedBytes*: int = 64 * 1024 * 1024
-      ## Approximate memory for parsed objects that a reader keeps. Exceeding it raises
-      ## no error: the reader parses the objects again. 0 keeps none.
+      ## Approximate memory for parsed objects and unpacked object streams that a reader
+      ## keeps. Exceeding it raises no error: the reader parses the objects and unpacks the
+      ## streams again. 0 keeps none.
 
   PdfSyntaxError* = object of PdfError ## Invalid PDF syntax or input offset.
     offset*: int ## Zero-based byte offset into the input.

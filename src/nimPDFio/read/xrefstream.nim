@@ -30,8 +30,8 @@ type
     data: seq[byte]
     widths: array[3, int] ## Bytes of the kind, of `place` and of `detail`.
     subsections: seq[Subsection]
-    rowCount*: int
-    faults*: set[RowFault]
+    rowCount*: int ## Rows in all subsections: as many as `rows` yields.
+    faults*: set[RowFault] ## What was worked around in reading the table.
 
 const MaxWidth = 8 ## Bytes of the widest field that is read.
 

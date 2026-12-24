@@ -12,13 +12,14 @@
 ##   xref.nim: /W and `stream` (notATable); `endstream` and the note of an odd start (oddLength); a number past int32
 ##   (hugeNumber); /Encrypt (encrypted); an integer in /XRefStm, the free entries behind
 ##   the stream (hybrid); the sums over all tables (limitsOfAllTables); `isPlaced` in
-##   `keepNewest` and `listPlaces` (packedEntriesAreNoPlaces).
+##   `keepNewest` and `listPlaces` (packedEntriesAreNoPlaces); the room made at once, by
+##   adding the entries one at a time (roomForAllRows).
 ##   repair.nim: `isPlaced` in `correct` (correctionLeavesPackedObjects).
-##   reader.nim: the refusal of an object in an object stream (packedObjects).
 
 import std/[assertions, base64, sequtils, strutils]
 import nimDeflate/deflate
 import nimPDFio/[limits, objects, reader, xref]
+import nimPDFio/doc/pages
 
 type Row = array[3, uint64] ## The kind, the place and the detail of one object.
 
@@ -164,7 +165,10 @@ Mzk4CiUlRU9GCg=="""
   doAssert r.refs.len == 7
   doAssert r.trailer["Root"] == toPdf(PdfRef(num: 2))
   doAssert r.load(PdfRef(num: 6)).streamData.len == 37
-  refused("object stream", r.load(PdfRef(num: 2)))
+  # The page and its media box lie in the object stream.
+  let found = r.readPages
+  doAssert found.pageCount == 1
+  doAssert r.page(found, 0).mediaBox == PdfBox(right: 200, top: 200)
   doAssert r.notes.len == 0
 
 block widths:
@@ -196,6 +200,12 @@ block oddIndex:
     damaged(file("/Type/XRef/Size 4/Index" & index & W121), "holds no counts")
   for size in ["", "/Size -1", "/Size 4.0", "/Size 9 0 R"]:
     damaged(file("/Type/XRef/Index[0 4]" & size & W121), "no usable /Size")
+
+block roomForAllRows:
+  # Growing row by row would leave room for more than the 1,000 rows.
+  let table = readXref(file(packed(newSeq[Row](1000)), "/Type/XRef/Size 1000" & W121))
+  doAssert table.entries.len == 1000
+  doAssert table.entries.capacity == 1000, $table.entries.capacity
 
 block sameNumberTwice:
   # The first one counts.
@@ -463,17 +473,22 @@ block packedObjects:
   doAssert r.refs.len == 3
   doAssert r.load(PdfRef(num: 1)) == toPdf("one")
   doAssert r.load(PdfRef(num: 2, gen: 1)).kind == pkNull
-  refused("object stream", r.load(PdfRef(num: 2)))
-  refused("object stream", r.resolve(toPdf(PdfRef(num: 2))))
-  refused("object stream", r.lookUp(toPdf(PdfRef(num: 2))))
   doAssert r.notes.len == 0
+  # The object stream is not in the file.
+  doAssert r.load(PdfRef(num: 2)).kind == pkNull
+  doAssert r.notes ==
+    @[
+      PdfNote(what: nkObjectUnreadable, num: 7),
+      PdfNote(what: nkObjectUnreadable, num: 2),
+    ]
   # A stream whose length is such an object.
   let body = Head & "1 0 obj\n<</Length 2 0 R>>\nstream\nabc\nendstream\nendobj\n"
   let table = tableObject(
     packed([placed(Head.len), rows[2]]), "/Type/XRef/Size 3/Index[1 2]" & W121
   )
   var other = openPdf(startingAt(body & table, body.len))
-  refused("object stream", other.load(PdfRef(num: 1)))
+  doAssert other.load(PdfRef(num: 1)).streamData == "abc"
+  doAssert PdfNote(what: nkLengthMissing, num: 1) in other.notes
 
 block packedEntriesAreNoPlaces:
   # The index of an object in its object stream is no offset, though a header stands
@@ -504,7 +519,7 @@ block correctionLeavesPackedObjects:
   let pdf = file(packed([placed(3), row]), "/Size 3/Index[1 2]" & W121)
   var r = openPdf(pdf)
   doAssert r.load(PdfRef(num: 1)) == toPdf("one")
-  refused("object stream", r.load(PdfRef(num: 2)))
+  doAssert r.load(PdfRef(num: 2)).kind == pkNull
 
 block limits:
   overLimit("maxObjects", readXref(file(), PdfLimits(maxObjects: 2)))

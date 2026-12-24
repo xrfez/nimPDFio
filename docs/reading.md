@@ -41,8 +41,8 @@ writer adds the entry again. "The data of a stream" below tells how to unpack it
 
 The reader budgets parsed objects and their allocated cache slots against
 `maxCachedBytes`, which defaults to 64 MiB. It empties the cache when the next
-object would exceed that budget. The data of a stream is copied from the file
-at each `load`.
+object would exceed that budget. Unpacked object streams count against it as well and
+take precedence over objects. The data of a stream is copied from the file at each `load`.
 
 `refs` lists the objects in use without loading them. `lookUp(value)` follows a value
 like `resolve`, but returns the last reference too, leaves a stream's data in the file,
@@ -67,9 +67,6 @@ filter raises `PdfUnsupportedError`, and `feature` names it. Packed, a small fil
 claim millions of entries. So the entries of all such tables of a file together count
 against `maxObjects`, and their unpacked bytes against `maxDecodedStreamBytes`.
 
-An object that lies inside an object stream is in `refs`. Loading it, or a stream whose
-`/Length` it is, raises `PdfUnsupportedError` with the feature `object stream`.
-
 Up to 1,024 bytes may precede the header, and offsets in the file count from the
 header. The `offset` of a `PdfSyntaxError` counts from the start of the bytes given
 to `openPdf`.
@@ -79,6 +76,26 @@ and each `/Prev` must lead to the keyword `xref` or to the object header of a st
 with `/W`, with at most 16 bytes of white space or comments before it, and entries keep
 the numbers their table gives them. A table is never looked for in another place. A file
 whose tables cannot be read so is a damaged file.
+
+### Object streams
+
+An object can lie inside an object stream, packed together with others. It is in `refs`
+and loads like any other. The stream is unpacked for the first of its objects and kept for
+the others, as far as `maxCachedBytes` allows: one that takes more than that is unpacked
+again for each object. Its data may take up to `maxDecodedStreamBytes` and list up to
+`maxObjectStreamObjects` objects.
+
+An object is found by its number in the list at the start of the data. The list is read as
+far as it holds pairs of whole numbers, whatever `/N` says. The index that the file's table
+gives only chooses between two entries of the same number. Without an entry at that index,
+the first one counts. An older object stream that `/Extends` names is not searched.
+
+An object that cannot be read there is null, with the note `nkObjectUnreadable`, also from
+`load`. That is one that the list does not name, that starts outside the data, that is cut
+or damaged, or that is a stream. All objects of an object stream are null when it is
+absent, is no stream, lies in an object stream itself, or has no usable `/First`. There is
+then a note for the object stream too. Entries of its dictionary that refer into an object
+stream count as references to nothing.
 
 ### Damaged files
 
@@ -127,7 +144,7 @@ its trailer is not recognised, and its strings come back as stored.
 
 `notes` lists each of these once, with the object's number or 0 for the file. Notes
 about objects appear when the object is loaded, and the last five kinds when the data of
-a stream is unpacked.
+a stream is unpacked, which for an object stream is when one of its objects is loaded.
 
 | Note | What the reader does |
 |---|---|
@@ -147,6 +164,9 @@ a stream is unpacked.
 | `nkNulInName` | Keeps a name spelled with `#00`, which the standard forbids, with its zero byte. The writer writes it as `#00` again. |
 | `nkRebuiltUnreadable`, `nkRebuiltTooLarge` | Finds the objects by a scan, because the tables cannot be read or exceed a limit. |
 | `nkRebuiltMisplaced` | Corrects the table by a scan, because an entry does not lead to its object. |
+| `nkPackedCount` | Uses all objects that the object stream lists, although `/N` gives another number of them or none. The number is that of the object stream. |
+| `nkPackedIndex` | Takes the first object of the number in the object stream, as the index in the file's table leads to another number. |
+| `nkPackedHeader` | Reads `5 0 obj` inside an object stream as the number 5, as a header has no place there. |
 | `nkDataCut`, `nkDataDamaged` | Unpacks what comes before the cut or the damage, and runs the filters that follow on it. |
 | `nkFlateFrame` | Uses Flate data whole, although its zlib header or checksum is missing or wrong. For a table, only the checksum may be. |
 | `nkPredictorZero` | Reads `/Predictor 0` as no prediction. |
@@ -181,14 +201,15 @@ Opening a file without a single object raises the error met first: `PdfSyntaxErr
 `PdfLimitError` when a limit was passed. Loading an object raises `PdfSyntaxError` when
 its entry leads to anything else and the scan does not find it either, or when the object
 itself is damaged. An object's header must end within 256 bytes of the place its entry
-gives.
+gives. A damaged object in an object stream is null instead, as told above.
 
 The other objects still load. As long as the object of a wrong entry is not loaded, that
 entry changes no other object and adds no note, wherever it leads, except that a search
 in a stream without a length can take in the next object while that one's entry is still
 wrong.
 
-An encrypted file and an object inside an object stream raise `PdfUnsupportedError`.
+An encrypted file raises `PdfUnsupportedError`. So does an object whose object stream is
+packed with a filter that `decoded` refuses, as told below.
 
 ## The data of a stream
 
