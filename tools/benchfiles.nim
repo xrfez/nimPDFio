@@ -1,19 +1,21 @@
 ## Makes deterministic PDF fixtures for the benchmark.
 
-import std/[strutils, syncio]
+import std/[os, strformat, strutils, syncio]
 import nimDeflate/deflate
 import nimPDFio
 
 const
-  ReportRows* = 16 ## Table rows per page.
+  ReportRows* = 67 ## Table rows per page.
+  PathSegments* = 6 ## Segments of every path of a map.
+  LabelLetters* = 6 ## Letters of every label of a map.
   Sheet = PageSize(width: 612, height: 792)
 
-proc writeReport*(path: string, pages: Positive) =
+proc writeReport*(path: string, pages: Positive, compressionLevel: range[0 .. 9] = 1) =
   ## Writes a table and page number on each page, draining the writer as it goes.
   let output = open(path, fmWrite)
   defer:
     output.close()
-  var doc = initPdfDocument(title = "Table report")
+  var doc = initPdfDocument(title = "Table report", compressionLevel)
   for page in 1 .. pages:
     var c: Content
     c.text(50, 752, sfCourierBold, 12, "Number")
@@ -21,10 +23,10 @@ proc writeReport*(path: string, pages: Positive) =
     for row in 1 .. ReportRows:
       let
         n = (page - 1) * ReportRows + row
-        y = float64(750 - 26 * row)
-      c.text(50, y, sfCourier, 12, $n)
-      c.text(250, y, sfCourier, 12, $(n * n))
-      c.line(48, y - 8, 440, y - 8, 0.5)
+        y = float64(750 - 10 * row)
+      c.text(50, y, sfCourier, 8, $n)
+      c.text(250, y, sfCourier, 8, $(n * n))
+      c.line(48, y - 2, 440, y - 2, 0.5)
     c.text(50, 60, sfCourier, 12, "Page " & $page)
     doc.addPage(Sheet, c)
     output.write(doc.take())
@@ -51,30 +53,53 @@ proc addPage(w: var PdfWriter, entries: sink PdfDict): PdfRef =
   )
   result = parent
 
-proc mapMarks(layers: Positive, lines, letters: Natural): string =
-  for layer in 0 ..< layers:
-    result.add "/OC /L" & $layer & " BDC\n"
-    for i in layer * lines div layers ..< (layer + 1) * lines div layers:
-      let x = 20 + i mod 560
-      let y = 20 + i div 560 * 17 mod 750
-      result.add $x & " " & $y & " m " & $(x + 8) & " " & $(y + 2) & " l S\n"
-    var left = (layer + 1) * letters div layers - layer * letters div layers
-    while left > 0:
-      let take = min(40, left)
-      result.add "BT /F 9 Tf 24 " & $(24 + left mod 740) & " Td ("
-      result.add repeat(char(ord('A') + layer mod 26), take)
-      result.add ") Tj ET\n"
-      left -= take
-    result.add "EMC\n"
+func addPath(marks: var string, i: int, filled: bool) =
+  ## Adds the zigzag of path `i`, which starts somewhere on the page that only `i` decides.
+  let
+    x = 20.123 + float64(i * 37 mod 5600) / 10
+    y = 20.456 + float64(i * 91 mod 7500) / 10
+  marks.add fmt"{x:.3f} {y:.3f} m"
+  for k in 1 .. PathSegments:
+    let rise = if k mod 2 == 0: 0.567 else: -0.891
+    marks.add fmt" {x + 1.234 * float64(k):.3f} {y + rise * float64(k):.3f} l"
+  marks.add(if filled: " h f\n" else: " S\n")
 
-proc writeMap*(path: string, layers: Positive, lines, letters: Natural, packed: bool) =
-  ## Writes one page with separate line strokes and text marked by layer.
+func addLabel(marks: var string, i: int, letter: char) =
+  let
+    x = 24 + float64(i * 53 mod 5400) / 10
+    y = 24 + float64(i * 29 mod 7400) / 10
+  marks.add fmt"BT /F 9 Tf 1 0 0 1 {x:.3f} {y:.3f} Tm ("
+  marks.add repeat(letter, LabelLetters)
+  marks.add ") Tj ET\n"
+
+func mapMarks(layers: Positive, paths, labels: Natural): string =
+  ## Marks as a map has them. Each layer has a clip and a dash pattern of its own, a new
+  ## colour every 50 paths and a new line width every 200. Every eighth path is filled.
+  result = ""
+  for layer in 0 ..< layers:
+    result.add "/OC /L" & $layer & " BDC\nq 18.5 18.5 575 755 re W n\n"
+    result.add(if layer mod 3 == 0: "[4.5 2.25] 0 d\n" else: "[] 0 d\n")
+    for p in 0 ..< paths:
+      let i = layer * paths + p
+      if p mod 50 == 0:
+        let c = float64(i mod 97) / 97
+        result.add fmt"{c:.3f} {1 - c:.3f} 0.25 RG {1 - c:.3f} 0.5 {c:.3f} rg" & "\n"
+      if p mod 200 == 0:
+        result.add fmt"{0.25 + float64(p mod 7) / 4:.3f} w" & "\n"
+      result.addPath(i, filled = p mod 8 == 0)
+    for t in 0 ..< labels:
+      result.addLabel(layer * labels + t, char(ord('A') + layer mod 26))
+    result.add "Q\nEMC\n"
+
+proc writeMap*(path: string, layers: Positive, paths, labels: Natural, packed: bool) =
+  ## Writes one page with `paths` paths and `labels` labels in each layer. `packed`
+  ## deflates the content of the page.
   var
     w = initPdfWriter()
     properties: PdfDict
     groups: seq[PdfObject]
     stream: PdfDict
-    marks = mapMarks(layers, lines, letters)
+    marks = mapMarks(layers, paths, labels)
   for i in 0 ..< layers:
     let group =
       toPdf(w.add(toPdf(dict({"Type": name("OCG"), "Name": toPdf("Layer " & $i)}))))
@@ -134,3 +159,10 @@ proc writeObjects*(path: string, objects: Natural) =
     )
   )
   writeFile(path, w.take())
+
+proc packObjects*(qpdf, source, target: string) =
+  ## Copies a PDF file with its objects in object streams, as most programs write them.
+  ## `qpdf` is the path of that program: the writer of nimPDFio makes no object streams.
+  let command = quoteShellCommand([qpdf, "--object-streams=generate", source, target])
+  if execShellCmd(command) != 0:
+    raise newException(IOError, command & " failed")
