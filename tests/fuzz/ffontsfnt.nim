@@ -6,8 +6,8 @@
 ## Run the seed generator with a corpus directory.
 
 import std/[assertions, options, unicode]
-import nimPDFio/[limits, objects]
-import nimPDFio/fonts/sfnt
+import nimPDFio/[geometry, limits, objects]
+import nimPDFio/fonts/[glyf, sfnt]
 
 type FontTable* = tuple[tag, bytes: string]
 
@@ -119,6 +119,64 @@ func cmapGroups*(): string =
   ## Builds a subtable of format 12: "a" and "b" are glyphs 1 and 2, U+1F600 is glyph 3.
   be16(12, 0) & be32(40, 0, 2) & be32(0x61, 0x62, 1) & be32(0x1F600, 0x1F600, 3)
 
+type GlyphPoint* = tuple[x, y: int, on: bool]
+
+func simpleGlyph*(contours: varargs[seq[GlyphPoint]]): string =
+  ## Builds a simple glyph whose coordinates all take two bytes.
+  var
+    ends = ""
+    flags = ""
+    xs = ""
+    ys = ""
+    count, x, y = 0
+  for contour in contours:
+    for p in contour:
+      flags.add char(ord(p.on))
+      xs.add be16(p.x - x)
+      ys.add be16(p.y - y)
+      (x, y) = (p.x, p.y)
+      inc count
+    ends.add be16(count - 1)
+  be16(contours.len, 0, 0, 0, 0) & ends & be16(0) & flags & xs & ys
+
+func compositeGlyph*(parts: varargs[string]): string =
+  ## Builds a composite glyph. Each part is its flags, glyph, arguments and scale.
+  result = be16(-1, 0, 0, 0, 0)
+  for part in parts:
+    result.add part
+
+func glyphFontTables*(glyphs: openArray[string], long = false): seq[FontTable] =
+  ## Builds the tables of a TrueType font with these glyphs, `""` for one without a shape.
+  ## Glyph n is 500 + 100 n units wide. glyf is the last table.
+  var loca, glyf, hmtx = ""
+  proc offset() =
+    if long:
+      loca.add be32(glyf.len)
+    else:
+      loca.add be16(glyf.len div 2)
+
+  for i, glyph in glyphs:
+    offset()
+    glyf.add glyph
+    if not long and glyf.len mod 2 != 0:
+      glyf.add '\0'
+    hmtx.add be16(500 + 100 * i, 0)
+  offset()
+  for table in requiredTables():
+    var bytes = table.bytes
+    case table.tag
+    of "head":
+      bytes[50 .. 51] = be16(ord(long))
+    of "hhea":
+      bytes[34 .. 35] = be16(glyphs.len)
+    of "hmtx":
+      bytes = hmtx
+    of "maxp":
+      bytes[4 .. 5] = be16(glyphs.len)
+    result.add (table.tag, bytes)
+  result.add (tag: "loca", bytes: loca)
+  result.add (tag: "glyf", bytes: glyf)
+
 proc fontSeeds*(): seq[string] =
   ## Builds a corpus with each kind of table the parser reads.
   let names = nameTable(
@@ -164,6 +222,15 @@ proc fontSeeds*(): seq[string] =
   result.add fontFile(requiredTables() & (tag: "name", bytes: names))
   for format in [0x10000, 0x25000, 0x30000]:
     result.add fontFile(requiredTables() & (tag: "post", bytes: postTable(format)))
+
+func glyphSeeds*(): seq[string] =
+  ## Builds fonts with shapes, for the fuzzer to change.
+  let curve =
+    simpleGlyph(@[(0, 0, true), (300, 600, false), (600, 0, true), (300, 0, false)])
+  result = @[
+    fontFile(glyphFontTables(["", curve])),
+    fontFile(glyphFontTables([curve], long = true)),
+  ]
 
 proc checkTables(font: SfntFont) {.raises: [].} =
   for tag in ["head", "glyf", "CFF ", "cmap"]:
@@ -242,6 +309,23 @@ proc checkCharacters(font: SfntFont) {.raises: [].} =
         doAssert glyph in 0 ..< font.glyphCount
         doAssert glyph == 0 or font.hasCmap(platform, encoding)
 
+proc checkOutlines(font: SfntFont) {.raises: [].} =
+  ## Every outline must be a sound path of finite points.
+  for glyph in 0 .. font.glyphCount:
+    let shown = font.outline(glyph)
+    var points = 0
+    for verb in shown.path.verbs:
+      case verb
+      of pvMove, pvLine:
+        inc points
+      of pvCubic:
+        points += 3
+      of pvClose:
+        discard
+    doAssert points == shown.path.points.len, "verbs and points differ"
+    for p in shown.path.points:
+      doAssert p.isFinite, "a point is not finite"
+
 proc checkFont*(data: openArray[byte]) {.raises: [].} =
   ## A font file must be refused with a PDF error or answer every question within its bounds.
   var file = newString(data.len)
@@ -257,6 +341,7 @@ proc checkFont*(data: openArray[byte]) {.raises: [].} =
       checkDamaged(font)
       checkGlyphs(font)
       checkCharacters(font)
+      checkOutlines(font)
     except PdfError:
       discard
 
@@ -265,7 +350,7 @@ when isMainModule:
     import std/[os, syncio]
     let corpus = paramStr(1)
     createDir(corpus)
-    for i, seed in fontSeeds():
+    for i, seed in fontSeeds() & glyphSeeds():
       writeFile(corpus / ("font-" & $i), seed)
   else:
     proc initialize(

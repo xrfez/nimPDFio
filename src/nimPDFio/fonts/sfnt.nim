@@ -5,7 +5,8 @@
 ## are required. What a missing table would have said stays empty or zero.
 ##
 ## Damage in a required table raises `PdfSyntaxError`, but an hmtx that is too short or runs
-## past the end of the file is read as far as it goes.
+## past the end of the file is read as far as it goes. A missing left side bearing raises
+## when it is read.
 ##
 ## The glyphs can be sound without the tables name, post, OS/2 and cmap, so damage in these
 ## never raises. Of name and cmap only the damaged records and character tables are left out,
@@ -69,12 +70,14 @@ type
       ## the ranges of codes in formats 4 and 12 are out of order. `glyphOf` then gives 0 for
       ## the characters concerned.
       ## hmtx is shorter than hhea claims or runs past the end of the file. Glyphs without a
-      ## width then have the last one it holds, or 0.
+      ## width then have the last one it holds, or 0. A missing bearing raises when read.
     data: string
     tables: Table[string, int] ## Where each tag's entry stands in the table directory.
     hmtx: Slice[int]
     advanceCount: int
       ## Glyphs with a width of their own. The rest repeat the last one. 0 without any width.
+    hMetricCount: int
+      ## Long metrics hhea claims. A glyph past this has only a left side bearing.
     glyphNames: GlyphNames
     cmap: Cmap
 
@@ -158,7 +161,7 @@ func remainingRange(f: SfntFont, start: int64): Slice[int] =
     if other.a > start and other.len > 0:
       result.b = int(min(result.b, other.a - 1))
 
-func presentPart(f: SfntFont, tag: string): tuple[table: Slice[int], cut: bool] =
+func presentPart*(f: SfntFont, tag: string): tuple[table: Slice[int], cut: bool] =
   ## Returns where the table lies in the file, and whether the file ends before the table does.
   let entry = f.tables.getOrDefault(tag, -1)
   if entry >= 0 and f.claimedRange(entry).b >= f.data.len:
@@ -242,6 +245,7 @@ proc readHorizontal(f: var SfntFont) =
     f.damagedTables.add "hmtx"
   # Each width has 2 bytes and is followed by 2 that are not read, so the last may lack them.
   f.advanceCount = min(claimed, (f.hmtx.len + 2) div 4)
+  f.hMetricCount = claimed
 
 func utf16Text(data: string, text: Slice[int]): string =
   ## Decodes big-endian UTF-16. Half of a surrogate pair becomes U+FFFD.
@@ -440,6 +444,18 @@ func advanceWidth*(f: SfntFont, glyph: Natural): int =
   ## The glyph's width in font units, 0 when the font has no such glyph or no widths.
   if glyph < f.glyphCount and f.advanceCount > 0:
     result = u16At(f.data, f.hmtx, 4 * min(glyph, f.advanceCount - 1))
+
+func leftSideBearing*(f: SfntFont, glyph: Natural): int =
+  ## The glyph's left side bearing in font units, 0 when the font has no such glyph.
+  ##
+  ## Raises `PdfSyntaxError` when the bearing's two bytes are missing.
+  if glyph < f.glyphCount and f.hMetricCount > 0:
+    let pos =
+      if glyph < f.hMetricCount:
+        4 * glyph + 2
+      else:
+        4 * f.hMetricCount + 2 * (glyph - f.hMetricCount)
+    result = i16At(f.data, f.hmtx, pos)
 
 func glyphName*(f: SfntFont, glyph: Natural): string =
   ## The glyph's name, empty when the font does not name it.
