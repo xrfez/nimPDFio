@@ -53,6 +53,7 @@ const Sides = [
   ("nimPDFio/streamdata", Reading),
   ("nimPDFio/xref", Reading),
   ("nimPDFio/paint/", Reading),
+  ("nimPDFio/text/", Reading),
   ("nimPDFio/edit/", Edit),
 ]
 

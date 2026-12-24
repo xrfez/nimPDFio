@@ -45,6 +45,14 @@ type
     maxLayerSearch*: int = 10_000_000
       ## Resources looked at in the search for unlisted layers. The search ends there and
       ## raises no error.
+    maxGlyphs*: int = 65_535 ## Glyphs in one font program.
+    maxFontEntries*: int = 1_000_000
+      ## Work on the lists of one font: an element of `/Differences`, `/W` or `/W2`, and
+      ## each character number that a range in `/W` or `/W2` covers, count as one.
+    maxCmapEntries*: int = 262_144
+      ## Mappings and code space ranges in one character map.
+    maxCmapTextBytes*: int = 16 * 1024 * 1024
+      ## UTF-8 bytes of all texts in one character map.
     maxCachedBytes*: int = 64 * 1024 * 1024
       ## Approximate memory for parsed objects that a reader keeps. Exceeding it raises
       ## no error: the reader parses the objects again. 0 keeps none.

@@ -93,5 +93,12 @@ decoding comes from nimJPEGio.
 - `src/nimPDFio/draw/resources.nim` looks up the names that a page's content uses.
 - `src/nimPDFio/draw/scan.nim` cuts a page's content into operators and operands.
 - `src/nimPDFio/draw/visibility.nim` tells which layers each part of a page belongs to.
+- `src/nimPDFio/text/font.nim` tells the text, width and glyph of each code of a shown text.
+- `src/nimPDFio/text/simplefont.nim` loads fonts whose codes are single bytes.
+- `src/nimPDFio/text/compositefont.nim` loads fonts whose codes lead through a character map.
+- `src/nimPDFio/text/fontprogram.nim` finds glyphs in the font program that a file holds.
+- `src/nimPDFio/text/charmaps.nim` loads the character maps that a font refers to.
+- `src/nimPDFio/text/cidvalues.nim` reads the width lists of a composite font.
+- `src/nimPDFio/text/fontparts.nim` holds what the font modules share.
 - `src/nimPDFio/paint/functions.nim` evaluates the functions stored in PDF files.
 - `src/nimPDFio/paint/calculator.nim` runs the calculator programs of type 4 functions.
