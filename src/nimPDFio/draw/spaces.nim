@@ -1,9 +1,12 @@
 ## Turns a colour space as a file writes it, by name or as an array, into a `ColorSpace`.
 
+import std/options
 import ../[limits, objects, reader]
 from ../xref import refuse
 from ../paint/color import ColorSpace, DeviceCmyk, DeviceGray, DeviceRgb
-from ./resources import Resources, entry, follow, rkColourSpace
+from ./resources import Resources, entry, follow, number, rkColourSpace
+
+const DeviceNames = ["DeviceGray", "DeviceRGB", "DeviceCMYK"]
 
 type
   Space* = object
@@ -31,7 +34,7 @@ func spaceError(message: string): ref PdfSyntaxError =
 
 func isBuiltIn(name: string): bool =
   ## Whether the name is a colour space by itself, whatever the resources say.
-  name in ["DeviceGray", "DeviceRGB", "DeviceCMYK", "Pattern"]
+  name in DeviceNames or name == "Pattern"
 
 func unabbreviated(name: string): string =
   ## The short names belong to inline images, but files use them elsewhere, too.
@@ -89,9 +92,47 @@ proc define(res: var Resources, r: var PdfReader, spec: PdfObject): Definition =
   else:
     raise spaceError("PDF colour space is neither a name nor an array")
 
+func deviceSpace(name: string): ColorSpace =
+  ## The space with one of the `DeviceNames`.
+  case name
+  of "DeviceGray": DeviceGray
+  of "DeviceRGB": DeviceRgb
+  else: DeviceCmyk
+
+proc standIn(res: var Resources, r: var PdfReader, profile: PdfDict): string =
+  ## The name of the device space with as many parts as the colour profile. When their
+  ## number says nothing, it is `/Alternate`, which has to be a device space.
+  let count = res.follow(r, profile.getOrDefault("N")).number.get(0.0)
+  if count == 1:
+    result = "DeviceGray"
+  elif count == 3:
+    result = "DeviceRGB"
+  elif count == 4:
+    result = "DeviceCMYK"
+  else:
+    result = res.define(r, profile.getOrDefault("Alternate")).family
+    if result notin DeviceNames:
+      raise
+        spaceError("PDF colour profile has no usable /N and no device space instead")
+
+proc readProfiled(res: var Resources, r: var PdfReader, definition: Definition): Space =
+  ## Reads `[/ICCBased stream]`. The profile itself is not looked at, so that the space is
+  ## always an approximation.
+  let profile =
+    if definition.parts.len > 1:
+      res.follow(r, definition.parts[1])
+    else:
+      toPdf()
+  if profile.kind != pkStream:
+    raise spaceError("PDF colour space /ICCBased has no stream")
+  result = initSpace(deviceSpace(res.standIn(r, profile.streamDict)), adjusted = true)
+
 proc readSpace*(res: var Resources, r: var PdfReader, spec: PdfObject): Space =
   ## Reads the colour space that `spec` stands for: a name, which is looked up in `res`
   ## unless it is a device space or Pattern, an array, or a reference to either.
+  ##
+  ## A space with a colour profile (ICCBased) becomes the device space with as many parts,
+  ## `adjusted`.
   ##
   ## Raises `PdfUnsupportedError` for a kind that is not read yet: its `feature` is the
   ## name of the kind, "Pattern" for a pattern. Raises `PdfSyntaxError` when `spec` leads to
@@ -99,14 +140,11 @@ proc readSpace*(res: var Resources, r: var PdfReader, spec: PdfObject): Space =
   ## resource that names another resource counts as a reference.
   let definition = res.define(r, spec)
   case definition.family
-  of "DeviceGray":
-    result = initSpace(DeviceGray, definition.adjusted)
-  of "DeviceRGB":
-    result = initSpace(DeviceRgb, definition.adjusted)
-  of "DeviceCMYK":
-    result = initSpace(DeviceCmyk, definition.adjusted)
-  of "Pattern", "ICCBased", "CalGray", "CalRGB", "Lab", "Indexed", "Separation",
-      "DeviceN":
+  of DeviceNames:
+    result = initSpace(deviceSpace(definition.family), definition.adjusted)
+  of "ICCBased":
+    result = res.readProfiled(r, definition)
+  of "Pattern", "CalGray", "CalRGB", "Lab", "Indexed", "Separation", "DeviceN":
     refuse(definition.family)
   else:
     raise spaceError("PDF has no colour space of the kind /" & definition.family)

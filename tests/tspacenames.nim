@@ -7,14 +7,16 @@
 ## `shortNames`; a name without a resource, and the error's missing offset: `kindsAsBareNames`;
 ## an empty array, one that starts with no name, a value of another kind, an unknown kind:
 ## `nothingOfUse`; the names passed on the way: `loops`; the limit, and the first name that does
-## not count: `hops`.
+## not count: `hops`. Of a colour profile: a stream and nothing else, and an array that ends
+## after the name: `profileOfNoUse`; an alternate that is a device space: `profileOfNoUse`;
+## `/N` behind a reference, and the word that the space is approximated: `profileParts`.
 
 import std/[assertions, random, sequtils, strutils]
 import nimPDFio/[limits, objects, parser, reader]
 import nimPDFio/doc/pages
 import nimPDFio/draw/spaces
 from nimPDFio/draw/resources import Resources, initResources
-from nimPDFio/paint/color import csCmyk, csGray, csRgb, kind
+from nimPDFio/paint/color import csCmyk, csGray, csRgb, initialValue, kind
 import ./fuzz/fdrawpage
 
 proc parsed(text: string): PdfObject =
@@ -198,6 +200,87 @@ block valuesRead:
     doAssert res.readSpace(r, parsed("/S0")).value.kind == csRgb
   limited("maxResourceValues"):
     discard res.readSpace(r, parsed("/S0"))
+
+func profile(entries: string, data = "rubbish"): string =
+  "<<" & entries & "/Length " & $data.len & ">>stream\n" & data & "\nendstream"
+
+block profileParts:
+  # Cs1 of a page whose profile, object 9, is rubbish with four parts.
+  let four = space("/Cs1", "/Cs1[/ICCBased 9 0 R]", ["null", profile("/N 4")])
+  doAssert four.value.kind == csCmyk and four.adjusted
+  doAssert toSeq(0 .. 3).mapIt(four.value.initialValue(it)) == @[0.0, 0, 0, 1]
+  for (parts, expected) in {"1": "gray", "3": "rgb", "4": "cmyk"}:
+    let got = expected & ", adjusted"
+    for entries in [
+      "/N " & parts,
+      "/N " & parts & ".0",
+      "/N " & parts & "/Alternate/DeviceGray/Range[0 9]",
+      "/N " & parts & "/Alternate[/Lab<<>>]",
+      "/N " & parts & "/Alternate 8 0 R",
+    ]:
+      checkEachWay("[/ICCBased 8 0 R]", got, [profile(entries)])
+    checkEachWay("[/ICCBased 8 0 R 5]", got, [profile("/N 9 0 R"), parts])
+    checkEachWay("[/ICCBased 9 0 R]", got, [profile("/N " & parts, ""), "8 0 R"])
+
+block profileAlternate:
+  const NoParts = [
+    "", "/N 0", "/N 2", "/N 5", "/N -1", "/N 3.5", "/N/Three", "/N(3)", "/N[3]",
+    "/N null", "/N 99 0 R",
+  ]
+  for parts in NoParts:
+    checkEachWay(
+      "[/ICCBased 8 0 R]", "cmyk, adjusted", [profile(parts & "/Alternate/DeviceCMYK")]
+    )
+    doAssert told("[/ICCBased 8 0 R]", "", [profile(parts)]).startsWith("syntax")
+  for (alternate, expected) in {
+    "/DeviceGray": "gray",
+    "[/DeviceRGB]": "rgb",
+    "9 0 R": "cmyk",
+    "/CMYK": "cmyk",
+    "[/RGB 5]": "rgb",
+    "/S8": "gray",
+    "/S9": "gray",
+  }:
+    check(
+      "/S0",
+      "/S0[/ICCBased 8 0 R]/S8/DeviceGray/S9/S8",
+      expected & ", adjusted",
+      [profile("/Alternate " & alternate), "[/DeviceCMYK]"],
+    )
+
+block profileOfNoUse:
+  const
+    NoSpace = "syntax: PDF colour profile has no usable /N and no device space instead"
+    NoStream = "syntax: PDF colour space /ICCBased has no stream"
+  for alternate in [
+    "[/Lab<<>>]", "/Pattern", "[/Pattern/DeviceRGB]", "/S0", "[/ICCBased 8 0 R]",
+    "[/ICCBased 9 0 R]", "/S9",
+  ]:
+    check(
+      "/S0",
+      "/S0[/ICCBased 8 0 R]/S9[/Separation/Spot/DeviceCMYK<<>>]",
+      NoSpace,
+      [profile("/N 2/Alternate " & alternate), profile("/N 3")],
+    )
+  for alternate in ["/S7", "/S8", "99 0 R", "3", "<<>>", "[]", "8 0 R"]:
+    let got = told(
+      "/S0", "/S0[/ICCBased 8 0 R]/S8/S8", [profile("/N 2/Alternate " & alternate)]
+    )
+    doAssert got.startsWith("syntax"), alternate & " gave " & got
+  checkEachWay("[/ICCBased]", NoStream)
+  checkEachWay("[/ICCBased null]", NoStream)
+  checkEachWay("[/ICCBased 99 0 R]", NoStream)
+  checkEachWay("[/ICCBased<</N 3>>]", NoStream)
+  checkEachWay("[/ICCBased 3]", NoStream)
+  checkEachWay("[/ICCBased/DeviceRGB]", NoStream)
+  checkEachWay("[/ICCBased 8 0 R]", NoStream, ["<</N 3/Alternate/DeviceRGB>>"])
+  checkEachWay("[/ICCBased 8 0 R]", NoStream, ["8 0 R"])
+
+block profileHops:
+  let objects = [profile("/N 9 0 R"), "10 0 R", "11 0 R", "3"]
+  let spec = "[/ICCBased 8 0 R]"
+  check(spec, "", "rgb, adjusted", objects, PdfLimits(maxReferenceHops: 3))
+  check(spec, "", "limit maxReferenceHops", objects, PdfLimits(maxReferenceHops: 2))
 
 block anythingWritten:
   # Whatever the pieces, the search ends with a space or with one of the errors.
