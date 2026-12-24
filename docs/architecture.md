@@ -52,6 +52,9 @@ or names a file that is gone.
 - `src/nimPDFio/codecs/runlength.nim` decodes run-length stream data.
 - `src/nimPDFio/codecs/lzw.nim` decodes LZW stream data.
 - `src/nimPDFio/codecs/predictor.nim` undoes TIFF and PNG prediction.
+- `src/nimPDFio/crypto/standard.nim` turns passwords into file keys, and encrypts and decrypts strings and streams.
+- `src/nimPDFio/crypto/aescbc.nim` runs AES in CBC mode on the nimcrypto package.
+- `src/nimPDFio/crypto/rc4.nim` is the RC4 cipher of old files.
 - `src/nimPDFio/images/raw.nim` defines a decoded picture as PDF image samples.
 - `src/nimPDFio/images/dct.nim` decodes JPEG pictures with the nimJPEGio package.
 - `src/nimPDFio/images/ccitt.nim` decodes CCITT fax pictures, Group 3 and Group 4.
@@ -61,7 +64,7 @@ or names a file that is gone.
 - `src/nimPDFio/draw/build.nim` builds that list.
 
 Packing and unpacking deflate data come from the nimDeflate package, as JPEG
-decoding comes from nimJPEGio.
+decoding comes from nimJPEGio, AES from nimcrypto, and MD5 and SHA-2 from checksums.
 
 ### Writing
 
