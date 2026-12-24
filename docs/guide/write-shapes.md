@@ -77,6 +77,8 @@ counts winding direction. Pass `frEvenOdd` to alternate between inside and
 outside at each crossing, for example to cut a hole regardless of direction.
 A clip intersects the current clip. A transform applies to subsequent
 operations, including paths constructed earlier.
+`rotate(30, x, y)` is the transform that turns them 30 degrees counterclockwise
+around the point (x, y); a negative angle turns clockwise.
 
 For a long open stroke, pass an array or sequence of pairs of floats to
 `polyline`. It writes the points directly to the stream in one pass.

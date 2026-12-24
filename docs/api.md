@@ -291,6 +291,16 @@ Maps (x, y) to (a*x + u*y + tx, b*x + v*y + ty) in the current coordinate system
 
 Raises: PdfValueError.
 
+### `rotate`
+
+```text
+proc rotate(c: var Content; degrees: float64; x = 0.0; y = 0.0)
+```
+
+Turns what follows in the `saved` block counterclockwise by `degrees` around the point (x, y) of the current coordinate system, so on top of the transforms before it, as `transform` does. A negative angle turns clockwise. Multiples of 90 degrees are written exactly. A non-finite angle, a non-finite point, or a point or a resulting shift with a magnitude above 1e12 raises `PdfValueError`.
+
+Raises: PdfValueError.
+
 ### `setLine`
 
 ```text

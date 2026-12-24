@@ -719,6 +719,36 @@ proc checkIdentity(qpdf, dir: string) =
     execCmdEx(quoteShellCommand([qpdf, "--show-object=trailer", pdf]))
   doAssert status == 0 and "/ID [ <01fe> <02fd> ]" in output, output
 
+proc checkTurn(dir: string, programs: Table[string, string]) =
+  ## A word turned a quarter counterclockwise around its start reads upwards from there.
+  ## Turning the other way in `rotate` failed this.
+  let tool = programs["pdftotext"]
+  if tool.len > 0:
+    let pdf = dir / "turned.pdf"
+    var doc = initPdfDocument()
+    var c: Content
+    c.saved:
+      c.rotate(90, 100, 50)
+      c.text(100, 50, sfCourier, 10, "Turned")
+    doc.addPage(PageSize(width: 200, height: 200), c)
+    doc.finish()
+    writeFile(pdf, doc.take())
+    run(tool, "-bbox", pdf, dir / "turned.txt")
+    var found = false
+    for line in readFile(dir / "turned.txt").splitLines:
+      if "<word " in line:
+        let fields = line.split('"')
+        let
+          xMin = parseFloat(fields[1])
+          yMin = parseFloat(fields[3])
+          xMax = parseFloat(fields[5])
+          yMax = parseFloat(fields[7])
+        # Poppler counts y from the top. The word is 36 points long and 10 high.
+        doAssert xMin > 90 and xMax < 104 and abs(yMin - 114) < 0.01 and
+          abs(yMax - 150) < 0.01, line
+        found = true
+    doAssert found, "pdftotext found no turned word"
+
 proc checkDocuments() =
   let dir = createTempDir("pdf-", "")
   defer:
@@ -734,6 +764,7 @@ proc checkDocuments() =
   if programs["qpdf"].len > 0:
     checkVersions(programs["qpdf"], dir)
     checkIdentity(programs["qpdf"], dir)
+  checkTurn(dir, programs)
   for name in ["qpdf", "pdfinfo", "pdftotext", "pdftoppm", "mutool"]:
     let tool = programs[name]
     if tool.len > 0:

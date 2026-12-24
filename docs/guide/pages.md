@@ -13,7 +13,7 @@ var r = openPdf(readFile("report.pdf"))
 ```
 
 The example makes its two pages in memory instead, so it runs as it stands and touches
-no file. It prints the size of every page as a viewer shows it:
+no file. It prints the size of every page, turned as a viewer shows it, in points:
 
 ```nim
 import nimPDFio
