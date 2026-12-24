@@ -33,6 +33,9 @@
 ## of a standard font itself, not by `fontObject`, pdftotext lost the Ω of Symbol.
 ## The scanned page: pdfimages showed other pixels when a movable pixel or the place of the
 ## second region was wrong.
+## The subsets of CFF fonts, with installed fonts where they are there: a page with the subset
+## differed from that with the whole font when the accent of an accented letter was left out,
+## when a subroutine that is called became empty, and with every offset one too large.
 ## Raw pages have no resources. qpdf and the blue ticket check that page.
 ## Six certificates, beside what openssl says of them: each fact that is compared failed when
 ## the reader gave another one, such as a path one longer or a key usage beside the right one.
@@ -51,9 +54,13 @@ from std/unicode import Rune, runes, `$`, `==`
 import nimPDFio
 import nimPDFio/crypto/[cms, x509]
 import nimPDFio/images/jbig2
+import nimPDFio/fonts/[cff, cffsubset, sfnt]
 import ./fuzz/[ffontsfnt, fpng]
 import ./makex509 except name
 from ./timagejbig2generic import jbig2Page
+from ./fuzz/ffontcff import cffFont
+from ./fuzz/ffontcffsubset import InstalledFonts, subsetParts
+from ./fuzz/ffontcharstring import charstring
 
 const
   Sheet = PageSize(width: 160, height: 128)
@@ -1117,7 +1124,96 @@ proc checkScan() =
         doAssert (ord(shown[start + at]) shr bit and 1) !=
           (ord(image.samples[at]) shr bit and 1), "pixel " & $x & ", " & $y
 
+func streamOf(entries, data: string): string =
+  "<<" & entries & "/Length " & $data.len & ">>stream\n" & data & "\nendstream"
+
+proc glyphPage(font: CffFont, program: string, glyphs: seq[int], path: string) =
+  ## Writes a page that shows the glyphs side by side, with `program` as the font's file.
+  var codes = ""
+  for glyph in glyphs:
+    codes.add toHex(font.cid(glyph).get(glyph), 4)
+  let name = "/" & font.fontName
+  let objects = [
+    "<</Type/Catalog/Pages 2 0 R>>",
+    "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+    "<</Type/Page/Parent 2 0 R/MediaBox[0 0 " & $Banner.width & " " & $Banner.height &
+      "]/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>>>",
+    streamOf("", "BT /F 28 Tf 10 20 Td <" & codes & "> Tj ET"),
+    "<</Type/Font/Subtype/Type0/BaseFont" & name &
+      "/Encoding/Identity-H/DescendantFonts[6 0 R]>>",
+    "<</Type/Font/Subtype/CIDFontType0/BaseFont" & name & "/DW 700/FontDescriptor 7 0 R" &
+      "/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>>>",
+    "<</Type/FontDescriptor/FontName" & name & "/Flags 4/FontBBox[-200 -300 1200 1000]" &
+      "/ItalicAngle 0/Ascent 1000/Descent -300/CapHeight 700/StemV 80/FontFile3 8 0 R>>",
+    streamOf("/Subtype/CIDFontType0C", program),
+  ]
+  var pdf = "%PDF-1.7\n"
+  var table = "0000000000 65535 f \n"
+  for i, text in objects:
+    table.add align($pdf.len, 10, '0') & " 00000 n \n"
+    pdf.add $(i + 1) & " 0 obj\n" & text & "\nendobj\n"
+  writeFile(
+    path,
+    pdf & "xref\n0 9\n" & table & "trailer\n<</Size 9/Root 1 0 R>>\nstartxref\n" &
+      $pdf.len & "\n%%EOF\n",
+  )
+
+proc checkCffSubset(font: CffFont, glyphs: seq[int], dir: string) =
+  ## A page must look the same with the whole font and with its subset.
+  var named: seq[uint16] = @[]
+  for glyph in glyphs:
+    named.add uint16(glyph)
+  let (whole, cut) = (dir / "whole.pdf", dir / "cut.pdf")
+  font.glyphPage(font.data, glyphs, whole)
+  font.glyphPage(font.subset(named), glyphs, cut)
+  let programs = findPrograms()
+  for (name, poppler) in [("pdftoppm", true), ("mutool", false)]:
+    let tool = programs[name]
+    if tool.len > 0:
+      var pictures: seq[Picture] = @[]
+      for pdf in [whole, cut]:
+        if poppler:
+          run(tool, "-r", "72", "-singlefile", pdf, pdf)
+        else:
+          run(tool, "draw", "-q", "-r", "72", "-o", pdf & ".ppm", pdf)
+        pictures.add readPicture(pdf & ".ppm", Banner)
+      for i in 0 .. glyphs.high:
+        let x = 10 + int(19.6 * float(i)) # 700 of 1000 at the size 28.
+        doAssert pictures[0].dark(x, 10, x + 19, 50),
+          name & " shows no glyph " & $glyphs[i] & " of " & font.fontName
+      doAssert pictures[0].data == pictures[1].data,
+        name & " shows the subset of " & font.fontName & " differently"
+
+proc checkCffSubsets() =
+  let dir = createTempDir("pdf-", "")
+  defer:
+    removeDir(dir)
+  # A font by name with an accented letter, and one by CID with two font dictionaries.
+  const Triangle = "100 0 rmoveto 400 hlineto 300 vlineto return"
+  var (named, byCid) = (subsetParts()[0], subsetParts()[1])
+  named.charstrings[1] = charstring("-107 callgsubr endchar")
+  named.charstrings[3] = charstring("50 200 65 193 endchar")
+  named.charstrings[4] = charstring("200 400 rmoveto -105 callsubr endchar")
+  named.globalSubrs[0] = charstring(Triangle)
+  named.globalSubrs[1] = charstring("-150 200 rlineto return")
+  named.private.subrs[2] = charstring("300 100 rlineto -106 callgsubr return")
+  for dict in byCid.fontDicts.mitems:
+    dict.private.subrs[1] = charstring(Triangle)
+  byCid.fontDicts[1].private.subrs[1] = charstring("50 hmoveto -107 callgsubr return")
+  byCid.globalSubrs[0] = charstring("50 200 rlineto 100 -50 rlineto return")
+  checkCffSubset(parseCff(cffFont(named), 100), @[1, 3, 4], dir)
+  checkCffSubset(parseCff(cffFont(byCid), 100), @[1, 3], dir)
+  for path in InstalledFonts:
+    if fileExists(path):
+      let outer = parseSfnt(readFile(path), 0xFFFF)
+      let font = parseCff(outer.data[outer.presentPart("CFF ").table], 0xFFFF)
+      var glyphs: seq[int] = @[]
+      for glyph in 0 ..< 30:
+        glyphs.add 34 + glyph
+      checkCffSubset(font, glyphs, dir)
+
 block outside:
+  checkCffSubsets()
   checkSharedGlyph()
   checkScan()
   checkFontFiles()

@@ -9,35 +9,25 @@
 ## answers with ranges in it. The programs themselves are not run or checked.
 
 import std/[math, options, tables]
-import ../[decimal, geometry, limits]
-import ./[cffdata, sfntcmap]
+import ../[geometry, limits]
+import ./[cffdata, cffdict, sfntcmap]
 
 type
-  CffIndex = object
-    ## A numbered list of byte strings, which the format calls an INDEX. The default is empty.
-    count: int
-    offsetSize: int ## Bytes in one offset.
-    offsets: int ## Where the first of `count + 1` offsets stands in the data.
-
-  Dict = object ## A list of operators, each with the numbers before it.
-    entries: Table[int, seq[float64]] ## The last entry of each operator.
-    lost: seq[int] ## The operators of entries that were left out.
-    endsEarly: bool
-    damaged: bool ## Whether an entry was left out or mended.
-
   CffWidths* = object
     ## A glyph's program says how far its width is from `nominal`, or nothing when its width
     ## is `default`. Both are in the font's units.
     default*, nominal*: float64
 
   PrivateDict = object
-    widths: Option[CffWidths] ## None when damage hides them.
-    subrs: CffIndex
+    bytes*: Slice[int] = 0 .. -1 ## Empty when there is none, or damage hides it.
+    widths*: Option[CffWidths] ## None when damage hides them.
+    subrs*: CffIndex
     damaged, subrsDamaged: bool
 
   FontDict = object ## What a group of glyphs shares. A font by name has one group.
+    bytes*: Slice[int] = 0 .. -1 ## Empty in a font by name, or when damage hides it.
     matrix: Matrix
-    private: PrivateDict
+    private*: PrivateDict
 
   CffFont* = object ## One CFF font.
     fontCount*: int ## Fonts in the data. Only the first one is read.
@@ -58,14 +48,18 @@ type
       ## "Encoding" when it gives a code a glyph the font does not have, and "FDSelect" when
       ## it puts a glyph in a group the font does not have.
     data: string
-    strings, charstrings, globalSubrs: CffIndex
-    sids: seq[uint16]
+    topDict*: Slice[int] ## Where the main dictionary lies.
+    strings*, charstrings*, globalSubrs*: CffIndex
+    sids*: seq[uint16]
       ## Of each glyph the CID, or the number of its name. A damaged charset lacks the last ones.
     glyphOfSid: Table[uint16, uint16] ## The first glyph of each number in `sids`.
+    encoding*: Slice[int] = -1 .. -2
+      ## The table that gives the codes. A predefined one is empty and starts at its number.
+      ## The start is -1 in a font by CID, and when damage hides the table or cuts it off.
     codes: array[256, uint16] ## The glyph of each code.
     codeSids: array[256, uint16] ## The number of the name at each code, 0 for none.
     matrix: Matrix ## Of a glyph without a font dictionary.
-    fontDicts: seq[FontDict]
+    fontDicts*: seq[FontDict]
     groups: seq[int16]
       ## The font dictionary of each glyph, -1 for none. Empty in a font by name.
 
@@ -87,20 +81,15 @@ const
   OpSubrs = 19
   OpDefaultWidth = 20
   OpNominalWidth = 21
-  OpEscape = 12
   OpCharstringType = OpEscape shl 8 or 6
   OpFontMatrix = OpEscape shl 8 or 7
   OpRos = OpEscape shl 8 or 30 ## Registry, ordering and supplement.
   OpFontDicts = OpEscape shl 8 or 36
   OpFontDictSelect = OpEscape shl 8 or 37
 
-  LastOperator = 27 ## The bytes above start a number.
-  MaxOperands = 48 ## The format allows no more.
-  MaxRealLength = 64 ## Characters of a real number. Sound ones have fewer than 20.
   MaxNameLength = 127 ## PostScript allows no more.
   MaxFontDicts = 256 ## A glyph names its font dictionary with one byte.
   DefaultMatrix: Matrix = [0.001, 0, 0, 0.001, 0, 0]
-  NoBytes = 0 .. -1
 
 proc addDamage(f: var CffFont, part: string) =
   if part notin f.damagedParts:
@@ -114,185 +103,7 @@ template lesser(f: var CffFont, part: string, body: untyped) =
   except PdfSyntaxError:
     f.addDamage(part)
 
-func u8At(data: string, table: Slice[int], pos: int64): int =
-  requireBytes(table, pos, 1)
-  result = ord(data[table.a + int(pos)])
-
-# Lists of byte strings
-
-func offsetAt(data: string, index: CffIndex, number: int): int64 =
-  ## Offsets count from the byte before the first string, so the first one is 1.
-  let start = index.offsets + number * index.offsetSize
-  for i in start ..< start + index.offsetSize:
-    result = result shl 8 or int64(ord(data[i]))
-
-func stringsBase(index: CffIndex): int64 =
-  index.offsets + (index.count + 1) * index.offsetSize - 1
-
-func readIndex(data: string, start: int): CffIndex =
-  ## Raises `PdfSyntaxError` when the offsets are not all there. They can still be wrong.
-  let table = start .. data.high
-  let count = u16At(data, table, 0)
-  if count > 0:
-    let offsetSize = u8At(data, table, 2)
-    if offsetSize notin 1 .. 4:
-      raise syntaxError(start + 2, "CFF INDEX with offsets of a wrong size")
-    requireBytes(table, 3, (count + 1) * offsetSize)
-    result = CffIndex(count: count, offsetSize: offsetSize, offsets: start + 3)
-
-func endOf(data: string, index: CffIndex, start: int): int =
-  ## Returns where the part after the INDEX at `start` begins.
-  if index.count == 0:
-    result = start + 2
-  else:
-    let last = offsetAt(data, index, index.count)
-    if last < 1 or index.stringsBase + last > data.len:
-      raise syntaxError(start, "CFF INDEX runs past the end of the font")
-    result = int(index.stringsBase + last)
-
-func entry(
-    data: string, index: CffIndex, number: int
-): tuple[bytes: Slice[int], sound: bool] =
-  ## Finds one string. `bytes` is empty when there is none, or its offsets are damaged.
-  result = (NoBytes, false)
-  if number in 0 ..< index.count:
-    let start = offsetAt(data, index, number)
-    let past = offsetAt(data, index, number + 1)
-    if start >= 1 and start <= past and index.stringsBase + past <= data.len:
-      result.sound = true
-      result.bytes = int(index.stringsBase + start) ..< int(index.stringsBase + past)
-
-func isSound(data: string, index: CffIndex): bool =
-  result = true
-  for i in 0 ..< index.count:
-    if not entry(data, index, i).sound:
-      return false
-
-# Dictionaries
-
-func readReal(data: string, table: Slice[int], pos: var int): Option[float64] =
-  ## Reads the digits of a real number, two to a byte. Returns none when they are no number.
-  const Characters =
-    ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "E", "E-", "", "-"]
-  var text = ""
-  var sound = true
-  var ended = false
-  while not ended:
-    let pair = u8At(data, table, pos)
-    inc pos
-    for digit in [pair shr 4, pair and 0xF]:
-      if digit == 0xF:
-        ended = true
-      elif not ended:
-        if digit == 0xD or text.len >= MaxRealLength:
-          sound = false
-        else:
-          text.add Characters[digit]
-  var value = 0.0
-  if sound and text.len > 0 and parseDecimal(text, value) == text.len:
-    if abs(value) < Inf:
-      result = some(value)
-
-func readNumber(data: string, table: Slice[int], pos: var int): Option[float64] =
-  ## Reads a number and moves `pos` past it. Returns none for one that cannot be used, and
-  ## raises `PdfSyntaxError` when the dictionary ends inside it.
-  let first = u8At(data, table, pos)
-  inc pos
-  case first
-  of 28:
-    result = some(float64(i16At(data, table, pos)))
-    pos += 2
-  of 29:
-    result = some(float64(cast[int32](uint32(u32At(data, table, pos)))))
-    pos += 4
-  of 30:
-    result = readReal(data, table, pos)
-  of 32 .. 246:
-    result = some(float64(first - 139))
-  of 247 .. 250:
-    result = some(float64((first - 247) * 256 + u8At(data, table, pos) + 108))
-    inc pos
-  of 251 .. 254:
-    result = some(float64(-(first - 251) * 256 - u8At(data, table, pos) - 108))
-    inc pos
-  else:
-    result = none(float64) # 31 and 255 are reserved.
-
-proc lose(dict: var Dict, operator: int) =
-  ## Leaves out an entry. It must not look like one that was never there.
-  dict.entries.del operator
-  if operator notin dict.lost:
-    dict.lost.add operator
-  dict.damaged = true
-
-func isLost(dict: Dict, operator: int): bool =
-  ## Whether damage hides what the dictionary says of the operator, so that no default holds.
-  operator notin dict.entries and (dict.endsEarly or operator in dict.lost)
-
-func readDict(data: string, table: Slice[int]): Dict =
-  ## Reads a dictionary, without the entries that have an unusable number. Of one that ends
-  ## inside an entry, those before it stay.
-  var pos = 0
-  var operands: seq[float64] = @[]
-  var sound = true
-  try:
-    while pos < table.len:
-      var operator = u8At(data, table, pos)
-      if operator <= LastOperator:
-        inc pos
-        if operator == OpEscape:
-          operator = OpEscape shl 8 or u8At(data, table, pos)
-          inc pos
-        if sound:
-          result.entries[operator] = operands
-        else:
-          result.lose operator
-        operands.setLen 0
-        sound = true
-      else:
-        let number = readNumber(data, table, pos)
-        if number.isSome and operands.len < MaxOperands:
-          operands.add number.get
-        else:
-          sound = false
-    result.endsEarly = operands.len > 0 or not sound
-  except PdfSyntaxError:
-    result.endsEarly = true
-  if result.endsEarly:
-    result.damaged = true
-
-proc numbers(dict: var Dict, operator, count: int): seq[float64] =
-  ## Returns the `count` numbers of an entry, or none of them when there is no such entry or
-  ## it is too short. An entry that is too long gives its first ones, as in other readers.
-  if operator in dict.entries:
-    result = dict.entries.getOrDefault(operator)
-    if result.len < count:
-      dict.lose operator
-      result.setLen 0
-    elif result.len > count:
-      dict.damaged = true
-      result.setLen count
-
-func wholeNumber(value: float64): Option[int] =
-  ## Returns none for a number that is no size, offset or string number.
-  if value >= 0 and value <= float64(high(int32)) and value == trunc(value):
-    result = some(int(value))
-
-proc whole(dict: var Dict, operator, default: int): int =
-  ## Returns `default` when there is no such entry, or its number is no whole one.
-  result = default
-  let found = dict.numbers(operator, 1)
-  if found.len > 0:
-    let value = found[0].wholeNumber
-    if value.isSome:
-      result = value.get
-    else:
-      dict.lose operator
-
-proc requiredOffset(dict: var Dict, operator: int, part: string): int =
-  result = dict.whole(operator, 0)
-  if result == 0:
-    raise syntaxError(0, "CFF font without " & part)
+# Matrices
 
 func isUsable(m: Matrix): bool =
   ## Whether the matrix gives a glyph an area.
@@ -453,12 +264,15 @@ proc readEncodingTable(f: var CffFont, table: Slice[int]) =
       f.codeSids[code] = sid # also of a name that no glyph has
       if sid notin f.glyphOfSid:
         f.addDamage "Encoding"
+    pos += 1 + 3 * u8At(f.data, table, pos)
+  f.encoding = table.a ..< table.a + pos
 
 proc readEncoding(f: var CffFont, top: var Dict) =
   let start = top.whole(OpEncoding, 0)
   if top.isLost(OpEncoding):
     f.addDamage "Encoding"
   elif start < PredefinedEncodings.len:
+    f.encoding = start ..< start
     for code, sid in PredefinedEncodings[start]:
       f.codes[code] = f.glyphOfSid.getOrDefault(sid)
       f.codeSids[code] = uint16(sid)
@@ -515,7 +329,7 @@ proc readPrivate(
     elif bytes.b < data.len and reader.spend(size.get):
       var dict = readDict(data, bytes)
       let subrs = dict.whole(OpSubrs, 0) # From the start of this dictionary.
-      result = PrivateDict(widths: dict.widths)
+      result = PrivateDict(bytes: bytes, widths: dict.widths)
       result.damaged = dict.damaged
       if subrs > 0:
         let read = reader.readSubrs(data, bytes.a + subrs)
@@ -549,6 +363,7 @@ proc readFontDicts(f: var CffFont, start: int, topMatrix: Option[Matrix]) =
     let (bytes, sound) = entry(f.data, index, i)
     var group = FontDict(matrix: f.matrix)
     if sound and reader.spend(bytes.len):
+      group.bytes = bytes
       var dict = readDict(f.data, bytes)
       let own = dict.fontMatrix
       if own.isSome:
@@ -720,10 +535,11 @@ func globalSubrCount*(f: CffFont): int {.inline.} =
 
 func globalSubr*(f: CffFont, index: int): Slice[int] =
   ## Returns where a subroutine lies in `data`, counted from 0 without the bias. The range is
-  ## empty when there is none, or damage hides it.
+  ## empty and starts at 0 when there is none, or damage hides it. That of a subroutine
+  ## without bytes is empty too, but starts after 0.
   entry(f.data, f.globalSubrs, index).bytes
 
-func groupOf(f: CffFont, glyph: int): int =
+func groupOf*(f: CffFont, glyph: int): int =
   ## Returns the number of the glyph's font dictionary, -1 for none.
   if glyph >= f.glyphCount:
     result = -1
@@ -742,7 +558,8 @@ func localSubrCount*(f: CffFont, glyph: Natural): int =
   f.subrsOf(glyph).count
 
 func localSubr*(f: CffFont, glyph: Natural, index: int): Slice[int] =
-  ## Returns where a subroutine that the glyph's program can call lies, as `globalSubr` does.
+  ## Returns where a subroutine that the glyph's program can call lies, as `globalSubr` does:
+  ## a missing one starts at 0, an empty one after it.
   entry(f.data, f.subrsOf(glyph), index).bytes
 
 func widths*(f: CffFont, glyph: Natural): Option[CffWidths] =
@@ -778,6 +595,7 @@ proc parseCff*(data: sink string, maxGlyphs: Natural): CffFont =
   let (topBytes, _) = entry(result.data, tops, 0)
   let (nameBytes, nameSound) = entry(result.data, names, 0)
   result.fontCount = tops.count
+  result.topDict = topBytes
   result.fontName = result.data[nameBytes]
   if not nameSound or names.count != tops.count:
     result.addDamage "Name INDEX"

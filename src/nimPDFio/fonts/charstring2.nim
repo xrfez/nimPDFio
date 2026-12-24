@@ -69,17 +69,30 @@ const
   OpHflex1 = OpEscape shl 8 or 36
   OpFlex1 = OpEscape shl 8 or 37
 
-type Program = object ## The state of one glyph's program.
-  glyph: int ## Says which local subroutines the program calls.
-  isPart: bool ## Whether another glyph's program asked for this glyph.
-  numbers: array[MaxNumbers, float64]
-  count: int ## Of the numbers on the stack.
-  stored: array[MaxStored, float64]
-  stems: int ## Each has a bit in the masks.
-  widthPassed: bool ## Whether an operator came that can have the width before it.
-  width: Option[float64] ## As the program has it: how far from the nominal width.
-  depth: int ## Subroutines that are running.
-  ended: bool
+type
+  ProgramCalls* = object ## What the program of a glyph needs beside itself.
+    finished*: bool
+      ## Whether the program ran to its end. If not, what it needs after that is not known.
+    globals*, locals*: seq[int]
+      ## The subroutines called, counted from 0 without the bias. One can come up again.
+    parts*: seq[int]
+      ## For an accent on a letter, the codes of both in the standard encoding, -1 for a
+      ## number that is no code.
+    steps*: int ## The numbers and operators run, which say how long it took.
+
+  Program = object ## The state of one glyph's program.
+    glyph: int ## Says which local subroutines the program calls.
+    isPart: bool ## Whether another glyph's program asked for this glyph.
+    isTraced: bool ## Whether to note `calls`, and to leave out the parts.
+    calls: ProgramCalls
+    numbers: array[MaxNumbers, float64]
+    count: int ## Of the numbers on the stack.
+    stored: array[MaxStored, float64]
+    stems: int ## Each has a bit in the masks.
+    widthPassed: bool ## Whether an operator came that can have the width before it.
+    width: Option[float64] ## As the program has it: how far from the nominal width.
+    depth: int ## Subroutines that are running.
+    ended: bool
 
 # The stack
 
@@ -343,11 +356,23 @@ func readOperator(data: string, bytes: Slice[int], pos: var int): int =
 func runGlyph(d: var Drawing, f: CffFont, p: var Program) {.raises: [].}
   ## Runs the program of a glyph.
 
+func partCode(value: float64): int =
+  ## Returns -1 for a number that is no code.
+  if value in 0.0 .. 255.0 and value == trunc(value):
+    int(value)
+  else:
+    -1
+
+func partGlyph*(f: CffFont, code: int): int =
+  ## Finds the glyph that has the code in the standard encoding, by its name. Returns 0 when
+  ## there is none, as for a code of -1.
+  result = 0
+  if code >= 0:
+    result = f.glyphOf(StandardEncoding.glyphName(byte(code)).get(""))
+
 func addPart(d: var Drawing, f: CffFont, code, x, y: float64) =
   ## Draws the glyph that has the code in the standard encoding, with its origin at (x, y).
-  var glyph = 0
-  if code in 0.0 .. 255.0 and code == trunc(code):
-    glyph = f.glyphOf(StandardEncoding.glyphName(byte(code)).get(""))
+  let glyph = f.partGlyph(partCode(code))
   if glyph > 0:
     var part = Program(glyph: glyph, isPart: true)
     d.moveTo(x, y)
@@ -363,8 +388,11 @@ func endGlyph(d: var Drawing, f: CffFont, p: var Program) =
   p.ended = true
   if count >= 4 and not p.isPart:
     let first = p.count - 4
-    d.addPart(f, p.numbers[first + 3], p.numbers[first], p.numbers[first + 1])
-    d.addPart(f, p.numbers[first + 2], 0, 0)
+    if p.isTraced:
+      p.calls.parts = @[partCode(p.numbers[first + 2]), partCode(p.numbers[first + 3])]
+    else:
+      d.addPart(f, p.numbers[first + 3], p.numbers[first], p.numbers[first + 1])
+      d.addPart(f, p.numbers[first + 2], 0, 0)
   if count notin [0, 4] or (count == 4 and p.isPart):
     d.incomplete = true
 
@@ -397,7 +425,12 @@ func call(d: var Drawing, f: CffFont, p: var Program, isGlobal: bool) =
   # do not run it, or the empty range marks the outline incomplete.
   if bytes.a == 0:
     fail("a call of a missing subroutine")
-  elif bytes.len > 0:
+  if p.isTraced:
+    if isGlobal:
+      p.calls.globals.add index
+    else:
+      p.calls.locals.add index
+  if bytes.len > 0:
     if p.depth == MaxDepth:
       fail("too many calls inside one another")
     inc p.depth
@@ -466,6 +499,23 @@ func runGlyph(d: var Drawing, f: CffFont, p: var Program) =
   except PdfSyntaxError:
     d.incomplete = true
   d.closeContour()
+
+func programCalls*(f: CffFont, glyph: Natural): ProgramCalls {.raises: [].} =
+  ## Runs the program of a glyph as `outline` does, to find what it calls. The numbers of
+  ## subroutines can be calculated, so that nothing less than running it finds them all.
+  ##
+  ## The program must be of type 2. What the parts of an accented glyph call is not told.
+  var drawing = Drawing(matrix: f.fontMatrix(glyph))
+  var program = Program(glyph: glyph, isTraced: true)
+  var finished = false
+  try:
+    drawing.run(f, program, f.charstring(glyph))
+    finished = true
+  except PdfSyntaxError:
+    discard
+  result = move(program.calls)
+  result.finished = finished
+  result.steps = drawing.stepsTaken
 
 func outline*(f: CffFont, glyph: Natural): GlyphOutline {.raises: [].} =
   ## Returns the shape and width of a glyph of a CFF font. A glyph the font does not have

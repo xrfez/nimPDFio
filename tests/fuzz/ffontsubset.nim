@@ -130,7 +130,7 @@ func subsetSeeds*(): seq[string] =
   ]
 
 func subsetFindings*(): seq[string] =
-  ## Inputs that failed here once. In the first, glyphs 1 and 4 are damaged and have sound
+  ## Inputs that failed here once. In the first, glyphs 1 and 5 are damaged and have sound
   ## parts, whose bearings a second subset leaves out.
   const DamagedWithParts =
     "00010000000600000000000068656164000000000000006C000000366868656100000000000000A400000024" &
