@@ -1,8 +1,8 @@
 # Write layers that a viewer can switch
 
 Give a layer to the document first. The document answers with a handle, and what a page
-draws inside a `layer` block with that handle belongs to the layer. A viewer with a list
-of layers lets its user switch each one.
+draws inside a `layer` block with that handle belongs to the layer. Viewers can let users
+switch unlocked layers.
 
 This example writes a map with three layers, opens the file again and prints the list:
 
@@ -91,8 +91,8 @@ A page made of a string of operators, instead of a `Content`, has no layers.
 
 ## What viewers do
 
-Viewers differ. One that knows layers opens the page as `visible` says, and may or may not
-have a list to switch them. One that does not know them shows everything. Hiding is no
+Viewers differ. One that knows layers opens the page as `visible` says, and may offer a list
+for switching unlocked layers. One that does not know layers shows everything. Hiding is no
 protection: what a hidden layer holds is in the file, and any program can read it.
 
 [List the layers of a file](list-the-layers.md) tells more of reading them back.

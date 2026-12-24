@@ -39,8 +39,11 @@
 ## Page sizes had no names. Returning `size` unchanged from `landscape` failed lyingPageSizes;
 ## A4 written as 595 by 842 points failed namedPageSizes.
 ## Sizes in a unit of one's own: `inch` giving 72.27 points failed pageUnits.
+## The README example wrote nimPDFio-squares.pdf into the checkout. Removing the
+## setCurrentDir into a temporary folder, or the example's writeFile, failed the check
+## that the file is in that folder (after firstExample("../README.md")).
 
-import std/[assertions, importutils, macros, strutils, times]
+import std/[assertions, importutils, macros, os, strutils, tempfiles, times]
 from std/unicode import Rune, toUTF8
 import nimPDFio
 import nimPDFio/reader
@@ -441,7 +444,22 @@ macro firstExample(file: static string): untyped =
   doAssert stop > start, "missing example in " & file
   result = parseStmt(text[start ..< stop])
 
+# The example saves its PDF in the working folder, so it runs in a folder of its own, and
+# the file is looked for there. Its variables stay in scope for the checks of the table below.
+let readmeHome = getCurrentDir()
+let readmeScratch = createTempDir("nimPDFio-readme-", "")
+setCurrentDir(readmeScratch)
 firstExample("../README.md")
+setCurrentDir(readmeHome)
+let readmeSaved = readmeScratch / "nimPDFio-squares.pdf"
+let savedPdf =
+  if fileExists(readmeSaved):
+    readFile(readmeSaved)
+  else:
+    ""
+removeDir(readmeScratch)
+doAssert savedPdf == tablePdf,
+  "the README example did not save its PDF as nimPDFio-squares.pdf in the folder it ran in"
 let tableText = tablePdf.unpacked()
 doAssert tablePdf.count("/Type/Page/") == 2
 doAssert "(1 of 2) Tj" in tableText and "(2 of 2) Tj" in tableText

@@ -17,6 +17,7 @@ For people and for coding agents. Start here, read the one page your task needs.
 | open a PDF and read its objects and streams | [guide/reading.md](guide/reading.md) |
 | see what an error message means and what helps, or raise a limit | [limits.md](limits.md) |
 | look up a function, a type or what it raises | [api.md](api.md) |
+| see what changed between versions | [CHANGELOG.md](../CHANGELOG.md) |
 | change its code | [architecture.md](architecture.md) |
 
 The test suite compiles each Nim example and runs the blocks marked `nim`.

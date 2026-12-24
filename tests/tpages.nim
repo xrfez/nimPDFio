@@ -2,13 +2,15 @@
 ## The old scanner accepted an absent heading and read a title or sample code as a filename.
 ## Stripping every pragma and copying effects and singly exported names as-is broke the API fixture.
 ## Guide examples are checked independently in tguide.nim.
+## Removing the package version, the 0.1.0 heading or the changelog link each fails this
+## test.
+## Restoring the longer README failed the 150-line limit.
 
-import std/[assertions, os, sets, sequtils, strutils, tempfiles, uri]
+import std/[assertions, os, sets, sequtils, strscans, strutils, tempfiles, uri]
 from std/unicode import Rune, `$`, `==`, isAlpha, runes, size, toLower
 import ../tools/apidoc
 
-# The current README needs 180 lines until its rewrite.
-const ReadmeLines = 180
+const ReadmeLines = 150
 
 iterator proseLines(page: string): string =
   var fenced = false
@@ -225,10 +227,28 @@ const
       failures.add "the API should follow a singly exported name through a re-export"
     doAssert failures.len == 0, failures.join("\n")
 
+block changelogVersion:
+  let root = currentSourcePath().parentDir.parentDir
+  var version = ""
+  for line in lines(root / "nimPDFio.nimble"):
+    if line.scanf("version$s=$s\"$+\"", version):
+      break
+  doAssert version.len > 0, "nimPDFio.nimble has no package version"
+
+  var unreleased = false
+  var listed = false
+  for line in proseLines(root / "CHANGELOG.md"):
+    if line.startsWith("## "):
+      unreleased = line == "## Not released yet"
+    if line == "## " & version or (unreleased and line == "### " & version):
+      listed = true
+      break
+  doAssert listed, "CHANGELOG.md has no heading for version " & version
+
 block documentationPages:
   let root = currentSourcePath().parentDir.parentDir
   let index = root / "docs" / "index.md"
-  var pages = @[root / "README.md"]
+  var pages = @[root / "README.md", root / "CHANGELOG.md"]
   for page in walkDirRec(root / "docs"):
     if page.endsWith(".md"):
       pages.add page
