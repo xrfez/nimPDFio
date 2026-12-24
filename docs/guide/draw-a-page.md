@@ -1,4 +1,4 @@
-# The lines, areas and texts of a page
+# The lines, areas, texts and images of a page
 
 `drawList` in `nimPDFio/draw/interpret` runs the operators of a page's content, and of the
 form XObjects it draws, and lists what they paint, first things first. The file comes from
@@ -52,13 +52,27 @@ for note in drawing.notes:
   by the matrix in force at the operator that ends it, also when a `cm` or a `Q` changed the
   matrix while it was open. `rotation` and `userUnit` of the page are not applied. The crop
   box is the clip `WholePage`.
-- An area is a `dkFill`, a line is a `dkStroke` and a text is a `dkGlyphs`. An operator that does both, such as `B`,
-  gives two items that share one path.
+- An area is a `dkFill`, a line is a `dkStroke`, text is `dkGlyphs`, and an image XObject
+  gives a `dkImage`. An operator that fills and strokes, such as `B`, gives two items
+  that share one path.
 - The width and the dashes of a style are in the units that were in force for the line. `pen`
   is the matrix from those units to the page's, without its translation.
 - Equal styles, colours and visibility rules are stored once.
 - Colours are RGB with 8 bits each. CMYK is converted as the standard says for devices without
   a profile: red is 1 - min(1, cyan + black), and so on for the others.
+
+## Images
+
+For a `dkImage` item, `list.images[item.data]` gives its placement. The placement's
+`m` maps the unit square to the page, and its `image` indexes `list.sources`. Repeated
+uses of the same image reference have separate placements and share one source.
+The item carries the clipped bounds, the current clip, and the nonstroking opacity.
+A stencil uses the current fill paint, with `paint` set to -1 for a pattern.
+
+Each source gives the image's reference, dimensions, stencil flag and interpolation flag.
+A dimension of zero means to ask the image data for its size. The dictionary counts
+toward `maxResourceValues`, and the encoded data stays in the file. Placements with
+no finite inverse are omitted silently. `picture` counts picked images in `skipped[dkImage]`.
 
 ## Clips
 
@@ -224,9 +238,9 @@ for states in [known.states, @[true, false], @[false, true]]:
   echo states, " shows ", count, " of ", drawing.list.items.len
 ```
 
-- What marked content (`/OC /Name BDC` up to `EMC`) or a form with an `/OC` entry holds has the
-  rule of that entry. Within several of them it shows when all of them do. Everything else has
-  the rule `Always`.
+- Marked content (`/OC /Name BDC` up to `EMC`), forms and images can have an `/OC` rule.
+  A drawing item shows when its own rule and all enclosing rules allow it. An item with
+  no applicable rule has the rule `Always`.
 - A mark is independent of `q` and `Q`. It goes on from one stream of the page to the next and
   may stay open at the end. A mark opened in a form ends with the form at the latest, and an
   `EMC` in the form does not end a mark around it.
@@ -252,12 +266,12 @@ within each other count as one.
 | Note | Counted | What is done |
 |---|---|---|
 | `dfText` | Each operator, once, that shows text of which something is missing | Text without a usable font is left out: no `Tf`, one whose name leads to no font, or a font whose encoding cannot be read. So are the letters that stand too far away for a `float32`, or are too large. A code without a shape stays in the list without one, and is counted unless the mode paints nothing. In modes 4 to 7 the text is listed, but what follows is not clipped to it. |
-| `dfImage` | Each one placed | Left out. |
+| `dfImage` | Each inline image and each image placement with a dimension greater than 2,147,483,647 | Left out. |
 | `dfForm` | Each form that would draw itself, directly or through others | Left out there. |
 | `dfShading` | Each one painted | Left out. |
 | `dfPattern` | Each path or text painted with one | The area or line with the pattern is left out. A text stays, with a `paint` or a `stroke` of -1. |
 | `dfGroup` | Each transparency group drawn | Its parts are drawn one by one, like those of any form. |
-| `dfLayer` | Each part or form marked with `/OC` that names no layer among those passed | It always shows, or as the marks around it say. |
+| `dfLayer` | Each part, form or image marked with `/OC` that names no layer among those passed | It always shows, or as the marks around it say. |
 | `dfBlendMode`, `dfSoftMask` | Each time one is set | What follows is drawn without it. |
 | `dfColourSpace` | Each time one is set that is no device space | One component is read as grey, three as RGB and four as CMYK. Any other number gives black. A tint of 1 is therefore white. |
 | `dfDamage` | Each operator | An operator takes the operands directly before it. With more before those it is carried out, with fewer or one of another kind it is left out, a mark excepted, which still opens; each is counted. Programs that show PDFs differ in both cases. An unknown operator or a `Q` or `EMC` without its beginning is left out. A path with a coordinate too large for a `float32` is left out whole, and so is one that is never painted, or not before the form that follows it. The clip such a path was to set is left out with it. A `W` or `W*` without any path sets no clip. Text shown outside `BT` and `ET` is listed, and so is text after a `BT` within another, or without an `ET`. A `Tr` other than 0 to 7 changes nothing. What is neither a string nor a number in the array of a `TJ` is passed over alone. A wrong digit in a hex string counts as 0, and half a code at the end of a string as a code. A stroke of text that is too wide is left out alone. |

@@ -7,6 +7,7 @@ include ../buildmode
 import ../[geometry, layerid]
 import ../fonts/codes
 from ../fonts/cmap import CmapCode
+from ../objects import PdfRef
 export layerid, codes, CmapCode
 
 type
@@ -125,9 +126,15 @@ type
       ## 4 to 7 also clip what follows, which the list does not hold. Who searches reads
       ## the text in every mode: mode 3 is how a scanned page carries its words.
 
+  DrawImage* = object ## The dictionary metadata of an image XObject.
+    id*: PdfRef ## The reference that locates the image in its file.
+    width*, height*: int32 ## Dimensions in samples. Zero means to ask the image data.
+    isStencil*: bool ## The image uses the current fill paint.
+    isSmooth*: bool ## The image asks for interpolation when enlarged.
+
   ImagePlace* = object
     ## One use of an image, with a transform from the unit square to the page.
-    image*: int32
+    image*: int32 ## Index in `DrawList.sources`.
     m*: Matrix
 
   BlendMode* = enum
@@ -153,7 +160,7 @@ type
     ## The paint operation or group marker carried by an item.
     dkFill
     dkStroke
-    dkImage
+    dkImage ## An image placement. `picture` counts picked images in `skipped`.
     dkGlyphs
     dkShading
     dkGroupBegin
@@ -168,7 +175,9 @@ type
     alpha*: float32 = 1
     vis*: VisId
     clip*: ClipId
-    paint*: int32 ## Of dkGlyphs the paint of the fill, -1 when a pattern fills it.
+    paint*: int32
+      ## The fill paint of a glyph run or stencil image, -1 for a pattern.
+      ## For other images it is -1.
     style*: int32
       ## Stroke style index for dkStroke, and for dkGlyphs when its run has a stroke.
     data*: int32 ## Path, image placement, glyph run, shading or group index.
@@ -192,6 +201,7 @@ type
     runs: seq[GlyphRun]
     glyphs: seq[Glyph]
     images: seq[ImagePlace]
+    sources: seq[DrawImage]
     # Each span starts a path. The final sentinel gives the end of the last one.
     spans: seq[PathSpan]
     verbPool: seq[PathVerb]
@@ -264,6 +274,10 @@ func glyphs*(l: DrawList): lent seq[Glyph] {.inline.} =
 func images*(l: DrawList): lent seq[ImagePlace] {.inline.} =
   ## Borrow the image placements.
   l.images
+
+func sources*(l: DrawList): lent seq[DrawImage] {.inline.} =
+  ## Borrow the sources that image placements refer to, one per reference.
+  l.sources
 
 func pathCount*(l: DrawList): int {.inline.} =
   ## Count the stored paths and outlines.

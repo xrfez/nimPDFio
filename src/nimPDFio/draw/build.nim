@@ -4,7 +4,7 @@
 import std/[fenv, importutils, math, options, tables]
 import ../geometry
 from ../limits import PdfLimitError, limitError
-from ../objects import PdfValueError
+from ../objects import PdfRef, PdfValueError
 import ./list
 
 privateAccess(DrawList)
@@ -29,6 +29,7 @@ type
     clipStates: seq[ClipState]
     openGroups: seq[GroupFrame]
     conjunctions: Table[(int32, int32), VisId]
+    sourceIds: Table[PdfRef, int32]
 
 func nonFiniteError(what: string): ref PdfValueError {.noinline, raises: [].} =
   newException(PdfValueError, what & " is not finite")
@@ -284,6 +285,13 @@ proc addGlyphRun*(b: var DrawBuilder, glyphs: openArray[Glyph], run: GlyphRun): 
   stored.first = b.list.glyphs.append(glyphs, b.maxPoolLen)
   stored.count = glyphs.len.int32
   result = b.list.runs.append(stored, b.maxPoolLen)
+
+proc addSource*(b: var DrawBuilder, source: DrawImage): int32 =
+  ## Return the index of the image source, storing it the first time its reference is used.
+  result = b.sourceIds.getOrDefault(source.id, -1)
+  if result < 0:
+    result = b.list.sources.append(source, b.maxPoolLen)
+    b.sourceIds[source.id] = result
 
 proc addImage*(b: var DrawBuilder, image: ImagePlace): int32 =
   ## Store an image placement and return its index.

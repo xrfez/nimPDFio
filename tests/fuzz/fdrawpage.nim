@@ -3,7 +3,7 @@
 ## Build and run it with `nim fuzz fdrawpage`.
 ## Fuzz settings: release, max_len=4096, timeout=5
 
-import std/[fenv, math, sequtils, strformat, strutils]
+import std/[fenv, math, options, sequtils, strformat, strutils]
 import nimPDFio/[geometry, limits, objects, reader]
 import nimPDFio/doc/[layers, pages]
 import nimPDFio/draw/[interpret, list]
@@ -178,19 +178,29 @@ proc checkRun(list: DrawList, item: DrawItem) =
 proc checkDrawing(d: PageDrawing) =
   ## Every index must lead somewhere, and every number must be usable.
   for item in d.list.items:
-    doAssert item.kind in {dkFill, dkStroke, dkGlyphs}
-    if item.kind == dkGlyphs:
+    case item.kind
+    of dkGlyphs:
       d.list.checkRun(item)
-    else:
+    of dkImage:
+      doAssert item.data in 0 ..< d.list.images.len
+      let place = d.list.images[item.data]
+      doAssert place.image in 0 ..< d.list.sources.len
+      doAssert place.m.inverse.isSome
+      let source = d.list.sources[place.image]
+      doAssert source.width >= 0 and source.height >= 0
+      doAssert source.isStencil or item.paint == -1
+    of dkFill, dkStroke:
       let path = PathId(item.data)
       doAssert item.data in 0 ..< d.list.pathCount
       doAssert d.list.verbs(path).len > 0 and d.list.verbs(path)[0] == pvMove
       for p in d.list.points(path):
         doAssert p.isFinite
+    else:
+      doAssert false, "unexpected draw item " & $item.kind
     doAssert item.clip.int in 0 ..< d.list.clips.len
     doAssert item.vis.int in 0 ..< d.list.rules.len
     doAssert item.alpha in 0'f32 .. 1'f32
-    if item.kind != dkGlyphs or item.paint != -1:
+    if item.kind notin {dkGlyphs, dkImage} or item.paint != -1:
       doAssert d.list.paints[item.paint].kind == pkColour
     if item.kind == dkStroke:
       let style = d.list.styles[item.style]

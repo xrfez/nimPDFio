@@ -5,7 +5,7 @@ import std/[options, tables]
 import ../[limits, objects, reader]
 import ../paint/spacecache
 import ../text/font
-from ./list import VisId
+from ./list import DrawImage, VisId
 
 const NoFont* = -1'i32 ## The name leads to no font that `loadFont` can read.
 
@@ -46,14 +46,16 @@ type
     masks*: bool ## A soft mask.
     faulty*: bool ## The dictionary, or a value in it, is missing or of the wrong kind.
 
-  PlacedObject* = object ## What a name of `/XObject` leads to.
-    kind*: ObjectKind
-    id*: PdfRef
-
-  LayerMark* = object ## The `/OC` entry of a form, or what marked content names for it.
+  LayerMark* = object ## The `/OC` entry of an XObject, or what marked content names.
     value*: PdfObject ## As written, since only the reference tells which layer is meant.
     holder*: int32 ## The number of the object that `value` stands in.
     rule*: Option[VisId] ## Where the caller keeps the rule, once it has read it.
+
+  PlacedObject* = object ## What a name of `/XObject` leads to.
+    kind*: ObjectKind
+    id*: PdfRef
+    image*: Option[DrawImage] ## The image dictionary, when its dimensions fit.
+    mark*: LayerMark ## The image's own `/OC` entry.
 
   Named = object ## One of the dictionaries by name, so that many names are found fast.
     values: Table[string, PdfObject]
@@ -355,13 +357,44 @@ proc readObjectKind(
       else:
         discard
 
-proc placed*(res: var Resources, r: var PdfReader, name: string): PlacedObject =
-  ## What the operator `Do` places with this name.
+func imageSize(value: PdfObject): int64 =
+  if value.kind == pkInt:
+    result = max(0'i64, value.intVal)
+
+func imageFlag(value: PdfObject): bool =
+  if value.kind == pkBool:
+    result = value.boolVal
+
+proc readImage(
+    res: Resources, r: var PdfReader, id: PdfRef, dict: PdfDict
+): Option[DrawImage] =
+  ## Reads only the metadata needed to describe one image in the list.
+  let
+    width = imageSize(res.follow(r, dict.getOrDefault("Width")))
+    height = imageSize(res.follow(r, dict.getOrDefault("Height")))
+  if max(width, height) <= int32.high:
+    result = some(
+      DrawImage(
+        id: id,
+        width: width.int32,
+        height: height.int32,
+        isStencil: imageFlag(res.follow(r, dict.getOrDefault("ImageMask"))),
+        isSmooth: imageFlag(res.follow(r, dict.getOrDefault("Interpolate"))),
+      )
+    )
+
+proc placed*(res: var Resources, r: var PdfReader, name: string): var PlacedObject =
+  ## What the operator `Do` places with this name, with room to cache the image's rule.
   if name notin res.objects:
     let found = res.find(r, rkObject, name)
     let kind = res.readObjectKind(r, found.value)
-    res.objects[name] = PlacedObject(kind: kind, id: found.id)
-  result = res.objects.getOrDefault(name)
+    var placed = PlacedObject(kind: kind, id: found.id)
+    if kind == xkImage:
+      let dict = found.value.streamDict
+      placed.image = res.readImage(r, found.id, dict)
+      placed.mark = LayerMark(value: dict.getOrDefault("OC"), holder: found.id.num)
+    res.objects[name] = placed
+  result = res.objects.mgetOrPut(name)
 
 proc mark*(res: var Resources, r: var PdfReader, name: string): var LayerMark =
   ## What the operator `BDC` marks content with by this name. The value is null when the
