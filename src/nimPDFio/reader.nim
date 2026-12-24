@@ -75,9 +75,10 @@ proc openPdf*(data: sink string, limits = PdfLimits(), password = ""): PdfReader
   ## when only that one fits, `notes` says so. What the owner allows is not enforced.
   ##
   ## An `/Encrypt` that leads to a value which is no dictionary, or to no object, is noted,
-  ## and the file is read as unprotected. An update that added `/Encrypt` is noted: a table
-  ## without it stands before the table whose `/Prev` names it. The two tables of a
-  ## linearized file are no such update, as the named one stands behind.
+  ## and the file is read as unprotected. Before an object counts as free or absent there,
+  ## the file is scanned as `load` does for a wrong entry. An update that added `/Encrypt`
+  ## is noted: a table without it stands before the table whose `/Prev` names it. The two
+  ## tables of a linearized file are no such update, as the named one stands behind.
   ##
   ## If these cannot be read or exceed a limit, the whole file is scanned for its objects
   ## and its trailer, and `notes` says so. The last object of a number counts, and an
@@ -92,8 +93,8 @@ proc openPdf*(data: sink string, limits = PdfLimits(), password = ""): PdfReader
   ## For a protected file, raises `PdfPasswordError` when neither password fits,
   ## `PdfUnsupportedError` for a protection that is not known, whose `feature` names it, and
   ## for an `/Encrypt` that only an older trailer has, `PdfSyntaxError` for one that is too
-  ## damaged to try a password or that leads to an object which cannot be read, and
-  ## `PdfLimitError` for more than `maxFilters` crypt filters.
+  ## damaged to try a password or that leads to an object which cannot be read or has
+  ## another generation, and `PdfLimitError` for more than `maxFilters` crypt filters.
   result = PdfReader(limits: limits, spaces: initSpaceCache())
   # The scan comes after the `except` branches: Nim 2.4.2 never frees the error that a
   # branch handles when a routine called there raises.
@@ -625,22 +626,33 @@ proc findLock(r: var PdfReader, encrypt: PdfObject): PdfFound =
   ## Follows the trailer's /Encrypt to a value that is no reference. Unlike `lookUp`, it
   ## takes nothing for null that the file does not say is null: a protected file whose
   ## /Encrypt was not found would be read as unprotected, its texts as they are stored.
-  ## So this raises `PdfSyntaxError` for an object that cannot be read, once the table was
-  ## corrected as for any other object, for one in an object stream, which is hidden while
-  ## the key is unknown, and for a circle of references.
+  ## So an object counts as free or absent only when it still is after the table was
+  ## corrected. Raises `PdfSyntaxError` for an object that cannot be read, once the table
+  ## was corrected as for any other object, for one whose entry has another generation, for
+  ## one in an object stream, which is hidden while the key is unknown, and after
+  ## `maxReferenceHops` references, which also ends a circle of them.
   result = PdfFound(value: encrypt)
   var hops = 0
   while result.value.kind == pkRef:
     result.id = result.value.refVal
     if hops >= r.limits.maxReferenceHops:
       raise newException(
-        PdfSyntaxError, "damaged PDF encryption: /Encrypt leads in a circle"
+        PdfSyntaxError,
+        "damaged PDF encryption: /Encrypt leads through too many references or a circle",
       )
     elif r.table.entryOf(result.id.num).holder > 0:
       raise newException(
         PdfSyntaxError, "damaged PDF encryption: /Encrypt lies in an object stream"
       )
     inc hops
+    if not r.entryOf(result.id).inUse:
+      # A table that is numbered wrongly lacks the object or calls it free.
+      r.correctTable()
+    let entry = r.table.entryOf(result.id.num)
+    if entry.inUse and entry.gen != int64(result.id.gen):
+      raise newException(
+        PdfSyntaxError, "damaged PDF encryption: /Encrypt has another generation"
+      )
     result.value = r.fetch(result.id).value
 
 proc unlock(r: var PdfReader, password: string) =

@@ -79,8 +79,7 @@ proc openProtection*[R](
   ## Opens a file whose trailer has these values for /Encrypt and /ID. Notes what was mended,
   ## with the number of the /Encrypt dictionary, and a password that was not needed. When
   ## `encrypt` leads to a value that is no dictionary, notes that and returns none: the file
-  ## is read as unprotected. Raises like `initFileCipher`, and `PdfSyntaxError` when
-  ## `encrypt` leads to an object that cannot be read.
+  ## is read as unprotected. Raises like `initFileCipher` and `findLock`.
   mixin addNote, findLock, limits, lookUp
   let found = r.findLock(encrypt)
   if found.value.kind == pkDict:
