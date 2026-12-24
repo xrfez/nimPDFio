@@ -45,6 +45,7 @@ or names a file that is gone.
 - `src/nimPDFio/codecs/decoded.nim` defines what the stream decoders return.
 - `src/nimPDFio/codecs/ascii.nim` decodes ASCIIHex and ASCII85 stream data.
 - `src/nimPDFio/codecs/runlength.nim` decodes run-length stream data.
+- `src/nimPDFio/codecs/lzw.nim` decodes LZW stream data.
 - `src/nimPDFio/codecs/predictor.nim` undoes TIFF and PNG prediction.
 - `src/nimPDFio/images/raw.nim` defines a decoded picture as PDF image samples.
 - `src/nimPDFio/images/dct.nim` decodes JPEG pictures with the nimJPEGio package.
