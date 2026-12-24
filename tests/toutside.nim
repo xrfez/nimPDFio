@@ -17,15 +17,21 @@
 ## of twice its width, and `line` drawing in black whatever the stroke colour.
 ## The pictures' points caught a CMYK JPEG without its /Decode, a missing soft mask,
 ## and a picture's x and y swapped.
+## The PNGs' pixels caught a plain one with the wrong /Colors, without /DecodeParms, and
+## with a palette said to be one colour shorter.
 ## Raw pages have no resources. qpdf and the blue ticket check that page.
 import std/[assertions, os, osproc, strutils, tempfiles, times]
 import nimPDFio
+import ./fuzz/fpng
 
 const
   Sheet = PageSize(width: 160, height: 128)
   Shapes = PageSize(width: 300, height: 220)
   Ticket = PageSize(width: 40, height: 20)
   Album = PageSize(width: 280, height: 120)
+  Kinds = PageSize(width: 890, height: 340)
+  KindsInRow = 10
+  Dot = 4 # Points a pixel of a PNG. Poppler blends neighbours below four.
   Jpegs = currentSourcePath().parentDir / "data" / "jpeg"
   Count = 3000
   Rows = ["Café", "Zürich", "Málaga"]
@@ -209,6 +215,24 @@ proc pictures(path: string) =
   doc.finish()
   writeFile(path, doc.take())
 
+func corner(i: int): tuple[x, y: int] =
+  ## Where the picture of the PNG kind at place `i` has its lower left corner.
+  (3 + 88 * (i mod KindsInRow), 3 + 56 * (i div KindsInRow))
+
+proc pngs(path: string) =
+  ## One picture of each kind of PNG on white.
+  var doc = initPdfDocument()
+  var c: Content
+  for i, kind in pngKinds():
+    let
+      s = kind.source
+      (x, y) = corner(i)
+    let picture = doc.addPng(encode(s, 2))
+    c.image(picture, float(x), float(y), float(Dot * s.width), float(Dot * s.height))
+  doc.addPage(Kinds, c)
+  doc.finish()
+  writeFile(path, doc.take())
+
 proc run(tool: string, args: varargs[string]) =
   let child = startProcess(tool, args = args, options = {poParentStreams})
   defer:
@@ -256,13 +280,13 @@ func offset(p: Picture, x, y: int): int =
   # PPM rows start at the top.
   p.start + 3 * ((p.height - 1 - y) * p.width + x)
 
-proc pixel(p: Picture, x, y: int, expected: array[3, int], tolerance = 8) =
+proc pixel(p: Picture, x, y: int, expected: array[3, int], tolerance = 8, what = "") =
   let offset = p.offset(x, y)
   for i, value in expected:
     let actual = ord(p.data[offset + i])
     doAssert abs(actual - value) <= tolerance,
-      p.path & " at " & $(x, y) & " channel " & $i & " expected " & $value & " got " &
-        $actual
+      p.path & " " & what & " at " & $(x, y) & " channel " & $i & " expected " & $value &
+        " got " & $actual
 
 proc checkLabel(p: Picture, label: string, x, y: int) =
   # Each renderer has its own glyph shapes, so any dark pixel will do. The rows
@@ -375,6 +399,33 @@ proc checkPictures(p: Picture) =
   p.pixel(214, 35, [128, 14, 119], tolerance = 50)
   p.pixel(251, 7, [145, 157, 165], tolerance = 50)
 
+func onWhite(s: PngSource): seq[array[3, int]] =
+  ## The colours that the pixels of a PNG have on white paper.
+  result = @[]
+  let (pixels, alpha) = s.pixels
+  let channels = pixels.len div (s.width * s.height)
+  for at in 0 ..< s.width * s.height:
+    let opacity =
+      if alpha.len > 0:
+        ord(alpha[at])
+      else:
+        255
+    var color: array[3, int]
+    for i, value in color.mpairs:
+      let own = ord(pixels[channels * at + i mod channels])
+      value = (own * opacity + 255 * (255 - opacity) + 127) div 255
+    result.add color
+
+proc checkPngs(p: Picture) =
+  ## The middle of every pixel. The renderers may round a blend or 16 bits otherwise.
+  for i, (name, s) in pngKinds():
+    let (left, bottom) = corner(i)
+    for at, color in s.onWhite:
+      let
+        x = left + Dot * (at mod s.width) + Dot div 2
+        y = bottom + Dot * (s.height - 1 - at div s.width) + Dot div 2
+      p.pixel(x, y, color, tolerance = 2, what = name)
+
 proc render(tool, pdf: string, pages: int, poppler: bool) =
   let prefix = pdf & (if poppler: ".poppler" else: ".mupdf")
   if poppler:
@@ -395,6 +446,8 @@ proc render(tool, pdf: string, pages: int, poppler: bool) =
         else:
           [0, 255, 0]
       readPicture(path, Ticket).pixel(35, 15, color)
+    elif pdf.endsWith("pngs.pdf"):
+      readPicture(path, Kinds).checkPngs()
     elif pages == 1:
       readPicture(path, Album).checkPictures()
     elif page == 1:
@@ -410,6 +463,7 @@ proc checkDocuments() =
   report(dir / "packed.pdf", "Cités 東京", 1)
   tickets(dir / "tickets.pdf")
   pictures(dir / "pictures.pdf")
+  pngs(dir / "pngs.pdf")
   for name in ["qpdf", "pdfinfo", "pdftotext", "pdftoppm", "mutool"]:
     let tool = findExe(name)
     if tool.len == 0:
@@ -422,13 +476,14 @@ proc checkDocuments() =
         ("packed.pdf", "Cités 東京", Created),
         ("tickets.pdf", "", ""),
         ("pictures.pdf", "", ""),
+        ("pngs.pdf", "", ""),
       ]:
         let
           pdf = dir / file
           pages =
             case file
             of "tickets.pdf": Count
-            of "pictures.pdf": 1
+            of "pictures.pdf", "pngs.pdf": 1
             else: 2
         case name
         of "qpdf":
@@ -436,7 +491,7 @@ proc checkDocuments() =
         of "pdfinfo":
           checkInfo(tool, pdf, title, created)
         of "pdftotext":
-          if file != "pictures.pdf": # It holds no text.
+          if file notin ["pictures.pdf", "pngs.pdf"]: # They hold no text.
             checkText(tool, pdf, pages == Count)
         else:
           render(tool, pdf, pages, name == "pdftoppm")
