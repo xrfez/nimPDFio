@@ -120,7 +120,9 @@ func isIn(r: Rune, ranges: openArray[Slice[int]]): bool =
 
 func isControl(r: Rune): bool =
   ## Fonts give line ends and the like a blank glyph, which would hide them in the text.
-  int(r) in 0 .. 0x1F or int(r) in 0x7F .. 0x9F
+  ## U+2028 and U+2029 are line ends as well.
+  let code = int(r)
+  result = code in 0 .. 0x1F or code in 0x7F .. 0x9F or code == 0x2028 or code == 0x2029
 
 func hasOverlaidGlyphs(font: SfntFont): bool =
   ## Whether loca gives the glyphs together more bytes than the file has. `subset` then stops
@@ -147,6 +149,19 @@ func soundGlyphs(font: SfntFont): seq[bool] =
   for glyph in damaged:
     result[glyph] = false
 
+func hasUnicodeTable(font: SfntFont): bool =
+  ## Whether the font has a Unicode character table, whatever letters it lists.
+  result = font.hasCmap(3, 1) or font.hasCmap(3, 10)
+  if not result:
+    for encoding in [0, 1, 2, 3, 4, 6]:
+      if font.hasCmap(0, encoding):
+        result = true
+
+func everyWidth(font: SfntFont): bool =
+  ## Whether hmtx holds a width for every glyph hhea counts. The last bearing may be absent.
+  let claimed = u16At(font.data, font.tableRange("hhea"), 34)
+  result = (font.presentPart("hmtx").table.len + 2) div 4 >= claimed
+
 func setGlyph(face: var FaceData, r: Rune, glyph: int) =
   let page = int(r) div BlockSize
   if face.blocks[page] == 0:
@@ -162,7 +177,7 @@ func glyphOf(face: FaceData, r: Rune): int {.inline.} =
 proc readFace(data: sink string, index: int): FaceData =
   ## Does all that can fail, before there is a handle.
   var font = parseSfnt(data, MaxGlyphs, index)
-  if "hmtx" in font.damagedTables:
+  if not font.everyWidth:
     raise syntaxError(0, "font without the widths of all its glyphs")
   let sound = font.soundGlyphs()
   result = FaceData(glyphs: newSeq[uint16](BlockSize), lowest: newSeq[Rune](sound.len))
@@ -175,11 +190,12 @@ proc readFace(data: sink string, index: int): FaceData =
       result.setGlyph(r, glyph)
       if result.lowest[glyph] == Rune(0): # Characters come in ascending order.
         result.lowest[glyph] = r
-  if not writable:
-    if hasDamage or "cmap" in font.damagedTables:
-      raise syntaxError(0, "font without a sound character")
-    else:
-      raise unsupported("a font without a Unicode table of characters to write")
+  # A Unicode table is kept whatever it lists. Letters this build does not write are refused
+  # by name when the text is measured. Only a font with no such table is refused here.
+  if not writable and (hasDamage or "cmap" in font.damagedTables):
+    raise syntaxError(0, "font without a sound character")
+  elif not writable and not font.hasUnicodeTable:
+    raise unsupported("a font without a Unicode table of characters to write")
   result.font = move(font)
 
 proc newFontFace*(data: sink string, index: Natural = 0): FontFace =
@@ -190,9 +206,11 @@ proc newFontFace*(data: sink string, index: Natural = 0): FontFace =
   ## Reading the same bytes twice gives two fonts, each with bytes of its own. Whether the
   ## font may be embedded is not judged: see `embedding`.
   ##
-  ## Raises `PdfSyntaxError` for a damaged file, also when only widths are missing, and
-  ## `PdfUnsupportedError` for a font with CFF outlines, for a WOFF file and for a font
-  ## without a Unicode table of characters that can be written, as symbol fonts are.
+  ## Raises `PdfSyntaxError` for a damaged file and when a glyph lacks a width. A left side
+  ## bearing that hmtx does not hold does not refuse the font: the outline moves nothing.
+  ## `PdfUnsupportedError` is raised for CFF outlines, a WOFF file and a font without a
+  ## Unicode table, as symbol fonts are. A table of only letters this build does not write
+  ## is kept; `textWidth` refuses them by the script's name.
   var face = readFace(data, index)
   result = FontFace(shared: cast[ptr SharedFace](allocShared0(sizeof(SharedFace))))
   result.shared.face = move(face)
@@ -308,12 +326,13 @@ iterator glyphs*(font: FontFace, s: string): int =
 func textWidth*(font: FontFace, size: float64, s: string): float64 =
   ## Returns the advance in points for UTF-8 text at the given point size: the widths that the
   ## font file has for the letters, added up. Each letter stands for itself, from left to
-  ## right: there is no kerning, and there are no ligatures.
+  ## right: there is no kerning, and there are no ligatures. Marks of Thai, Lao, Tai Viet and
+  ## New Tai Lue, and U+200D, may sit poorly.
   ##
   ## Raises `PdfEncodingError` for a character that the font lacks and for a control character
-  ## such as a line end, `PdfUnsupportedError` for one of a script that runs from right to left
-  ## or whose letters join or change places, and `PdfValueError` for invalid UTF-8 or a size
-  ## outside 0.000001 to 1e12 points.
+  ## such as a line end, including U+2028 and U+2029, `PdfUnsupportedError` for one of a script
+  ## that runs from right to left or whose letters join or change places, and `PdfValueError`
+  ## for invalid UTF-8 or a size outside 0.000001 to 1e12 points.
   let face = font.data
   var units = 0
   for glyph in font.glyphs(s):

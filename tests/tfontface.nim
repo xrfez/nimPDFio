@@ -9,6 +9,9 @@
 ## cutLoca; the default value in
 ## noFont; the size in sizes; both halves of the UTF-8 check in invalidText; the first of two
 ## characters with one glyph in sharedGlyphs; a damaged OS/2 table in embeddingRights.
+## A font of only U+05D0 was "a font without a Unicode table"; scriptsOnly names the script.
+## U+2028 and U+2029 were measured as a blank; refusedCharacters refuses them with the line ends.
+## An hmtx one bearing short was "without the widths"; shortBearing keeps the widths.
 ##
 ## The threads here show wrong answers, not every race. ThreadSanitizer does:
 ## nim c -r --cc:clang -d:useMalloc -d:noSignalHandler --threads:on -d:release
@@ -17,7 +20,7 @@
 import std/[assertions, random, strutils, typedthreads, unicode]
 import nimPDFio
 import nimPDFio/limits
-import nimPDFio/fonts/[sfnt, ttsubset]
+import nimPDFio/fonts/[glyf, sfnt, ttsubset]
 from nimPDFio/write/fontface import characterOf, glyphs, parsed
 import ./fuzz/ffontsfnt
 
@@ -142,8 +145,8 @@ block refusedCharacters:
   var glyphs = @["", letter, letter, letter[0 .. ^4]]
   let codes = [
     0x0A, 0x20, 0x41, 0x7F, 0x85, 0xA0, 0x058F, 0x0590, 0x08FF, 0x0900, 0x0E01, 0x1100,
-    0x200E, 0x200F, 0x202E, 0xAC00, 0xFEFE, 0xFEFF, 0x10800, 0x11FFF, 0x1E900, 0x1F600,
-    0x10FFFF,
+    0x200E, 0x200F, 0x2028, 0x2029, 0x202E, 0xAC00, 0xFEFE, 0xFEFF, 0x10800, 0x11FFF,
+    0x1E900, 0x1F600, 0x10FFFF,
   ]
   var pairs: seq[(int, int)] = @[]
   for code in codes:
@@ -172,7 +175,7 @@ block refusedCharacters:
   ]:
     doAssert answer(code) == "written", toHex(code)
   # Line ends and other controls, a damaged glyph, and characters the font does not have.
-  for code in [0x0A, 0x7F, 0x85, 0x42, 0x43, 0, 0x4E00, 0x1F601]:
+  for code in [0x0A, 0x7F, 0x85, 0x2028, 0x2029, 0x42, 0x43, 0, 0x4E00, 0x1F601]:
     doAssert answer(code) == "lacking", toHex(code)
   # A script is refused by name, whether the font has its letters (the first ones) or not.
   for code in [0x0590, 0x08FF, 0x200F, 0x202E, 0xFEFE, 0x10800, 0x1E900, 0x05D0, 0x0627]:
@@ -242,14 +245,73 @@ block refusedFiles:
     discard newFontFace(fontFile(cff, version = "OTTO"))
   unsupported("wOFF"):
     discard newFontFace("wOFF" & fontFile(tables)[4 .. ^1])
-  # A symbol font, one that has no table at all, one of another format, and one with nothing
-  # but letters that cannot be written.
+  # A symbol font, and one that has no character table at all.
   let symbols = cmapTable([(3, 0, cmapRun()), (1, 0, cmapBytes())])
-  for cmap in [symbols, "", charTable([(0x05D0, 1)]), charTable([])]:
+  for cmap in [symbols, ""]:
     unsupported("without a Unicode table"):
       discard newFontFace(fontFile(tables.with("cmap", cmap)))
   unsupported("cmap format 13"):
     discard newFontFace(fontFile(tables.with("cmap", cmapTable([(3, 10, be16(13))]))))
+
+block scriptsOnly:
+  # A Unicode table is enough, whatever it lists. Before, U+05D0 alone was refused as
+  # "a font without a Unicode table"; the script is named when the text is measured.
+  proc loaded(pairs: openArray[(int, int)]): FontFace =
+    newFontFace(fontFile(tablesOf(4, pairs)))
+
+  proc named(font: FontFace, code: int, feature: string) =
+    let text = Rune(code).toUTF8
+    doAssert font.firstUnencodable(text) == 0, toHex(code)
+    unsupported(feature):
+      discard font.textWidth(10, text)
+
+  let hebrew = loaded([(0x05D0, 1)])
+  named(hebrew, 0x05D0, "text from right to left")
+  doAssert hebrew.firstUnencodable("A") == 0
+  doAssertRaises PdfEncodingError:
+    discard hebrew.textWidth(10, "A")
+
+  let joining = loaded([(0x0915, 1)])
+  named(joining, 0x0915, "text whose letters join or change places")
+  doAssert joining.firstUnencodable("A") == 0
+
+  let mixed = loaded([(0x05D0, 1), (0x0915, 2)])
+  named(mixed, 0x05D0, "text from right to left")
+  named(mixed, 0x0915, "text whose letters join or change places")
+  doAssert mixed.firstUnencodable("\u05D0\u0915") == 0
+  doAssert mixed.firstUnencodable("A") == 0
+
+  let none = loaded([])
+  doAssert none.firstUnencodable("") == -1
+  doAssert none.textWidth(10, "") == 0
+  doAssert none.firstUnencodable("A") == 0
+  try:
+    discard none.textWidth(10, "A")
+    doAssert false, "expected an encoding error"
+  except PdfEncodingError as error:
+    doAssert "U+0041" in error.msg, error.msg
+  named(none, 0x05D0, "text from right to left")
+  named(none, 0x0915, "text whose letters join or change places")
+
+  # Line ends alone are a Unicode table too, then refused as the other controls.
+  let lineEnds = loaded([(0x000A, 1), (0x2028, 2), (0x2029, 3)])
+  for code in [0x000A, 0x2028, 0x2029]:
+    let text = Rune(code).toUTF8
+    doAssert lineEnds.firstUnencodable(text) == 0, toHex(code)
+    doAssertRaises PdfEncodingError:
+      discard lineEnds.textWidth(10, text)
+
+block shortBearing:
+  # Every width is here (500 600 700 800) and the last bearing is not. Before, that was
+  # "without the widths". The outline moves nothing and is incomplete, as a reader does.
+  let font = newFontFace(
+    fontFile(tablesOf(4, abc).with("hmtx", be16(500, 0, 600, 0, 700, 0, 800)))
+  )
+  doAssert font.textWidth(1000, "ABC") == 2100
+  doAssert font.firstUnencodable("ABC") == -1
+  doAssert font.parsed.outline(3).advance == float32(0.8)
+  doAssert font.parsed.outline(3).incomplete
+  doAssert not font.parsed.outline(2).incomplete
 
 block collections:
   let file = collection([tablesOf(4, abc), tablesOf(4, [(ord('A'), 3)])])
