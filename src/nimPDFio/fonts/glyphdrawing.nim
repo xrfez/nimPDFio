@@ -32,6 +32,10 @@ func countStep*(d: var Drawing) {.inline.} =
     fail("too many steps")
   dec d.stepsLeft
 
+func stepsTaken*(d: Drawing): int {.inline.} =
+  ## The steps counted so far.
+  MaxSteps - d.stepsLeft
+
 func addSegment*(d: var Drawing, verb: PathVerb, points: openArray[Point]) =
   ## Adds a line or curve, given in em units, and opens a contour when none is open. Fails
   ## when the glyph has too many points or one cannot be placed. Leaves the last point alone.
