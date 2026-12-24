@@ -160,6 +160,11 @@ func inventedBytes*(d: ArithDecoder): int {.inline.} =
   ## repeat what is invented here.
   result = d.invented
 
+func standsOnEndMark*(d: ArithDecoder, data: openArray[byte]): bool {.inline.} =
+  ## The decoder has come to the marker FF AC, which an encoder writes after its last byte.
+  ## Coded data holds no FF with a byte above 8F after it, so data that was cut never ends so.
+  result = d.pos + 1 < data.len and data[d.pos] == 0xff and data[d.pos + 1] == 0xac
+
 func renormalize(d: var ArithDecoder, data: openArray[byte]) {.inline.} =
   ## Doubles the interval until it has its top bit again.
   var shifts = uint32(countLeadingZeroBits(d.interval)) - 16

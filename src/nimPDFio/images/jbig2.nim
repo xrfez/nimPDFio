@@ -22,8 +22,10 @@ type
       ## to no page or to another one.
     jfPageRepeated ## There is more than one page information. The first one counts.
     jfRegionCut
-      ## The data of a region ends before its pixels. The sound rows are used, and the page
-      ## shows below them.
+      ## The data of a region does not end with its marker FF AC and the decoder needed
+      ## bytes that are not there: it was cut, or its encoder left the end out. Rows are
+      ## drawn as decoded up to 3 such bytes and may hold wrong pixels from `certainRows`
+      ## on; the page shows below them. Every row may still be right.
     jfRegionLeftOut
       ## A region has no data, or its header asks for what the standard does not have.
     jfHeightFromRegions
@@ -60,7 +62,10 @@ type
     isBlack: bool ## The colour where nothing is drawn.
     stripeRows: int64 ## Rows down to the end of the last stripe that has ended.
     regionRows: int64 ## Rows down to the lowest end of a region since then.
-    decodedRows: int64 ## Rows down to the last one that something sound was read for.
+    decodedRows: int64
+      ## Rows down to the last one that a region drew or a sound stripe reached.
+    uncertainRow: int64 ## The first page row a missing byte had a part in.
+    hasUncertain: bool
     hasGap: bool ## A region of the stripe that has not ended yet lacks rows.
     isOver: bool ## Its end-of-page segment was read.
     pixels: Bitmap ## The rows that a region has reached so far. It has none before that.
@@ -96,6 +101,9 @@ type
   Jbig2Picture* = object
     image*: RawImage ## 1 component of 1 bit, 0 is black; the size is the page's own.
     faults*: set[Jbig2Fault] ## Those of the globals too.
+    certainRows*: int
+      ## The first row a missing byte had a part in, or `image.height` when none did. Rows
+      ## from there on may hold wrong pixels; every one of them may still be right.
 
 const
   Regions =
@@ -337,8 +345,19 @@ proc leaveOut(walk: var Walk, status: DecodeStatus) =
   walk.regionStatus = max(walk.regionStatus, status)
   walk.page.hasGap = true
 
+proc noteUncertain(page: var Page, region: Region, certain, pageRows: int64) =
+  ## The first page row of `region` that a missing byte had a part in.
+  if certain < region.height:
+    let at = region.y + certain
+    let overlapStop = min(region.y + region.height, pageRows)
+    if at < overlapStop and overlapStop > 0:
+      let first = max(at, 0'i64)
+      if first < pageRows and (not page.hasUncertain or first < page.uncertainRow):
+        page.uncertainRow = first
+        page.hasUncertain = true
+
 proc draw(walk: var Walk, region: Region, data: openArray[byte], maxPixels: Natural) =
-  ## Decodes a region and puts its sound rows on the page.
+  ## Decodes a region and puts the rows it kept on the page.
   walk.countPixels(region, maxPixels)
   var pageRows = walk.page.height
   if pageRows == Unknown:
@@ -347,9 +366,11 @@ proc draw(walk: var Walk, region: Region, data: openArray[byte], maxPixels: Natu
     walk.page.regionRows = max(walk.page.regionRows, pageRows)
   let decoded =
     decodeGeneric(data, int(region.width), int(region.height), region.coding)
-  if decoded.soundRows < region.height:
+  if decoded.certainRows < region.height:
     walk.faults.incl jfRegionCut
     walk.regionStatus = max(walk.regionStatus, dsCut)
+    walk.page.noteUncertain(region, decoded.certainRows, pageRows)
+  if decoded.soundRows < region.height:
     walk.page.hasGap = true
   let first = max(region.y, 0)
   let stop = min(region.y + decoded.soundRows, pageRows)
@@ -465,6 +486,13 @@ proc readSegments(
   walk.status = if walk.hasPage and walk.page.isOver: dsWhole else: ending
   walk.status = max(walk.status, walk.regionStatus)
 
+func certainOf(page: Page, height: int64): int =
+  ## `height` when no missing byte had a part in a row of the page.
+  if page.hasUncertain and page.uncertainRow < height:
+    result = int(page.uncertainRow)
+  else:
+    result = int(height)
+
 func image(page: Page, height: int64, status: DecodeStatus): RawImage =
   ## The page as a PDF has it, where 0 is black. What no region reached has its colour.
   let rowBytes = int((page.width + 7) div 8)
@@ -507,15 +535,19 @@ proc jbig2Decode*(
   ## (`jfHeightFromRegions`). A region is cut where it leaves the page. It is drawn whatever
   ## its page number is, unless there is a second page or the page had ended before.
   ##
-  ## The status is `dsCut` when the data ends inside a segment or a region has less data than
-  ## its pixels need, and `dsDamaged` when the header of a segment or of a region makes no
-  ## sense. What follows the end of the page changes it only by a region that is drawn.
+  ## The status is `dsCut` when the data ends inside a segment, or a region's decoder did not
+  ## stop at the marker FF AC, and `dsDamaged` when the header of a segment or of a region
+  ## makes no sense. What follows the end of the page changes it only by a region that is drawn.
   ## `decodedRows` then counts the rows down to the last one that a region or a sound stripe
-  ## reached. Up to three zeros after the last segment are padding. A picture is as cut or
-  ## damaged as its globals.
+  ## reached. `certainRows` is the first of those a missing byte had a part in, or the height
+  ## when none did. Up to three zeros after the last segment are padding. A picture is as cut
+  ## or damaged as its globals.
   ##
-  ## Of a region that is cut, the rows that needed no missing byte are drawn. A cut that takes
-  ## so little that the decoder misses 2 bytes at most is not noticed.
+  ## A region is whole only when its decoder stopped at FF AC. Without that marker the data was
+  ## cut, or its encoder left the end out, which cannot be told apart (`jfRegionCut`, perhaps
+  ## cut): rows are drawn as decoded up to 3 bytes that are not there, and may hold wrong pixels
+  ## from `certainRows` on. Every row may still be right. The page shows below the rows that
+  ## were drawn.
   ##
   ## Raises `PdfUnsupportedError`, whose `feature` is "JBIG2Decode: " and the kind, for any
   ## other region, a generic one in MMR or with 12 movable pixels, a dictionary, a code table,
@@ -536,5 +568,9 @@ proc jbig2Decode*(
   if height == 0:
     refuseFeature("page of unknown height")
   checkRoom(page.width, height, maxPixels)
-  result = Jbig2Picture(image: page.image(height, walk.status), faults: walk.faults)
+  result = Jbig2Picture(
+    image: page.image(height, walk.status),
+    faults: walk.faults,
+    certainRows: page.certainOf(height),
+  )
   result.image.status = max(walk.status, globals.walk.status)

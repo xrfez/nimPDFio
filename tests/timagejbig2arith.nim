@@ -1,5 +1,5 @@
 ## Without the module this file does not compile. Each check in it was also taken out alone and
-## a block here failed: the end of the data and the marker, 8E and 90 in place of 8F as the
+## a block here failed: the end of the data and the marker FF AC, 8E and 90 in place of 8F as the
 ## last byte that is data after FF, each of the three places that count invented bytes, the
 ## exchange of the two symbols in both parts of the interval, the value out of band, both ends
 ## of `int32`, a symbol number's length below 0 and above 30, the 9 bits that choose an
@@ -350,6 +350,33 @@ proc longRuns() =
     doAssert d.decodeBit(coded, contexts, 0) == 1, "after " & $length
   doAssert d.inventedBytes <= 2
 
+proc standsOnTheEndMark() =
+  ## The decoder stands on FF AC, and on no other end.
+  block marked:
+    var e = initArithEncoder()
+    var contexts = newSeq[EncoderContext](1)
+    for bit in [0, 1, 1, 0, 1]:
+      e.encodeBit(contexts, 0, bit)
+    let coded = e.finish()
+    var d = initArithDecoder(coded)
+    var decoded = newSeq[ArithContext](1)
+    for bit in [0, 1, 1, 0, 1]:
+      doAssert d.decodeBit(coded, decoded, 0) == bit
+    doAssert d.standsOnEndMark(coded)
+  block notAc:
+    let data = [0xff'u8, 0x93]
+    doAssert initArithDecoder(data).standsOnEndMark(data) == false
+  block endsOnFf:
+    let data = [0x84'u8, 0xff]
+    doAssert initArithDecoder(data).standsOnEndMark(data) == false
+  block noRoom:
+    doAssert initArithDecoder([]).standsOnEndMark([]) == false
+    let only = [0xff'u8]
+    doAssert initArithDecoder(only).standsOnEndMark(only) == false
+  block junkAfter:
+    let data = [0xff'u8, 0xac, 0x01, 0x02, 0x03]
+    doAssert initArithDecoder(data).standsOnEndMark(data)
+
 proc startsOfData() =
   ## Two bytes are fetched before the first bit.
   doAssert initArithDecoder([]).inventedBytes == 2
@@ -487,6 +514,7 @@ when isMainModule:
   standardSequence()
   randomBits()
   longRuns()
+  standsOnTheEndMark()
   startsOfData()
   cutData()
   bytesAfterFf()

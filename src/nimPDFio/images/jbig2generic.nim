@@ -27,7 +27,11 @@ type
   GenericRegion* = object
     bitmap*: Bitmap
     soundRows*: int
-      ## Rows from the top that hold picture data: `bitmap.height` unless the data was cut.
+      ## Rows from the top that are to be shown: `bitmap.height` unless the data ended
+      ## without its marker and the decoder needed more than 3 bytes that are not there.
+    certainRows*: int
+      ## Rows from the top that no missing byte had a part in: `bitmap.height` for data that
+      ## ends with its marker.
 
   Shape = object
     ## A context as bits of a number, with the movable pixels in their usual places. The
@@ -83,7 +87,9 @@ const
       prediction: 0x0195,
     ),
   ]
-  MostInvented = 2 ## Bytes that the decoder asks for past the end of whole data.
+  MostInvented = 3
+    ## Bytes past the end of data without a marker up to which rows are kept: the decoder
+    ## reads 2 ahead, and the FF of the marker would have been the third.
 
 func initBitmap*(width, height: int): Bitmap =
   ## A white one.
@@ -178,29 +184,35 @@ func repeatRow(bitmap: var Bitmap, y: int) =
 
 func decodeRows(
     data: openArray[byte],
-    bitmap: var Bitmap,
+    region: var GenericRegion,
     coding: GenericCoding,
     shape: static int,
     isMoved: static bool,
-): int =
-  ## Decodes until the data runs out, and tells how many rows are sound.
+) =
+  ## Decodes until the pixels or the data run out, and tells which rows to show and which
+  ## are certain. Data that ends with its marker is whole, whatever the decoder invents.
   var d = initArithDecoder(data)
   var contexts = newSeq[ArithContext](1 shl Shapes[shape].size)
   var isRepeated = false
   var y = 0
-  result = 0
-  while y < bitmap.height and d.inventedBytes <= MostInvented:
+  region.soundRows = 0
+  region.certainRows = 0
+  while y < region.bitmap.height and
+      (d.inventedBytes <= MostInvented or d.standsOnEndMark(data)):
     if coding.isPredicted and d.decodeBit(data, contexts, Shapes[shape].prediction) == 1:
       isRepeated = not isRepeated
     if isRepeated:
-      bitmap.repeatRow(y)
+      region.bitmap.repeatRow(y)
     else:
-      d.decodeRow(data, contexts, bitmap, y, coding, shape, isMoved)
+      d.decodeRow(data, contexts, region.bitmap, y, coding, shape, isMoved)
     inc y
     if d.inventedBytes == 0:
-      result = y
-  if d.inventedBytes <= MostInvented:
-    result = bitmap.height
+      region.certainRows = y
+    if d.inventedBytes <= MostInvented:
+      region.soundRows = y
+  if d.inventedBytes == 0 or d.standsOnEndMark(data):
+    region.soundRows = region.bitmap.height
+    region.certainRows = region.bitmap.height
 
 func hasMoved(coding: GenericCoding): bool =
   result = false
@@ -214,24 +226,27 @@ func decodeGeneric*(
   ## Decodes a region of `width` by `height` pixels from its coded data alone. It takes
   ## memory and time for all of them, so check the size of one from a file.
   ##
-  ## Data is taken for cut when the decoder needs more than 2 bytes that are not there. The
-  ## sound rows are then the ones that needed none, and those after them hold noise.
-  result = GenericRegion(bitmap: initBitmap(width, height), soundRows: height)
+  ## Whole when the decoder stopped at the marker FF AC: every row is then certain. Without
+  ## the marker, rows are kept up to 3 bytes that are not there. `certainRows` counts those
+  ## no missing byte had a part in; `soundRows` counts those that are shown. Rows below them
+  ## stay white.
+  result = GenericRegion(
+    bitmap: initBitmap(width, height), soundRows: height, certainRows: height
+  )
   let isMoved = coding.hasMoved
-  template rows(shape: static int): int =
+  template rows(shape: static int) =
     if isMoved:
-      decodeRows(data, result.bitmap, coding, shape, isMoved = true)
+      decodeRows(data, result, coding, shape, isMoved = true)
     else:
-      decodeRows(data, result.bitmap, coding, shape, isMoved = false)
+      decodeRows(data, result, coding, shape, isMoved = false)
 
   if width > 0 and height > 0:
-    result.soundRows =
-      case coding.shape
-      of 0:
-        rows(0)
-      of 1:
-        rows(1)
-      of 2:
-        rows(2)
-      of 3:
-        rows(3)
+    case coding.shape
+    of 0:
+      rows(0)
+    of 1:
+      rows(1)
+    of 2:
+      rows(2)
+    of 3:
+      rows(3)
