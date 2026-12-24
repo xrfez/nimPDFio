@@ -1,7 +1,7 @@
 ## Reads the cross-reference tables of a PDF file, classic ones and streams, and the trailers.
 
 import std/[algorithm, options, strutils]
-import ./[lexer, limits, objects, parser, streamdata]
+import ./[fileend, lexer, limits, objects, parser, streamdata]
 import ./read/xrefstream
 
 const
@@ -122,6 +122,9 @@ type
       ## Where offsets count from: the position of the header, or 0 without a header.
     trailer*: PdfDict
       ## The newest trailer. For a table that is a stream, the dictionary of the stream.
+    kind*: PdfTableKind ## The kind of the newest table.
+    start*: int = -1
+      ## The file position that the last `startxref` leads to, or -1 when no table was read.
     notes*: seq[PdfNote]
     entries*: seq[XrefEntry] ## One per object number, ascending.
     superseded*: seq[int64] ## Offsets of objects in use that a newer entry replaced.
@@ -383,6 +386,8 @@ proc readSection(
     raise syntaxError(start, "expected a cross-reference table")
   if token.kind == tkInteger:
     result = table.readStreamTable(data, start, section, limits)
+    if section == 0:
+      table.kind = ptStream
   elif token.isKeyword("xref"):
     let first = table.entries.len
     result = table.readTable(data, pos, section, limits)
@@ -425,6 +430,7 @@ proc readXref*(data: string, limits = PdfLimits()): XrefTable =
   ## against `maxDecodedStreamBytes`.
   result = XrefTable(base: findHeader(data))
   var next = filePosition(data, result.base, result.readStart(data, limits))
+  result.start = next
   var visited: seq[int] = @[]
   var hasNext = true
   while hasNext:
@@ -458,6 +464,12 @@ func refs*(table: XrefTable): seq[PdfRef] =
   for entry in table.entries:
     if entry.inUse and entry.num > 0 and entry.gen <= int64(high(uint16)):
       result.add PdfRef(num: entry.num, gen: uint16(entry.gen))
+
+func highestNum*(table: XrefTable): int32 =
+  ## Returns the highest object number that a table lists, free ones included, or 0.
+  result = 0
+  if table.entries.len > 0:
+    result = table.entries[^1].num
 
 func entryOf*(table: XrefTable, num: int32): XrefEntry =
   ## Returns the entry of an object, or a free entry when no table lists it.
