@@ -18,8 +18,10 @@ requires "https://github.com/xrfez/nimPDFio >= 0.1.0"
 ```
 
 This also brings in [nimDeflate](https://github.com/xrfez/nimDeflate), which
-packs pages, and [nimJPEGio](https://github.com/xrfez/nimJPEGio), which reads
-the headers of JPEG pictures.
+packs pages, [nimJPEGio](https://github.com/xrfez/nimJPEGio), which reads
+the headers of JPEG pictures, and [checksums](https://github.com/nim-lang/checksums)
+and [nimcrypto](https://github.com/cheatfate/nimcrypto), which only the modules in
+`nimPDFio/crypto/` use, for files protected by a password.
 
 Or clone this repository, nimDeflate 0.3.0 or newer and nimJPEGio 0.1.1 or newer,
 and give the compiler the three `src` folders:
