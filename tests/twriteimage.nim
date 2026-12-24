@@ -15,7 +15,7 @@
 
 import std/[assertions, os, strutils]
 import nimPDFio
-import nimDeflate/[deflate, inflate]
+import nimDeflate/[adler32, deflate, inflate]
 
 const
   Dir = currentSourcePath().parentDir / "data" / "jpeg"
