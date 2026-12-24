@@ -3,15 +3,15 @@
 ##
 ## Seen failing with one thing at a time removed from `filters.nim`: every refusal in
 ## `chainOf` and `filterOf`, the filter count, the row size, the output cap, the clamping and
-## the wholeness of a number, each note, the search for a zlib header, the checks of its
-## check bits and of the checksum, and the bounds before reading either. Without the number
+## the wholeness of a number, each note, the second try behind a bad zlib header and its
+## search for that header. Without the number
 ## taken from the reference, a fault is noted for another object. Without the empty-stream
 ## check, an empty Flate stream is noted. Without passing over a Crypt filter named Identity,
 ## or one with no name, that filter is refused.
 
 import std/[assertions, options, strutils]
 import nimPDFio/[filters, limits, objects, reader]
-import nimPDFio/codecs/deflate
+from nimDeflate/deflate as zlib import nil
 import ./fuzz/[fcodec, ffilters]
 
 const Text = "BT /F1 12 Tf (Layer one) Tj ET\n"
@@ -23,6 +23,9 @@ func toText(data: openArray[byte]): string =
   result = newStringOfCap(data.len)
   for value in data:
     result.add char(value)
+
+func deflate(data: openArray[byte], level: range[0 .. 9] = 6): string =
+  zlib.deflate(data, level).toText
 
 func packed(text: string): string =
   deflate(bytes(text))
@@ -396,6 +399,12 @@ block zlibFrame:
     notes("/Filter /Fl", whole.without(missing), Text, [nkFlateFrame])
   # The method's four bits alone make no header: this is raw data whose window size is off.
   notes("/Filter /Fl", "\x88\x1c" & raw, "", [nkDataDamaged])
+  # One byte, of a block type that does not exist, is damaged and not cut.
+  notes("/Filter /Fl", "\6", "", [nkDataDamaged])
+  # A wrong header on cut data: the cut alone is noted.
+  notes("/Filter /Fl", wrongHeader.without(10), Text.without(5), [nkDataCut])
+  # A header that asks for a preset dictionary, its check bits right.
+  notes("/Filter /Fl", "\x78\xbb" & whole.substr(2), Text, [nkFlateFrame])
 
 block mendedParms:
   let rows = packed(pngUp("abcdefgh", 4))

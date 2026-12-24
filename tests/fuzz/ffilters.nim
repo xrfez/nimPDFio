@@ -8,7 +8,7 @@
 
 import std/[assertions, options, strutils]
 import nimPDFio/[filters, limits, objects, reader]
-import nimPDFio/codecs/deflate
+import nimDeflate/deflate
 import ./fcodec
 
 const
@@ -34,7 +34,9 @@ func pdfOf(entries, data: string): string =
 proc filterSeeds*(): seq[string] =
   ## Inputs for `checkFilters`: the entries of a stream's dictionary, a line end, its data.
   let rows = "\2abc\1abc\0abc\4abc\3abc"
-  let packed = deflate(rows.toOpenArrayByte(0, rows.high))
+  var packed = ""
+  for value in deflate(rows.toOpenArrayByte(0, rows.high)):
+    packed.add char(value)
   @[
     "/Filter/Fl/DecodeParms 2 0 R\n" & packed,
     "/Filter[/A85/Fl]/DP[null<</Predictor 2/Colors 3/Columns 1>>]\n" &
@@ -42,6 +44,7 @@ proc filterSeeds*(): seq[string] =
     "/Filter[/AHx/RL/DCT]/DecodeParms[null null<</K 1>>]\n" &
       hexEncoded(runLengthEncoded(rows)),
     "/Filter/FlateDecode\n" & packed.substr(2),
+    "/Filter[/AHx/Fl]\n>",
   ]
 
 proc tryUnpack(r: var PdfReader, at: PdfRef): Option[StreamData] {.raises: [].} =

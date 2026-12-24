@@ -1,7 +1,8 @@
 ## Unpacks the data of a file's streams by undoing their filters.
 
 import std/[math, options]
-import ./[inflate, limits, objects, reader]
+import nimDeflate/inflate
+import ./[limits, objects, reader]
 import ./codecs/[ascii, decoded, predictor, runlength]
 
 type
@@ -34,7 +35,6 @@ type
 const
   ImageFilters = {fkDct .. fkJbig2}
   HeaderSize = 2 ## Bytes of zlib data before the compressed ones.
-  ChecksumSize = 4 ## Bytes of zlib data after them.
 
 proc refuse(feature, reason: string) {.noreturn.} =
   let error = newException(
@@ -208,31 +208,26 @@ func hasZlibHeader(src: openArray[byte]): bool =
   ## in its padding.
   src.len >= HeaderSize and (src[0] and 0x0f) == 8 and src[0] shr 4 <= 7
 
-func frameFits(src: openArray[byte], used: int, output: openArray[byte]): bool =
-  ## Checks the zlib header of `src`, whose compressed data ends after `used` bytes, and the
-  ## checksum of `output` behind it.
-  let header = int(src[0]) * 256 + int(src[1])
-  result = false
-  if header mod 31 == 0 and src.len - used >= ChecksumSize:
-    var checksum = 0'u32
-    for value in src.toOpenArray(used, used + ChecksumSize - 1):
-      checksum = checksum shl 8 or value
-    result = checksum == adler32(output)
-
 proc undoFlate(src: openArray[byte], maxOut: int, faults: var Faults): seq[byte] =
   ## Inflates `src` with or without the zlib header and checksum around it. Bytes that
   ## follow the end are common and of no interest.
-  # `inflate` is no help here: it reports data that only lost its checksum as cut.
-  let framed = src.hasZlibHeader
-  var inflated =
-    if framed:
-      inflateRaw(src.toOpenArray(HeaderSize, src.high), maxOut)
-    else:
-      inflateRaw(src, maxOut)
+  var inflated = inflate(src, maxOut)
+  # A single byte, too short for a header, is read as data: it can be damaged, not only cut.
+  let unframed = inflated.status == isBadHeader or src.len < HeaderSize
+  if unframed:
+    # The compressed data behind a bad header, or without one, is still of use.
+    # An empty `src` must not be sliced: that would offset a nil pointer.
+    inflated =
+      if src.hasZlibHeader:
+        inflateRaw(src.toOpenArray(HeaderSize, src.high), maxOut)
+      else:
+        inflateRaw(src, maxOut)
   case inflated.status
-  of isOk:
-    if not (framed and src.frameFits(HeaderSize + inflated.used, inflated.data)):
+  of isOk, isTrailing:
+    if unframed:
       faults.incl nkFlateFrame
+  of isNoAdler, isBadAdler:
+    faults.incl nkFlateFrame
   of isTooLong:
     raise limitError("maxDecodedStreamBytes")
   of isTruncated:
