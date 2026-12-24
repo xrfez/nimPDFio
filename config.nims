@@ -46,6 +46,11 @@ proc wordsAfter(task: string): string =
     elif cmpIgnoreStyle(paramStr(i), task) == 0:
       seen = true
 
+task bench, "Benchmark synthetic PDFs against installed PDF tools: [job substring]":
+  selfExec "r -d:release --threads:off --debuginfo:on --linedir:on --hints:off --warnings:off " &
+    "--passC:-march=x86-64-v3 --outdir:.scratch/bench tools/bench.nim" &
+    wordsAfter("bench")
+
 task fuzz, "Build and run one fuzz target of tests/fuzz: <target> [seconds]":
   selfExec "r --hints:off --warnings:off tools/fuzz.nim" & wordsAfter("fuzz")
 
