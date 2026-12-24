@@ -2,7 +2,7 @@
 ##
 ## Each guard of `mapterrago` was removed alone, and the named case failed.
 ## Only decimal characters, a string that is not empty, parsed whole, and a list of
-## finite numbers: stringThatIsNoNumber. Six numbers of an invertible matrix, the key
+## finite numbers, an exponent of any length: stringThatIsNoNumber. Six numbers of an invertible matrix, the key
 ## `/CTM` alone decides, world points finite: unusableMatrix. A neatline that is there
 ## is even, has three corners and fits the page: unusableNeatline. It is replaced by the
 ## crop box only when absent: unusableNeatline. A tie has four numbers that fit the
@@ -102,13 +102,20 @@ block noDictionary:
 block stringThatIsNoNumber:
   for wrong in [
     "(a)", "()", "( 5)", "(5pt)", "(1_0)", "(1-2)", "(1.2.3)", "(5+)", "(nan)", "(inf)",
-    "(1e999)", "true", "null",
+    "(1e999)", "(1e18446744073709551618)", "(1e999999999999999999999999999999)", "true",
+    "null",
   ]:
     let ctm = "/CTM[(5.5)(0)(0)(4.5)" & wrong & "(2)]"
     noMap(ctm & Neatline, nkMapMatrix)
     noMap(Ctm & "/Neatline[0 0 0 9 9 " & wrong & "]", nkMapNeatline)
   let map = oneMap("/CTM[(+1e1)(0)(0)(10)(-.5)(5.)]/Neatline[0 0 0 1 1 1]")
   doAssert map.worldPoints.coords == @[(-0.5, 5.0), (-0.5, 15.0), (9.5, 15.0)]
+  # In 64 bits the exponents are 1, 1, 2 and 2.
+  let long = oneMap(
+    "/CTM[(1e0000000000000000000001)(1e-18446744073709551617)(0)(10)" &
+      "(0e18446744073709551618)(1e0000000000000000000002)]/Neatline[0 0 0 1 1 1]"
+  )
+  doAssert long.worldPoints.coords == @[(0.0, 100.0), (0.0, 110.0), (10.0, 110.0)]
 
 block unusableMatrix:
   # A CTM that is there leaves no room for /Registration.

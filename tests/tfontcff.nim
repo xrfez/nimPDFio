@@ -3,6 +3,7 @@
 ## a case below: of the version, the lists of byte strings, the numbers, what a damaged entry
 ## hides, the charset, the encoding, the font dictionaries and the bytes they may take. Only the
 ## bound on how many font dictionaries are kept saves memory and changes no answer.
+## With `parseFloat` in the place of `parseDecimal`, numberForms and damagedNumbers fail.
 
 import std/[assertions, options, random, strutils]
 import nimPDFio/[geometry, limits]
@@ -226,6 +227,10 @@ block numberForms:
     "1.5E3": 1500.0,
     "25e1": 2.5,
     "0.140541e3": 0.000140541,
+    # In 64 bits the first exponent is 1, the others are 2.
+    "1e18446744073709551617": 0.0,
+    "0E18446744073709551618": 0.0,
+    "1E0000000000000000000002": 100.0,
   }.items:
     doAssert defaultWidth(real(text)) == value, text
 
@@ -239,6 +244,8 @@ block damagedNumbers:
     real("-"),
     real(""),
     real("1E999"),
+    real("1E18446744073709551618"), # In 64 bits this exponent is 2.
+    real("1E" & "9".repeat(30)),
     real("1E"),
     real(nines),
     "\x1F",
@@ -689,6 +696,10 @@ block repeatedFontDicts:
   let font = parts.withFontDicts(list & dict)
   doAssert font.damagedParts == @["FDArray"]
   doAssert font.widthsAre(0, 0, 0) and font.widths(4).isNone
+
+block fuzzFindings:
+  for input in cffFindings():
+    checkCffFont(input.toOpenArrayByte(0, input.high))
 
 block fuzzTwin:
   # The same checks as the fuzz target: every seed whole, cut short and with changed bytes.

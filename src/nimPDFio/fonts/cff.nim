@@ -8,8 +8,8 @@
 ## Every part is read by its own counts, anywhere in the data. The font keeps the data, and
 ## answers with ranges in it. The programs themselves are not run or checked.
 
-import std/[math, options, parseutils, tables]
-import ../[geometry, limits]
+import std/[math, options, tables]
+import ../[decimal, geometry, limits]
 import ./[cffdata, sfntcmap]
 
 type
@@ -187,7 +187,7 @@ func readReal(data: string, table: Slice[int], pos: var int): Option[float64] =
         else:
           text.add Characters[digit]
   var value = 0.0
-  if sound and text.len > 0 and parseFloat(text, value) == text.len:
+  if sound and text.len > 0 and parseDecimal(text, value) == text.len:
     if abs(value) < Inf:
       result = some(value)
 

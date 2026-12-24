@@ -13,6 +13,7 @@
 ## Every glyph kept its width; without the check for a whole glyph, metrics fails, and with
 ## the font's own count of widths left in hhea, `cutDown` finds glyphs moved. An hmtx one bearing short was copied
 ## as it was; missingBearings fails when the bearing is left out.
+## fuzzFindings fails when a second subset must be the same file although glyphs are damaged.
 
 import std/[assertions, options, random, strutils]
 import nimPDFio/[geometry, limits, objects]
@@ -445,6 +446,10 @@ block sharedParts:
   var font = overlapping(starts, glyf)
   let (cut, damaged) = font.cutDown([0'u16])
   doAssert cut.data.len < 3 * font.data.len and damaged.len > 0, $cut.data.len
+
+block fuzzFindings:
+  for input in subsetFindings():
+    checkSubset(input.toOpenArrayByte(0, input.high))
 
 block fuzzTwin:
   # The same checks as the fuzz target: every seed whole, cut short and with changed bytes.

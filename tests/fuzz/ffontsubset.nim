@@ -4,7 +4,7 @@
 ## Build and run it with `nim fuzz ffontsubset`.
 ## Its seeds are fonts built as `ffontsfnt.nim` builds its own.
 
-import std/assertions
+import std/[assertions, strutils]
 import nimPDFio/[geometry, limits, objects]
 import nimPDFio/fonts/[glyf, sfnt, sfntcmap, ttsubset]
 import ./ffontsfnt
@@ -80,7 +80,9 @@ proc checkGlyphsOf(
       # A bearing that hmtx lacks is 0 in the subset, which can move the shape.
       doAssert after.path == before.path or before.incomplete, "another shape"
       doAssert before.incomplete or not after.incomplete
-  doAssert cut.subset(glyphs) == file, "a second subset differs"
+  if damaged.len == 0:
+    # A damaged glyph is empty in the subset, so nothing there asks for its sound parts.
+    doAssert cut.subset(glyphs) == file, "a second subset differs"
 
 proc checkSubset*(data: openArray[byte]) {.raises: [].} =
   ## A font file must be refused with a PDF error or give sound subsets.
@@ -127,12 +129,33 @@ func subsetSeeds*(): seq[string] =
     collection([requiredTables(), hinting & glyphFontTables(glyphs)]),
   ]
 
+func subsetFindings*(): seq[string] =
+  ## Inputs that failed here once. In the first, glyphs 1 and 4 are damaged and have sound
+  ## parts, whose bearings a second subset leaves out.
+  const DamagedWithParts =
+    "00010000000600000000000068656164000000000000006C000000366868656100000000000000A400000024" &
+    "686D747800000000000000C8000000186D61787000000000000000E0000000066C6F636100000000000000E8" &
+    "0000000E676C796600000000000000F80000008C0001000000000000000000005F0F3CF5000003E800000000" &
+    "000000000000000000000000FFCEFF38038403200000000800020000000000000001000002EEFF06005A0258" &
+    "00000000000000010000000000000000000000000000000601F4000000000000000017000320000003840000" &
+    "03E8000000010000000600000000000F001F002E00370037000000000000000000005F0F3CF5000003E80000" &
+    "0000000000000000000000000000FFCEFF38038403200000000800020000000000000001000002EEFF06005A" &
+    "025800000000000000010000000000000000000000000000000601F400000000000000001700032000000384" &
+    "000003E8000000010000000600000000000F001F002E00370037004600000001000000000000000000020000" &
+    "0001000101005AFFA600000000005A000001000000000000000000040003696E7301370F0131000A05060700" &
+    "14030201FFFF0000000000000000002B00014100000000000000000500052000004600000001000000000000" &
+    "0000000200000001000101005AFFA600000000005A000001000000000000000000040003696E7301370F0131" &
+    "000A0506070014030201FFFF0000000000000000002B00014100000000000000000500052000010000000102" &
+    "0002696EFFFF000000000000000002030002000700000001000000000000000000020000F8FE010000005AFF" &
+    "A600000000E9E9E9E9E9E9E9E9E9E9E9E9E9E9E9E9005A00"
+  result = @[parseHexStr(DamagedWithParts)]
+
 when isMainModule:
   when defined(fuzzSeeds):
     import std/[os, syncio]
     let corpus = paramStr(1)
     createDir(corpus)
-    for i, seed in subsetSeeds():
+    for i, seed in subsetSeeds() & subsetFindings():
       writeFile(corpus / ("subset-" & $i), seed)
   else:
     proc initialize(
