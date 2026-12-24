@@ -7,8 +7,9 @@
 ## Each item is smoothed by itself, so fills sharing an edge can show a seam. Strokes
 ## that turn tighter than the pen is wide can gain up to a pixel of width. A hairline's
 ## mitre is drawn as a bevel.
-import std/[bitops, math]
+import std/math
 import ../geometry
+import ./composite
 
 type
   Vec* = object ## A position or offset in device pixels.
@@ -46,15 +47,9 @@ type
     first, last: int ## The rows with changed cells.
     steps*: int ## Rows, pixels and groups visited since the start, to bound the work.
 
-const
-  PixelBits = 16
-  Pixel = 1'i64 shl PixelBits
-  Whole = 2 * Pixel * Pixel ## Coverage of a full pixel, twice its area.
-  GroupBits = 2
-  Group = 1 shl GroupBits ## Cells sharing a mark.
-  Far = float64(1'i64 shl 33)
-    ## Pixels from the page's origin that a Spot can hold. A boundary is then no longer
-    ## than 2^50 units, and a point worked out on it never rounds to beyond its ends.
+const Far = float64(1'i64 shl 33)
+  ## Pixels from the page's origin that a Spot can hold. A boundary is then no longer
+  ## than 2^50 units, and a point worked out on it never rounds to beyond its ends.
 
 func width*(b: PixelBox): int {.inline.} =
   ## Count the columns.
@@ -152,12 +147,6 @@ iterator contours*(
       begun = false
   if points.len > 1:
     yield false
-
-func nearest(v: float64): int64 {.inline.} =
-  # Adding 1.5 * 2^52 leaves the integer in the low bits, halves going to the even
-  # neighbour. A shift by whole pixels never changes the outcome. Holds within 2^51.
-  const Shift = 6755399441055744.0
-  cast[int64](v + Shift) -% cast[int64](Shift)
 
 func isNear(p: Vec): bool {.inline.} =
   # False for NaN too.
@@ -560,169 +549,15 @@ proc everywhere*(c: var Coverage) =
     ]
   )
 
-type Ink = object
-  colour: uint64 ## Red, green, blue and full alpha in lanes of 16 bits, red lowest.
-  opacity: int64 ## Times 255, in 1/2^20.
-
-# These run without checks as well: a mark stands for a group inside its row of cells,
-# `i < width` guards the pixels, and `paint` and `lower` have found the picture and the
+# These run without checks as well: `paint` and `lower` have found the picture and the
 # mask to be complete.
 {.push boundChecks: off, overflowChecks: off, rangeChecks: off.}
-
-func share(winding: int64, evenOdd: bool): int64 {.inline.} =
-  # Fold the summed area by the fill rule, in 1/2^20 of a pixel.
-  var area = abs(winding)
-  if evenOdd:
-    area = area and (2 * Whole - 1)
-    if area > Whole:
-      area = 2 * Whole - area
-  else:
-    area = min(area, Whole)
-  result = area shr 13
-
-func alpha(ink: Ink, share: int64): uint64 {.inline.} =
-  # Round to a byte. The product stays below 2^48.
-  uint64((share * ink.opacity + (1'i64 shl 39)) shr 40)
-
-func alpha(ink: Ink, share: int64, mask: byte): uint64 {.inline.} =
-  # Round just once, so that a full pixel shows the mask and a full mask the pixel.
-  # The product stays below 2^56.
-  (uint64(share * ink.opacity * mask.int64 + (255'i64 shl 39)) shr 40) div 255
-
-const Lanes = 0x00FF_00FF_00FF_00FF'u64
-
-func spread(rgba: openArray[byte], at: int): uint64 {.inline.} =
-  # Four bytes into lanes of 16 bits, the first one lowest.
-  result =
-    rgba[at].uint64 or (rgba[at + 1].uint64 shl 8) or (rgba[at + 2].uint64 shl 16) or
-    (rgba[at + 3].uint64 shl 24)
-  result = (result or (result shl 16)) and 0x0000_FFFF_0000_FFFF'u64
-  result = (result or (result shl 8)) and Lanes
-
-proc gather(rgba: var openArray[byte], at: int, lanes: uint64) {.inline.} =
-  # The reverse of `spread`.
-  let
-    pairs = (lanes or (lanes shr 8)) and 0x0000_FFFF_0000_FFFF'u64
-    pixel = uint32((pairs or (pairs shr 16)) and 0xFFFF_FFFF'u64)
-  rgba[at] = byte(pixel and 255)
-  rgba[at + 1] = byte((pixel shr 8) and 255)
-  rgba[at + 2] = byte((pixel shr 16) and 255)
-  rgba[at + 3] = byte((pixel shr 24) and 255)
-
-proc blend(rgba: var openArray[byte], pixel: int, ink: Ink, alpha: uint64) {.inline.} =
-  # Composite the colour over one pixel.
-  const Ones = 0x0001_0001_0001_0001'u64
-  # Every lane holds at most 255 * 255 + 127, and none spills into the next.
-  let sum = ink.colour * alpha + rgba.spread(4 * pixel) * (255 - alpha) + 127 * Ones
-  # The exact quotient by 255 for every sum below 65535.
-  rgba.gather(4 * pixel, ((sum + Ones + ((sum shr 8) and Lanes)) shr 8) and Lanes)
-
-proc blendSpan(rgba: var openArray[byte], first, stop: int, ink: Ink, alpha: uint64) =
-  if alpha == 255:
-    for pixel in first ..< stop:
-      rgba.gather(4 * pixel, ink.colour)
-  elif alpha > 0:
-    for pixel in first ..< stop:
-      rgba.blend(pixel, ink, alpha)
-
-proc blendThrough(
-    rgba: var openArray[byte],
-    mask: openArray[byte],
-    first, stop: int,
-    ink: Ink,
-    share: int64,
-) =
-  # Neighbours in a mask are mostly alike, so work the alpha out only when it changes.
-  var
-    last = 0'u8
-    alpha = 0'u64
-  for pixel in first ..< stop:
-    if mask[pixel] != last:
-      last = mask[pixel]
-      alpha = ink.alpha(share, last)
-    if alpha == 255:
-      rgba.gather(4 * pixel, ink.colour)
-    elif alpha > 0:
-      rgba.blend(pixel, ink, alpha)
-
-iterator spans(
-    cells: var openArray[int64], marks: var openArray[uint64], width: int, read: var int
-): tuple[first, stop: int, winding: int64] {.inline.} =
-  # Sum the changes in one row from the left, clear them and add the groups read to
-  # `read`. The spans follow each other from the first pixel to the last. Between marked
-  # groups the coverage is constant. A mark stands for a group inside the row of
-  # `cells`, which is longer than that of the pixels.
-  var
-    winding = 0'i64
-    col = 0
-  for word in 0 ..< marks.len:
-    var bits = marks[word]
-    marks[word] = 0
-    while bits != 0:
-      let start = (word * 64 + countTrailingZeroBits(bits)) shl GroupBits
-      bits = bits and (bits - 1)
-      inc read
-      if col < start:
-        yield (col, min(start, width), winding)
-      for i in start ..< start + Group:
-        winding += cells[i]
-        cells[i] = 0
-        if i < width:
-          yield (i, i + 1, winding)
-      col = start + Group
-  if col < width:
-    yield (col, width, winding)
-
-proc paintRow(
-    cells: var openArray[int64],
-    marks: var openArray[uint64],
-    rgba: var openArray[byte],
-    mask: openArray[byte],
-    evenOdd: bool,
-    ink: Ink,
-): int =
-  # Composite one row, through the mask unless that is empty, and count the groups read.
-  let width = rgba.len div 4
-  if mask.len > 0:
-    for (first, stop, winding) in spans(cells, marks, width, result):
-      if winding != 0:
-        rgba.blendThrough(mask, first, stop, ink, winding.share(evenOdd))
-  else:
-    for (first, stop, winding) in spans(cells, marks, width, result):
-      if winding != 0:
-        let alpha = ink.alpha(winding.share(evenOdd))
-        if stop == first + 1: # Most often, and known when this is compiled.
-          rgba.blend(first, ink, alpha)
-        else:
-          rgba.blendSpan(first, stop, ink, alpha)
-
-proc lowerRow(
-    cells: var openArray[int64],
-    marks: var openArray[uint64],
-    mask: var openArray[byte],
-    evenOdd: bool,
-    ink: Ink,
-): int =
-  # Lower one row of a mask and count the groups read.
-  for (first, stop, winding) in spans(cells, marks, mask.len, result):
-    let most = byte(ink.alpha(winding.share(evenOdd)))
-    if most < 255:
-      for i in first ..< stop:
-        mask[i] = min(mask[i], most)
 
 template cellsOf(c: Coverage, row: int): untyped =
   c.cells.toOpenArray(row * c.stride, (row + 1) * c.stride - 1)
 
 template marksOf(c: Coverage, row: int): untyped =
   c.marks.toOpenArray(row * c.markStride, (row + 1) * c.markStride - 1)
-
-func initInk(rgb: array[3, byte], alpha: float64): Ink =
-  Ink(
-    colour:
-      rgb[0].uint64 or (rgb[1].uint64 shl 16) or (rgb[2].uint64 shl 32) or
-      (255'u64 shl 48),
-    opacity: nearest(clamp(alpha, 0.0, 1.0) * float64(255 shl 20)),
-  )
 
 proc paint*(
     c: var Coverage,
