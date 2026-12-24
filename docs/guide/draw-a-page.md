@@ -60,6 +60,8 @@ for note in drawing.notes:
 - The width and the dashes of a style are in the units that were in force for the line. `pen`
   is the matrix from those units to the page's, without its translation.
 - Equal styles, colours and visibility rules are stored once.
+- A reader belongs to one thread at a time, while a finished list may be read by any number
+  of threads at once.
 - Colours are RGB with 8 bits each. CMYK is converted as the standard says for devices without
   a profile: red is 1 - min(1, cyan + black), and so on for the others.
 

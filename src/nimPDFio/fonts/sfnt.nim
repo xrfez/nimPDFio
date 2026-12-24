@@ -438,7 +438,7 @@ proc readLesser(
     f: var SfntFont,
     tag: string,
     read: proc(f: var SfntFont, table: Slice[int], cut: bool): bool {.
-      nimcall, raises: [PdfSyntaxError]
+      nimcall, gcsafe, raises: [PdfSyntaxError]
     .},
 ) =
   ## Reads a table that the glyphs do not need, and lists it when it is damaged. `read`

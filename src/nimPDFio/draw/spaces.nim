@@ -225,7 +225,7 @@ proc build(
   r: var PdfReader,
   definition: sink Definition,
   way: seq[PdfObject] = @[],
-): Space
+): Space {.gcsafe, raises: [PdfError].}
 
 proc readAlternate(
     res: var Resources, r: var PdfReader, spec: sink PdfObject, way: seq[PdfObject]

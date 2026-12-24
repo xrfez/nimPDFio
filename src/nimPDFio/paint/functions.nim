@@ -344,7 +344,7 @@ func evalExponential(f: PdfFunction, x: float64, outputs: var openArray[float64]
 
 proc parsePart(
   p: var FunctionParser, dict: PdfDict, data: sink string
-): PdfFunction {.raises: [PdfError].}
+): PdfFunction {.gcsafe, raises: [PdfError].}
 
 proc parsePart(p: var FunctionParser, obj: sink PdfObject): PdfFunction =
   let outer = p.path.len
@@ -424,7 +424,7 @@ proc parseStitching(
 
 proc eval*(
   f: PdfFunction, inputs: openArray[float64], outputs: var openArray[float64]
-) {.raises: [PdfError].}
+) {.gcsafe, raises: [PdfError].}
 
 proc evalStitching(f: PdfFunction, x: float64, outputs: var openArray[float64]) =
   # A bound belongs to the part above it.

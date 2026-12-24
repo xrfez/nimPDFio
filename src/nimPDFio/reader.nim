@@ -62,7 +62,7 @@ proc rebuildTable(
   r.scanned = true
   r.rebuilt = true
 
-proc unlock(r: var PdfReader, password: string) {.raises: [PdfError].}
+proc unlock(r: var PdfReader, password: string) {.gcsafe, raises: [PdfError].}
 
 proc openPdf*(data: sink string, limits = PdfLimits(), password = ""): PdfReader =
   ## Opens a file from its bytes and takes ownership of them. Reads the header, the

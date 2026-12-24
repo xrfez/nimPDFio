@@ -69,7 +69,7 @@ proc run(
   layers: PdfLayers,
   res: var Resources,
   s: var ContentScanner,
-) {.raises: [PdfError, ValueError].}
+) {.gcsafe, raises: [PdfError, ValueError].}
   ## Only the builder's refusal of unsound rules is a plain `ValueError`. None is made here.
 
 proc countForm(p: var Interpreter, form: Form, limits: PdfLimits) =

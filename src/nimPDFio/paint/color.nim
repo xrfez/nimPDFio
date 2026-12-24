@@ -297,7 +297,7 @@ func cmykToRgb(components: openArray[float64]): Rgb =
 
 proc toRgb*(
   s: ColorSpace, components: openArray[float64], color: var Rgb
-): bool {.raises: [PdfError].}
+): bool {.gcsafe, raises: [PdfError].}
 
 proc tintToRgb(s: ColorSpace, components: openArray[float64], color: var Rgb): bool =
   var inputs: array[MaxFunctionInputs, float64]

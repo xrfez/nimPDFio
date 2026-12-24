@@ -242,7 +242,7 @@ proc parseProcedure(
   pos: var int,
   limits: PdfLimits,
   maxLength, depth: int,
-) {.raises: [PdfError].}
+) {.gcsafe, raises: [PdfError].}
 
 proc parseConditional(
     c: var Calculator,
