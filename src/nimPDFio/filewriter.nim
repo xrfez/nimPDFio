@@ -49,40 +49,71 @@ proc makeRoom(dst: var string, extra: int) =
     roomy.add dst
     dst = move(roomy)
 
-proc put*(w: var PdfWriter, at: PdfRef, o: PdfObject) =
-  ## Writes a reserved object. An invalid or reused reservation or writing
-  ## after `finish` is a programming error. A `PdfValueError` from serialization
-  ## leaves the reservation open. For every stream, room for its data and
-  ## 1,024 bytes is set aside first, so writing it needs memory for one copy
-  ## of the stream while all the bytes of the object that are not data fit in
-  ## that margin. Pending bytes grow by half.
+template writeAt(w: var PdfWriter, at: PdfRef, room: int, body: untyped) =
+  # Wraps what `body` appends to the pending bytes as the object reserved as `at`. When
+  # `body` raises PdfValueError, those bytes are as before and the reservation stays open.
   # Keep the writer-state diagnostics even if the reservation is invalid.
   w.requireOpen()
   doAssert w.allocated(at), "unreserved PDF object"
   let index = at.num - 1
   doAssert w.offsets[index] == Reserved, "PDF object already written"
   let start = w.pending.len
-  if o.kind == pkStream:
-    w.pending.makeRoom(o.streamData.len + StreamMargin)
+  w.pending.makeRoom(room)
   w.pending.add $at.num & " 0 obj\n"
   try:
-    # addPdf validates a stream's header before appending its data to pending.
-    w.pending.addPdf(o)
+    body
   except PdfValueError:
     w.pending.setLen(start)
     raise
   w.pending.add "\nendobj\n"
   w.offsets[index] = w.taken + start
 
-proc add*(w: var PdfWriter, o: PdfObject): PdfRef =
-  ## Reserves and writes an object. On `PdfValueError` the number remains
-  ## available. Writing after `finish` is a programming error.
-  result = w.reserve()
+template addReserved(w: var PdfWriter, r: PdfRef, body: untyped) =
+  # Sets `r` to a new reservation for `body` to write, and takes it back when that
+  # raises PdfValueError.
+  r = w.reserve()
   try:
-    w.put(result, o)
+    body
   except PdfValueError:
     w.offsets.setLen(w.offsets.len - 1)
     raise
+
+proc put*(w: var PdfWriter, at: PdfRef, dict: PdfDict, data: openArray[char]) =
+  ## Writes a reserved stream from encoded bytes that stay with the caller: the same
+  ## bytes as for the object `toPdf(dict, data)`. The data is copied once, into the
+  ## pending bytes. `/Length` is written from `data`, whatever `dict` says.
+  ## An invalid or reused reservation or writing after `finish` is a programming error.
+  ## A `PdfValueError` from serialization leaves the reservation open.
+  ## Room for the data and 1,024 bytes is set aside first, so writing needs memory for
+  ## one copy of the data while all the other bytes of the object fit in that margin.
+  ## Pending bytes grow by half.
+  w.writeAt(at, data.len + StreamMargin):
+    # addPdf validates a stream's header before appending its data to pending.
+    w.pending.addPdf(dict, data)
+
+proc put*(w: var PdfWriter, at: PdfRef, o: PdfObject) =
+  ## Writes a reserved object. An invalid or reused reservation or writing
+  ## after `finish` is a programming error. A `PdfValueError` from serialization
+  ## leaves the reservation open. A stream is written as by the `put` that
+  ## borrows its data.
+  if o.kind == pkStream:
+    w.put(at, o.streamDict, o.streamData)
+  else:
+    w.writeAt(at, 0):
+      w.pending.addPdf(o)
+
+proc add*(w: var PdfWriter, o: PdfObject): PdfRef =
+  ## Reserves and writes an object. On `PdfValueError` the number remains
+  ## available. Writing after `finish` is a programming error.
+  w.addReserved(result):
+    w.put(result, o)
+
+proc add*(w: var PdfWriter, dict: PdfDict, data: openArray[char]): PdfRef =
+  ## Reserves and writes a stream from encoded bytes that stay with the caller, as
+  ## `put` does. On `PdfValueError` the number remains available. Writing after
+  ## `finish` is a programming error.
+  w.addReserved(result):
+    w.put(result, dict, data)
 
 proc take*(w: var PdfWriter): string =
   ## Transfers all bytes since the previous call, including the header on

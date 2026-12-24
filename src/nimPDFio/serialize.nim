@@ -1,6 +1,7 @@
 ## Serializes PDF objects as file bytes.
 
 import std/[math, parseutils, strutils]
+from std/strbasics import add
 import ./objects
 
 const
@@ -127,14 +128,14 @@ proc addStreamDict(dst: var string, dict: PdfDict, dataLen: int) =
     dst.addEntry("Length", length)
   dst.add ">>"
 
-proc addStream(dst: var string, o: PdfObject) =
+proc addStream(dst: var string, dict: PdfDict, data: openArray[char]) =
   # Validate the entire dictionary before writing any of the stream.
   var header = ""
-  header.addStreamDict(o.streamDict, o.streamData.len)
+  header.addStreamDict(dict, data.len)
   header.add "\nstream\n"
 
   dst.add header
-  dst.add o.streamData
+  dst.add data
   dst.add "\nendstream"
 
 proc addObject(dst: var string, o: PdfObject) =
@@ -177,8 +178,14 @@ proc addPdf*(dst: var string, o: PdfObject) =
   ## Stream data is appended directly after the stream dictionary is validated.
   ## Use a separate destination string when appending a stream.
   if o.kind == pkStream:
-    dst.addStream(o)
+    dst.addStream(o.streamDict, o.streamData)
   else:
     var encoded = ""
     encoded.addObject(o)
     dst.add encoded
+
+proc addPdf*(dst: var string, dict: PdfDict, data: openArray[char]) =
+  ## Appends the file bytes of a stream whose encoded data stays with the caller:
+  ## the same bytes, and the same errors, as for `toPdf(dict, data)`, without a string
+  ## of the data on the way. `data` must not be part of `dst`.
+  dst.addStream(dict, data)

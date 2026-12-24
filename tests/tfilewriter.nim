@@ -9,6 +9,10 @@
 ## Omitting room for a small stream, or a margin of 2,048 bytes or more, fails
 ## smallChunksStaySmall.
 ## Omitting rollback leaves an object prefix after a rejected stream dictionary.
+## Data of a borrowed stream: a string made of it on the way fails borrowedPeak, a
+## /Length of the caller's borrowedBytes, and a missing rollback in `put` or `add`
+## borrowedRefused. Without a check of the writer's state useWithoutInit,
+## oneWritePerReservation and borrowedRefused fail.
 
 import std/[assertions, importutils, strutils]
 import nimPDFio
@@ -31,6 +35,10 @@ block useWithoutInit:
     discard w.add(toPdf())
   rejectsState(Uninitialized):
     w.put(PdfRef(num: 1), toPdf())
+  rejectsState(Uninitialized):
+    discard w.add(PdfDict(), "data")
+  rejectsState(Uninitialized):
+    w.put(PdfRef(num: 1), PdfDict(), "data")
   rejectsState(Uninitialized):
     w.finish(PdfRef(num: 1))
   rejectsState(Uninitialized):
@@ -112,6 +120,10 @@ block oneWritePerReservation:
     discard w.add(toPdf())
   rejectsState("PDF writer already finished"):
     w.put(root, toPdf())
+  rejectsState("PDF writer already finished"):
+    w.put(root, PdfDict(), "data")
+  rejectsState("PDF writer already finished"):
+    discard w.add(PdfDict(), "data")
   doAssertRaises AssertionDefect:
     w.finish(root)
 
@@ -140,6 +152,56 @@ block failedStreamSerialization:
   w.put(stream, toPdf(PdfDict(), "valid"))
   doAssert w.take() == "1 0 obj\n<</Length 5>>\nstream\nvalid\nendstream\nendobj\n"
 
+block borrowedBytes:
+  # Each way to write a stream gives the bytes that the owned object gives.
+  var wrongLength, filtered: PdfDict
+  wrongLength["Before"] = toPdf(1)
+  wrongLength["Length"] = toPdf(99)
+  wrongLength["After"] = toPdf(2)
+  filtered["Filter"] = toPdf(PdfName("FlateDecode"))
+  for dict in [PdfDict(), wrongLength, filtered]:
+    for data in ["", "x", "a\nendstream\nendobj\n\0\r\xFF"]:
+      var owned, borrowed = initPdfWriter()
+      let first = owned.reserve()
+      doAssert borrowed.reserve() == first
+      doAssert owned.add(toPdf(dict, data)) == borrowed.add(dict, data)
+      owned.put(first, toPdf(dict, data))
+      borrowed.put(first, dict, data)
+      owned.finish(first)
+      borrowed.finish(first)
+      let pdf = borrowed.take()
+      doAssert pdf == owned.take(), "borrowed bytes were written differently"
+      doAssert pdf.count("/Length " & $data.len) == 2, pdf
+      doAssert pdf.count("\nstream\n" & data & "\nendstream\nendobj\n") == 2, pdf
+
+block borrowedPart:
+  # A stream of an opened file is a part of that file's bytes.
+  const File = "before stream after"
+  var w = initPdfWriter()
+  discard w.take()
+  discard w.add(PdfDict(), File.toOpenArray(7, 12))
+  doAssert w.take() == "1 0 obj\n<</Length 6>>\nstream\nstream\nendstream\nendobj\n"
+
+block borrowedRefused:
+  var invalid: PdfDict
+  invalid["Invalid"] = toPdf(NaN)
+  var w = initPdfWriter()
+  discard w.add(toPdf(1))
+  let stream = w.reserve()
+  doAssertRaises PdfValueError:
+    w.put(stream, invalid, "should never be written")
+  doAssertRaises PdfValueError:
+    discard w.add(invalid, "should never be written")
+  rejectsState("unreserved PDF object"):
+    w.put(PdfRef(num: 3), PdfDict(), "data")
+  doAssert w.take() == "%PDF-1.7\n%\xE2\xE3\xCF\xD3\n1 0 obj\n1\nendobj\n",
+    "rejected stream left bytes in the writer"
+  w.put(stream, PdfDict(), "valid")
+  rejectsState("PDF object already written"):
+    w.put(stream, PdfDict(), "again")
+  doAssert w.add(PdfDict(), "").num == 3, "a refused stream kept its number"
+  w.finish(stream)
+
 when declared(getMaxMem):
   proc writeLargeStream() =
     var w = initPdfWriter()
@@ -153,8 +215,25 @@ when declared(getMaxMem):
     doAssert peak < size div 2 * 3, "a large stream was held twice: " & $peak
     doAssert w.take().len > size
 
+  proc writeBorrowedStream() =
+    let
+      size = 20 * 1024 * 1024
+      data = repeat('x', size)
+      baseline = getTotalMem()
+    # What earlier checks freed is too small for a copy, so each copy shows as growth.
+    doAssert getFreeMem() < size
+    var w = initPdfWriter()
+    discard w.add(PdfDict(), data)
+    let peak = getMaxMem() - baseline
+    doAssert peak < size div 4 * 5, "a borrowed stream was held twice: " & $peak
+    doAssert w.take().len > data.len
+
   block streamPeak:
     writeLargeStream()
+
+  block borrowedPeak:
+    # Comes last: its high-water mark would count against streamPeak.
+    writeBorrowedStream()
 
 block roomGrowsByHalf:
   # Room for exactly one more object would move every earlier stream each time.
