@@ -1,10 +1,7 @@
 ## Checks the JBIG2 decoder on arbitrary bytes, as globals and as a page: only the errors it
 ## documents, and a picture that fits its own numbers and the room that it needs.
 ##
-## Build with Clang, --noMain:on, --panics:on, -d:noSignalHandler, -d:useMalloc,
-## and -fsanitize=fuzzer,address,undefined in both --passC and --passL.
-## For seed generation, use a normal Nim C build with -d:fuzzSeeds.
-## Run the seed generator with a corpus directory.
+## Build and run it with `nim fuzz fjbig2`.
 
 import std/[assertions, strutils]
 import nimPDFio/[limits, objects]

@@ -6,7 +6,7 @@
 ## A target is a file of tests/fuzz that has a libFuzzer entry point. Its seeds come from its
 ## own `-d:fuzzSeeds` build, or from that of the test file which imports it. Binary, corpus and
 ## findings are under .scratch/fuzz/<target>/. A finding is also printed as hex, the first
-## 4096 bytes when it is longer, with its length and one shell line that writes those bytes
+## 16,384 bytes when it is longer, with its length and one shell line that writes those bytes
 ## to finding.bin. It needs clang with libFuzzer.
 ##
 ## A target that needs more than the common settings says so in one line of its head comment,
@@ -22,7 +22,7 @@ const
   SettingsMark = "## Fuzz settings:"
   Sanitizers = "-fsanitize=fuzzer,address,undefined"
   FindingPrefixes = ["crash-", "leak-", "oom-", "timeout-"]
-  ShownBytes = 4096
+  ShownBytes = 16_384
     ## How much of a finding a log prints. A longer input gives this and its length.
 
 type Settings = object
@@ -108,7 +108,7 @@ proc restoreLine(hex: string): string =
   result = "python3 -c " & quoteShell(code)
 
 proc describeFinding(path: string): string =
-  ## The path, the input as hex up to 4096 bytes, and a shell line that writes those
+  ## The path, the input as hex up to 16,384 bytes, and a shell line that writes those
   ## bytes back. A longer input also gives its full length.
   let data = readFile(path)
   let shown =
