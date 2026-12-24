@@ -14,8 +14,9 @@
 ## peakIsTwoPictures, and a document that keeps the JPEG bytes failed picturesLeave.
 
 import std/[assertions, os, strutils]
+import checksums/md5
 import nimPDFio
-import nimDeflate/[adler32, deflate, inflate]
+import nimDeflate/[deflate, inflate]
 
 const
   Dir = currentSourcePath().parentDir / "data" / "jpeg"
@@ -310,8 +311,9 @@ block sameBytes:
   let pdf = album()
   doAssert pdf == album(), "a handle reached the file"
   # Pinned, so that every platform must give these very bytes.
-  let pinned = (pdf.len, adler32(pdf.toOpenArrayByte(0, pdf.high)))
-  doAssert pinned == (2751, 2888957496'u32), "other bytes: " & $pinned
+  let pinned = (pdf.len, getMD5(pdf))
+  doAssert pinned == (2751, "32a444ed781f28a9b73868d57ec7cc5d"),
+    "other bytes: " & $pinned
 
 when compileOption("threads"):
   type Job = object

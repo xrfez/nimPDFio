@@ -3,7 +3,7 @@
 
 import std/[algorithm, options, sequtils, sets, strutils]
 from std/unicode import Rune
-import nimDeflate/adler32
+import checksums/md5
 import ../objects
 import ../fonts/[sfnt, ttsubset]
 import ./fontface
@@ -40,15 +40,15 @@ func glyphs*(use: FontUse): seq[uint16] =
 func inTextUnits(font: SfntFont, length: int): PdfObject =
   toPdf(float64(length) * TextUnits / float64(font.unitsPerEm))
 
-func tagOf(file: string): string =
-  ## Six letters that tell one subset of a font from another.
-  var number = int64(adler32(file.toOpenArrayByte(0, file.high)))
+proc tagOf(file: string): string =
+  ## Six capital letters that tell one subset of a font from another. They keep no secret,
+  ## so MD5 will do.
+  let digest = toMD5(file)
   result = ""
-  for _ in 1 .. 6:
-    result.add char(ord('A') + number mod 26)
-    number = number div 26
+  for i in 0 ..< 6:
+    result.add char(ord('A') + int(digest[i]) mod 26)
 
-func subsetName*(font: FontFace, file: string): string =
+proc subsetName*(font: FontFace, file: string): string =
   ## Names the subset `file` of a font. What a PostScript name may not hold is left out of
   ## the font's own: a font file can give any text there, and a PDF name takes no NUL.
   const NameChars =
