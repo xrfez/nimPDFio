@@ -16,7 +16,6 @@ type
     dfText = "text"
     dfImage = "images"
     dfForm = "forms"
-    dfClip = "clips"
     dfShading = "shadings"
     dfPattern = "patterns"
     dfBlendMode = "blend modes"
@@ -57,6 +56,12 @@ type
     spClosed ## The current point is the start of the subpath just closed.
     spRefused ## A point was refused, so the whole path is left out.
 
+  ClipRule* = enum
+    ## How the path under construction clips what follows it.
+    crNone ## Not at all.
+    crNonZero
+    crEvenOdd
+
   Painter* = object ## The list being made. Construct with `initPainter`.
     builder*: DrawBuilder
     marks*: Visibility ## Says when what is painted shows.
@@ -66,7 +71,7 @@ type
     subpath: Subpath
     start, current: Point
     hasSegments: bool ## The builder holds a part of the path.
-    clips*: bool ## `W` or `W*` asks to clip with the path once it is painted.
+    clipRule*: ClipRule ## Set by `W` and `W*`, carried out once the path is painted.
     dashes: seq[seq[float32]]
     dashIds: Table[seq[float32], int32]
     styles: Table[LineStyle, int32]
@@ -435,93 +440,123 @@ func painting*(operator: OperatorCode): Painting =
   else:
     Painting() # `n` only ends the path.
 
-proc addItems(p: var Painter, how: Painting) =
-  ## Puts an area and its outline into the list. They share the path.
-  let
-    fills = how.fill and not p.state.fill.patterned
-    strokes = how.stroke and not p.state.stroke.patterned
-  if fills != how.fill or strokes != how.stroke:
+proc withoutPatterns(p: var Painter, how: Painting): Painting =
+  ## Leaves out the parts that a pattern paints.
+  result = how
+  result.fill = how.fill and not p.state.fill.patterned
+  result.stroke = how.stroke and not p.state.stroke.patterned
+  if result != how:
     p.tell(dfPattern)
-  if not (fills or strokes):
-    p.builder.dropPath()
-  else:
-    # The style comes first: when it is refused, the path is still pending.
-    let style =
-      if strokes:
-        p.strokeStyle()
+
+proc addItems(p: var Painter, how: Painting, path, style: int32) =
+  ## Puts an area and its outline into the list. They share the path.
+  if how.fill:
+    p.builder.addItem(
+      DrawItem(
+        kind: dkFill,
+        evenOdd: how.evenOdd,
+        alpha: p.state.fillAlpha,
+        vis: p.marks.current,
+        clip: p.state.clip,
+        paint: p.paintOf(p.state.fill),
+        data: path,
+      )
+    )
+  if how.stroke:
+    p.builder.addItem(
+      DrawItem(
+        kind: dkStroke,
+        alpha: p.state.strokeAlpha,
+        vis: p.marks.current,
+        clip: p.state.clip,
+        paint: p.paintOf(p.state.stroke),
+        style: style,
+        data: path,
+      )
+    )
+
+proc clipToBox(p: var Painter, box: Box) =
+  ## Cuts what follows to a rectangle on the page. One without area hides all of it.
+  # The builder leaves the clip off an item within its box. In a box that is only a line,
+  # a hairline would be such an item, and it would show.
+  let area = if box.x0 < box.x1 and box.y0 < box.y1: box else: EmptyBox
+  p.state.clip = p.builder.addClip(p.state.clip, ckRect, area)
+
+proc usePath(p: var Painter, how: Painting) =
+  ## Paints the path, then clips with it. The list keeps it once for both, or not at all
+  ## when neither needs it.
+  let
+    parts = p.withoutPatterns(how)
+    clips = p.clipRule != crNone
+    rect =
+      if clips:
+        p.builder.pendingRect
       else:
-        0
-    let path = p.builder.endPath().int32
-    if fills:
-      p.builder.addItem(
-        DrawItem(
-          kind: dkFill,
-          evenOdd: how.evenOdd,
-          alpha: p.state.fillAlpha,
-          vis: p.marks.current,
-          clip: p.state.clip,
-          paint: p.paintOf(p.state.fill),
-          data: path,
-        )
-      )
-    if strokes:
-      p.builder.addItem(
-        DrawItem(
-          kind: dkStroke,
-          alpha: p.state.strokeAlpha,
-          vis: p.marks.current,
-          clip: p.state.clip,
-          paint: p.paintOf(p.state.stroke),
-          style: style,
-          data: path,
-        )
-      )
+        none(Box)
+    clipsWithPath = clips and rect.isNone
+  if parts.fill or parts.stroke or clipsWithPath:
+    # The style comes first: when it is refused, the path is still pending.
+    let
+      style =
+        if parts.stroke:
+          p.strokeStyle()
+        else:
+          0
+      path = p.builder.endPath()
+    p.addItems(parts, path.int32, style)
+    if clipsWithPath:
+      p.state.clip =
+        p.builder.addPathClip(p.state.clip, path, evenOdd = p.clipRule == crEvenOdd)
+  else:
+    p.builder.dropPath()
+  if rect.isSome:
+    p.clipToBox(rect.get)
+
+proc clipWithoutSegments(p: var Painter): bool =
+  ## Clips with a path that draws nothing. False when there is not even a point.
+  result = p.subpath != spNone
+  if p.subpath == spMoved:
+    p.clipToBox(box([p.start]))
 
 proc paintPath*(p: var Painter, how: Painting): bool =
-  ## Ends the path. False when it is left out because the builder refused a number.
+  ## Ends the path. A clip it sets holds from here on, not for what the path paints.
+  ## False when the path is left out because the builder refused a number, or when there
+  ## is none to clip with.
   result = true
   try:
     if how.close and p.subpath in {spMoved, spOpen}:
       discard p.close()
     if p.hasSegments:
-      p.addItems(how)
-    if p.clips:
-      p.tell(dfClip) # The clip holds from here on, not for what the path painted.
+      p.usePath(how)
+    elif p.clipRule != crNone:
+      result = p.clipWithoutSegments()
   except PdfValueError:
     p.builder.dropPath()
     result = false
   p.hasSegments = false
-  p.clips = false
+  p.clipRule = crNone
   p.subpath = spNone
 
 proc leavePath(p: var Painter) =
-  ## Leaves out a path that is never painted.
-  if p.hasSegments:
+  ## Leaves out a path that is never painted, and the clip it was to set.
+  if p.hasSegments or p.clipRule != crNone:
     p.tell(dfDamage)
   p.dropPath()
-  p.clips = false
+  p.clipRule = crNone
 
 # Forms
 
 proc clipTo*(p: var Painter, box: PdfBox) =
-  ## Clips with a rectangle in the units in force. One that is turned or slanted on the
-  ## page is told instead.
-  const Slack = 0.001 ## Page units, far less than can be seen.
-  func isTiny(x, y: float64): bool =
-    abs(x) <= Slack and abs(y) <= Slack
-
-  let
-    m = p.state.matrix
-    width = box.right - box.left
-    height = box.top - box.bottom
-    first = m.apply(box.left, box.bottom)
-    second = m.apply(box.right, box.top)
-    upright = isTiny(m[1] * width, m[2] * height) or isTiny(m[0] * width, m[3] * height)
-  if upright and first.isFinite and second.isFinite:
-    p.state.clip =
-      p.builder.addClip(p.state.clip, ckRect, geometry.box([first, second]))
-  else:
-    p.tell(dfClip)
+  ## Clips with a rectangle in the units in force, however it lies on the page. No path
+  ## may be under construction. One with a corner too far away is left out and told.
+  p.clipRule = crNonZero
+  try:
+    p.rectangle(box.left, box.bottom, box.right - box.left, box.top - box.bottom)
+    discard p.paintPath(Painting())
+  except PdfValueError:
+    p.dropPath()
+    p.clipRule = crNone
+    p.tell(dfDamage)
 
 proc beginForm*(p: var Painter, limits: PdfLimits): int =
   ## Saves the state, which no `Q` of the form restores. `endForm` takes the result.

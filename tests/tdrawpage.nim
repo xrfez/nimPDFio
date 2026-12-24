@@ -232,7 +232,7 @@ block toldOnce:
     ("BT (a) Tj [(b) 5] TJ (c) ' 1 2 (d) \" 5 5 Td ET", "4 text"),
     ("/Picture Do /Picture Do BI ID x EI", "3 images"),
     ("/Drawing Do", ""),
-    ("0 0 5 5 re W n 0 0 5 5 re W* f", "2 clips"),
+    ("0 0 5 5 re W n 0 0 5 5 re W* f", ""),
     ("/S0 sh /S0 sh", "2 shadings"),
     (
       "/Pattern cs /P0 scn 0 0 m 1 1 l f /Pattern CS /P0 SCN 0 0 m 1 1 l B",
@@ -244,13 +244,12 @@ block toldOnce:
     ("/OC /L0 BDC EMC /Span /P BDC EMC /OC BMC EMC", "1 layers"),
     ("/DeviceRGB cs /Same cs /Boxed CS /Pattern cs 0 g", ""),
     ("/Pen gs /Null gs /New gs", ""),
-    ("0 0 5 5 re W n 0 0 5 5 re f", "1 clips"),
     ("ID", "1 damaged operators"),
     ("sh Do", "2 damaged operators"),
     ("/Neither Do /None Do", "2 damaged operators"),
     ("/Wrong gs /WrongMask gs", "2 damaged operators"),
     ("BI ID \x01", "1 images, 1 damaged operators"),
-    ("(a) Tj 0 0 5 5 re W n (b) Tj Q", "2 text, 1 clips, 1 damaged operators"),
+    ("(a) Tj 0 0 5 5 re W n (b) Tj Q", "2 text, 1 damaged operators"),
   ]:
     doAssert missing(content) == notes, content & " gave " & missing(content)
     # The rest of the page is drawn all the same.
