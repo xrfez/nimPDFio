@@ -418,9 +418,20 @@ func pageBox(box: PdfBox): Box =
 proc pageResources(
     r: var PdfReader, page: PdfPage, forms: var Forms, budget: ValueBudget
 ): ref Resources =
-  ## The page's resources, which its forms share when they name the same object.
+  ## The page's resources, which its forms share when they name the same object, also
+  ## one the page inherits from the nearest parent that has it.
+  var entry = page.dict.getOrDefault("Resources")
+  var above = page.dict.getOrDefault("Parent")
+  var steps = 0
+  while entry.kind == pkNull and steps < r.limits.maxPageTreeDepth:
+    let found = r.lookUp(above)
+    if found.value.kind == pkDict:
+      entry = found.value.dictVal.getOrDefault("Resources")
+      above = found.value.dictVal.getOrDefault("Parent")
+      inc steps
+    else:
+      steps = r.limits.maxPageTreeDepth
   let
-    entry = page.dict.getOrDefault("Resources")
     own = r.lookUp(entry)
     isNamed = own.id.num != 0 and own.value.kind == pkDict
     # As far as it is known, for notes.

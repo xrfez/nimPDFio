@@ -27,6 +27,7 @@
 ## fontsCountTogether: two fonts share one list (fontparts.nim:20); a font takes 1,024
 ##   (font.nim:143); what a font does not use is handed back (resources.nim:371); a lone
 ##   loadFont starts at the whole limit (font.nim:174)
+## inheritedFonts: inherited resources are shared (interpret.nim:426)
 
 import std/[assertions, importutils, options, os, sequtils, strformat, strutils, syncio]
 import nimPDFio/[geometry, limits, objects, reader]
@@ -641,3 +642,26 @@ block fontsCountTogether:
   limited("maxResourceValues"):
     discard r.drawList(r.page(r.readPages, 0))
   doAssert r.loadFont(toPdf(PdfRef(num: 9))).name == "Courier"
+
+block inheritedFonts:
+  # The page inherits /Resources 4 0 R. The form names it, and the font is written in place.
+  let bytes = "0123456789"
+  let font = "<</Subtype/TrueType/BaseFont/F/FontDescriptor<</FontFile2 6 0 R>>>>"
+  let objects = @[
+    "<</Type/Catalog/Pages 2 0 R>>",
+    "<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 100 100]/Resources 4 0 R>>",
+    "<</Type/Page/Parent 2 0 R/Contents 5 0 R>>",
+    "<</Font<</F" & font & ">>/XObject<</X 7 0 R>>>>",
+    stream("BT /F 10 Tf (A) Tj /X Do ET", ""),
+    stream(bytes, ""),
+    stream("BT /F 10 Tf (A) Tj ET", "/Subtype/Form/BBox[0 0 1 1]/Resources 4 0 R"),
+  ]
+
+  proc draw(limit: int): PageDrawing =
+    var r = openPdf(fileOf(objects), PdfLimits(maxDecodedStreamBytes: limit))
+    result = r.drawList(r.page(r.readPages, 0))
+
+  let drawn = draw(bytes.len * 2)
+  doAssert drawn.list.fonts.len == 1, $drawn.list.fonts.len
+  limited("maxDecodedStreamBytes"):
+    discard draw(bytes.len - 1)
