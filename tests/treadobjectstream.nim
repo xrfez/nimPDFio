@@ -10,14 +10,14 @@
 ##   its bound, the number found, `nkPackedIndex` (indexInTheTable); both ends of the
 ##   offset (oddOffsets); the keyword `stream`, only after a dictionary and within `Reach`,
 ##   errors behind a value, each part of a header, the name with #00 of a lost object
-##   (oddObjects); the number of pairs (limits).
+##   (oddObjects); a limit passed behind a value, the number of pairs (limits).
 ##   reader.nim: `isOpening` in `entryOf` and in `fetch`, for the cache and for what is read
 ##   (lengthOfTheObjectStream, circles); a holder that is not in the file, has an impossible
 ##   generation, is no stream, is damaged, and its note (unusableObjectStream); both ends of
 ##   /First (startOfTheObjects); the notes of the filters (cutData); an error that is kept
-##   (limits) and raised (circles); keeping at all, and each of the four limits on what is
-##   kept (keptObjectStreams); a length in an object stream (circles); forgetting what was
-##   opened before the table was corrected (correctedTable).
+##   (limits, unsupportedFilter) and raised (circles); keeping at all, and each of the four
+##   limits on what is kept (keptObjectStreams); a length in an object stream (circles);
+##   forgetting what was opened before the table was corrected (correctedTable).
 
 import std/[assertions, importutils, options, os, osproc, sequtils, strutils, tables]
 import nimDeflate/deflate
@@ -269,7 +269,8 @@ block absentNumber:
       holding("0 0 -4 0 4294967300 0 4 0 5 14 ", n = "/N 5"), [(4, 3, 3), (5, 3, 4)]
     )
   )
-  lost(pdfWith(holding("4294967300 0 5 14 ")), Unread)
+  for num in ["4294967300", "-4294967300"]:
+    lost(pdfWith(holding(num & " 0 5 14 ")), Unread)
 
 block oddOffsets:
   for offset in ["999", "-1", "21", $high(int64), $low(int64)]:
@@ -320,7 +321,8 @@ block oddObjects:
   for mark in ["stream\nabc\nendstream", " % x\n stream\r\nabc", "stream"]:
     lost(pdfWith(holding("4 7 5 0 ", "(five) <</Length 3>>" & mark)), Unread)
   # The keyword is looked for in the next 256 bytes, as megabytes can follow.
-  for next in ["strea", "", ")", "stream".align(256 + 1)]:
+  # A name or a string of these letters is the next object.
+  for next in ["strea", "", ")", "/stream", "(stream)", "stream".align(256 + 1)]:
     check(pdfWith(holding("4 7 5 0 ", "(five) <<>>" & next)), toPdf(PdfDict()), [])
   # What is odd about a name is not told of an object that cannot be read.
   lost(pdfWith(holding("4 7 5 0 ", "(five) <</a#00b 1>>stream")), Unread)
@@ -470,6 +472,9 @@ block unsupportedFilter:
     refused("LZWDecode", r.load(Four))
     refused("LZWDecode", r.lookUp(toPdf(Five)))
   doAssert r.load(PdfRef(num: 1)).kind == pkDict
+  # Met once for all objects of the stream, as a limit is.
+  r.data = ""
+  refused("LZWDecode", r.load(Four))
   refused("DCTDecode", loadFour(pdfWith(holding(kind = "/Filter/DCT"))))
   refused("/F", loadFour(pdfWith(holding(kind = "/F(other)"))))
 
@@ -483,6 +488,9 @@ block limits:
     overLimit(name, r.load(Five))
     overLimit(name, r.lookUp(toPdf(Five)))
   discard loadFour(pdf, PdfLimits(maxObjectStreamObjects: 2))
+  # What follows an object can pass a limit that the object itself keeps.
+  let beforeString = pdfWith(holding(values = "5             (five)"))
+  doAssert loadFour(beforeString, PdfLimits(maxStringBytes: 3)) == toPdf(5)
   let data = flate(Pairs & Values & ' '.repeat(1000))
   let packed = pdfWith(streamOf("/Type/ObjStm/N 2/First 9/Filter/FlateDecode", data))
   discard loadFour(packed, PdfLimits(maxDecodedStreamBytes: 1029))
