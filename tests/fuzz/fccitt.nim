@@ -36,9 +36,16 @@ func fax(
 
 const Faxes* = [
   ## One picture of 24 columns and 10 rows in every kind of coding, encoded by libtiff 4.5.0
+  ## (all but one, see below)
   ## (TIFFWriteEncodedStrip, then TIFFReadRawStrip). It uses each code of a mode. libtiff
   ## writes no pattern at the end of Group 3 data.
   fax("Group 4", -1, false, false, true, "3316d430a247e0810cbfc793502f9501b8008008"),
+  # Not from libtiff: the encoder of tests/timageccitt.nim, with an end-of-line code before
+  # rows 1, 4 and 7 (counted from 0) and the pattern at the end.
+  fax(
+    "Group 4, codes before some rows", -1, false, false, true,
+    "3316002d430a247e0020810cbfc780093502f9501b80080080",
+  ),
   fax(
     "Group 3, rows alone", 0, false, false, false,
     "00198b3001a1500051a00074e60028d0002ffe80014680013502e0026a05c00540",

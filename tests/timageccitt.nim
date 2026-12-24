@@ -324,7 +324,6 @@ block noRows:
 block otherEndsOfBlock:
   # Six codes without the bit that K above 0 puts after each, and patterns cut short.
   for (k, patterns) in {
-    -1: @[Mark],
     0: @[Mark.repeat(2), Mark.repeat(5)],
     4: @[(Mark & "1").repeat(2), Mark.repeat(6), Mark.repeat(2)],
   }:
@@ -503,7 +502,7 @@ func withMarks(
   result = ""
   var above = repeat('0', p.columns)
   for i, row in rows:
-    if filled:
+    if filled and which[i]:
       while (result.len + Mark.len) mod 8 != 0:
         result.add '0'
     elif p.encodedByteAlign:
@@ -559,12 +558,12 @@ block group4EndOfLine:
   doAssert falseRows.withMarks(@[false, false], aligned, false).decode(aligned).samples ==
     falseRows.toSamples
   # Two codes in a row end the picture. What follows them is not read. One at the end
-  # of the data is the same pattern, cut short.
+  # of the data is not the pattern: the row it stood before may be missing.
   let p = CcittParams(k: -1, columns: 24)
   let head =
     rows[0 .. 2].encode(CcittParams(k: -1, columns: 24, endOfBlock: false), mkBefore)
   (head & blockEnd(-1) & rows.encode(p)).decode(p).check(rows[0 .. 2])
-  (head & Mark).decode(p).check(rows[0 .. 2])
+  (head & Mark).decode(p).check(rows[0 .. 2], rsCut)
   # A damaged row is not passed, even when a code stands after it and a good row follows.
   var q = p
   q.rows = 3
@@ -592,28 +591,37 @@ block oddButClear:
   let runs = runCode(4, '0') & runCode(0, '1') & runCode(4, '0') & runCode(16, '1')
   (runs & blockEnd(0)).decode(alone).check(@[@[8].toRow(24)])
 
+proc checkCuts(data: seq[byte], p: CcittParams) =
+  ## Every part of `data` from its start is cut, and keeps the rows that are whole.
+  var last = 0
+  for stop in 0 ..< data.len:
+    let image = ccittDecode(data.toOpenArray(0, stop - 1), p, NoLimit)
+    doAssert image.status == rsCut, $image.status & " at " & $stop
+    let read = image.decodedRows
+    doAssert read in last .. 9
+    last = read
+    image.check(faxRows[0 ..< read] & whites(max(p.rows - read, 0)), rsCut, read)
+  doAssert last >= 8
+
 block cutAnywhere:
   # The rows that are whole stay; a cut is never taken for damage or for a whole picture.
   for k in [-1, 0, 4]:
     for marking in Marking:
-      # A Group 4 prefix can end on one end-of-line code, which is the end pattern.
-      if k >= 0 or marking == mkNone:
-        for rows in [0, 10]:
-          var p = CcittParams(k: k, columns: 24, rows: rows)
-          p.encodedByteAlign = marking == mkFilled
-          p.endOfLine = marking == mkFilled
-          var bare = p
-          bare.endOfBlock = false
-          let data = faxRows.encode(bare, marking).toBytes
-          var last = 0
-          for stop in 0 ..< data.len:
-            let image = ccittDecode(data.toOpenArray(0, stop - 1), p, NoLimit)
-            doAssert image.status == rsCut, $image.status & " at " & $stop
-            let read = image.decodedRows
-            doAssert read in last .. 9
-            last = read
-            image.check(faxRows[0 ..< read] & whites(max(rows - read, 0)), rsCut, read)
-          doAssert last >= 8
+      for rows in [0, 10]:
+        var p = CcittParams(k: k, columns: 24, rows: rows)
+        p.encodedByteAlign = marking == mkFilled
+        p.endOfLine = marking == mkFilled
+        var bare = p
+        bare.endOfBlock = false
+        faxRows.encode(bare, marking).toBytes.checkCuts(p)
+  # Group 4 with a code before some rows, the first of them not before the first row.
+  for marked in [@[1, 4, 7], @[1, 2, 3, 4, 5, 6, 7, 8, 9], @[9]]:
+    for filled in [false, true]:
+      for rows in [0, 10]:
+        let p = CcittParams(k: -1, columns: 24, rows: rows)
+        let bare = CcittParams(k: -1, columns: 24, endOfBlock: false)
+        let which = toSeq(0 .. 9).mapIt(it in marked)
+        faxRows.withMarks(which, bare, filled).toBytes.checkCuts(p)
 
 block cutInACode:
   # Six of the seven bits of "3 to the right", then nothing: with a 0 it would be "3 to the

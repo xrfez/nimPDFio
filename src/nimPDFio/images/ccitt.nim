@@ -55,7 +55,8 @@ type
   Decoder = object
     params: CcittParams
     pos, stop: int64 ## Bits: the next one, and the end of the row's or of all data.
-    hasMarks: bool ## An end-of-line code was read, so there is one before each row.
+    hasMarks: bool
+      ## Group 3: an end-of-line code was read, so each row has one before it.
     twoDim: bool ## The next row is coded against the row above.
     above: Changes ## The last row that was not damaged.
     aboveIsGood: bool ## `above` is the row just above, or there is none and it is white.
@@ -268,8 +269,9 @@ func toNextRow(d: var Decoder, src: openArray[byte]): Next =
   d.pos = pos
   let over = d.isOver(src)
   let blockMarks = if group4: Group4BlockMarks else: Group3BlockMarks
-  # At the end of the data a part of the pattern will do: no row has only that.
-  if marks >= blockMarks or over and marks >= (if group4: 1 else: 2):
+  # At the end of the data two codes will do for Group 3's six: no row has two. One code
+  # is no part of a pattern: in Group 4 the row it stood before may be cut off.
+  if marks >= blockMarks or over and marks >= 2:
     result = Next.BlockEnd
   elif over:
     result = Next.DataEnd
@@ -398,8 +400,13 @@ proc ccittDecode*(
   ## up to the last good row. Uncompressed mode and other extensions are not supported and
   ## count as damage.
   ##
-  ## Data that ends between two rows is `rsCut` when `endOfBlock` promises a pattern that is
-  ## not there, unless all of `rows` were read. What follows them is then ignored.
+  ## The status says how the picture ends. `rsWhole`: all of `rows` were read, or the pattern
+  ## ended it (with `endOfBlock`, or with `rows` unknown), or with `rows` unknown and
+  ## `endOfBlock` false the data ended between rows. `rsCut`: the data ran out before the
+  ## picture was whole, and the rest up to `rows` is white. `rsDamaged`: a row could not be
+  ## read, and the picture ended there or went on past it. Pass the image's height as `rows`
+  ## when it is known: with `rows` unknown and `endOfBlock` false, a cut picture is `rsWhole`
+  ## with the rows read.
   ##
   ## Raises `PdfLimitError` when the picture would pass `maxPixels` pixels: for `rows` rows,
   ## or one if they are not known, before anything is read, and otherwise before the row that
