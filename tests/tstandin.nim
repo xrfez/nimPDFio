@@ -12,6 +12,7 @@
 ## missingArial: a width below the advance.
 ## Shown for another reason: narrowedLetter with y narrowed too, and damagedLetter with a
 ## narrowed shape that is not marked.
+## changedPrograms alone also fails when every letter is brought to the width.
 
 import std/[assertions, options, strutils]
 from std/unicode import runeAt
@@ -20,6 +21,7 @@ import nimPDFio/fonts/[cmap, glyf, sfnt]
 import nimPDFio/text/[font, standin]
 from ./fuzz/fdocpages import fileOf
 import ./fuzz/ffontsfnt
+import ./fuzz/fstandin
 
 const
   Slanted = 5 ## The glyph of "l". It reaches past its advance on both sides.
@@ -214,3 +216,11 @@ block cutPrograms:
     for size in 0 ..< whole:
       refused(PdfSyntaxError, " at byte ", file[0 ..< size])
     discard initStandIn(file[0 ..< whole])
+
+block changedPrograms:
+  for seed in standInSeeds():
+    checkStandIn(seed)
+    for i in countup(0, seed.high, 3):
+      var changed = seed
+      changed[i] = char(ord(changed[i]) xor 0x81)
+      checkStandIn(changed)
