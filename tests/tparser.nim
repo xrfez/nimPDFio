@@ -4,6 +4,7 @@
 ## So does inserting dictionary keys one at a time, capping their number below the caller's limit,
 ## making a reference of a number that no object can have, or reading an integer outside int64 as
 ## anything but a real.
+## Dropping the mark of a dictionary key or of a name value fails namesWithZeroByte.
 ## Parsing a value inside the pair that already holds its key leaks the key on an error.
 
 import std/[assertions, strutils, times]
@@ -96,6 +97,24 @@ block writeRead:
     var pos = atEnd.len - s.len
     doAssert parseObject(atEnd.toOpenArrayByte(0, atEnd.high), pos) == value
     doAssert pos == atEnd.len
+
+block namesWithZeroByte:
+  for (s, expected) in {
+    "/a#00b": true,
+    "[1 /A [/#00]]": true,
+    "<</K<</#00 1/L 2>>>>": true,
+    "<</K/#00/L 2>>": true,
+    "[/a#30 (#00) <00> (\0)]": false,
+    "1": false,
+  }:
+    var pos = 0
+    var nulInName = not expected
+    let value = parseObject(s.toOpenArrayByte(0, s.high), pos, PdfLimits(), nulInName)
+    doAssert nulInName == expected, s
+    doAssert value == parse(s), s
+    var written = ""
+    written.addPdf(value)
+    doAssert parse(written) == value, s
 
 block writerRealRepresentation:
   for value in [0'i64, 5'i64, 1_000_000_000_000'i64]:

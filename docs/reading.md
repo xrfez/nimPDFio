@@ -124,6 +124,7 @@ a stream is unpacked.
 | `nkStreamCut` | Finds no `endstream`, and takes the data before `endobj` or up to the next object or table. |
 | `nkEndobjMissing` | Takes the object as it is. After a stream whose `/Length` is right, `endobj` is looked for in the next 256 bytes. |
 | `nkEmptyObject` | Returns null when `endobj` appears where the object value should be. |
+| `nkNulInName` | Keeps a name spelled with `#00`, which the standard forbids, with its zero byte. The writer writes it as `#00` again. |
 | `nkRebuiltUnreadable`, `nkRebuiltTooLarge` | Finds the objects by a scan, because the tables cannot be read or exceed a limit. |
 | `nkRebuiltMisplaced` | Corrects the table by a scan, because an entry does not lead to its object. |
 | `nkDataCut`, `nkDataDamaged` | Unpacks what comes before the cut or the damage, and runs the filters that follow on it. |
@@ -253,13 +254,14 @@ error. Arrays and dictionaries can contain other objects. A repeated
 dictionary key retains its first position and takes its last value.
 Stream data and indirect object headers are read by `nimPDFio/reader`.
 A number's spelling determines its kind, except that an integer outside the
-range of `int64` becomes a real. The writer can emit an integer token for a
-whole-valued real. A reference to an object that cannot exist, because its number
+range of `int64` becomes a real. The writer gives a real the fewest digits that
+read back as the same float64, without an exponent, and an integer token to a
+whole-valued real below 1e17. A reference to an object that cannot exist, because its number
 is 0 or above 2,147,483,647 or its generation is above 65,535, becomes null.
 A negative number in a reference is a syntax error.
 
 `PdfLimits` caps names at 1,024 decoded bytes, strings at 16 MiB of decoded
-bytes, and numbers at 64 token bytes by default. A single object can have up
+bytes, and numbers at 512 token bytes by default. A single object can have up
 to 64 levels of arrays and dictionaries; `maxDepth` can lower that cap but not
 raise it. Each dictionary can have up to 1,000,000 input pairs by default,
 including repeated keys, and `maxDictEntries` can raise or lower that number.

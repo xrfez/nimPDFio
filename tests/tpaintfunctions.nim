@@ -729,7 +729,7 @@ block calculatorPostScriptNumbers:
   refused("unknown operator"):
     discard calculator("{e5}")
   limited("maxNumberBytes"):
-    discard calculator("{1e" & repeat('0', 70) & "}")
+    discard calculator("{1e" & repeat('0', PdfLimits().maxNumberBytes) & "}")
 
 block calculatorClipped:
   # The range ends where the clipped result shows, whether it is the largest or the lowest.

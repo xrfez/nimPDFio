@@ -27,6 +27,7 @@ type
     nkEndobjMissing = "the object is not followed by endobj"
     nkStreamCut = "the stream ends without endstream"
     nkEmptyObject = "the object has no value before endobj"
+    nkNulInName = "a name holds #00, which the standard forbids"
     nkPrevZero = "/Prev 0 ends the chain of cross-reference tables"
     nkRebuiltUnreadable =
       "the file's table of objects cannot be read, so it was rebuilt from the objects"
@@ -205,9 +206,12 @@ proc readTable(
     table.readSubsection(data, pos, section, limits)
     ahead = pos
   pos = ahead
-  let trailer = parseObject(data.bytes, pos, limits)
+  var nulInName = false
+  let trailer = parseObject(data.bytes, pos, limits, nulInName)
   if trailer.kind != pkDict:
     raise syntaxError(ahead, "expected a trailer dictionary")
+  if nulInName:
+    table.notes.add PdfNote(what: nkNulInName)
   result = trailer.dictVal
 
 proc isXrefStream(data: string, start: int, limits: PdfLimits): bool =

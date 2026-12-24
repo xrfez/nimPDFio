@@ -144,7 +144,10 @@ proc parseValue(r: var PdfReader, at: PdfRef, pos: var int): PdfObject =
     r.noted.incl PdfNote(what: nkEmptyObject, num: at.num)
     result = toPdf()
   else:
-    result = parseObject(r.data.bytes, pos, r.limits)
+    var nulInName = false
+    result = parseObject(r.data.bytes, pos, r.limits, nulInName)
+    if nulInName:
+      r.noted.incl PdfNote(what: nkNulInName, num: at.num)
 
 proc streamLength(r: var PdfReader, dict: PdfDict): Option[int64] =
   ## Returns the value of `/Length`, or none when no number can be found.
