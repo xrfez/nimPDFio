@@ -14,8 +14,10 @@ type
     rgba*: seq[byte] ## Premultiplied RGBA bytes, top row first, without padding.
     skipped*: array[DrawKind, int]
       ## Picked operations that could not be painted, by kind. For dkGlyphs one count is
-      ## either a whole run or, in a run whose other letters are painted, one letter that
-      ## has no outline. Such a letter counts also where it stands outside the picture.
+      ## either a whole run that is not filled text of one colour, or one letter without
+      ## an outline in a run that is. Such a letter counts wherever it stands, also
+      ## outside the picture and when no other letter of its run is painted. Invisible
+      ## text and filled text squeezed flat count nothing.
 
 func bounds(inv: Matrix, view: PictureView, margin: float64): Box =
   # The part of the page under the view and a margin of pixels around it.
@@ -47,7 +49,7 @@ proc render(
   var
     c = initCoverage(view.width, view.height, view.toPixels)
     clips = initClips(c)
-    points: seq[Vec] = @[]
+    points: seq[Vec] = @[] # Of a stroke's contours.
     stroker: Stroker
     letters = initLetters(view.toPixels, query)
     depth = 0
@@ -55,16 +57,14 @@ proc render(
   for item in list.pick(shown, query):
     if item.kind == dkGlyphs and list.inkOf(item) == tiNothing:
       discard # Nothing is missing from the picture either.
-    elif not (list.supported(item, depth) and clips.select(c, list, item.clip, points)):
+    elif not (list.supported(item, depth) and clips.select(c, list, item.clip)):
       inc result.skipped[item.kind]
       if item.kind == dkGroupBegin:
         inc depth
       elif item.kind == dkGroupEnd:
         dec depth
     elif item.kind == dkGlyphs:
-      result.skipped[dkGlyphs] += letters.fill(
-        c, clips, list, item, points, result.rgba
-      )
+      result.skipped[dkGlyphs] += letters.fill(c, clips, list, item, result.rgba)
     else:
       clips.begin(c, item.box)
       if item.kind == dkStroke:
@@ -75,7 +75,7 @@ proc render(
           c.clear()
       else:
         let path = PathId(item.data)
-        c.fill(list.verbs(path), list.points(path), points)
+        c.fill(list.verbs(path), list.points(path))
       clips.paint(
         c,
         item.kind == dkFill and item.evenOdd,
@@ -116,7 +116,11 @@ proc picture*(
   ## not counted.
   ## Beyond 2^30 pixels from the page's origin, rounding can make lines disappear.
   ## The work space takes about eight bytes for every pixel of the largest item's
-  ## or clip's visible box. The coverage of clips is kept for the items that follow, in up to half
+  ## or clip's visible box, and 40 bytes for each entry of the list's `glyphInfo` once
+  ## text is filled. A fill, a letter or a clip keeps nothing of its path, and its work
+  ## grows with the path's segments, for every letter that shows: a curve costs its steps
+  ## near the picture and a look at the rest. A stroke still keeps each contour whole,
+  ## with up to 8,192 points a curve. The coverage of clips is kept for the items that follow, in up to half
   ## as much again: four bytes for every pixel of the picture, and 64 clips. The one
   ## used longest ago goes first.
   ## Only reads the list. Several threads may draw from one list at once.

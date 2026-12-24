@@ -1,4 +1,4 @@
-## Flattens paths and turns their boundaries into pixel coverage.
+## Turns the boundaries of paths into pixel coverage.
 ## Every boundary adds its signed area and height to the pixels it crosses, and a sum
 ## along each row then gives the winding. The cost grows with the length of the
 ## boundaries, however often they cross. Coverage is exact to a byte, except inside a
@@ -9,12 +9,11 @@
 ## mitre is drawn as a bevel.
 import std/math
 import ../geometry
-import ./composite
+import ./[composite, curves]
+
+export curves
 
 type
-  Vec* = object ## A position or offset in device pixels.
-    x*, y*: float64
-
   Spot = object # A position in 1/65536 pixel from the top left of an item's frame.
     x, y: int64
 
@@ -46,10 +45,35 @@ type
     stride, markStride: int
     first, last: int ## The rows with changed cells.
     steps*: int ## Rows, pixels and groups visited since the start, to bound the work.
+    looks*: int
+      ## Points worked out on curves and stretches of curves looked at since the start.
+
+  Corner = object # A vertex of a contour.
+    p: Vec
+    near: bool ## Whether a Spot can hold it.
+    at: Spot ## Rounded, when it is near.
+
+  Lie = enum # Where a stretch of a curve lies, as the item's frame sees it.
+    lAcross ## It can cross the frame.
+    lUnseen ## Above, below or right of the frame, where a boundary adds nothing.
+    lLeft ## Left of the frame, where boundaries add what one from end to end adds.
+
+  Window = object # The item's frame, as the vertices of a path see it.
+    place: Vec ## Added to every vertex.
+    culls: bool ## Whether a stretch of a curve may be left out.
+    low, high: Vec ## The corners of the frame.
 
 const Far = float64(1'i64 shl 33)
   ## Pixels from the page's origin that a Spot can hold. A boundary is then no longer
   ## than 2^50 units, and a point worked out on it never rounds to beyond its ends.
+
+const
+  Few = 16 ## A stretch of so few steps is laid without a look at where it lies.
+  Slack = 1.0
+    ## Pixels by which a stretch has to clear a side of the frame, for the rounding of
+    ## its points. `SlackShare` of the largest coordinate comes on top.
+  SlackShare = 1e-12
+  Huge = 1e99 ## Past this `distant` moves a point, and a stretch is laid whole.
 
 func width*(b: PixelBox): int {.inline.} =
   ## Count the columns.
@@ -69,84 +93,6 @@ func intersection*(a, b: PixelBox): PixelBox {.inline.} =
   )
   if result.left >= result.right or result.top >= result.bottom:
     result = PixelBox()
-
-func `+`*(a, b: Vec): Vec {.inline.} =
-  ## Translate a point by an offset.
-  Vec(x: a.x + b.x, y: a.y + b.y)
-
-func `-`*(a, b: Vec): Vec {.inline.} =
-  ## Subtract two device coordinates.
-  Vec(x: a.x - b.x, y: a.y - b.y)
-
-func `*`*(a: Vec, k: float64): Vec {.inline.} =
-  ## Scale a vector.
-  Vec(x: a.x * k, y: a.y * k)
-
-func dot*(a, b: Vec): float64 {.inline.} =
-  ## Multiply two vectors into a scalar.
-  a.x * b.x + a.y * b.y
-
-func linear*(m: Matrix, v: Vec): Vec {.inline.} =
-  ## Transform an offset, leaving out the translation.
-  Vec(x: m[0] * v.x + m[2] * v.y, y: m[1] * v.x + m[3] * v.y)
-
-func pixel(m: Matrix, p: Point): Vec {.inline.} =
-  m.linear(Vec(x: p.x, y: p.y))
-
-proc cubic(points: var seq[Vec], a, b, c, d: Vec) {.noinline.} =
-  # Bound chord error by the second differences. Even subdivision also
-  # samples the midpoint of a cubic whose endpoints coincide.
-  let
-    u = a - b * 2 + c
-    v = b - c * 2 + d
-    curvature = max(max(abs(u.x), abs(u.y)), max(abs(v.x), abs(v.y)))
-    steps = min(4096.0, ceil(sqrt(12 * curvature) * 0.5)).int * 2
-  for i in 1 ..< steps:
-    let
-      t = i.float64 / steps.float64
-      s = 1 - t
-    points.add(
-      a * (s * s * s) + b * (3 * s * s * t) + c * (3 * s * t * t) + d * (t * t * t)
-    )
-  points.add(d)
-
-iterator contours*(
-    verbs: openArray[PathVerb], pts: openArray[Point], m: Matrix, points: var seq[Vec]
-): bool =
-  ## Yield each subpath's closed flag with its device coordinates in `points`,
-  ## which leave out the transform's translation. A subpath of one point is yielded
-  ## only when it is closed.
-  var
-    k = 0
-    begun = false # A second close in a row adds no subpath.
-  points.setLen(0)
-  for verb in verbs:
-    case verb
-    of pvMove:
-      if points.len > 1:
-        yield false
-      points.setLen(0)
-      points.add(m.pixel(pts[k]))
-      begun = true
-      inc k
-    of pvLine:
-      points.add(m.pixel(pts[k]))
-      inc k
-    of pvCubic:
-      let start =
-        if points.len == 0:
-          Vec()
-        else:
-          points[^1]
-      points.cubic(start, m.pixel(pts[k]), m.pixel(pts[k + 1]), m.pixel(pts[k + 2]))
-      k += 3
-    of pvClose:
-      if points.len > 1 or (begun and points.len == 1):
-        yield true
-        points.setLen(1)
-      begun = false
-  if points.len > 1:
-    yield false
 
 func isNear(p: Vec): bool {.inline.} =
   # False for NaN too.
@@ -372,10 +318,6 @@ func crossing(a, b: Vec, x: float64): Vec {.inline.} =
     close = if abs(a.x) < abs(b.x): a else: b
   Vec(x: x, y: (close.y - close.x * slope) + x * slope)
 
-func transposed*(v: Vec): Vec {.inline.} =
-  ## Swap the coordinates.
-  Vec(x: v.y, y: v.x)
-
 proc distant(c: var Coverage, a, b: Vec) =
   # Move what lies outside the square a Spot can hold onto its sides, as `cut` does.
   # In between the crossings of the sides the moved line is straight again.
@@ -417,44 +359,185 @@ proc edge*(c: var Coverage, a, b: Vec) {.inline.} =
   else:
     c.distant(a, b)
 
+func corner(c: Coverage, p: Vec): Corner {.inline.} =
+  result = Corner(p: p, near: p.isNear)
+  if result.near:
+    result.at = p.spot(c.origin)
+
+proc join(c: var Coverage, a, b: Corner) {.inline.} =
+  # Add the boundary between two vertices. Neighbours share one, so each is rounded
+  # only once.
+  if c.sided:
+    c.edge(a.p, b.p)
+  elif a.near and b.near:
+    c.line(a.at, b.at)
+  else:
+    c.distant(a.p, b.p)
+
 proc polygon*(c: var Coverage, points: openArray[Vec]) =
   ## Add a contour, including the implicit closing edge of an open fill.
-  var prev = points[^1]
-  if c.sided:
-    for p in points:
-      c.edge(prev, p)
-      prev = p
+  var prev = c.corner(points[^1])
+  for p in points:
+    let next = c.corner(p)
+    c.join(prev, next)
+    prev = next
+
+func initWindow(c: Coverage, place: Vec): Window =
+  # The frame lies at `low` for a vertex that `spot` rounds to zero. A stretch is
+  # left out only where the frame lies within the square a Spot can hold: beyond it
+  # `distant` moves vertices, and one from outside the frame could come to lie in it.
+  let
+    low = Vec(x: -c.origin.x.float64, y: -c.origin.y.float64) * (1 / Pixel.float64)
+    high = low + Vec(x: c.frame.width.float64, y: c.frame.height.float64)
+  Window(place: place, low: low, high: high, culls: low.isNear and high.isNear)
+
+func oneBand(lo, hi: float64): bool {.inline.} =
+  # Whether no boundary between two values in lo .. hi passes a side of the square a
+  # Spot can hold. `distant` works out where one does, which is only roughly right.
+  hi < -Far or lo >= Far or (lo >= -Far and hi < Far)
+
+func lie(c: Coverage, w: Window, q: Curve): Lie =
+  # Where a curve lies, which stays within its control points. Byte for byte:
+  # `line` drops a boundary whose ends both lie above, below or right of the frame, and
+  # one left of the frame adds its height to the first column of each of its rows, where
+  # the heights of a chain of boundaries sum to that of one from end to end.
+  result = lAcross
+  var
+    lo = q[0] + w.place
+    hi = lo
+    sound = true # False for NaN too.
+  for control in q:
+    let p = control + w.place
+    sound = sound and abs(p.x) <= Huge and abs(p.y) <= Huge
+    lo = Vec(x: min(lo.x, p.x), y: min(lo.y, p.y))
+    hi = Vec(x: max(hi.x, p.x), y: max(hi.y, p.y))
+  if sound:
+    let slack = Slack + SlackShare * max(max(-lo.x, hi.x), max(-lo.y, hi.y))
+    lo = lo - Vec(x: slack, y: slack)
+    hi = hi + Vec(x: slack, y: slack)
+    # A clip at an angle moves what lies outside one of its sides, also into the
+    # frame. What lies inside them all, and near, it leaves alone.
+    var moved = c.sided and not (lo.isNear and hi.isNear)
+    if c.sided:
+      for side in c.sides:
+        for control in q:
+          let inside = (control + w.place).dot(side.normal) - side.least
+          moved = moved or not (inside >= slack)
+    if moved:
+      discard
+    elif oneBand(lo.x, hi.x) and (hi.y <= w.low.y or lo.y >= w.high.y):
+      result = lUnseen
+    elif oneBand(lo.y, hi.y) and lo.x >= w.high.x:
+      result = lUnseen
+    elif oneBand(lo.y, hi.y) and hi.x <= w.low.x:
+      result = lLeft
+
+proc stretch(c: var Coverage, w: Window, q: Curve, steps, i0, i1: int) =
+  # Lay the steps after `i0` up to `i1` of a curve. A stretch that cannot cross the
+  # frame costs one look, whatever its steps. Each stretch works out its own first
+  # corner again: handing a corner on would keep the corners of `fill` in memory.
+  template corner(i: int): Corner =
+    c.corner(q.point(i, steps) + w.place)
+
+  inc c.looks
+  if i1 - i0 <= Few or not w.culls:
+    c.looks += i1 - i0
+    var at = corner(i0)
+    for i in i0 + 1 .. i1:
+      let next = corner(i)
+      c.join(at, next)
+      at = next
   else:
-    # Neighbours share a vertex, so round each only once.
-    var
-      near = prev.isNear
-      at =
-        if near:
-          prev.spot(c.origin)
-        else:
-          Spot()
-    for p in points:
-      let
-        wasNear = near
-        last = at
-      near = p.isNear
-      if near:
-        at = p.spot(c.origin)
-      if near and wasNear:
-        c.line(last, at)
-      else:
-        c.distant(prev, p)
-      prev = p
+    case c.lie(w, q.part(i0.float64 / steps.float64, i1.float64 / steps.float64))
+    of lUnseen:
+      discard
+    of lLeft:
+      c.join(corner(i0), corner(i1))
+    of lAcross:
+      let middle = (i0 + i1) div 2
+      c.stretch(w, q, steps, i0, middle)
+      c.stretch(w, q, steps, middle, i1)
 
 proc fill*(
     c: var Coverage,
     verbs: openArray[PathVerb],
     pts: openArray[Point],
-    points: var seq[Vec],
+    m: Matrix,
+    place = Vec(),
 ) =
-  ## Add every contour of a path in page coordinates. `points` is work space.
-  for closed in contours(verbs, pts, c.toPixels, points):
-    c.polygon(points)
+  ## Add every contour of a path that `m`, without its translation, and then the offset
+  ## `place` put on the picture's pixels. An open contour is closed. Each boundary is
+  ## laid as it is made and nothing of the path is kept. Of a curve only the steps that
+  ## can cross the item's frame are worked out, once it takes more than a few. A limit
+  ## on the steps of a path, raising before the work is done, would be the other way
+  ## to bound it: it is not built, as it would refuse a picture that this one draws.
+  let w = c.initWindow(place)
+  var
+    k = 0
+    count = 0 # Vertices of the contour so far.
+    origin, tip: Vec # Its first and its latest vertex, before `place` is added.
+    first, last: Corner
+  template lay(v: Vec) =
+    # Make `v` the next vertex of the contour.
+    let
+      vertex = v
+      next = c.corner(vertex + place)
+    if count == 0:
+      origin = vertex
+      first = next
+    else:
+      c.join(last, next)
+    tip = vertex
+    last = next
+    inc count
+
+  template close() =
+    # Add the closing boundary, which an open contour has as well, and stand on the
+    # first vertex again.
+    if count > 1:
+      c.join(last, first)
+      tip = origin
+      last = first
+      count = 1
+
+  for verb in verbs:
+    case verb
+    of pvMove:
+      close()
+      count = 0
+      lay(m.pixel(pts[k]))
+      inc k
+    of pvLine:
+      lay(m.pixel(pts[k]))
+      inc k
+    of pvCubic:
+      let
+        q = [
+          (if count == 0: Vec() else: tip),
+          m.pixel(pts[k]),
+          m.pixel(pts[k + 1]),
+          m.pixel(pts[k + 2]),
+        ]
+        steps = q.stepCount
+      if steps < 2:
+        lay(q[3])
+      else:
+        # A contour that begins with a curve begins at the end of its first step.
+        let done = if count == 0: 1 else: 0
+        if done == 1:
+          lay(q.point(1, steps))
+        c.stretch(w, q, steps, done, steps)
+        tip = q[3]
+        last = c.corner(tip + place)
+        inc count
+      k += 3
+    of pvClose:
+      close()
+  close()
+
+proc fill*(c: var Coverage, verbs: openArray[PathVerb], pts: openArray[Point]) =
+  ## Add every contour of a path in page coordinates.
+  c.fill(verbs, pts, c.toPixels)
 
 func corners(m: Matrix, b: Box): array[4, Vec] {.inline.} =
   # In order around the box. Infinite sides move to where products stay finite.

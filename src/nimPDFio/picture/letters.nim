@@ -18,7 +18,6 @@ type
     toPixels: Matrix
     view: Box ## The part of the page that shows.
     bounds: seq[Bounds] ## One for each entry of the list's `glyphInfo`.
-    contour: seq[Vec]
     looked*: int ## Letters compared with the view since the start, to bound the work.
     measured*: int ## Outlines bounded since the start.
     filled*: int ## Outlines filled since the start.
@@ -38,7 +37,7 @@ func inkOf*(list: DrawList, item: DrawItem): TextInk =
     of 0, 4:
       if inverse([m[0].float64, m[1], m[2], m[3], 0, 0]).isNone:
         result = tiNothing
-      elif item.paint >= 0:
+      elif item.paint in 0 ..< list.paints.len.int32:
         result = tiFill
     else:
       discard
@@ -78,25 +77,15 @@ proc outlineBox(s: var Letters, list: DrawList, info: int32): Box {.inline.} =
       Bounds(known: true, box: list.box(PathId(list.glyphInfo[info].outline)))
   result = s.bounds[info].box
 
-proc addOutline(
-    s: var Letters,
-    c: var Coverage,
-    list: DrawList,
-    id: PathId,
-    m: Matrix,
-    points: var seq[Vec],
-) =
+proc addOutline(s: Letters, c: var Coverage, list: DrawList, id: PathId, m: Matrix) =
   # Add the contours of an outline that `m` puts on the page.
-  let
-    toPixels = s.toPixels * m
-    # The picture's own translation is left to `c`, so that tiles agree.
-    place = s.toPixels.linear(Vec(x: m[4], y: m[5]))
-  for closed in contours(list.verbs(id), list.points(id), toPixels, points):
-    # `points` has to stay as it is: the next contour can begin at its first point.
-    s.contour.setLen(0)
-    for p in points:
-      s.contour.add(p + place)
-    c.polygon(s.contour)
+  # The picture's own translation is left to `c`, so that tiles agree.
+  c.fill(
+    list.verbs(id),
+    list.points(id),
+    s.toPixels * m,
+    s.toPixels.linear(Vec(x: m[4], y: m[5])),
+  )
 
 proc fill*(
     s: var Letters,
@@ -104,7 +93,6 @@ proc fill*(
     clips: Clips,
     list: DrawList,
     item: DrawItem,
-    points: var seq[Vec],
     rgba: var openArray[byte],
 ): int =
   ## Paint the letters of an item for which `inkOf` gives tiFill through the selected clip,
@@ -132,5 +120,5 @@ proc fill*(
         if box.touches(seen):
           inc s.filled
           clips.begin(c, box.grown(Rounding))
-          s.addOutline(c, list, PathId(outline), m, points)
+          s.addOutline(c, list, PathId(outline), m)
           clips.paint(c, false, rgb, item.alpha, rgba)

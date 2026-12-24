@@ -5,7 +5,11 @@
 ## mask worked out for each item, one kept past its bound, the wrong one let go, a chain
 ## started from the wrong mask, a clip that depends on the tile, a clip of text or a path
 ## that the list lacks when it is not counted, and a mask that does not fit.
-import std/[assertions, math]
+## curveBytes fails when a stretch of a curve left of the frame is left out like one above
+## it, when one outside a clip at an angle is left out, or one that passes a side of the
+## square that pixel coordinates can hold; curveWork when every step of every curve is
+## worked out.
+import std/[assertions, math, random]
 import nimPDFio/[geometry, draw/list, draw/build, picture/picture]
 import nimPDFio/picture/[clipmask, coverage]
 
@@ -343,16 +347,15 @@ block notPainted:
 type Work = object ## The work space and the clips of one picture.
   c: Coverage
   clips: Clips
-  points: seq[Vec]
 
 proc initWork(size = Tile): Work =
-  result = Work(c: initCoverage(size, size, IdentityMatrix), points: @[])
+  result = Work(c: initCoverage(size, size, IdentityMatrix))
   result.clips = initClips(result.c)
 
 proc cost(w: var Work, list: DrawList, id: ClipId): int =
   ## The steps to select a clip. One that is kept costs none.
   let before = w.c.steps
-  doAssert w.clips.select(w.c, list, id, w.points)
+  doAssert w.clips.select(w.c, list, id)
   result = w.c.steps - before
 
 block inTurns:
@@ -377,7 +380,7 @@ block inTurns:
         doAssert w.cost(list, WholePage) == 0
       let before = w.c.steps
       w.clips.begin(w.c, item.box)
-      w.c.fill(list.verbs(PathId(item.data)), list.points(PathId(item.data)), w.points)
+      w.c.fill(list.verbs(PathId(item.data)), list.points(PathId(item.data)))
       w.clips.paint(w.c, false, [0'u8, 0, 0], 1, rgba)
       if clipped:
         painting += w.c.steps - before
@@ -500,7 +503,7 @@ block manyRectangles:
     c = initCoverage(Size, Size, IdentityMatrix)
     rgba = newSeq[byte](4 * Size * Size)
   c.begin(c.pixels)
-  c.fill(fills.verbs(path), fills.points(path), w.points)
+  c.fill(fills.verbs(path), fills.points(path))
   c.paint(false, [0'u8, 0, 0], 1, rgba)
   doAssert w.cost(under, id) <= c.steps + Size, "a clip costs what its fill does"
 
@@ -530,3 +533,151 @@ block emptyBoxes:
     c.everywhere()
     c.paint(false, [255'u8, 0, 0], 1, rgba)
     doAssert rgba.isBlank, "an empty clip shows nothing"
+
+# Curves far enlarged
+
+proc ring(b: var DrawBuilder, curves: int, radius: float64) =
+  ## A closed ring of curves that bulge outwards by a tenth of the radius.
+  template on(r, angle: float64): Point =
+    at(r * cos(angle), r * sin(angle))
+
+  b.moveTo(on(radius, 0.0))
+  for i in 0 ..< curves:
+    let
+      a = 2 * PI * i.float64 / curves.float64
+      step = 2 * PI / curves.float64
+    b.cubicTo(
+      on(1.1 * radius, a + step / 3),
+      on(1.1 * radius, a + 2 * step / 3),
+      on(
+        radius,
+        if i == curves - 1:
+          0.0
+        else:
+          a + step,
+      ),
+    )
+  b.closePath()
+
+block curveBytes:
+  # A path is laid curve by curve, and of a curve only what can cross the frame. Each
+  # mask is held against that of the same contours unrolled whole: no byte may differ,
+  # at any scale, under a clip at an angle, or past what a pixel coordinate can hold.
+  const Scales = [1.0, 40, 1e3, 1e6, 1e8, 1e11, 1e27]
+  var
+    rng = initRand(2026)
+    points, placed: seq[Vec] = @[]
+    unrolled, looked: array[bool, int] # Without and under a clip at an angle.
+  for round in 0 ..< 240:
+    template anywhere(): Point =
+      at(rng.rand(-60.0 .. 60.0), rng.rand(-60.0 .. 60.0))
+
+    var
+      b = initDrawBuilder(Page)
+      closed = false
+    for contour in 0 .. rng.rand(2):
+      if not closed or rng.rand(2) > 0: # A contour can go on from a closed one.
+        b.moveTo(anywhere())
+      for segment in 0 .. rng.rand(3):
+        if rng.rand(2) == 0:
+          b.lineTo(anywhere())
+        else:
+          b.cubicTo(anywhere(), anywhere(), anywhere())
+      closed = rng.rand(1) == 0
+      if closed:
+        b.closePath()
+    let
+      id = b.endPath()
+      list = b.finish()
+      scale = Scales[round mod Scales.len]
+      turn = rng.rand(-3.0 .. 3.0)
+      (co, si) = (cos(turn) * scale, sin(turn) * scale)
+      aim =
+        # The frame shows the page's origin, a vertex of the path, or any place.
+        if scale > 1e20:
+          at(0, 0)
+        elif round mod 2 == 0:
+          list.points(id)[rng.rand(list.points(id).high)]
+        else:
+          anywhere()
+      m = [
+        co,
+        si,
+        -si,
+        co,
+        Size / 2 - (co * aim.x - si * aim.y),
+        Size / 2 - (si * aim.x + co * aim.y),
+      ]
+      place =
+        if round mod 4 == 0:
+          Vec(x: rng.rand(-90.0 .. 90.0), y: rng.rand(-90.0 .. 90.0))
+        else:
+          Vec()
+      left = rng.rand(Size - 2)
+      top = rng.rand(Size - 2)
+      area = PixelBox(
+        left: left,
+        top: top,
+        right: rng.rand(left + 1 .. Size),
+        bottom: rng.rand(top + 1 .. Size),
+      )
+      reach = rng.rand(1.0 .. 400.0) / (if round mod 3 == 0: 1.0 else: scale)
+      clip =
+        Box(x0: aim.x - reach, y0: aim.y - reach, x1: aim.x + reach, y1: aim.y + reach)
+      evenOdd = round mod 5 == 0
+    var c = initCoverage(Size, Size, m)
+    for sided in [false, true]:
+      var masks: array[2, seq[byte]]
+      for whole in [false, true]:
+        if sided:
+          c.begin(area, clip)
+        else:
+          c.begin(area)
+        if whole:
+          for closed in contours(list.verbs(id), list.points(id), m, points):
+            placed.setLen(0)
+            for p in points:
+              placed.add(p + place)
+            c.polygon(placed)
+            unrolled[sided] += points.len
+        else:
+          let before = c.looks
+          c.fill(list.verbs(id), list.points(id), m, place)
+          looked[sided] += c.looks - before
+        masks[whole.ord] = newSeq[byte](area.width * area.height)
+        for value in masks[whole.ord].mitems:
+          value = 255
+        c.lower(evenOdd, masks[whole.ord])
+      doAssert masks[0] == masks[1],
+        "a path laid curve by curve is the path unrolled: round " & $round &
+          (if sided: " under a clip at an angle" else: "")
+  doAssert 2 * looked[false] < unrolled[false],
+    "most steps of curves far enlarged are left out"
+  doAssert looked[true] < unrolled[true],
+    "inside a clip at an angle steps are left out too"
+
+block curveWork:
+  # 4,096 curves of 8,192 steps each at this scale: a curve costs its steps near the
+  # tile and one look at the rest, for a fill and for a clip, wherever the tile lies.
+  const
+    Curves = 4096
+    Scale = 1e8
+    Small = 8
+  var b = initDrawBuilder(Page)
+  b.ring(Curves, 50)
+  let
+    id = b.endPath()
+    clip = b.addClip(WholePage, ckPath, Page, data = id.int32)
+    list = b.finish()
+  for (x, y) in [(50.0, 0.0), (45.0, 45.0), (0.0, 0.0)]:
+    # On, beside and inside the ring.
+    var
+      c = initCoverage(Small, Small, [Scale, 0, 0, Scale, 4 - Scale * x, 4 - Scale * y])
+      clips = initClips(c)
+    c.begin(c.pixels)
+    c.fill(list.verbs(id), list.points(id))
+    c.clear()
+    doAssert c.looks < 2 * Curves, "a curve beside the tile costs one look"
+    let before = c.looks
+    doAssert clips.select(c, list, clip)
+    doAssert c.looks - before < 2 * Curves, "a clip costs what its fill does"

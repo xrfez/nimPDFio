@@ -13,6 +13,8 @@
 ## vertical: the origin of a vertical glyph left out
 ## reopened: a contour moved in place, so that the next one begins elsewhere
 ## work: a blank filled, letters beside the view or the clip filled, bounds not kept
+## farCurves: every step of every curve of a letter worked out
+## modes: a paint that the list lacks taken for one
 import std/[assertions, math]
 import nimPDFio/[geometry, limits, objects, reader]
 import nimPDFio/doc/pages
@@ -356,9 +358,10 @@ block modes:
     [Glyph(x: 40, y: 40, info: info)], clip = b.addClip(WholePage, ckText, Page)
   )
   b.addItem(DrawItem(kind: dkGlyphs, box: Page, data: 7))
+  b.addItem(DrawItem(kind: dkGlyphs, box: Page, data: 0, paint: 99, alpha: 1))
   let img = b.finish().paint()
-  doAssert img.skipped[dkGlyphs] == 3 and img.rgba.ink == 0,
-    "a pattern, a clip of text and a run that is not there"
+  doAssert img.skipped[dkGlyphs] == 4 and img.rgba.ink == 0,
+    "a pattern, a clip of text, a run that is not there and a paint that is not there"
 
 block vertical:
   var b = initDrawBuilder(Page)
@@ -473,13 +476,12 @@ block work:
     c = initCoverage(Tile, Tile, IdentityMatrix)
     clips = initClips(c)
     letters = initLetters(IdentityMatrix, Box(x1: Tile, y1: Tile))
-    points: seq[Vec] = @[]
     rgba = newSeq[byte](4 * Tile * Tile)
     filled: seq[int] = @[]
   for i, item in list.items:
     let before = letters.filled
-    doAssert clips.select(c, list, item.clip, points)
-    doAssert letters.fill(c, clips, list, item, points, rgba) == 0
+    doAssert clips.select(c, list, item.clip)
+    doAssert letters.fill(c, clips, list, item, rgba) == 0
     doAssert letters.looked == (i + 1) * 170_000
     filled.add(letters.filled - before)
   doAssert filled[0] in 160 .. 14 * 16, "only the letters of the tile are filled"
@@ -487,3 +489,41 @@ block work:
   doAssert filled[2] in 4 .. 12, "only the letters that the clip can show are filled"
   doAssert letters.measured == 4, "each outline is bounded once"
   doAssert c.steps < 40 * letters.filled, "a letter costs its own rows"
+
+block farCurves:
+  # A letter of 4,096 curves that take 8,192 steps each at this scale, on a tile of
+  # 8 x 8 pixels at its edge: it costs a look a curve and keeps nothing.
+  const
+    Curves = 4096
+    Scale = 1e8
+    Small = 8
+  var b = initDrawBuilder(Page)
+  b.moveTo(at(0.5, 0))
+  for i in 0 ..< Curves:
+    let
+      a = 2 * PI * i.float64 / Curves
+      step = 2 * PI / Curves
+    b.cubicTo(
+      at(0.55 * cos(a + step / 3), 0.55 * sin(a + step / 3)),
+      at(0.55 * cos(a + 2 * step / 3), 0.55 * sin(a + 2 * step / 3)),
+      if i == Curves - 1:
+        at(0.5, 0)
+      else:
+        at(0.5 * cos(a + step), 0.5 * sin(a + step)),
+    )
+  b.closePath()
+  let ring = b.addGlyphInfo(GlyphInfo(outline: b.endPath().int32))
+  b.addText([Glyph(info: ring)], [100'f32, 0, 0, 100], right = Point(x: 100))
+  let
+    list = b.finish()
+    m = [Scale, 0, 0, Scale, 4 - Scale * 50, 4]
+  var
+    c = initCoverage(Small, Small, m)
+    clips = initClips(c)
+    letters = initLetters(m, Box(x0: 49, y0: -1, x1: 51, y1: 1))
+    rgba = newSeq[byte](4 * Small * Small)
+  doAssert clips.select(c, list, list.items[0].clip)
+  doAssert letters.fill(c, clips, list, list.items[0], rgba) == 0 and letters.filled == 1
+  doAssert c.looks < 2 * Curves, "a curve of a letter beside the tile costs one look"
+  doAssert rgba.ink > 0 and rgba[3] == 255 and rgba[^1] == 255,
+    "the tile lies in the letter"
