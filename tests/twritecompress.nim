@@ -9,8 +9,9 @@
 ## with "peak of 10371264 bytes for a page of 4600000".
 
 import std/[assertions, strutils]
+import checksums/md5
 import nimPDFio
-import nimDeflate/[adler32, inflate, deflate]
+import nimDeflate/[inflate, deflate]
 
 const Sheet = PageSize(width: 612, height: 792)
 
@@ -141,5 +142,6 @@ block sameBytes:
   let pdf = written([page, page], 1)
   doAssert pdf == written([page, page], 1)
   # Pinned, so that every platform must give these very bytes.
-  let pinned = (pdf.len, adler32(pdf.bytesOf))
-  doAssert pinned == (1364, 3538033225'u32), "other bytes: " & $pinned
+  let pinned = (pdf.len, getMD5(pdf))
+  doAssert pinned == (1364, "2e69f4a5ed53ad35df0e13139cb61cd7"),
+    "other bytes: " & $pinned

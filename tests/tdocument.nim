@@ -29,6 +29,8 @@
 ## leaves out, where a NUL made `finish` raise, its longest name and the name of a font
 ## without one (fontNames). Looking for the page's pictures after its fonts left the font of
 ## a refused page in the file (refusedPageLeavesNoFont).
+## Taking the tag of a subset from the first four bytes of its file alone gave two subsets
+## one tag (subsetTags).
 ## Characters that share a glyph all copied as the lowest one. Removed one at a time: the rank
 ## in `unicodeMap` and naming a glyph of two ranks once in the font below (sharedGlyphs); the
 ## glyphs of the further ranks in the font file (sharedGlyphAlone); taking back the glyphs of
@@ -839,6 +841,18 @@ block refusedPageLeavesNoFont:
   doc.addPage(Sheet, "")
   doc.finish()
   doAssert doc.take() == fileOf([Content()])
+
+block subsetTags:
+  proc tagOf(text: string): string =
+    ## The six letters before the name of the font in a file that shows `text`.
+    let pdf = fileOf([shows(face, text)])
+    let start = pdf.find("/FontName/") + "/FontName/".len
+    result = pdf[start ..< pdf.find('+', start)]
+
+  doAssert tagOf("A") == tagOf("A")
+  doAssert tagOf("A") != tagOf("B"), "two subsets share a tag"
+  # Pinned, so that every platform must give these very letters.
+  doAssert tagOf("A") == "VIGHHI", "other tag: " & tagOf("A")
 
 block fontNames:
   proc named(name: string): string =

@@ -119,6 +119,7 @@ proc startExample(example: Example, dir: string): Process =
     "--hints:off",
     "--warnings:off",
     "--path:" & Root / "src",
+    "--path:" & Root / "deps" / "checksums" / "src",
     "--path:" & Root / "deps" / "nimdeflate" / "src",
     "--path:" & Root / "deps" / "nimjpegio" / "src",
     "--nimcache:" & dir / "cache",
