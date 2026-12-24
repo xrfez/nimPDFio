@@ -43,6 +43,7 @@ or names a file that is gone.
 - `src/nimPDFio/fonts/glyf.nim` reads the outlines of TrueType glyphs.
 - `src/nimPDFio/fonts/ttsubset.nim` cuts a TrueType font down to the glyphs used.
 - `src/nimPDFio/fonts/cff.nim` reads the structure of CFF fonts: names, CIDs, codes and where the glyph programs lie.
+- `src/nimPDFio/fonts/charstring2.nim` reads the outlines of CFF glyphs.
 - `src/nimPDFio/fonts/cffdata.nim` holds the strings, charsets and encodings that all CFF fonts share.
 - `src/nimPDFio/fonts/outline.nim` defines what the outline of a glyph is, for every kind of font.
 - `src/nimPDFio/fonts/std14.nim` looks up names and metrics of the 14 standard fonts.
