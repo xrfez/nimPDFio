@@ -12,7 +12,9 @@
 ## - conditions: of the lists of programs that a font has for different devices, the first one
 ##   counts;
 ## - the hints and the widths outside of the glyphs' programs, and what a multiple master font
-##   says of its designs.
+##   says of its designs;
+## - words in a string, a procedure or a comment. A string or a procedure that never ends does
+##   not hide what follows it.
 ## The programs themselves are not run or checked either.
 
 import std/[algorithm, options, tables]
@@ -147,14 +149,31 @@ proc joinDigits(text: var string, start: int) =
   text.setLen size
 
 proc findEncrypted(s: var Scanner): Slice[int] =
-  ## Returns where the words `currentfile eexec` stand, and moves behind them.
-  result = NoBytes
+  ## Returns where the words `currentfile eexec` stand, and moves behind them. A pair inside
+  ## a string or a procedure is not the font's. A group that does not end before the last pair
+  ## does not hide it: cipher text can hold a `)` or `}` that is not the group's end.
+  let start = s.pos
+  var bound = -1
   var before = s.next
-  while before.kind != tkEnd and result.len == 0:
+  while before.kind != tkEnd:
     let token = s.next
     if s.isWord(before, "currentfile") and s.isWord(token, "eexec"):
-      result = before.start .. token.bytes.b
+      bound = before.start
     before = token
+  s.moveTo(start, s.stop)
+  result = NoBytes
+  if bound >= 0:
+    before = s.next
+    while before.kind != tkEnd and result.len == 0:
+      if before.start < bound:
+        if s.isMark(before, '('):
+          s.skipGroup(before, bound)
+        elif s.isMark(before, '{'):
+          s.skipGroup(before, bound)
+      let token = s.next
+      if s.isWord(before, "currentfile") and s.isWord(token, "eexec"):
+        result = before.start .. token.bytes.b
+      before = token
   if result.len == 0:
     raise syntaxError(s.pos, "Type 1 font without eexec")
 
@@ -306,12 +325,17 @@ proc readCodes(s: var Scanner, names: var CodeNames, count: int): bool =
       s.skipGroup token
 
 proc readNameList(s: var Scanner, names: var CodeNames): bool =
-  ## Reads the rest of `[/.notdef /A]`. Returns whether it is sound.
+  ## Reads the rest of `[/.notdef /A]`. Returns whether it is sound. A name inside a string
+  ## or a procedure is not a code.
   result = true
   var code = 0
   var token = s.next
   while token.kind != tkEnd and not s.isMark(token, ']') and not s.isWord(token, "def"):
-    if token.kind == tkName and code < names.len:
+    if s.isMark(token, '('):
+      s.skipGroup token
+    elif s.isMark(token, '{'):
+      s.skipGroup token
+    elif token.kind == tkName and code < names.len:
       names.setName(code, s[token])
       inc code
     else:

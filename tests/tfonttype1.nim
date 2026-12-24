@@ -2,6 +2,10 @@
 ## Before the module existed, importing it failed. Removing any one check of the modules type1
 ## and type1scan breaks a case below.
 ##
+## Taking `currentfile eexec` inside a string or a procedure for the real one refused a sound
+## font (no glyphs). Taking a name out of a string or a procedure in an encoding array stored
+## it as a code: `(see /Euro)` made code 1 Euro, not B.
+##
 ## Where Poppler and MuPDF both draw a glyph for an odd font, the case expects that glyph.
 ## Where both give the font up, it expects what the font still says, and that it is told.
 
@@ -140,6 +144,17 @@ block formsOfTheFile:
     clear.replace("currentfile eexec", "currentfile\r\n eexec") & second, "ABCD"
   check "eexec in a comment and a string",
     "% currentfile eexec here\n/N (or eexec here) def\n" & clear & second, "ABCD"
+  check "string before eexec",
+    "/Notice (see currentfile eexec below) readonly def\n" & clear & second, "ABCD"
+  check "procedure before eexec",
+    "/P {currentfile eexec} def\n" & clear & second, "ABCD"
+  check "nested parentheses before eexec",
+    "/Notice ((see currentfile eexec below)) readonly def\n" & clear & second, "ABCD"
+  check "procedure around a string before eexec",
+    "/P {(currentfile eexec)} def\n" & clear & second, "ABCD"
+  # A group that never ends must not hide the real pair: the search goes on.
+  check "unclosed string before eexec", "(see below\n" & clear & second, "ABCD"
+  check "unclosed procedure before eexec", "{see below\n" & clear & second, "ABCD"
   check "no first line", clear.substr(clear.find('\n') + 1) & second, "ABCD"
   refused "no blank after eexec", clear[0 .. ^2] & second, "without eexec"
   refused "second part not encrypted", clear & Small.privateText
@@ -420,6 +435,28 @@ block builtInEncoding:
   check "in a comment", withEncoding(own & "% /Encoding StandardEncoding def\n"), "B---"
   check "in a procedure",
     withEncoding(own & "/P {{} (}) /Encoding StandardEncoding def} def\n"), "B---"
+  check "in nested parentheses",
+    withEncoding(own & "/N ((/Encoding StandardEncoding def)) def\n"), "B---"
+
+  # A name inside a string or a procedure is not a code. Code 1 is B, not Euro.
+  proc nameAt(encoding: string, code: int, want: string) =
+    var parts = Small
+    parts.glyphs.add ("Euro", "EE")
+    parts.charstringsHead = parts.charstringsHead.replace("5 dict", "6 dict")
+    parts.encoding = encoding
+    let font = parseType1(type1Font(parts), NoLimit)
+    let got = font.glyphName(font.glyphOf(byte(code)))
+    doAssert got == want, encoding & ": code " & $code & " is " & got
+    doAssert font.damagedParts == @[], encoding & ": " & $font.damagedParts
+
+  let listed = "/Encoding [/.notdef "
+  nameAt(listed & "(see /Euro) /B] def\n", 1, "B")
+  nameAt(listed & "{/Euro} /B] def\n", 1, "B")
+  nameAt(listed & "(see (/Euro)) /B] def\n", 1, "B")
+  nameAt(listed & "(see \\) /Euro) /B] def\n", 1, "B")
+  nameAt(listed & "(see ]) /B] def\n", 1, "B")
+  nameAt(listed & "{]} /B] def\n", 1, "B")
+  nameAt(listed & "% /Euro\n/B] def\n", 1, "B")
 
 block namesOfKnownEncodings:
   func has(encoding: string, code: int, name: string): bool =
@@ -475,6 +512,18 @@ block clearKeys:
   doAssert read(Small.box, "/FontBBox [1 2 3 4 5] def\n", "FontBBox").yMax == 4
   let blend = "/Blend 3 dict dup begin /FontBBox{{1 2}{3 4}{5 6}{7 8}}def end def\n"
   doAssert read(Small.box, Small.box & blend).yMax == 900.5
+  # A key in a string, nested parentheses, a procedure or a comment is not the font's.
+  for hidden in [
+    "/N (/FontMatrix [2 0 0 2 0 0] def) def\n",
+    "/N ((/FontMatrix [2 0 0 2 0 0] def)) def\n",
+    "/N {/FontMatrix [2 0 0 2 0 0] def} def\n", "% /FontMatrix [2 0 0 2 0 0] def\n",
+  ]:
+    doAssert read(Small.matrix, Small.matrix & hidden).fontMatrix[0] == 0.001, hidden
+  for hidden in [
+    "/N (/FontBBox [1 2 3 4] def) def\n", "/N ((/FontBBox [1 2 3 4] def)) def\n",
+    "/N {/FontBBox [1 2 3 4] def} def\n", "% /FontBBox [1 2 3 4] def\n",
+  ]:
+    doAssert read(Small.box, Small.box & hidden).yMax == 900.5, hidden
 
   for text in ["", "/FontName (Ann) def\n", "/FontName / def\n"]:
     doAssert read(Small.fontName, text, "FontName").fontName == "", text

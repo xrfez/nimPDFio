@@ -7,17 +7,18 @@ import std/[math, options, parseutils, strutils]
 
 type
   TokenKind* = enum
+    ## A name, a word, a mark, or the end of the text.
     tkEnd ## The scanner has reached its end.
     tkName ## `/A`
     tkWord ## `def`, `array`, `12` or `8#101`
     tkMark ## One of `( ) < > [ ] { }`
 
-  Token* = object
+  Token* = object ## One token and where its characters stand.
     kind*: TokenKind
     start*: int ## Where the token begins. A name begins with its slash.
     bytes*: Slice[int] ## Where its characters stand, those of a name without the slash.
 
-  Scanner* = object
+  Scanner* = object ## Reads the text of a Type 1 font one token at a time.
     text*: string
     pos*: int ## Where the next token is looked for.
     stop: int ## The scanner does not look at this byte, nor at any after it.
@@ -26,13 +27,14 @@ type
       ## searched for its end then: each search could read all of the text.
 
 const
-  Blanks* = {'\0', '\t', '\n', '\f', '\r', ' '}
+  Blanks* = {'\0', '\t', '\n', '\f', '\r', ' '} ## Characters passed over between tokens.
   BlanksOrComment = Blanks + {'%'}
   LineEnds = {'\n', '\r'}
   Marks = {'(', ')', '<', '>', '[', ']', '{', '}'}
   Regular = AllChars - Blanks - Marks - {'/', '%'}
 
 func stop*(s: Scanner): int {.inline.} =
+  ## The first byte the scanner does not read.
   s.stop
 
 proc moveTo*(s: var Scanner, pos, stop: int) =
@@ -77,12 +79,15 @@ func has(s: Scanner, token: Token, text: string): bool =
   s.text.toOpenArray(token.bytes.a, token.bytes.b) == text.toOpenArray(0, text.high)
 
 func isWord*(s: Scanner, token: Token, word: string): bool =
+  ## Whether `token` is the word `word`.
   token.kind == tkWord and s.has(token, word)
 
 func isName*(s: Scanner, token: Token, name: string): bool =
+  ## Whether `token` is the name `name`, without its slash.
   token.kind == tkName and s.has(token, name)
 
 func isMark*(s: Scanner, token: Token, mark: char): bool =
+  ## Whether `token` is the mark `mark`.
   token.kind == tkMark and s.text[token.start] == mark
 
 func integer*(s: Scanner, token: Token): Option[int] =
@@ -175,11 +180,16 @@ proc skipProcedure(s: var Scanner): bool =
   if not result:
     s.pos = start
 
-proc skipGroup*(s: var Scanner, mark: Token) =
+proc skipGroup*(s: var Scanner, mark: Token, bound = -1) =
   ## Moves past the string or the procedure that begins with `mark`, the token read last.
-  ## Does nothing for other marks, and for a group that does not end.
+  ## Does nothing for other marks, and for a group that does not end. When `bound` is at
+  ## least 0, a group that does not end before that byte is left unread.
   if not s.unclosed:
+    let stop = s.stop
+    if bound in 0 ..< stop:
+      s.stop = bound
     if s.isMark(mark, '('):
       s.unclosed = not s.skipString
     elif s.isMark(mark, '{'):
       s.unclosed = not s.skipProcedure
+    s.stop = stop
