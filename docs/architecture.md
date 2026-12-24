@@ -71,5 +71,9 @@ decoding comes from nimJPEGio.
 
 - `src/nimPDFio/lexer.nim` reads tokens from PDF bytes.
 - `src/nimPDFio/parser.nim` parses one PDF object from bytes.
+- `src/nimPDFio/reader.nim` opens a file held in memory and loads its objects.
+- `src/nimPDFio/xref.nim` reads the cross-reference tables and trailers of a file.
+- `src/nimPDFio/repair.nim` rebuilds the table of a damaged file from its objects.
+- `src/nimPDFio/streamdata.nim` finds where the data of a stream starts and ends.
 - `src/nimPDFio/paint/functions.nim` evaluates the functions stored in PDF files.
 - `src/nimPDFio/paint/calculator.nim` runs the calculator programs of type 4 functions.

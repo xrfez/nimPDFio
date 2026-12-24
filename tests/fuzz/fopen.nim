@@ -1,0 +1,161 @@
+## Opens a file and loads every object its tables list.
+##
+## Build with Clang, --noMain:on, --panics:on, -d:noSignalHandler, -d:useMalloc,
+## and -fsanitize=fuzzer,address,undefined in both --passC and --passL.
+## For seed generation, use a normal Nim C build with -d:fuzzSeeds.
+## Run the seed generator with a corpus directory.
+## Run with -max_len=16384 -timeout=5.
+
+import std/[assertions, importutils, options, strutils]
+import nimPDFio/[document, filewriter, limits, objects, reader, xref]
+
+privateAccess(PdfReader)
+privateAccess(XrefTable)
+privateAccess(XrefEntry)
+
+proc objectsSeed(): string =
+  ## A file with every kind of object and streams with direct and indirect lengths.
+  var w = initPdfWriter()
+  let root = w.reserve()
+  var dict: PdfDict
+  dict["Name"] = toPdf(PdfName("A B"))
+  dict["Values"] = toPdf(@[toPdf(), toPdf(true), toPdf(-7), toPdf(0.5), toPdf("(\\")])
+  dict["Self"] = toPdf(root)
+  w.put(root, toPdf(dict))
+  let text = w.add(toPdf(PdfDict(), "BT ET"))
+  discard w.add(toPdf(text))
+  w.finish(root, text)
+  result = w.take()
+
+proc updatedSeed(): string =
+  ## A file with an update that replaces one object and frees another.
+  result = objectsSeed()
+  let prev = result.rfind("\nxref\n") + 1
+  let first = result.len
+  result.add "1 0 obj\n<</Length 3 0 R>>\nstream\r\nabc\r\nendstream\nendobj\n"
+  let table = result.len
+  result.add "xref\n1 2\n" & align($first, 10, '0') & " 00000 n \n0000000000 00001 f \n"
+  result.add "trailer\n<</Size 4/Root 1 0 R/Prev " & $prev & ">>\n"
+  result.add "startxref\n" & $table & "\n%%EOF\n"
+
+proc pageSeed(): string =
+  var d = initPdfDocument("Title")
+  d.addPage(PageSize(width: 10, height: 20), "0 0 m")
+  d.finish()
+  result = d.take()
+
+proc openSeeds*(): seq[string] =
+  ## Small files made by the writer.
+  @[objectsSeed(), updatedSeed(), pageSeed()]
+
+proc tryOpen(data: string, options: PdfLimits): Option[PdfReader] {.raises: [].} =
+  try:
+    result = some(openPdf(data, options))
+  except PdfError:
+    result = none(PdfReader)
+
+proc tryLoad(
+    r: var PdfReader, at: PdfRef, follow: bool
+): Option[PdfObject] {.raises: [].} =
+  try:
+    result = some(
+      if follow:
+        r.resolve(toPdf(at))
+      else:
+        r.load(at)
+    )
+  except PdfError:
+    result = none(PdfObject)
+
+func same(a, b: Option[PdfObject]): bool {.raises: [].} =
+  # Object equality has a recursive forward declaration without an effect.
+  {.cast(raises: []).}:
+    result = a.isSome == b.isSome and (a.isNone or a.get == b.get)
+
+proc checkExtraEntry(data: string, sound: var PdfReader) {.raises: [].} =
+  ## Adds an entry in use that leads to some byte of the file. No other object changes.
+  var crowded = tryOpen(data, PdfLimits())
+  doAssert crowded.isSome
+  let known = sound.table.entries
+  let num =
+    if known.len > 0:
+      known[^1].num
+    else:
+      0
+  if num < high(int32):
+    # Bytes and length together choose the place, so that changed files try others.
+    var place = data.len
+    for c in data:
+      place = (place * 31 + ord(c)) mod (data.len + 1)
+    let extra = XrefEntry(
+      num: num + 1, inUse: true, offset: int64(max(0, place - sound.table.base))
+    )
+    crowded.get.table.entries.add extra
+    for entry in known:
+      let at = PdfRef(num: entry.num, gen: uint16(entry.gen and 0xFFFF))
+      doAssert same(sound.tryLoad(at, false), crowded.get.tryLoad(at, false)),
+        "the entry of another object changed an object"
+    doAssert crowded.get.notes.len == 0, "the entry of another object added a note"
+
+proc checkOpen*(data: string) {.raises: [].} =
+  ## Only a PDF error may stop opening or loading, what a reader keeps must not change
+  ## what it returns, and one more entry must not change a sound file.
+  var opened = tryOpen(data, PdfLimits())
+  var forgetful = tryOpen(data, PdfLimits(maxCachedBytes: 0))
+  doAssert opened.isSome == forgetful.isSome
+  if opened.isSome:
+    var notesOnce = 0
+    # The first pass can meet an entry that has the table corrected. Then all is settled.
+    var settled: seq[Option[PdfObject]] = @[]
+    for pass in 1 .. 3:
+      var i = 0
+      # A copy, as loading can correct the table.
+      let entries = opened.get.table.entries
+      for entry in entries:
+        for follow in [false, true]:
+          let at = PdfRef(num: entry.num, gen: uint16(entry.gen and 0xFFFF))
+          let value = opened.get.tryLoad(at, follow)
+          doAssert same(value, forgetful.get.tryLoad(at, follow)),
+            "cache changed a value"
+          if pass == 2:
+            settled.add value
+          elif pass == 3:
+            doAssert same(value, settled[i]), "loading again changed a value"
+          inc i
+      if pass == 2:
+        notesOnce = opened.get.notes.len
+    doAssert opened.get.notes.len == notesOnce, "loading again added a note"
+    doAssert opened.get.notes == forgetful.get.notes
+    # With an entry that leads nowhere, one more can change what the scan makes of it.
+    if notesOnce == 0 and not opened.get.scanned:
+      checkExtraEntry(data, opened.get)
+
+func pointedAtLastTable*(data: string): string =
+  ## Adds a `startxref` that is right, so that a changed length does not hide the rest.
+  let start = data.rfind("\nxref") + 1 - max(data.find("%PDF-"), 0)
+  data & "\nstartxref\n" & $start & "\n%%EOF\n"
+
+when isMainModule:
+  when defined(fuzzSeeds):
+    import std/[os, syncio]
+    let corpus = paramStr(1)
+    createDir(corpus)
+    for i, seed in openSeeds():
+      writeFile(corpus / ("open-" & $i), seed)
+  else:
+    proc initialize(
+        argc: ptr cint, argv: ptr cstringArray
+    ): cint {.cdecl, exportc: "LLVMFuzzerInitialize".} =
+      {.emit: "N_CDECL(void, NimMain)(void); NimMain();".}
+      result = 0
+
+    proc testOneInput(
+        data: ptr UncheckedArray[byte], len: csize_t
+    ): cint {.cdecl, exportc: "LLVMFuzzerTestOneInput", raises: [].} =
+      let size = int(len)
+      var file = newString(size)
+      if size > 0:
+        copyMem(addr file[0], data, size)
+      checkOpen(file)
+      checkOpen(pointedAtLastTable(file))
+      result = 0

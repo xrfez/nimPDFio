@@ -1,5 +1,164 @@
 # Reading PDF data
 
+## Opening a file
+
+Import `nimPDFio/reader` and pass the bytes of a whole file to `openPdf`. The
+library opens no file itself, and the reader takes ownership of the bytes.
+A `PdfReader` can be moved or passed to a proc. Copying one is a compile-time error.
+A program that reads a file passes the file's bytes:
+
+```nim fragment
+import nimPDFio/reader
+
+var r = openPdf(readFile("report.pdf"))
+```
+
+The example makes its page in memory instead, so it runs as it stands and touches
+no file:
+
+```nim
+import nimPDFio
+import nimPDFio/reader
+
+var made = initPdfDocument(title = "Report")
+made.addPage(PageSize(width: 612, height: 792), "")
+made.finish()
+
+var r = openPdf(made.take())
+let catalog = r.resolve(r.trailer["Root"])
+for note in r.notes:
+  echo note.num, ": ", note.what
+```
+
+`openPdf` reads the header, the cross-reference tables and the trailers.
+`trailer` borrows the newest trailer. `load(ref)` returns one object, or null for
+an object that is free or absent or has another generation. `resolve(value)` returns
+the value itself, or follows it through up to `maxReferenceHops` references.
+
+A stream comes back with its data as stored in the file, still encoded. Its
+dictionary has no `/Length`, because the length of `streamData` says it. The
+writer adds the entry again.
+
+The reader budgets parsed objects and their allocated cache slots against
+`maxCachedBytes`, which defaults to 64 MiB. It empties the cache when the next
+object would exceed that budget. The data of a
+stream is copied from the file at each `load`.
+
+### Updates and tables
+
+The `/Prev` chain is followed through up to `maxPrevHops` older tables. The newest
+entry of an object wins, and within one table the first. Linearized files are read
+the same way. `/Size` is not consulted. Only entries that are in the file take
+memory, whatever number of them a table claims.
+
+Up to 1,024 bytes may precede the header, and offsets in the file count from the
+header. The `offset` of a `PdfSyntaxError` counts from the start of the bytes given
+to `openPdf`.
+
+Tables are read as written. The last `startxref` must lie in the last 2,048 bytes.
+It and each `/Prev` must lead to the keyword `xref`, with at most 16 bytes of white
+space or comments before it, and entries keep the numbers their table gives them. A
+table is never looked for in another place. A file whose tables cannot be read so is a
+damaged file.
+
+### Damaged files
+
+The table of a damaged file is rebuilt from the objects themselves. One scan over the
+whole file finds every object by its header, `n g obj`, and every trailer. It takes time
+and memory in step with the size of the file. A sound file is never scanned. The scan has
+two causes:
+
+- The tables cannot be read when the file is opened, or exceed a limit. All of them are
+  then left aside. Every object counts, also one that an update had freed.
+- An entry leads to no object, or to another one, when an object is loaded. This has the
+  file scanned once. Only wrong entries are corrected, and the trailer stays. An object
+  that is free or absent in the table can be loaded from then on if an entry of another
+  number leads to it, as in a table that numbers its first entry 1 instead of 0. Before
+  the scan it is null.
+
+What the scan takes from the file:
+
+- The last object of a number counts. One that the end of the file cuts does not replace
+  a whole one.
+- Headers inside strings, comments and streams do not count. A stream ends where its
+  `/Length` leads to `endstream`, else behind the first `endstream` after its start. If
+  `endobj` comes before that word, the stream has lost its end and the scan reads on
+  inside it. So data that holds one of the two words, in a stream whose `/Length` cannot
+  be used, is read as part of the file from there on: a header in it counts as an object
+  and replaces an earlier one of its number. A PDF file attached without compression is
+  read so, and its objects can take the place of this file's.
+- The trailer is the last one whose `/Root` leads to a dictionary of the type `Catalog`.
+  If none does, `/Root` is set to the last catalog in the file. In a file without a
+  catalog the last trailer stays as it is, or is empty.
+
+These errors belong to a file whose tables cannot be read: `PdfLimitError` for an object
+number above `maxObjects`, `PdfUnsupportedError` for cross-reference streams and object
+streams, because the scan does not look for the objects inside, and for encryption: a
+trailer `/Encrypt` entry, or a dictionary with `/Filter /Standard`, `/O` and `/U`
+anywhere in the file, whether a trailer names it or not, because the scan cannot know
+that it met every trailer (the last trailer of a linearized file never has the entry).
+When the tables can be read, their trailers alone decide: a file whose trailers name no
+`/Encrypt` opens with its strings as stored, also when such a dictionary stands in it, as
+in a file saved without its encryption. If an entry of such a file is wrong and the scan
+would raise one of these errors, nothing is corrected and nothing is raised for the file:
+loading that object raises `PdfSyntaxError`. A file encrypted for certificates that lost
+its trailer is not recognised, and its strings come back as stored.
+
+### Faults that are worked around
+
+`notes` lists each of these once, with the object's number or 0 for the file. Notes
+about objects appear when the object is loaded.
+
+| Note | What the reader does |
+|---|---|
+| `nkFileEnd` | Uses the last `startxref`, although `%%EOF` is missing or bytes follow it. A file cut before the `startxref` of an update opens in its state before that update, if the older `startxref` lies in the last 2,048 bytes; else the scan reads the update's objects too. |
+| `nkPrevLoop` | Ends the chain at a table already read. |
+| `nkPrevZero` | Ends the chain when `/Prev` is the integer 0. |
+| `nkRepeatedEntry` | Takes the first of two different entries in one table. |
+| `nkStreamStart` | Starts the data after a lone CR, after blanks and their line end, or directly after `stream`. `/Length` tells which it is. Without a usable `/Length`, blanks count as data. |
+| `nkLengthMissing`, `nkLengthWrong` | Searches for the end of the data, as told below. |
+| `nkStreamCut` | Finds no `endstream`, and takes the data before `endobj` or up to the next object or table. |
+| `nkEndobjMissing` | Takes the object as it is. After a stream whose `/Length` is right, `endobj` is looked for in the next 256 bytes. |
+| `nkEmptyObject` | Returns null when `endobj` appears where the object value should be. |
+| `nkRebuiltUnreadable`, `nkRebuiltTooLarge` | Finds the objects by a scan, because the tables cannot be read or exceed a limit. |
+| `nkRebuiltMisplaced` | Corrects the table by a scan, because an entry does not lead to its object. |
+
+The end of a stream is found in this order:
+
+1. `/Length` is believed when the bytes `endstream` stand after that much data and at
+   most one line end. No table entry of another object can change such a stream. A
+   `/Length` that leads to a later `endstream` is believed as well.
+2. The same is tried from an odd start of the data, with the note `nkStreamStart`.
+3. Otherwise the end is searched for, up to the next position where a table lies or
+   where the header of an object really stands at the place an entry gives. The last
+   `endstream` before that place is the end, whatever stands around it. The line end
+   before it is left out. An object that no table lists, standing after such a stream
+   and before a later `endstream`, is taken into its data, and a note says so. A
+   compressed stream's decoder ignores bytes after its own data. Without any `endstream`
+   the stream is cut: its data ends where `/Length` says if `endobj` follows there, or
+   else before the last `endobj`, or else at that next position.
+
+A `/Length` that is a chain of more than `maxReferenceHops` references counts as missing.
+
+Entries of 19 or 21 bytes instead of 20 are read without a note. A file gets at most one
+of the `nkRebuilt` notes. Objects that stand in it twice are not noted.
+
+### Errors
+
+Opening a file without a single object raises the error met first: `PdfSyntaxError`, or
+`PdfLimitError` when a limit was passed. Loading an object raises `PdfSyntaxError` when
+its entry leads to anything else and the scan does not find it either, or when the object
+itself is damaged. An object's header must end within 256 bytes of the place its entry
+gives.
+
+The other objects still load. As long as the object of a wrong entry is not loaded, that
+entry changes no other object and adds no note, wherever it leads, except that a search
+in a stream without a length can take in the next object while that one's entry is still
+wrong.
+
+A cross-reference stream, a hybrid file with `/XRefStm` and an encrypted file raise
+`PdfUnsupportedError`.
+
 ## Reading tokens
 
 Use `nimPDFio/lexer` to read PDF tokens from a byte array. `nextToken` skips
@@ -22,8 +181,7 @@ Import `nimPDFio/parser` and pass bytes and a mutable cursor to
 indirect reference and stays at its original position on a syntax or limit
 error. Arrays and dictionaries can contain other objects. A repeated
 dictionary key retains its first position and takes its last value.
-Tokens read an object's header and `stream`; the data is then exactly
-/Length raw bytes after that line's end.
+Stream data and indirect object headers are read by `nimPDFio/reader`.
 A number's spelling determines its kind, except that an integer outside the
 range of `int64` becomes a real. The writer can emit an integer token for a
 whole-valued real. A reference to an object that cannot exist, because its number

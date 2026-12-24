@@ -21,6 +21,9 @@ type
     maxObjectStreamObjects*: int = 1_000_000
     maxPages*: int = 1_000_000
     maxPageTreeDepth*: int = 64
+    maxCachedBytes*: int = 64 * 1024 * 1024
+      ## Approximate memory for parsed objects that a reader keeps. Exceeding it raises
+      ## no error: the reader parses the objects again. 0 keeps none.
 
   PdfSyntaxError* = object of PdfError ## Invalid PDF syntax or input offset.
     offset*: int ## Zero-based byte offset into the input.
