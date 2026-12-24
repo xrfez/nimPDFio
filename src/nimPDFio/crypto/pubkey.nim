@@ -9,6 +9,7 @@
 ## `import nimPDFio` leaves this module out. A program that imports it also compiles the RSA,
 ## elliptic curve and hash parts of BearSSL, which are C.
 
+import std/bitops
 import bearssl/[ec, hash, rsa]
 import ../[limits, objects]
 import ./der
@@ -122,6 +123,12 @@ func readPublicKey*(der: openArray[byte], limits = PdfLimits()): PublicKey =
 func kind*(key: PublicKey): KeyKind {.inline.} =
   ## Which kind of signature this key can check.
   key.kind
+
+func modulusBits*(key: PublicKey): int =
+  ## The size of an RSA key, or 0 for any other.
+  result = 0
+  if key.modulus.len > 0:
+    result = 8 * (key.modulus.len - 1) + fastLog2(ord(key.modulus[0])) + 1
 
 # Signatures
 

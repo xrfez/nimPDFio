@@ -9,7 +9,8 @@
 ## byte of a point: `damagedPoints`; comparing the digest that PKCS #1 gives, strict DER and
 ## refusing negative numbers in an ECDSA signature: `vectors`; the length of an RSA signature:
 ## `vectors`, at the empty one; that a key is RSA or on a curve at all: `otherKindOfKey`; the length
-## of a digest: `digestLengths`; refusing a number 0: `zeroDigest`. `noCWithoutTheModule` failed when
+## of a digest: `digestLengths`; the bits of a modulus in its first byte, and that only RSA has one:
+## `sizes`; refusing a number 0: `zeroDigest`. `noCWithoutTheModule` failed when
 ## the root imported the module. BearSSL itself refuses lengths of salt that cannot be, and RSA
 ## signatures of another wrong length.
 
@@ -167,6 +168,13 @@ block damagedKeys:
   refusedKey "negative", rsaKey(tlv(2, Modulus.substr(1)), E65537)
   refusedKey "exponent", rsaKey(tlv(2, Modulus), hex"02 01 01")
   refusedKey "exponent", rsaKey(tlv(2, Modulus), tlv(2, "\1" & Modulus.substr(1)))
+
+block sizes:
+  for (first, bits) in {"\0\xc1": 1024, "\0\x80": 1024, "\x7f": 1023, "\x01": 1017}:
+    let key = rsaKey(tlv(2, first & repeat('\x11', 127)), E65537)
+    doAssert readPublicKey(key.bytes).modulusBits == bits
+  doAssert readPublicKey(firstValid(scEcdsa).key.bytes).modulusBits == 0
+  doAssert PublicKey().modulusBits == 0
 
 block damagedPoints:
   let point = firstValid(scEcdsa, P256).key[^65 ..^ 1]

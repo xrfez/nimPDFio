@@ -78,12 +78,13 @@ or names a file that is gone.
 - `src/nimPDFio/draw/build.nim` builds that list.
 
 Packing and unpacking deflate data come from the nimDeflate package, as JPEG
-decoding comes from nimJPEGio, AES from nimcrypto, and MD5 and SHA-2 from checksums.
+decoding comes from nimJPEGio, AES from nimcrypto, and MD5, SHA-1 and SHA-2 from checksums.
 
 ### Optional
 
 - `src/nimPDFio/crypto/pubkey.nim` tells whether an RSA or ECDSA signature is right, with the nim-bearssl package.
 - `src/nimPDFio/crypto/x509.nim` reads a certificate into plain values.
+- `src/nimPDFio/crypto/chain.nim` looks for a way from a signer's certificate to a trusted one.
 
 ### Writing
 
