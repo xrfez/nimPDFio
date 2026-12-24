@@ -1,0 +1,440 @@
+## Wraps runs of text in several fonts into lines of a given width, and draws the lines on a
+## page.
+##
+## Lines break at blanks, after a hyphen or dash between two letters, and at the signs that
+## Unicode has for it: a soft hyphen and a zero-width space. Nothing else parts a word, so a
+## price, a date and a range of numbers stay whole. Chinese and Japanese have no blanks: put
+## a zero-width space where a line may end. No letter is ever shrunk or cut.
+
+import std/[options, strutils]
+from std/unicode import Rune, `==`, fastRuneAt, isAlpha, isCombining, runeOffset
+import ../[content, objects, stdfonts]
+import ./fontface
+
+type
+  TextFont* = object ## One of the 14 standard fonts or a font file.
+    case fromFile*: bool ## True when `face` is used; false when `standard` is used.
+    of true:
+      face*: FontFace ## The embedded font face when `fromFile` is true.
+    of false:
+      standard*: StandardFont ## The standard font when `fromFile` is false.
+
+  TextRun* = object ## Text in one font, size and colour. Made with `textRun`.
+    text*: string ## The Unicode text to wrap.
+    font*: TextFont ## The font used to measure and draw the text.
+    size*: float64 ## In points.
+    color*: Option[PdfColor]
+      ## Without one the text takes the fill colour in force where it is drawn.
+
+  TextPiece* = object
+    ## The part of a line that is written in one font, size and colour.
+    run*: TextRun ## Its text is what stands on the line.
+    x*: float64 ## How far from the start of the line it begins, in points.
+    width*: float64 ## In points.
+
+  TextLine* = object ## A line that `wrapped` made. Everything in it can be drawn.
+    pieces: seq[TextPiece]
+    width, above, below: float64
+
+  TextAlign* = enum ## Where the lines stand in the width given to `draw`.
+    taLeft
+    taRight
+    taCentre
+
+  AtomKind = enum
+    akInk ## Characters that no line break may part.
+    akBlanks
+    akBreak ## A place to break that shows nothing.
+    akHyphen ## A place to break that shows a hyphen when it is taken.
+    akLineEnd ## A line end in the text, or the end of the text.
+
+  Atom = object
+    kind: AtomKind
+    run: int
+    first, size: int
+      ## Of ink the bytes in the text of the run. Of blanks `size` is their number.
+    width: float64 ## Of a soft hyphen the width of the hyphen it would show.
+
+  Splitter = object # What is known of the text so far, also from the runs before.
+    atoms: seq[Atom]
+    last: Rune ## The character read last, 0 at the start of the text.
+    before: Rune
+      ## The character before `last`. Where accents stand there, it is the one that carries
+      ## them: the `e` of an é that is written as `e` and U+0301.
+
+const
+  Hair = 0.001 ## Points that text may pass the width by, since sums are rounded.
+  TabBlanks = 4
+  ShownCharacters = 40 ## How much of a long word an error message shows.
+  FurthestPoint = 1e12 ## As far out as `Content` draws.
+  BelowPart = 4 / 11
+    ## The least room below the baseline, by the size: 15-point lines for 11-point text.
+    ## With a whole size above it this holds the letters of every standard font.
+
+func toTextFont(font: StandardFont): TextFont =
+  TextFont(fromFile: false, standard: font)
+
+func toTextFont(font: FontFace): TextFont =
+  TextFont(fromFile: true, face: font)
+
+func textRun*[F: StandardFont | FontFace](
+    text: sink string, font: F, size: float64
+): TextRun =
+  ## Text in the fill colour that is in force where it is drawn. Checked by `wrapped`.
+  TextRun(text: text, font: toTextFont(font), size: size)
+
+func textRun*[F: StandardFont | FontFace](
+    text: sink string, font: F, size: float64, color: PdfColor
+): TextRun =
+  ## Text in a colour of its own. Checked by `wrapped`.
+  TextRun(text: text, font: toTextFont(font), size: size, color: some(color))
+
+func pieces*(line: TextLine): lent seq[TextPiece] {.inline.} =
+  ## Borrows the pieces from left to right. An empty line has none.
+  line.pieces
+
+func width*(line: TextLine): float64 {.inline.} =
+  ## The width in points, without blanks at the end.
+  line.width
+
+func above*(line: TextLine): float64 {.inline.} =
+  ## The room above the baseline in points: the largest font size in the line, or more for a
+  ## font file whose letters reach higher.
+  line.above
+
+func below*(line: TextLine): float64 {.inline.} =
+  ## The room below the baseline in points, with the gap to the next line: 4/11 of the
+  ## largest font size, or more for a font file that asks for more.
+  line.below
+
+func height*(line: TextLine): float64 {.inline.} =
+  ## From the top of this line to the top of the next, in points: 15 for a size of 11.
+  line.above + line.below
+
+func `==`*(a, b: TextFont): bool =
+  ## Whether both are the same standard font or copies of the same `FontFace`.
+  if a.fromFile != b.fromFile:
+    result = false
+  elif a.fromFile:
+    result = a.face == b.face
+  else:
+    result = a.standard == b.standard
+
+func textWidth(run: TextRun, s: string): float64 =
+  if run.font.fromFile:
+    result = run.font.face.textWidth(run.size, s)
+  else:
+    result = run.font.standard.textWidth(run.size, s)
+
+func shownPoints(n: float64): string =
+  result = formatFloat(n, ffDecimal, 3)
+  result.trimZeros()
+
+func checkWidth(width: float64) =
+  if not (width > 0 and width <= FurthestPoint):
+    raise newException(
+      PdfValueError, "width of the lines not above 0 and up to 1e12 points: " & $width
+    )
+
+proc check(run: TextRun) =
+  ## Raises for what is wrong with the run as a whole. Characters that the font lacks are
+  ## found when they are measured.
+  discard run.textWidth("") # The size, and whether there is a font.
+  # Raises for bytes that are no UTF-8. What it returns also counts tabs and line ends.
+  if run.font.fromFile:
+    discard run.font.face.firstUnencodable(run.text)
+  else:
+    discard run.font.standard.firstUnencodable(run.text)
+  if run.color.isSome:
+    # A colour is checked where it is selected, so it is tried on a page of its own.
+    var trial: Content
+    trial.saved:
+      trial.setFill(run.color.get)
+
+func kindOf(r: Rune): AtomKind =
+  case int(r)
+  of ord(' '), ord('\t'): akBlanks
+  of ord('\r'), ord('\n'), 0x2028, 0x2029: akLineEnd
+  of 0x00AD: akHyphen
+  of 0x200B: akBreak
+  else: akInk
+
+func isHyphen(r: Rune): bool =
+  ## Whether the character is a hyphen or dash that may end a line. U+2011 is the hyphen
+  ## that never does, and the figure dash (U+2012) stands between digits.
+  int(r) in [ord('-'), 0x2010, 0x2013, 0x2014]
+
+func isAccent(r: Rune): bool =
+  ## Whether the character is written behind a letter as a part of it: a combining
+  ## diacritical mark, as in an é of two characters, or a voicing mark of Japanese.
+  r.isCombining or int(r) in [0x3099, 0x309A]
+
+func addInk(s: var Splitter, run: TextRun, number, first, stop: int) =
+  if stop > first:
+    s.atoms.add Atom(
+      kind: akInk,
+      run: number,
+      first: first,
+      size: stop - first,
+      width: run.textWidth(run.text.substr(first, stop - 1)),
+    )
+
+func breaksBefore(s: Splitter, r: Rune, kind: AtomKind): bool =
+  ## Whether a line may break before the character because a hyphen or dash stands before
+  ## it: only between two letters, as in `well-known`. So `19,-`, `10–12`, `2024-12-24` and
+  ## `-5` stay whole, and so does a word with a character that no rule here names, such as
+  ## a no-break space. The letter before the hyphen may carry accents that are characters of
+  ## their own. A soft hyphen behind a hyphen breaks there and shows no second one.
+  if not s.last.isHyphen:
+    result = false
+  elif kind == akHyphen:
+    result = true
+  else:
+    result = kind == akInk and s.before.isAlpha and r.isAlpha
+
+func split(s: var Splitter, run: TextRun, number: int) =
+  ## Adds the atoms of a run. A word that runs on into the next run has no break between.
+  var
+    inkStart = 0
+    blankWidth = -1.0 # Measured for the first blank, as a font may lack it.
+    i = 0
+  while i < run.text.len:
+    let start = i
+    var r: Rune
+    fastRuneAt(run.text, i, r)
+    let kind = kindOf(r)
+    if s.breaksBefore(r, kind):
+      s.addInk(run, number, inkStart, start)
+      s.atoms.add Atom(kind: akBreak, run: number)
+      inkStart = start
+    if kind != akInk:
+      s.addInk(run, number, inkStart, start)
+      inkStart = i
+    case kind
+    of akInk:
+      discard # Added with its neighbours.
+    of akBlanks:
+      if blankWidth < 0:
+        blankWidth = run.textWidth(" ")
+      let count = if r == Rune('\t'): TabBlanks else: 1
+      s.atoms.add Atom(
+        kind: akBlanks, run: number, size: count, width: float64(count) * blankWidth
+      )
+    of akHyphen:
+      s.atoms.add Atom(kind: akHyphen, run: number, width: run.textWidth("-"))
+    of akBreak:
+      s.atoms.add Atom(kind: akBreak, run: number)
+    of akLineEnd:
+      if not (s.last == Rune('\r') and r == Rune('\n')): # CR LF ends one line.
+        s.atoms.add Atom(kind: akLineEnd, run: number)
+    if not s.last.isAccent: # An accent goes with the character before it.
+      s.before = s.last
+    s.last = r
+  s.addInk(run, number, inkStart, run.text.len)
+
+func makeRoom(line: var TextLine, run: TextRun) =
+  ## Makes the line as high as the font of the run asks.
+  var above = run.size
+  var below = run.size * BelowPart
+  if run.font.fromFile:
+    let face = run.font.face
+    above = max(above, face.ascent(run.size))
+    below = max(below, max(0.0, face.lineGap(run.size)) - face.descent(run.size))
+  line.above = max(line.above, above)
+  line.below = max(line.below, below)
+
+func add(line: var TextLine, run: TextRun, text: string, width: float64) =
+  ## Adds text at the end, to the last piece when that is written alike.
+  var joins = false
+  if line.pieces.len > 0:
+    let last = addr line.pieces[^1].run
+    joins = last.size == run.size and last.color == run.color and last.font == run.font
+  if joins:
+    line.pieces[^1].run.text.add text
+    line.pieces[^1].width += width
+  else:
+    let shown = TextRun(text: text, font: run.font, size: run.size, color: run.color)
+    line.pieces.add TextPiece(run: shown, x: line.width, width: width)
+    line.makeRoom(run)
+  line.width += width
+
+func lineOf(
+    runs: openArray[TextRun], atoms: openArray[Atom], first, stop: int
+): TextLine =
+  ## The line from the atom `first` up to the atom `stop`, at which it ends.
+  result = TextLine()
+  var last = stop - 1
+  while last >= first and atoms[last].kind != akInk:
+    dec last
+  for i in first .. last:
+    let atom = atoms[i]
+    case atom.kind
+    of akInk:
+      let text = runs[atom.run].text.substr(atom.first, atom.first + atom.size - 1)
+      result.add(runs[atom.run], text, atom.width)
+    of akBlanks:
+      result.add(runs[atom.run], spaces(atom.size), atom.width)
+    of akBreak, akHyphen, akLineEnd:
+      discard # Not taken, so nothing is shown.
+  let ending = atoms[stop]
+  if result.pieces.len == 0:
+    result.makeRoom(runs[ending.run])
+  elif ending.kind == akHyphen:
+    result.add(runs[ending.run], "-", ending.width)
+
+func tooWide(
+    runs: openArray[TextRun], atoms: openArray[Atom], first: int, width: float64
+) {.noinline, noreturn.} =
+  ## Raises the error for a line whose first word is wider than the line.
+  var i = first
+  while atoms[i].kind != akInk:
+    inc i
+  var word = ""
+  var needed = 0.0
+  while atoms[i].kind == akInk:
+    let atom = atoms[i]
+    if word.len <= ShownCharacters * 4: # Bytes enough for the characters shown.
+      word.add runs[atom.run].text.substr(atom.first, atom.first + atom.size - 1)
+    needed += atom.width
+    inc i
+  if atoms[i].kind == akHyphen:
+    word.add '-'
+    needed += atoms[i].width
+  let cut = word.runeOffset(ShownCharacters)
+  if cut >= 0 and cut < word.len:
+    word.setLen(cut)
+    word.add "…"
+  raise newException(
+    PdfValueError,
+    "word \"" & word & "\" needs " & shownPoints(needed) & " points, the line has " &
+      shownPoints(width),
+  )
+
+proc wrapped*(runs: openArray[TextRun], width: float64): seq[TextLine] =
+  ## Fills lines of at most `width` points with the text of the runs, one after the other. A
+  ## word that runs on from one run into the next stays whole. A thousandth of a point too
+  ## much still fits.
+  ##
+  ## - Blanks stay inside a line and are gone where it breaks, at the end and at the start of
+  ##   the next. Blanks at the start of the text and behind a line end indent, unless the
+  ##   first word then has no room. A tab is four blanks.
+  ## - Inside a word a line breaks in three places only: after a hyphen or dash (`-`, U+2010,
+  ##   U+2013, U+2014) between two letters, as in `well-known`; at a zero-width space
+  ##   (U+200B); and at a soft hyphen (U+00AD), which shows a hyphen only there.
+  ## - A letter may carry accents written behind it as characters of their own, as in file
+  ##   names from macOS: U+0300 to U+036F, the four smaller blocks of such marks, and the
+  ##   voicing marks of Japanese (U+3099, U+309A). Any other character beside the hyphen
+  ##   keeps the word whole: a digit, an apostrophe, a quote, a bracket, a joiner (U+200C,
+  ##   U+200D), a variation selector, an accent on the hyphen itself.
+  ## - So `19,-`, `10–12`, `2024-12-24`, `A4-size` and `km/h` stay whole, and a web address
+  ##   breaks at no slash or dot. Put a zero-width space where such a word may break, as in
+  ##   `"https://\u200Bexample.org/\u200Binvoice"`: wider than the line, it is refused.
+  ## - A no-break space (U+00A0, U+202F, U+2007) is no blank, and a no-break hyphen (U+2011)
+  ##   no hyphen: no line breaks at them, in a font that has them.
+  ## - CR LF, CR, LF, U+2028 and U+2029 end a line. One at the end of the text is followed by
+  ##   an empty line. An empty line is as high as the font of the run in which it ends.
+  ## - No runs give no lines, runs without text one empty line.
+  ##
+  ## Raises `PdfValueError` for a word that is wider than the line, with its width, for a
+  ## width not above 0 and up to 1e12 points, and for a component of a colour outside 0 to 1.
+  ## Text and size are refused as `Content.text` refuses them. A soft hyphen needs a font
+  ## with a hyphen, also where the line does not break.
+  checkWidth(width)
+  result = @[]
+  var splitter = Splitter()
+  for number, run in runs:
+    run.check()
+    splitter.split(run, number)
+  if runs.len > 0:
+    splitter.atoms.add Atom(kind: akLineEnd, run: runs.high)
+  template atoms(): untyped =
+    splitter.atoms
+
+  var
+    first = 0 # Where the line starts.
+    stop = -1 # The last place where the line can break, -1 for none.
+    used = 0.0
+    i = 0
+  while i < atoms.len:
+    let kind = atoms[i].kind
+    let fits = used + atoms[i].width <= width + Hair
+    case kind
+    of akInk:
+      if fits:
+        used += atoms[i].width
+      elif stop < 0:
+        tooWide(runs, atoms, first, width)
+      else:
+        let line = lineOf(runs, atoms, first, stop)
+        if line.pieces.len > 0: # Else blanks that leave no room for the first word.
+          result.add line
+        first = stop + 1 # Behind all blanks, as each of them sets `stop`.
+        # Back to the start of the new line. It can lie before `i` only when the ink since
+        # fitted, but not with the hyphen that a break there would show.
+        i = first - 1
+        used = 0
+        stop = -1
+    of akBlanks:
+      used += atoms[i].width
+      stop = i
+    of akBreak:
+      stop = i
+    of akHyphen:
+      # After a blank or another break there is no word to put a hyphen to.
+      if fits and i > first and atoms[i - 1].kind == akInk:
+        stop = i
+    of akLineEnd:
+      result.add lineOf(runs, atoms, first, i)
+      first = i + 1
+      used = 0
+      stop = -1
+    inc i
+
+proc check(lines: openArray[TextLine], x, y, width: float64) =
+  checkWidth(width)
+  for (name, n) in [("x", x), ("y", y)]:
+    if not (abs(n) <= FurthestPoint):
+      raise newException(PdfValueError, name & " of the lines outside ±1e12: " & $n)
+  for number, line in lines:
+    if line.width > width + Hair:
+      raise newException(
+        PdfValueError,
+        "line " & $(number + 1) & " needs " & shownPoints(line.width) &
+          " points, there are " & shownPoints(width),
+      )
+
+proc show(c: var Content, x, y: float64, run: TextRun) =
+  if run.font.fromFile:
+    c.text(x, y, run.font.face, run.size, run.text)
+  else:
+    c.text(x, y, run.font.standard, run.size, run.text)
+
+proc draw*(
+    c: var Content, lines: openArray[TextLine], x, y, width: float64, align = taLeft
+): float64 {.discardable.} =
+  ## Draws lines below one another between `x` and `x + width`, the top of the first at `y`,
+  ## and returns the y below the last. No lines return `y`.
+  ##
+  ## Raises `PdfValueError` for a line wider than `width`, a width not above 0 and up to
+  ## 1e12 points and a place more than 1e12 points out. On failure `c` stays unchanged.
+  lines.check(x, y, width)
+  result = y
+  c.saved: # Takes everything back when a line lies too far out.
+    for line in lines:
+      let start =
+        case align
+        of taLeft:
+          x
+        of taRight:
+          x + width - line.width
+        of taCentre:
+          x + (width - line.width) / 2
+      let baseline = result - line.above
+      for piece in line.pieces:
+        if piece.run.color.isSome:
+          c.saved:
+            c.setFill(piece.run.color.get)
+            c.show(start + piece.x, baseline, piece.run)
+        else:
+          c.show(start + piece.x, baseline, piece.run)
+      result -= line.height
