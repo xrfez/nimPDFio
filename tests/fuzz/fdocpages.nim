@@ -28,6 +28,11 @@ proc pageSeeds*(): seq[string] =
   @[
     ["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[]/Count 0>>"].join(Separator),
     ["null", "<</Kids[]/Count 0>>", "<</Type/Catalog/Pages 2 0 R>>"].join(Separator),
+    # The search for a catalog meets one without pages first.
+    [
+      "null", "<</Kids[]/Count 0>>", "<</Type/Catalog/Pages 2 0 R>>",
+      "<</Type/Catalog/Pages 9 0 R>>",
+    ].join(Separator),
     [
       "<</Type/Catalog/Pages 2 0 R>>",
       "<</Type/Pages/Kids[3 0 R 4 0 R 2 0 R]/Count 3/MediaBox[0 0 612 792]/Rotate 90>>",
