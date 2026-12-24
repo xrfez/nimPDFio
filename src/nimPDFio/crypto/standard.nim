@@ -6,11 +6,16 @@
 import std/[options, sequtils, strutils, unicode]
 from std/strbasics import add
 import checksums/[md5, sha2]
+import nimcrypto/[bcmode, rijndael]
 import ../[limits, objects, textstring]
 import ../codecs/decoded
-import ./[aescbc, rc4]
+import ./rc4
+
+const AesBlock* = 16 ## Bytes in an AES block, and in an initialization vector.
 
 type
+  AesIv* = array[AesBlock, byte] ## An initialization vector of AES.
+
   CryptMethod* = enum ## How a string or a stream is encrypted.
     cmIdentity ## Not at all.
     cmRc4 ## /V2, and everything in a file whose /V is below 4.
@@ -89,6 +94,38 @@ func bytesAt[N: static int](
 func addBytes(s: var string, data: openArray[byte]) =
   if data.len > 0:
     s.add data.toOpenArrayChar(0, data.high)
+
+# AES in CBC mode, padding left to the callers. A key of 16 bytes means AES-128, one of 32
+# AES-256.
+
+func aesDecrypt[N: static int](
+    key: array[N, byte], iv: AesIv, data: openArray[byte]
+): string =
+  ## Decrypts the whole blocks of `data`. Bytes after the last of them are left out.
+  # nimcrypto's CBC mode, one block at a time. Release build, 100 MB, AES-128/256: 36/26 MB/s
+  # decrypting and 45/28 encrypting. Its block calls (40/27) and ECB mode (39/28) also run
+  # one block at a time and are not clearly faster.
+  when N == 16:
+    var mode: CBC[aes128]
+  else:
+    var mode: CBC[aes256]
+  mode.init(key, iv)
+  # nimcrypto asserts on a part of a block, and reads past it without assertions.
+  let size = data.len - data.len mod AesBlock
+  result = newString(size)
+  mode.decrypt(data.toOpenArray(0, size - 1), result.toOpenArrayByte(0, size - 1))
+
+func aesEncrypt[N: static int](
+    key: array[N, byte], iv: AesIv, data: openArray[byte]
+): string =
+  ## Encrypts `data`, which must be whole blocks.
+  when N == 16:
+    var mode: CBC[aes128]
+  else:
+    var mode: CBC[aes256]
+  mode.init(key, iv)
+  result = newString(data.len)
+  mode.encrypt(data, result.toOpenArrayByte(0, data.high))
 
 func addLittle(s: var string, value: uint32, size: int) =
   for i in 0 ..< size:
@@ -180,7 +217,7 @@ proc hardenedHash(password, salt, user: string): string =
   var round = 0
   var last = 0
   while round < 64 or last > round - 32:
-    let mixed = aesCbcEncrypt(
+    let mixed = aesEncrypt(
       result.bytesAt(0, array[16, byte]),
       result.bytesAt(16, AesIv),
       repeat(password & result & user, 64).bytes,
@@ -208,7 +245,7 @@ proc unwrap(e: EncryptParams, password, entry, wrapped, user: string): string =
     let check = e.hash(password, entry[CheckSalt], user)
     if check == entry.substr(0, HashLen - 1):
       let key = e.hash(password, entry[KeySalt], user)
-      result = aesCbcDecrypt(
+      result = aesDecrypt(
         key.bytesAt(0, array[32, byte]),
         default(AesIv),
         wrapped.toOpenArrayByte(0, WrappedKeyLen - 1),
@@ -216,8 +253,7 @@ proc unwrap(e: EncryptParams, password, entry, wrapped, user: string): string =
 
 func permsAgree(e: EncryptParams, key: string): bool =
   ## Whether /Perms holds the same /P and /EncryptMetadata as the dictionary.
-  let plain =
-    aesCbcDecrypt(key.bytesAt(0, array[32, byte]), default(AesIv), e.perms.bytes)
+  let plain = aesDecrypt(key.bytesAt(0, array[32, byte]), default(AesIv), e.perms.bytes)
   var expected = ""
   expected.addLittle(cast[uint32](e.p), 4)
   expected.add "\xff\xff\xff\xff"
@@ -379,7 +415,7 @@ func decryptAes[N: static int](key: array[N, byte], data: openArray[byte]): Deco
     var iv: AesIv
     for i in 0 ..< AesBlock:
       iv[i] = data[i]
-    result.data = aesCbcDecrypt(key, iv, data.toOpenArray(AesBlock, data.high))
+    result.data = aesDecrypt(key, iv, data.toOpenArray(AesBlock, data.high))
     if data.len mod AesBlock == 0:
       let padding = paddingLen(result.data)
       if padding > 0:
@@ -425,7 +461,7 @@ func encryptAes[N: static int](
     plain.add char(padding)
   result = newStringOfCap(AesBlock + plain.len)
   result.addBytes iv
-  result.add aesCbcEncrypt(key, iv, plain.bytes)
+  result.add aesEncrypt(key, iv, plain.bytes)
 
 proc encrypt*(
     k: FileKey,

@@ -53,7 +53,6 @@ or names a file that is gone.
 - `src/nimPDFio/codecs/lzw.nim` decodes LZW stream data.
 - `src/nimPDFio/codecs/predictor.nim` undoes TIFF and PNG prediction.
 - `src/nimPDFio/crypto/standard.nim` turns passwords into file keys, and encrypts and decrypts strings and streams.
-- `src/nimPDFio/crypto/aescbc.nim` runs AES in CBC mode on the nimcrypto package.
 - `src/nimPDFio/crypto/rc4.nim` is the RC4 cipher of old files.
 - `src/nimPDFio/images/raw.nim` defines a decoded picture as PDF image samples.
 - `src/nimPDFio/images/dct.nim` decodes JPEG pictures with the nimJPEGio package.

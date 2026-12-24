@@ -10,15 +10,15 @@
 ## the spaces and the invisible characters: `spellings`; the 127 bytes: `longPasswords`; the
 ## length of the file key for each method: `objectNumbers`; the largest padding, and that all of
 ## it is the same: `paddings`; empty data, two blocks at least, whole blocks: `cutAndDamaged`;
-## the same in the AES module, and its last one to three blocks: `aesEveryLength`; the length
-## of an RC4 key: `rc4Published`.
+## cutting data for AES to whole blocks: `aesEveryLength`; the length of an RC4 key:
+## `rc4Published`.
 
 import std/[assertions, importutils, options, random, strutils]
 import checksums/[md5, sha2]
 import nimcrypto/[bcmode, rijndael]
 import nimPDFio/[limits, objects]
 import nimPDFio/codecs/decoded
-import nimPDFio/crypto/[aescbc, rc4, standard]
+import nimPDFio/crypto/[rc4, standard]
 import ./fuzz/fcrypto
 
 type
@@ -654,6 +654,29 @@ proc randomBytes(rng: var Rand, size: int): string =
   for c in result.mitems:
     c = rng.rand(char)
 
+template cbc(mode: typed, key, iv, data: string, run: untyped): string =
+  ## `data`, whole blocks, through `run` of nimcrypto's CBC `mode`.
+  var output = newString(data.len)
+  mode.init(key.bytes, iv.bytes)
+  mode.run(data.bytes, output.toOpenArrayByte(0, output.high))
+  output
+
+proc cbcEncrypted(key, iv, data: string): string =
+  if key.len == 16:
+    var mode: CBC[aes128]
+    result = cbc(mode, key, iv, data, encrypt)
+  else:
+    var mode: CBC[aes256]
+    result = cbc(mode, key, iv, data, encrypt)
+
+proc cbcDecrypted(key, iv, data: string): string =
+  if key.len == 16:
+    var mode: CBC[aes128]
+    result = cbc(mode, key, iv, data, decrypt)
+  else:
+    var mode: CBC[aes256]
+    result = cbc(mode, key, iv, data, decrypt)
+
 template damageAt(entry: string, e: EncryptParams, password: string) =
   try:
     discard e.fileKey(password)
@@ -683,48 +706,49 @@ block rc4Published:
       discard rc4("".bytes, "Plaintext".bytes)
 
 block aesPublished:
-  # NIST SP 800-38A, F.2.1 and F.2.5.
-  let iv = hex"000102030405060708090a0b0c0d0e0f".blockOf(AesIv)
+  # NIST SP 800-38A, F.2.1 and F.2.5: what the nimcrypto package must keep giving.
+  let iv = hex"000102030405060708090a0b0c0d0e0f"
   let plain =
     hex"6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710"
-  let key128 = hex"2b7e151628aed2a6abf7158809cf4f3c".blockOf(array[16, byte])
+  let key128 = hex"2b7e151628aed2a6abf7158809cf4f3c"
   let secret128 =
     hex"7649abac8119b246cee98e9b12e9197d5086cb9b507219ee95db113a917678b273bed6b8e3c1743b7116e69e222295163ff1caa1681fac09120eca307586e1a7"
-  doAssert aesCbcEncrypt(key128, iv, plain.bytes) == secret128
-  doAssert aesCbcDecrypt(key128, iv, secret128.bytes) == plain
-  let key256 = hex"603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4".blockOf(
-    array[32, byte]
-  )
+  doAssert cbcEncrypted(key128, iv, plain) == secret128
+  doAssert cbcDecrypted(key128, iv, secret128) == plain
+  let key256 = hex"603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4"
   let secret256 =
     hex"f58c4c04d6e5f1ba779eabfb5f7bfbd69cfc4e967edb808d679f777bc6702c7d39f23369a9d9bacfa530e26304231461b2eb05e2c39be9fcda6c19078c6a9d1b"
-  doAssert aesCbcEncrypt(key256, iv, plain.bytes) == secret256
-  doAssert aesCbcDecrypt(key256, iv, secret256.bytes) == plain
+  doAssert cbcEncrypted(key256, iv, plain) == secret256
+  doAssert cbcDecrypted(key256, iv, secret256) == plain
+  # With AES-256 the file key is the key of every object, so the module takes this one.
+  privateAccess(FileKey)
+  let key = FileKey(bytes: key256)
+  let written = key.encrypt(cmAesV3, 1, 0, plain.bytes, iv.blockOf(AesIv))
+  doAssert written.substr(0, 15 + secret256.len) == iv & secret256
+  doAssert key.decrypt(cmAesV3, 1, 0, written.bytes) == plain
 
 block aesEveryLength:
-  # Four blocks at a time, and the one to three that are left, against nimcrypto's own CBC.
+  # Empty, cut and whole data with both key sizes, against nimcrypto's own CBC.
+  privateAccess(FileKey)
   var rng = initRand(5)
-  for size in 0 .. 150:
-    let data = rng.randomBytes(size)
-    let used = size - size mod 16
-    let iv = rng.randomBytes(16).blockOf(AesIv)
-    let key128 = rng.randomBytes(16).blockOf(array[16, byte])
-    let key256 = rng.randomBytes(32).blockOf(array[32, byte])
-    var expected128, expected256 = newString(used)
-    if used > 0:
-      var mode128: CBC[aes128]
-      mode128.init(key128, iv)
-      mode128.decrypt(
-        data.toOpenArrayByte(0, used - 1), expected128.toOpenArrayByte(0, used - 1)
-      )
-      var mode256: CBC[aes256]
-      mode256.init(key256, iv)
-      mode256.decrypt(
-        data.toOpenArrayByte(0, used - 1), expected256.toOpenArrayByte(0, used - 1)
-      )
-    doAssert aesCbcDecrypt(key128, iv, data.bytes) == expected128, $size
-    doAssert aesCbcDecrypt(key256, iv, data.bytes) == expected256, $size
-    doAssert aesCbcEncrypt(key128, iv, expected128.bytes) == data.substr(0, used - 1)
-    doAssert aesCbcEncrypt(key128, iv, data.bytes).len == used
+  let key = FileKey(bytes: rng.randomBytes(32))
+  # The key of object 7 0 with AES-128, as the standard makes it from the file key.
+  let objectKey = hex($toMD5(key.bytes & "\x07\0\0\0\0sAlT"))
+  for (m, aesKey) in [(cmAesV2, objectKey), (cmAesV3, key.bytes)]:
+    for size in 0 .. 150:
+      let data = rng.randomBytes(size)
+      let iv = rng.randomBytes(16)
+      let used = size - size mod 16
+      let plain = cbcDecrypted(aesKey, iv, data.substr(0, used - 1))
+      let got = key.decryptChecked(m, 7, 0, (iv & data).bytes)
+      if got.status == dsWhole and size > 0:
+        doAssert plain.startsWith(got.data) and got.data.len >= used - 16, $size
+      else:
+        doAssert got.data == plain, $size
+      let padding = 16 - size mod 16
+      let padded = data & repeat(char(padding), padding)
+      doAssert key.encrypt(m, 7, 0, data.bytes, iv.blockOf(AesIv)) ==
+        iv & cbcEncrypted(aesKey, iv, padded), $size
 
 block hashesPublished:
   # RFC 1321 and FIPS 180: what the checksums package must keep giving.
