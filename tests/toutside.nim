@@ -757,7 +757,6 @@ proc checkTurn(dir: string, programs: Table[string, string]) =
         found = true
     doAssert found, "pdftotext found no turned word"
 
-
 proc after(lines: openArray[string], label: string): string =
   ## The rest of the first line that begins like this.
   result = "nothing"

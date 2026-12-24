@@ -77,11 +77,12 @@ type
     cfTime ## The signing time cannot be, such as one in month 99.
     cfOtherContentType ## The signed content type is not the one of the content.
     cfAttributesNotDer
-      ## The signed attributes are not in DER's order, or a header anywhere inside them is not
-      ## DER's: longer than need be, of unknown length, or of a string in parts. What a value
-      ## says, such as a time with +0000, is not looked at. Programs then differ in the bytes
-      ## they hash: OpenSSL writes every header anew but those of and inside a value that is a
-      ## SEQUENCE.
+      ## The signed attributes, or the values of one, are not in DER's order, or a header
+      ## anywhere inside them is not DER's: longer than need be, of unknown length, or of a
+      ## string in parts. What a value says, such as a time with +0000, is not looked at, nor is
+      ## the order in a SET deeper inside. It does not say that the signature is wrong. Programs
+      ## can then differ in the bytes they hash: OpenSSL writes every header anew but those of
+      ## and inside a value that is a SEQUENCE, a SET or not of a universal kind.
 
   CmsSigner* = object
     ## One signer. The fields from `contentType` to `signingCertificateV2` come from the signed
@@ -94,7 +95,7 @@ type
     signedAttributes*: string
       ## The exact bytes that the signature is over: the signed attributes as they are written,
       ## under the header of a SET. Empty when there are none: then it is over the content.
-      ## With `cfAttributesNotDer` other programs hash other bytes.
+      ## With `cfAttributesNotDer` other programs may hash other bytes.
     contentType*: string ## An OID like "1.2.840.113549.1.7.1".
     messageDigest*: Option[string] ## The hash of the content, as the signer states it.
     signingTime*: Option[Time] ## The signer's own word.
@@ -140,7 +141,8 @@ type
   Attributes = object
     list: seq[Attribute]
     isDer: bool
-      ## In DER's order, and every header inside is DER's. What a value says is not looked at.
+      ## They and the values of each are in DER's order, and every header inside is DER's. What
+      ## a value says is not looked at.
 
 const
   SignedDataOid = "1.2.840.113549.1.7.2"

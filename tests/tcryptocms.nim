@@ -689,8 +689,8 @@ block headersInside:
   let long = 'd'.repeat(33)
   let own = ownCertificate(algorithm(Sha384Oid), 'h'.repeat(48))
   doAssert faultsWith(attribute(MessageDigestOid, tlv(0x04, long))) == {}
-  # A signing time whose length is `81 0D` for `0D`, as openssl writes it. The twin takes the
-  # same room in DER, so the order is not the cause; its extra byte is not a time.
+  # A signing time whose length is `81 0D` for `0D`. The twin takes the same room in DER, so the
+  # order is not the cause; its extra byte is not a time.
   let zulu = "261224101112Z"
   let timeLong = hex"17 81 0D" & zulu
   let timeTwin = tlv(0x17, zulu & "0")

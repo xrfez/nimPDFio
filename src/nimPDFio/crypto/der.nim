@@ -693,9 +693,9 @@ func isStrictAlone(value: DerValue, data: openArray[byte], kind: DerTag): bool =
 
 func holdsDerHeaders*(value: DerValue, data: openArray[byte]): bool =
   ## Whether every header inside this value is the one DER allows for its kind: the shortest
-  ## length, known, and constructed only for a kind that holds values. The value's own header
-  ## is not looked at. What a value says, and the order in a SET, are not either. False when
-  ## anything inside is damaged.
+  ## length, known, and constructed only for a kind that holds values. One with a tag that is
+  ## not universal may be constructed or not. The value's own header is not looked at. What a
+  ## value says, and the order in a SET, are not either. False when anything inside is damaged.
   ##
   ## Raises `PdfLimitError` when the values are nested too deeply.
   result = true
