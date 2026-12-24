@@ -11,6 +11,11 @@
 ##   (correctedWithoutTheirTypes); what is no stream (placeOfAStream).
 ## againstQpdf required the last object qpdf listed to equal our highest number. The list
 ## qpdf 12.3.2 gives for the hybrid file, objects 1 and 2, failed that check.
+## lost and shifted had no page, so qpdf 12.3.2 refused to rebuild them: "unable to find
+## any pages while recovering damaged file" (againstQpdf, file 3).
+## agreesWithQpdf: `shown.len == 0` refused an empty list in both modes (emptyList);
+## `shown == found.places` refused a rebuilt file whose offset was wrong and whose
+## highest number was unchanged (wrongPlace).
 
 import std/[assertions, os, osproc, sequtils, strscans, strutils, tables]
 import std/tempfiles
@@ -389,6 +394,14 @@ proc shownByQpdf(path: string): seq[PdfObjectPlace] =
         index: index,
       )
 
+func pagedFile(junk = "", base = junk.len): Pdf =
+  ## Catalog, page tree and one page. qpdf 12 rebuilds a damaged file only when a page
+  ## is there.
+  result = start(junk, base)
+  result.add(1, "<</Type/Catalog/Pages 2 0 R>>")
+  result.add(2, "<</Type/Pages/Kids[3 0 R]/Count 1>>")
+  result.add(3, "<</Type/Page/Parent 2 0 R/MediaBox[0 0 3 3]>>")
+
 proc writtenNums(pdf: Pdf): seq[int32] =
   ## The object numbers this test wrote into the file.
   for num in pdf.offsets.keys:
@@ -438,6 +451,18 @@ block againstQpdf:
       PdfObjectPlace(id: PdfRef(num: 9)),
     ]
     doAssert not agreesWithQpdf(unknown, found, known, HybridHighest, true), $unknown
+    block emptyList:
+      # An empty list is not qpdf's table, whichever mode asks.
+      doAssert not agreesWithQpdf(@[], found, known, HybridHighest, true)
+      doAssert not agreesWithQpdf(@[], found, known, HybridHighest, false)
+    block wrongPlace:
+      # One offset differs. The highest number does not, so only place equality refuses it.
+      var rebuilt =
+        PdfFileEnd(rebuilt: true, highestNum: listedBy12[^1].id.num, places: listedBy12)
+      doAssert agreesWithQpdf(listedBy12, rebuilt, known, HybridHighest, false)
+      var shown = listedBy12
+      inc shown[0].offset
+      doAssert not agreesWithQpdf(shown, rebuilt, known, HybridHighest, false)
   if findExe("qpdf").len == 0:
     doAssert not (defined(linux) and existsEnv("CI")), "qpdf is not installed"
     echo "skipped: qpdf is not installed"
@@ -445,11 +470,14 @@ block againstQpdf:
     let dir = createTempDir("nimpdfio-fileend-", "")
     defer:
       removeDir(dir)
-    var lost = classicFile()
+    # A page, so qpdf 12 rebuilds a file whose table it cannot read.
+    var lost = pagedFile()
+    lost.addClassic([1, 2, 3], "/Size 4")
+    lost.finish()
     lost.table = 5
     lost.finish()
-    var shifted = twoObjects("junk\n", base = 0)
-    shifted.addClassic([1, 2], "/Size 3")
+    var shifted = pagedFile("junk\n", base = 0)
+    shifted.addClassic([1, 2, 3], "/Size 4")
     shifted.finish()
     for i, pdf in [classicFile(), hybridFile(), linearizedFile(), lost, shifted]:
       let path = dir / $i & ".pdf"
