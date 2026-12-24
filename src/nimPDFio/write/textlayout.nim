@@ -12,15 +12,15 @@ import ./fontface
 
 type
   TextFont* = object ## One of the 14 standard fonts or a font file.
-    case fromFile*: bool
+    case fromFile*: bool ## True when `face` is used; false when `standard` is used.
     of true:
-      face*: FontFace
+      face*: FontFace ## The embedded font face when `fromFile` is true.
     of false:
-      standard*: StandardFont
+      standard*: StandardFont ## The standard font when `fromFile` is false.
 
   TextRun* = object ## Text in one font, size and colour. Made with `textRun`.
-    text*: string
-    font*: TextFont
+    text*: string ## The Unicode text to wrap.
+    font*: TextFont ## The font used to measure and draw the text.
     size*: float64 ## In points.
     color*: Option[PdfColor]
       ## Without one the text takes the fill colour in force where it is drawn.
@@ -180,7 +180,10 @@ func endsPart(s: var Splitter, r: Rune, kind: AtomKind): bool =
   result = false
   case kind
   of akInk:
-    if r.isSign:
+    if r == Rune(0x00A0):
+      s.afterSign = false
+      s.inWord = false
+    elif r.isSign:
       s.afterSign = s.inWord
     else:
       result = s.afterSign
@@ -239,7 +242,7 @@ func makeRoom(line: var TextLine, run: TextRun) =
   if run.font.fromFile:
     let face = run.font.face
     above = max(above, face.ascent(run.size))
-    below = max(below, face.lineGap(run.size) - face.descent(run.size))
+    below = max(below, max(0.0, face.lineGap(run.size)) - face.descent(run.size))
   line.above = max(line.above, above)
   line.below = max(line.below, below)
 

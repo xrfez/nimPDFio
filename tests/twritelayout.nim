@@ -1,7 +1,8 @@
 ## Runs alone: it compares the times that short and long texts take.
 ## Without the module it did not compile.
 ##
-## Removed one at a time from textlayout.nim: the check of the width broke the block nothing; the size
+## Removed one at a time from textlayout.nim: no-break-space sign handling broke
+## breaksWithoutBlanks; the check of the width broke the block nothing; the size
 ## and the font of a run without text, the check of its bytes and that of its colour,
 ## refusedText; CR LF as one line end, lineEnds; the signs at the start of a word, several in
 ## a row and one before a soft hyphen, signs; the thousandth of a point, exactFit; the rise and
@@ -142,6 +143,15 @@ block breaksWithoutBlanks:
   ):
     discard wrappedTexts("aaa\u00A0bbb", narrow)
   doAssert wrappedTexts("c aaa\u00A0bbb", measure("aaa bbb")) == @["c", "aaa\u00A0bbb"]
+  # A no-break space keeps its neighbors together, even beside a sign.
+  doAssertRaises PdfValueError:
+    discard wrappedTexts("19,-\u00A0€", measure("19,-"))
+  doAssertRaises PdfValueError:
+    discard wrapped([plain("19,-"), bold("\u00A0€")], measure("19,-"))
+  doAssertRaises PdfValueError:
+    discard wrappedTexts("19\u00A0-€", measure("19\u00A0-"))
+  doAssertRaises PdfValueError:
+    discard wrapped([plain("19\u00A0-"), bold("€")], measure("19\u00A0-"))
   # A soft hyphen shows only where the line breaks, and only if the hyphen fits too.
   doAssert wrappedTexts("aaa\u00ADbbb", Wide) == @["aaabbb"]
   doAssert wrappedTexts("aaa\u00ADbbb", measure("aaa-")) == @["aaa-", "bbb"]
@@ -241,11 +251,11 @@ block heights:
   var tables = triangleTables([(0x61, 1)])
   for table in tables.mitems:
     if table.tag == "hhea":
-      table.bytes[4 .. 9] = be16(1500, -600, 90)
+      table.bytes[4 .. 9] = be16(1500, -600, -220)
   let tall = newFontFace(fontFile(tables))
   let line = wrapped([textRun("a", tall, Size), plain("b")], Wide)[0]
   doAssert line.above == tall.ascent(Size) and line.above > 11
-  doAssert line.below == tall.lineGap(Size) - tall.descent(Size) and line.below > 4
+  doAssert near(line.below, 6.6)
 
 block onePiecePerFont:
   let lines = wrapped([plain("one "), plain("two"), plain(" three")], Wide)
@@ -329,6 +339,7 @@ block textOfThePage:
     doAssert text == words, text
   let lines = wrapped([textRun("ab c\u00A0a a-b", face, Size)], 40)
   checkDrawn(lines, 40)
+  checkDrawn(wrapped([plain("€")], Wide), Wide)
   # The same from a file that was written and opened.
   var doc = initPdfDocument()
   var c: Content

@@ -96,9 +96,10 @@ func endsAfterSign(p: seq[Letter], stop: int): bool =
   ## Whether a line may end at `stop` because a hyphen, dash or slash stands before it.
   result = false
   if p[stop - 1].r.isSign and (p[stop].r == Soft or p[stop].r.isInk) and
-      not p[stop].r.isSign:
+      not p[stop].r.isSign and p[stop].r != Rune(0x00A0) and
+      (stop - 1 == 0 or p[stop - 2].r != Rune(0x00A0)):
     for i in countdown(stop - 1, 0):
-      if p[i].r in [Space, ZeroWidth]:
+      if p[i].r in [Space, ZeroWidth, Rune(0x00A0)]:
         return false
       if p[i].r.isInk and not p[i].r.isSign:
         return true
@@ -170,6 +171,56 @@ func shownOn*(operators: string, faces: openArray[FontFace] = []): seq[Shown] =
             shown.text.add "\u2013"
           of '\x97':
             shown.text.add "\u2014"
+          of '\x80':
+            shown.text.add "\u20AC"
+          of '\x82':
+            shown.text.add "\u201A"
+          of '\x83':
+            shown.text.add "\u0192"
+          of '\x84':
+            shown.text.add "\u201E"
+          of '\x85':
+            shown.text.add "\u2026"
+          of '\x86':
+            shown.text.add "\u2020"
+          of '\x87':
+            shown.text.add "\u2021"
+          of '\x88':
+            shown.text.add "\u02C6"
+          of '\x89':
+            shown.text.add "\u2030"
+          of '\x8A':
+            shown.text.add "\u0160"
+          of '\x8B':
+            shown.text.add "\u2039"
+          of '\x8C':
+            shown.text.add "\u0152"
+          of '\x8E':
+            shown.text.add "\u017D"
+          of '\x91':
+            shown.text.add "\u2018"
+          of '\x92':
+            shown.text.add "\u2019"
+          of '\x93':
+            shown.text.add "\u201C"
+          of '\x94':
+            shown.text.add "\u201D"
+          of '\x95':
+            shown.text.add "\u2022"
+          of '\x98':
+            shown.text.add "\u02DC"
+          of '\x99':
+            shown.text.add "\u2122"
+          of '\x9A':
+            shown.text.add "\u0161"
+          of '\x9B':
+            shown.text.add "\u203A"
+          of '\x9C':
+            shown.text.add "\u0153"
+          of '\x9E':
+            shown.text.add "\u017E"
+          of '\x9F':
+            shown.text.add "\u0178"
           else:
             shown.text.add Rune(codes[i]).toUTF8
           inc i
@@ -230,8 +281,9 @@ proc checkLayout*(runs: seq[TextRun], width: float64): int =
   except PdfValueError:
     doAssert isTooWide, "a word that is too wide was taken"
     return 0
-  doAssert not isTooWide, "a text was refused that has room"
-  doAssert lines.len == expected.len, $lines.len & " lines, not " & $expected.len
+  doAssert not isTooWide, "a text was refused that has room: " & $runs
+  doAssert lines.len == expected.len,
+    $lines.len & " lines, not " & $expected.len & ": " & $runs
   for i, line in lines:
     var text, wanted = ""
     var sum = 0.0
@@ -300,11 +352,11 @@ when isMainModule:
     import std/[os, syncio]
     let corpus = paramStr(1)
     createDir(corpus)
-    # Alphabet: 19 a, 20 b, 21 c, 22 blank, 25 hyphen, 29 soft hyphen, 34 LF. 1 is bold.
+    # Alphabet: 20 a, 21 b, 22 c, 23 blank, 26 hyphen, 30 soft hyphen, 35 LF. 1 is bold.
     for i, seed in [
-      @[80'u8, 19, 20, 22, 19, 20, 1, 21, 25, 19, 20, 22, 21, 21],
-      @[40'u8, 4, 19, 20, 29, 20, 5, 19, 22, 22, 20, 30, 21],
-      @[60'u8, 19, 33, 34, 20, 34, 3, 26, 20, 26, 19, 32, 20],
+      @[80'u8, 20, 21, 23, 20, 21, 1, 22, 26, 20, 21, 23, 22, 22],
+      @[40'u8, 4, 20, 21, 30, 21, 5, 20, 23, 23, 21, 31, 22],
+      @[60'u8, 20, 34, 35, 21, 35, 3, 27, 21, 27, 20, 33, 21],
       @[200'u8, 19, 255, 0xC3, 255, 0xA9, 20, 254],
     ]:
       writeFile(corpus / ("layout-" & $i), seed)
