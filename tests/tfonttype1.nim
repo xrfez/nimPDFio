@@ -6,6 +6,10 @@
 ## font (no glyphs). Taking a name out of a string or a procedure in an encoding array stored
 ## it as a code: `(see /Euro)` made code 1 Euro, not B.
 ##
+## Taking a `%` inside a string for a comment, in the search for the last eexec, refused a
+## sound font. Passing over a `(` or `{` that never ends without a word left the damaged
+## encoding untold.
+##
 ## Where Poppler and MuPDF both draw a glyph for an odd font, the case expects that glyph.
 ## Where both give the font up, it expects what the font still says, and that it is told.
 
@@ -155,6 +159,10 @@ block formsOfTheFile:
   # A group that never ends must not hide the real pair: the search goes on.
   check "unclosed string before eexec", "(see below\n" & clear & second, "ABCD"
   check "unclosed procedure before eexec", "{see below\n" & clear & second, "ABCD"
+  # The rest of the line is no comment.
+  for entry in ["/N (100% sure) def ", "/P {(100% sure) pop} def "]:
+    check "percent sign in " & entry,
+      clear.replace(Eexec, entry & Eexec) & second, "ABCD"
   check "no first line", clear.substr(clear.find('\n') + 1) & second, "ABCD"
   refused "no blank after eexec", clear[0 .. ^2] & second, "without eexec"
   refused "second part not encrypted", clear & Small.privateText
@@ -392,6 +400,7 @@ block builtInEncoding:
     ("dup 8#2#1000001 /A put dup +8#101 /A put dup 66 /B put def", "-B--"),
     ("dup 65 dup 66 /A put def", "-A--"),
     ("] dup 65 /B put def", "B---"),
+    ("(x) dup 65 /B put def", "B---"),
     ("dup 65 /B put", "B---"),
   ]:
     check codes, withEncoding(Filled & codes & "\n"), glyphs, ["Encoding"]
@@ -416,6 +425,8 @@ block builtInEncoding:
     withEncoding("/Encoding[" & empty & "/B 1 /A]def\n"), "BA--", ["Encoding"]
   check "list without an end",
     withEncoding("/Encoding[" & empty & "/B def /X /A def\n"), "B---", ["Encoding"]
+  check "a brace that never ends",
+    withEncoding(Filled & "{ dup 65 /B put dup 66 /A put def\n"), "BA--", ["Encoding"]
   check "list in braces",
     withEncoding("/Encoding {" & empty & "/B/A} def\n"), "ABCD", ["Encoding"]
   check "none", withEncoding(""), "ABCD", ["Encoding"]
@@ -439,7 +450,9 @@ block builtInEncoding:
     withEncoding(own & "/N ((/Encoding StandardEncoding def)) def\n"), "B---"
 
   # A name inside a string or a procedure is not a code. Code 1 is B, not Euro.
-  proc nameAt(encoding: string, code: int, want: string) =
+  proc nameAt(
+      encoding: string, code: int, want: string, damaged: openArray[string] = []
+  ) =
     var parts = Small
     parts.glyphs.add ("Euro", "EE")
     parts.charstringsHead = parts.charstringsHead.replace("5 dict", "6 dict")
@@ -447,7 +460,7 @@ block builtInEncoding:
     let font = parseType1(type1Font(parts), NoLimit)
     let got = font.glyphName(font.glyphOf(byte(code)))
     doAssert got == want, encoding & ": code " & $code & " is " & got
-    doAssert font.damagedParts == @[], encoding & ": " & $font.damagedParts
+    doAssert font.damagedParts == @damaged, encoding & ": " & $font.damagedParts
 
   let listed = "/Encoding [/.notdef "
   nameAt(listed & "(see /Euro) /B] def\n", 1, "B")
@@ -457,6 +470,10 @@ block builtInEncoding:
   nameAt(listed & "(see ]) /B] def\n", 1, "B")
   nameAt(listed & "{]} /B] def\n", 1, "B")
   nameAt(listed & "% /Euro\n/B] def\n", 1, "B")
+  # One that never ends hides no name, and is told.
+  nameAt(listed & "{/Euro /B] def\n", 1, "Euro", ["Encoding"])
+  nameAt(listed & "{/Euro /B] def\n", 2, "B", ["Encoding"])
+  nameAt(listed & "( /B] def\n", 1, "B", ["Encoding"])
 
 block namesOfKnownEncodings:
   func has(encoding: string, code: int, name: string): bool =
