@@ -61,7 +61,7 @@ proc addLiteralString(dst: var string, bytes: string) =
       dst.add toOct(ord(c), 3)
   dst.add ')'
 
-proc addObject(dst: var string, o: PdfObject)
+proc addObject(dst: var string, o: PdfObject) {.gcsafe.}
 
 proc addArray(dst: var string, values: seq[PdfObject]) =
   dst.add '['
