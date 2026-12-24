@@ -1,15 +1,15 @@
-## Without the module this file does not compile. Each check in it was also taken out alone
-## and a block here failed: the limit at the page information, for a height told later and
-## for a page out of the globals; the division that keeps a product from overflowing; one
-## row for a height not known; page information that is too short; a width or height of 0;
-## the signature, the order and the page count of a file header; the first page information
-## that stands; the flags of that header, which a cut may leave out; the end of a stripe that is short, of another page or of none; the end of
-## another page; a count of 5 or 6; a header, data and a number past the end of the input;
-## the length FFFFFFFF, and that a generic region may have it; a region in the globals or
-## before the page; the end of the file; the end of the page before a cut; padding that is
-## not zero or too long; no page; no height; the status of the globals; stripes below the
-## page; the sizes of page numbers and references with both their borders; the long count,
-## its bits and its mask; the bit of the colour; and each fault that is told.
+## Without the module this file does not compile. Each check in it was also taken out alone and
+## a block here failed: the limit at the page information and for a height told later; the
+## division that keeps a product from overflowing; one row for a height not known; page
+## information that is too short; a width or height of 0; the signature, the order and the page
+## count of a file header; the first page information that stands; the flags of that header,
+## which a cut may leave out; the end of a stripe that is short, of another page or of none;
+## the end of another page; a count of 5 or 6; a header, data and a number past the end of the
+## input; the length FFFFFFFF, and that a generic region may have it; what globals pass over; a
+## region before the page; the end of the file; the end of the page before a cut; padding that
+## is not zero or too long; no page; no height; the status of the globals; stripes below the
+## page; the sizes of page numbers and references with both their borders; the long count, its
+## bits and its mask; the bit of the colour; and each fault that is told.
 ##
 ## The segments of JBIG2 pictures (`nimPDFio/images/jbig2`) in the page and in the globals,
 ## and the page that is made from them. All data is put together here. What a generic region
@@ -30,7 +30,6 @@ const
   Extension = 62
   Reserved = 63
   Kinds = {
-    0: "symbol dictionary",
     4: "text region",
     6: "text region",
     7: "text region",
@@ -43,7 +42,7 @@ const
     43: "generic refinement region",
     53: "code table",
   }
-  Dictionaries = [0, 16, 53]
+  Dictionaries = [16, 53]
 
 func bytes(value: int64, count: int): string =
   ## The highest first.
@@ -182,7 +181,6 @@ block kindsNotBuilt:
   for (kind, name) in Kinds:
     let bare = segment(kind, "data")
     lacks(name, (small & bare).decode)
-    lacks(name, bare.decode(globals = globals(small)))
     # Also when its data is cut.
     lacks(name, (small & bare[0 ..< ^2]).decode)
     if kind in Dictionaries:
@@ -190,18 +188,18 @@ block kindsNotBuilt:
       lacks(name, globals(bare))
     else:
       refuses(name & " stands before the page", (bare & small).decode)
-      refuses(name & " stands before the page", globals(bare))
-      refuses(name & " stands before the page", globals(small & bare))
+      small.decode(globals = globals(bare)).check({jfSegmentSkipped})
 
 block genericRegions:
   for kind in [36, 38, 39]:
     let region = segment(kind, MmrRegion)
     lacks("generic region in MMR", (small & region).decode)
-    lacks("generic region in MMR", region.decode(globals = globals(small)))
     lacks("generic region in MMR", (small & region[0 ..< ^2]).decode)
     refuses("generic region stands before the page", (region & small).decode)
-    refuses("generic region stands before the page", globals(region))
-    refuses("generic region stands before the page", globals(small & region))
+    refuses(
+      "generic region stands before the page", region.decode(globals = globals(small))
+    )
+    small.decode(globals = globals(region)).check({jfSegmentSkipped})
 
 block headerSizes:
   # A field of the wrong size moves the segment behind it.
@@ -221,8 +219,7 @@ block headerSizes:
       }:
         let odd = segment(Extension, "abc", number, 1, references, isLong, isWide)
         (tall & odd & last).decode.check()
-        (odd & last).decode(globals = globals(tall)).check()
-        last.decode(globals = globals(tall & odd)).check()
+        (tall & last).decode(globals = globals(odd)).check()
         # Every place in the header where the data can end.
         for stop in 4 ..< odd.len:
           (small & odd[0 ..< stop]).decode.check(status = dsCut, decoded = 0)
@@ -257,9 +254,15 @@ block reservedKinds:
     small.decode(globals = globals(odd)).check({jfSegmentSkipped})
 
 block pageInGlobals:
-  "".decode(globals = globals(small)).check()
-  stripeEnd(7).decode(globals = globals(tall)).check()
-  "".decode(globals = globals(tall & stripeEnd(7))).check()
+  # It is passed over, and describes no page.
+  let other = segment(Info, info(32, 4, 0b100))
+  for odd in [other, tall, stripeEnd(3), segment(PageEnd), segment(Info, "short")]:
+    small.decode(globals = globals(odd)).check({jfSegmentSkipped})
+    (tall & stripeEnd(7)).decode(globals = globals(odd)).check({jfSegmentSkipped})
+    refuses("no page information", "".decode(globals = globals(odd)))
+  small.decode(globals = globals(other[0 ..< ^1])).check(
+    {jfSegmentSkipped}, status = dsCut
+  )
   small.decode(globals = globals("")).check()
 
 block moreThanOnePage:
@@ -267,8 +270,6 @@ block moreThanOnePage:
   (small & other).decode.check({jfPageRepeated})
   (small & segment(PageEnd) & other).decode.check({jfPageRepeated})
   (small & segment(Info, "short")).decode.check({jfPageRepeated})
-  other.decode(globals = globals(small)).check({jfPageRepeated})
-  "".decode(globals = globals(small & other)).check({jfPageRepeated})
   # The stripes of the second are not those of the first.
   (tall & stripeEnd(7) & other & stripeEnd(3, page = 2)).decode.check(
     {jfPageRepeated, jfSegmentSkipped}
@@ -291,15 +292,11 @@ block noSize:
   ]:
     let empty = segment(Info, info(width, height))
     refuses($width & " by " & $height, empty.decode)
-    refuses($width & " by " & $height, globals(empty))
 
 block limits:
   small.decode(room = 128).check()
   passesLimit small.decode(room = 127)
-  passesLimit globals(small, room = 127)
   passesLimit small.decode(room = 0)
-  # What the globals allowed is not allowed here.
-  passesLimit "".decode(room = 127, globals = globals(small))
   # The limit comes before the region is refused, and before any memory is taken.
   let region = segment(38, MmrRegion & repeat('\0', 79))
   let huge = segment(Info, info(65_535, 65_535)) & region
@@ -335,10 +332,22 @@ block unknownLengths:
     if kind in [36, 38, 39]:
       lacks("generic region in MMR", (small & endless).decode)
       refuses("generic region", endless.decode)
+    elif kind == 0:
+      # A dictionary of no use to anybody. What follows it cannot be found.
+      let left = {jfDictionaryLeftOut}
+      (small & endless).decode.check(left, dsCut, decoded = 0)
+      small.decode(globals = globals(endless)).check(left, dsCut)
     else:
+      # In globals the kinds that belong to a page are passed over.
+      const ofPage = {4, 6, 7, 20, 22, 23, 40, 42, 43, 48, 49, 50}
+      let skipped =
+        if kind in ofPage:
+          {jfSegmentSkipped}
+        else:
+          {}
       (small & endless).decode.check(status = dsCut, decoded = 0)
       refuses("no page information", (endless & small).decode)
-      small.decode(globals = globals(endless)).check(status = dsCut)
+      small.decode(globals = globals(endless)).check(skipped, dsCut)
 
 block heightFromStripes:
   (tall & stripeEnd(3) & stripeEnd(7)).decode.check()
