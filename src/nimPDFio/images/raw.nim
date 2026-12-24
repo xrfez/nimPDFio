@@ -16,4 +16,6 @@ type RawImage* = object
   decodedRows*: int
     ## rows from the top that hold picture data; nothing was decoded from this
     ## row on. `height` when every row has some, which a picture that is not
-    ## `dsWhole` can also have (a progressive one is then only coarser).
+    ## `dsWhole` can also have (a progressive one is then only coarser). Always
+    ## `height` for a `dsDamaged` JPEG picture, where any row may hold zero samples
+    ## that were not decoded.

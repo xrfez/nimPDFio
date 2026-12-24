@@ -13,6 +13,13 @@
 ## a frame header accepted ("nothing_to_show"), and with the "no picture" refusal
 ## gone as well a DivByZeroDefect (the sweep of damaged streams). With "JPG: " for "JPEG: "
 ## in the message, the arithmetic_coding case failed.
+## The rows of a damaged picture counted like those of a cut one ("decodedRows 40"), all
+## rows counted in a cut one ("decodedRows 48"), the size check against the data taken out
+## (the picture was accepted), moved behind the allocation ("memory was taken") or set to
+## 256 or 1024 pixels a byte, either limit of the JPEG decoder left at its default ("exceeds
+## the configured limit"), its output left at its default ("samples differ"). With a
+## decoder that ends a scan at damage "the rows below the damage differ"; with one that has
+## no standard Huffman tables "a table used by the image was never defined".
 ##
 ## JPEG pictures as PDF image samples (`nimPDFio/images/dct`): every stream of
 ## tests/data/jpeg against its stored samples, /ColorTransform against the Adobe
@@ -49,7 +56,9 @@ proc asStored(data: seq[byte]): string =
   ## The components as the stream holds them, from the decoder itself.
   let info = jpegInfo(data)
   result = newString(info.width * info.height * info.components)
-  let res = decodeJpeg(data, result.toOpenArrayByte(0, result.high))
+  let res = decodeJpeg(
+    data, result.toOpenArrayByte(0, result.high), JpegOptions(output: joStored)
+  )
   doAssert res.status == jsOk, $res.status
 
 proc throughFrame(data: seq[byte]): seq[byte] =
@@ -113,6 +122,42 @@ proc remarked(data: seq[byte], adobe = none(int), jfif = false): seq[byte] =
       result.add data[p ..< e]
     p = e
   result.add data[p ..^ 1]
+
+func markerAt(data: openArray[byte], marker: byte, start = 0): int =
+  ## Where the first `marker` at or after `start` stands.
+  result = start
+  while not (data[result] == 0xFF and data[result + 1] == marker):
+    inc result
+
+proc sized(data: seq[byte], width, height: int): seq[byte] =
+  ## The baseline stream with another size in its frame header.
+  result = data
+  let at = data.markerAt(0xC0) + 5
+  for i, n in [height, width]:
+    result[at + 2 * i] = byte(n shr 8)
+    result[at + 2 * i + 1] = byte(n and 255)
+
+proc without(data: seq[byte], marker: byte): seq[byte] =
+  ## The stream without the segments of `marker` before its first scan.
+  result = data[0 ..< 2]
+  var p = 2
+  while data[p + 1] != 0xDA:
+    let stop = p + 2 + int(data[p + 2]) * 256 + int(data[p + 3])
+    if data[p + 1] != marker:
+      result.add data[p ..< stop]
+    p = stop
+  result.add data[p ..^ 1]
+
+proc withoutIntervals(data: seq[byte], lost: Slice[int]): seq[byte] =
+  ## The stream without the data of the restart intervals `lost` of its first scan, counted
+  ## from 0, of which only 1 to 7 can go. All restart markers stay.
+  result = data
+  for n in lost:
+    let
+      first = result.markerAt(byte(0xD0 + n - 1), result.markerAt(0xDA)) + 2
+      stop = result.markerAt(byte(0xD0 + n), first)
+    doAssert stop > first
+    result = result[0 ..< first] & result[stop ..^ 1]
 
 block every_fixture_matches_its_samples:
   var seen: set[byte]
@@ -374,7 +419,69 @@ block damaged:
   data[p + 1] = 0xD5 # a restart marker out of order
   let image = decode(data)
   doAssert image.status == dsDamaged, $image.status
-  doAssert image.decodedRows > 0 and image.decodedRows < 48
+  doAssert image.decodedRows == 48, "decodedRows " & $image.decodedRows
+
+block damage_in_the_middle_keeps_the_lower_rows:
+  # Of 64 x 48 pixels: the rows whose data is taken out, all of them, and the first row below
+  # that is the same as in the whole picture. Smooth chroma reaches one row further.
+  for (name, lost, gap, same) in [
+    ("grey_64x48_rst3", 4 .. 7, 16 .. 23, 24),
+    ("ycc420_64x48_rst2", 2 .. 3, 16 .. 31, 33),
+    ("progressive_420_64x48_rst2", 2 .. 3, 16 .. 31, 33),
+  ]:
+    let
+      whole = decode(fixture(name))
+      image = decode(fixture(name).withoutIntervals(lost))
+      rowBytes = 64 * whole.components
+      below = same * rowBytes
+      hole = image.samples[gap.a * rowBytes ..< (gap.b + 1) * rowBytes]
+    doAssert image.status == dsDamaged, name & ": " & $image.status
+    doAssert image.decodedRows == 48, name & ": decodedRows " & $image.decodedRows
+    doAssert image.samples[below ..^ 1] == whole.samples[below ..^ 1],
+      name & ": the rows below the damage differ"
+    doAssert hole.count('\0') == hole.len, name & ": samples in the gap"
+
+block a_cut_ends_where_the_data_ends:
+  # The decoder leaves alpha 0 where it decoded nothing, which tells the rows that it has.
+  for name in [
+    "grey_64x48_rst3", "ycc420_64x48_rst2", "enc_420_nonint_35x19",
+    "progressive_420_64x48_rst2", "enc_prog_v4_9x41", "progressive_cmyk_32x24",
+  ]:
+    let data = fixture(name)
+    var seen: set[byte]
+    for at in countup(data.markerAt(0xDA) + 16, data.len - 3, 5):
+      let
+        cut = data[0 ..< at]
+        image = decode(cut)
+        what = name & " cut at " & $at
+      var
+        pixels = newSeq[byte](image.width * image.height * 4)
+        rows = 0
+      discard decodeJpeg(cut, pixels, JpegOptions(output: joRgba))
+      for i in countup(3, pixels.high, 4):
+        if pixels[i] == 255:
+          rows = i div (image.width * 4) + 1
+      doAssert image.status == dsCut, what & ": " & $image.status
+      doAssert image.decodedRows == rows,
+        what & ": decodedRows " & $image.decodedRows & ", not " & $rows
+      seen.incl byte(rows)
+    doAssert seen.len > 2, name & ": the cuts show nothing"
+
+block standard_huffman_tables_can_be_left_out:
+  for (name, ext) in [
+    ("grey_64x48_q75", ".stored"),
+    ("ycc420_64x48_q75", ".rgb"),
+    ("rgb_33x17_q90", ".rgb"),
+    ("cmyk_32x24_q90", ".stored"),
+    ("ycck_32x24_q90", ".stored"),
+  ]:
+    let bare = fixture(name).without(0xC4)
+    doAssert bare.len < fixture(name).len - 30, name
+    let image = decode(bare)
+    doAssert image.status == dsWhole, name & ": " & $image.status
+    doAssert image.samples == expected(name, ext), name & ": samples differ"
+  doAssertRaises PdfError:
+    discard decode(fixture("progressive_64x48").without(0xC4))
 
 proc checkDamaged(data: seq[byte], what: string) =
   ## A picture of the size it claims, or a `PdfError`; any Defect ends the test.
@@ -450,14 +557,32 @@ block grey_takes_no_color_transform:
   let image = decode(fixture("grey_7x5_q75"), some(1))
   doAssert image.samples == expected("grey_7x5_q75", ".stored")
 
+block more_pixels_than_the_data_can_hold:
+  let
+    data = fixture("ycc444_1x1_q75")
+    huge = data.sized(9000, 9000)
+  try:
+    discard jpegDecode(huge, none(int), 1 shl 27)
+    doAssert false, "a picture without data was accepted"
+  except PdfError as e:
+    doAssert e.msg == "JPEG: 9000 x 9000 pixels in " & $data.len & " bytes of data",
+      e.msg
+  when declared(getMaxMem): # The peak: this block stands before any that takes much.
+    doAssert getMaxMem() < 1 shl 26, "memory was taken for a refused picture"
+  # 512 pixels a byte is the most
+  doAssert decode(data.sized(512, data.len)).height == data.len
+  doAssertRaises PdfError:
+    discard decode(data.sized(512, data.len + 1))
+  doAssert jpegInfo(huge).width == 9000, "a writer reads the header only"
+
 block only_the_callers_limit_counts:
-  # 8200 x 8200 is over the JPEG decoder's own default limit
-  var data = fixture("grey_64x48_q75")
-  var p = 0
-  while not (data[p] == 0xFF and data[p + 1] == 0xC0):
-    inc p
-  for i in [p + 5, p + 7]:
-    data[i] = 0x20
-    data[i + 1] = 0x08
-  let image = jpegDecode(data, none(int), 8200 * 8200)
-  doAssert image.width == 8200 and image.status != dsWhole
+  # One row more than the JPEG decoder's own default limit of 2^28 samples. Without a
+  # quantisation table it stops behind its limits, before the long work.
+  const Side = 1 shl 14
+  var data = fixture("grey_64x48_q75").without(0xDB).sized(Side, Side + 1)
+  data.setLen(Side * (Side + 1) div 512) # enough bytes for the size
+  try:
+    discard jpegDecode(data, none(int), Side * (Side + 1))
+    doAssert false, "a picture without a quantisation table was decoded"
+  except PdfError as e:
+    doAssert e.msg == "JPEG: a table used by the image was never defined", e.msg

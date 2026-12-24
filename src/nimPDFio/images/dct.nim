@@ -8,6 +8,8 @@ import nimJPEGio
 import ../[limits, objects]
 import ./raw
 
+const MaxPixelsPerByte = 512 ## A block of 64 pixels takes at least one bit of the data.
+
 type DctInfo* = object ## What the headers of a JPEG stream say.
   width*, height*: int
   components*: int ## 1 grey, 3 colour, 4 CMYK or YCCK
@@ -24,7 +26,7 @@ proc scanHeaders(src: openArray[byte]): JpegInfo =
   ## Facts a decode uses, read through the first scan header. A cut or damaged
   ## stream after an accepted frame still returns them: the peek is sound there,
   ## and it does not check a table that follows the frame.
-  let res = peekJpeg(src, JpegOptions(maxSamples: high(int)))
+  let res = peekJpeg(src, JpegOptions(output: joStored, maxSamples: high(int)))
   if res.mcusTotal == 0:
     raise newException(PdfError, "JPEG: " & describe(res.status))
   result = res.info
@@ -76,15 +78,28 @@ proc checkSize(info: JpegInfo, maxPixels: Natural) =
   if int64(info.width) * int64(info.height) > int64(maxPixels):
     raise limitError("maxPixels")
 
+proc checkData(info: JpegInfo, dataLen: int) =
+  ## Raises `PdfError` when `dataLen` bytes cannot hold a picture of this size.
+  if int64(info.width) * int64(info.height) > int64(dataLen) * MaxPixelsPerByte:
+    raise newException(
+      PdfError,
+      "JPEG: " & $info.width & " x " & $info.height & " pixels in " & $dataLen &
+        " bytes of data",
+    )
+
 func decodedRows(res: JpegResult): int =
-  ## The rows down to the last row of MCUs that has a decoded one. The good MCUs
-  ## are the first ones in reading order.
-  var hMax, vMax = 1
-  for i in 0 ..< res.info.components:
-    hMax = max(hMax, res.info.hSamp[i])
-    vMax = max(vMax, res.info.vSamp[i])
-  let perRow = (res.info.width + 8 * hMax - 1) div (8 * hMax)
-  min(res.info.height, (res.mcus + perRow - 1) div perRow * 8 * vMax)
+  ## The rows of a cut picture down to the last row of MCUs that has a decoded one: a
+  ## cut leaves the first MCUs in reading order, in a progressive picture too. After
+  ## damage the good MCUs can lie anywhere, and only their number is known, so all rows
+  ## count.
+  result = res.info.height
+  if res.status == jsTruncated:
+    var hMax, vMax = 1
+    for i in 0 ..< res.info.components:
+      hMax = max(hMax, res.info.hSamp[i])
+      vMax = max(vMax, res.info.vSamp[i])
+    let perRow = (res.info.width + 8 * hMax - 1) div (8 * hMax)
+    result = min(result, (res.mcus + perRow - 1) div perRow * 8 * vMax)
 
 proc jpegDecode*(
     src: openArray[byte], colorTransform: Option[int], maxPixels: Natural
@@ -93,6 +108,12 @@ proc jpegDecode*(
   ## components. A stream that is cut or damaged gives the picture as far as it
   ## goes, with zero samples where nothing was decoded; see `RawImage.status`.
   ## A file cut before anything was decoded is `dsCut` with no decoded rows.
+  ## Decoding goes on after damage at the next restart marker, so in a `dsDamaged`
+  ## picture the zero samples can lie anywhere, and `decodedRows` is the height. Without
+  ## restart markers the rest of the scan is lost.
+  ##
+  ## A stream without Huffman tables, as webcams write it, is read with the standard
+  ## ones, unless it is progressive.
   ##
   ## `colorTransform` is the /ColorTransform of the PDF stream's parameters: 1 says
   ## that three components are YCbCr and four are YCCK, 0 that they are RGB or
@@ -110,9 +131,11 @@ proc jpegDecode*(
   ##
   ## Raises `PdfLimitError` when the picture has more than `maxPixels` pixels (before
   ## its memory is taken). Raises `PdfError` when no scan was started, so nothing can
-  ## be decoded.
+  ## be decoded, and when the header declares more than 512 pixels for each byte of
+  ## `src`, also before memory is taken.
   let head = scanHeaders(src)
   checkSize(head, maxPixels)
+  checkData(head, src.len)
   let output =
     case head.components
     of 1: joStored
@@ -128,7 +151,7 @@ proc jpegDecode*(
     height: head.height,
     components: head.components,
     bitsPerComponent: head.precision,
-    samples: newString(outputSize(head, output)),
+    samples: newString(outputSize(head, opts)),
   )
   let res =
     decodeJpeg(src, result.samples.toOpenArrayByte(0, result.samples.high), opts)
