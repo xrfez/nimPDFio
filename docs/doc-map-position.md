@@ -141,8 +141,8 @@ them is missing or cannot be read, whatever the reason, the map is left out with
 no corners stand in for its control points. The other entries may be missing. One that is
 there, even as null, and cannot be used is passed over with a note.
 
-The corners of a box without `/Bounds` are lower left, upper left, upper right and lower
-right. The box is the same whichever two opposite corners the file names.
+In `/LPTS` and `/Bounds`, (0, 0) is the first corner of `/BBox` as the file writes it and
+(1, 1) the second, so a box written top first has y = 0 at the top.
 
 **In the ISO form, world points are degrees even when the system is projected.** They belong to the geographic
 system on which the projected one is based.

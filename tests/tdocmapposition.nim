@@ -1,5 +1,8 @@
 ## Each guard is named with the case that fails when that guard is removed.
-## readBox positive extent: unusableBox. fitsPage: notFinite, hugeNumbersInTheFile.
+## readBox nonzero extent: unusableBox. fitsPage: notFinite, hugeNumbersInTheFile.
+## Corners kept as written: broke by sorting them in readBox again, boxFromEveryCorner
+## failed. Distances alone did not show this: a mirrored map has the same distances.
+## Every corner of the box can be placed: notFinite.
 ## Fewer than three control points: tooFewPairs. Measure must be /GEO: unusableViewports.
 ## A control point needs a usable partner: unusablePairKeepsTheOthersTogether.
 ## An outline with an unusable corner is not used: unusableBounds.
@@ -242,10 +245,35 @@ block turnedMap:
   doAssert map.pagePoints.pt == @[(150.0, 300.0), (150.0, 500.0), (250.0, 500.0)]
   doAssert map.worldPoints.deg == @[(40.0, -105.0), (41.0, -104.0), (40.0, -103.0)]
 
-block swappedCorners:
-  for box in ["[300 600 100 200]", "[100 600 300 200]", "[300 200 100 600]"]:
-    let map = oneMap(Degrees & Corners & Wgs84, box = "/BBox" & box)
-    doAssert map.frame.pt == BoxPoints and map.pagePoints.pt == BoxPoints, box
+block boxFromEveryCorner:
+  # /LPTS and /Bounds are measured from the first corner of /BBox as it is written to
+  # the second, so the places themselves are compared.
+  const
+    LeftBottom = (100.0, 200.0)
+    LeftTop = (100.0, 600.0)
+    RightTop = (300.0, 600.0)
+    RightBottom = (300.0, 200.0)
+  # The places of (0,0), (0,1), (1,1) and (1,0).
+  for (box, places) in [
+    ("[100 200 300 600]", @[LeftBottom, LeftTop, RightTop, RightBottom]),
+    ("[100 600 300 200]", @[LeftTop, LeftBottom, RightBottom, RightTop]),
+    ("[300 200 100 600]", @[RightBottom, RightTop, LeftTop, LeftBottom]),
+    ("[300 600 100 200]", @[RightTop, RightBottom, LeftBottom, LeftTop]),
+  ]:
+    let whole = oneMap(Degrees & Corners & Wgs84, box = "/BBox" & box)
+    doAssert whole.pagePoints.pt == places, box
+    doAssert whole.frame.pt == places, box
+    let bounded =
+      oneMap(Degrees & Corners & "/Bounds[0 0 0 1 1 1]" & Wgs84, box = "/BBox" & box)
+    doAssert bounded.frame.pt == places[0 .. 2], box
+
+block northUpFromTopCorner:
+  # As real maps write it: the top corner first, and the southern latitudes at y = 1.
+  let map =
+    oneMap("/LPTS[0 1 0 0 1 0 1 1]" & Degrees & Wgs84, box = "/BBox[10 90 110 10]")
+  doAssert map.pagePoints.pt ==
+    @[(10.0, 10.0), (10.0, 90.0), (110.0, 90.0), (110.0, 10.0)]
+  doAssert map.worldPoints.deg == DegreePoints
 
 block largerUnit:
   # UserUnit is not applied. The box stays in the page's own units, as the drawing does.
@@ -320,6 +348,9 @@ block notFinite:
     let there = r.mapsWith(box, square, numbers(40, -105, wrong, 0, 41, -104, 40, -104))
     doAssert there[0].worldPoints.deg ==
       @[DegreePoints[0], DegreePoints[2], DegreePoints[3]]
+  # Here x1 + (x2 - x1) rounds past x2, out of what a page can hold.
+  let edge = numbers(-2.227490868292893e38, 200, 3.4e38, 600)
+  doAssert r.mapsWith(edge, square, world).len == 0
   doAssert r.notes == @[note(nkMapPairs), note(nkMapSystem), note(nkMapBox)]
 
 block hugeNumbersInTheFile:
@@ -338,7 +369,7 @@ block unusableBounds:
 block unusableBox:
   for box in [
     "", "/BBox 7", "/BBox[1 2 3]", "/BBox[1 2 3 4 5]", "/BBox[1 2 3 (a)]",
-    "/BBox[1 2 1 9]", "/BBox[1 2 9 2]",
+    "/BBox[1 2 1 9]", "/BBox[1 2 9 2]", "/BBox[9 2 1 2]",
   ]:
     let pdf = mapFile("/VP[" & geo(Degrees & Corners & Wgs84, box) & "]")
     doAssert pdf.read([note(nkMapBox)]).len == 0, box

@@ -5,8 +5,11 @@ import std/[math, options, sequtils]
 import ../[mapposition, objects, reader]
 import ./[mapterrago, mapwork, pages]
 
-type Pair = array[2, float64]
-  ## Two numbers that belong together. An unusable one is NaN.
+type
+  Pair = array[2, float64] ## Two numbers that belong together. An unusable one is NaN.
+  MapBox = array[2, Pair]
+    ## Two opposite corners as `/BBox` writes them. They are not sorted: the order says
+    ## which way the unit square lies on the page.
 
 const UnitSquare: seq[Pair] = @[[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]]
 
@@ -30,26 +33,26 @@ proc readList(work: var Work, r: var PdfReader, value: sink PdfObject): seq[Pair
     for i, number in found.arrayVal.mpairs:
       result[i div 2][i mod 2] = work.readNumber(r, move(number))
 
-proc readBox(work: var Work, r: var PdfReader, value: sink PdfObject): Option[PdfBox] =
-  ## Returns the box in the page's own units. Any two opposite corners are accepted.
-  result = none(PdfBox)
-  let corners = work.readList(r, value)
-  if corners.len == 2:
-    let xs = [corners[0][0], corners[1][0]]
-    let ys = [corners[0][1], corners[1][1]]
-    if xs.all(fitsPage) and ys.all(fitsPage):
-      let box = PdfBox(left: min(xs), bottom: min(ys), right: max(xs), top: max(ys))
-      if box.left < box.right and box.bottom < box.top:
-        result = some(box)
-
-func place(box: PdfBox, pair: Pair): Option[Point] =
-  ## Turns a place in the unit square, which stands for the box, into one on the page.
-  let x = box.left + pair[0] * (box.right - box.left)
-  let y = box.bottom + pair[1] * (box.top - box.bottom)
+func place(box: MapBox, pair: Pair): Option[Point] =
+  ## Turns a place in the unit square into one on the page: (0, 0) is the box's first
+  ## corner and (1, 1) its second.
+  let x = box[0][0] + pair[0] * (box[1][0] - box[0][0])
+  let y = box[0][1] + pair[1] * (box[1][1] - box[0][1])
   if x.fitsPage and y.fitsPage:
     result = some(Point(x: float32(x), y: float32(y)))
   else:
     result = none(Point)
+
+proc readBox(work: var Work, r: var PdfReader, value: sink PdfObject): Option[MapBox] =
+  ## Returns none for an empty box, and for one with a corner that cannot be placed.
+  result = none(MapBox)
+  let corners = work.readList(r, value)
+  if corners.len == 2:
+    let box = [corners[0], corners[1]]
+    let hasExtent = box[0][0] != box[1][0] and box[0][1] != box[1][1]
+    # All four corners: at the limit of a page number, rounding can push one past it.
+    if hasExtent and UnitSquare.allIt(box.place(it).isSome):
+      result = some(box)
 
 proc readMeasure(
     work: var Work, r: var PdfReader, viewport: PdfDict, holder: int32
@@ -109,7 +112,7 @@ proc readSystem(
       result = some(read)
 
 proc frameOf(
-    work: var Work, r: var PdfReader, measure: PdfDict, box: PdfBox, holder: int32
+    work: var Work, r: var PdfReader, measure: PdfDict, box: MapBox, holder: int32
 ): seq[Point] =
   ## Without `/Bounds` the frame is the box. An outline with an unusable corner is not
   ## used, as without that corner it would be another one.
@@ -122,7 +125,7 @@ proc frameOf(
       r.addNote(nkMapBounds, holder)
     result = UnitSquare.mapIt(box.place(it).get)
 
-proc addPairs(map: var MapPosition, box: PdfBox, local, world: seq[Pair]): bool =
+proc addPairs(map: var MapPosition, box: MapBox, local, world: seq[Pair]): bool =
   ## Adds the control points that are usable on both sides. Returns whether all were.
   for i in 0 ..< min(local.len, world.len):
     let point = box.place(local[i])
@@ -132,7 +135,7 @@ proc addPairs(map: var MapPosition, box: PdfBox, local, world: seq[Pair]): bool 
   result = map.pagePoints.len == max(local.len, world.len)
 
 proc readMap(
-    work: var Work, r: var PdfReader, measure: PdfDict, box: PdfBox, holder: int32
+    work: var Work, r: var PdfReader, measure: PdfDict, box: MapBox, holder: int32
 ): Option[MapPosition] =
   ## Returns none when `/GPTS` and `/LPTS` give no position. Nothing stands in for them.
   result = none(MapPosition)
@@ -189,6 +192,9 @@ proc mapPositions*(r: var PdfReader, page: PdfPage): seq[MapPosition] =
   ## world points are in each form. Nothing is converted, and neither the range of the
   ## numbers nor the spread of the points is checked. A key that is there and gives
   ## nothing usable is noted.
+  ##
+  ## `/LPTS` and `/Bounds` are places in a unit square, in which (0, 0) is the first
+  ## corner of `/BBox` as written and (1, 1) the second.
   ##
   ## A viewport's map needs a usable `/BBox`, `/GPTS` and `/LPTS`, with three control
   ## points at least. Without them it is left out, and nothing stands in for a list that
