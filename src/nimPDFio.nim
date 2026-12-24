@@ -15,5 +15,5 @@ export stdfonts except checkSize, encodedBytes
 export fontface except characterOf, glyphs, parsed, rankedGlyphs
 export image.ImageHandle
 export limits except limitError, syntaxError
-export reader except addNote, memoryBytes
+export reader except addNote, keepSpace, memoryBytes, spaces
 export catalog, filters, layers, mapposition, mapread, pages

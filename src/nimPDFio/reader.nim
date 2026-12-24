@@ -3,6 +3,7 @@
 import std/[algorithm, hashes, options, sets, strutils, tables]
 import ./[fileend, lexer, limits, objects, parser, repair, streamdata, xref]
 import ./read/[objectstream, unpack]
+import ./paint/spacecache
 
 export fileend, PdfNote, PdfNoteKind
 
@@ -30,8 +31,11 @@ type
     kept: Table[int32, ParsedObject]
     keptBytes, keptSlots: int
     containers: Table[int32, Container]
-    containerBytes: int ## Counts against `maxCachedBytes` together with `keptBytes`.
+    containerBytes: int
+      ## Counts against `maxCachedBytes` together with `keptBytes` and `spaces`.
     isOpening: bool ## An object stream is being opened. See `entryOf`.
+    spaces: SpaceCache
+      ## Colour spaces a reference leads to. Shares `maxCachedBytes` with the rest.
     noted: OrderedSet[PdfNote] ## A set, as an object can be parsed more than once.
 
   PdfFound* = object ## What `lookUp` found.
@@ -65,7 +69,7 @@ proc openPdf*(data: sink string, limits = PdfLimits()): PdfReader =
   ## no object, and `PdfLimitError` for an object number above `maxObjects`. Raises
   ## `PdfUnsupportedError` for a trailer `/Encrypt` entry, and for a damaged file with
   ## cross-reference streams or object streams.
-  result = PdfReader(limits: limits)
+  result = PdfReader(limits: limits, spaces: initSpaceCache())
   try:
     result.table = readXref(data, limits)
   except PdfSyntaxError as error:
@@ -169,6 +173,7 @@ proc correctTable(r: var PdfReader) =
       # A stream may have been read without the object that holds its length.
       r.forgetKept()
       r.forgetContainers()
+      r.spaces.forget()
       r.places.setLen(0)
 
 proc readHeader(r: PdfReader, at: PdfRef, entry: XrefEntry): int =
@@ -405,15 +410,34 @@ proc keep(r: var PdfReader, num: int32, parsed: ParsedObject) =
   if cap >= minimum and payload <= cap - minimum:
     var slots = r.slotsAfterInsert()
     let keptPayloads = r.keptBytes - r.keptSlots * CacheSlotBytes
-    if keptPayloads > cap - payload - slots * CacheSlotBytes:
+    if keptPayloads > cap - r.spaces.bytes - payload - slots * CacheSlotBytes:
       # Starting over is cheap and favours the objects in use now.
       r.forgetKept()
+      r.spaces.dropOldest(cap - payload - minimum)
       slots = InitialCacheSlots
     if r.keptSlots == 0:
       r.kept = initTable[int32, ParsedObject](0)
     r.kept[num] = parsed
     r.keptBytes += payload + (slots - r.keptSlots) * CacheSlotBytes
     r.keptSlots = slots
+
+func spaces*(r: PdfReader): lent SpaceCache =
+  ## Borrows the colour spaces a reference leads to. `keepSpace` adds to them.
+  r.spaces
+
+proc keepSpace*(r: var PdfReader, id: PdfRef, kept: sink KeptSpace) =
+  ## Keeps what reading a colour space gave, for a reference that has nothing yet. To stay
+  ## within `maxCachedBytes`, the parsed objects go first, as they are cheap to read again,
+  ## then the oldest spaces. One that cannot sit beside the object streams, or is too large
+  ## by itself, is not kept. Object streams are not dropped.
+  let
+    room = r.limits.maxCachedBytes - r.containerBytes
+    bytes = cost(kept)
+  if bytes <= room:
+    if r.keptBytes + r.spaces.bytes > room - bytes:
+      r.forgetKept()
+      r.spaces.dropOldest(room - bytes)
+    r.spaces.add(id, kept)
 
 proc withData(r: var PdfReader, parsed: sink ParsedObject): PdfObject =
   ## Gives a stream its data, which stays in the file until a caller asks for it.
@@ -453,7 +477,8 @@ proc load*(r: var PdfReader, at: PdfRef): PdfObject =
   ## A `/Length` that leads to `endstream` is believed. Otherwise the end of the data is
   ## searched for up to the next object or cross-reference table. Notes record any
   ## repaired length, start or missing closing marker.
-  ## Parsed objects and their cache slots are kept up to about `maxCachedBytes`.
+  ## Parsed objects and their cache slots are kept up to about `maxCachedBytes`, which
+  ## they share with unpacked object streams and the colour spaces of `keepSpace`.
   ## A cached stream holds the position of its data.
   ## The first entry that leads to no object, or to another one, has the whole file
   ## scanned for its objects, once. The entries that are wrong then lead to the last
@@ -464,7 +489,8 @@ proc load*(r: var PdfReader, at: PdfRef): PdfObject =
   ## a limit.
   ## An object that lies in an object stream is null instead, and noted, when it cannot be
   ## read there. The object stream is unpacked at the first call for one of its objects and
-  ## kept up to `maxCachedBytes`, together with the parsed objects. Raises `PdfLimitError`
+  ## kept up to `maxCachedBytes`, ahead of the parsed objects and of colour spaces kept by
+  ## reference. Raises `PdfLimitError`
   ## when it takes more than `maxDecodedStreamBytes` or lists more than
   ## `maxObjectStreamObjects` objects, and `PdfUnsupportedError`, whose `feature` names it,
   ## for a filter that `decoded` refuses.
@@ -543,13 +569,16 @@ proc fill(r: var PdfReader, container: Container, num: int32) =
 
 proc keep(r: var PdfReader, num: int32, container: Container) =
   ## Keeps an object stream if `maxCachedBytes` allows. The objects kept so far make room
-  ## first, as reading one again costs less, and then the other object streams.
+  ## first, as reading one again costs less, then the oldest colour spaces, and then the
+  ## other object streams.
   const Overhead = 256 ## About what the table and the allocator take for one.
   let cap = r.limits.maxCachedBytes
   let size = container.objects.memoryBytes + Overhead
   if size <= cap:
-    if size > cap - r.containerBytes - r.keptBytes:
+    if size > cap - r.containerBytes - r.keptBytes - r.spaces.bytes:
       r.forgetKept()
+    if size > cap - r.containerBytes - r.spaces.bytes:
+      r.spaces.dropOldest(cap - r.containerBytes - size)
     if size > cap - r.containerBytes:
       r.forgetContainers()
     r.containers[num] = container

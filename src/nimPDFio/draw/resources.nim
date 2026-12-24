@@ -2,6 +2,7 @@
 
 import std/[options, tables]
 import ../[limits, objects, reader]
+import ../paint/spacecache
 from ./list import VisId
 
 type
@@ -67,6 +68,12 @@ type
     spaces: Table[string, ColourSpace]
     objects: Table[string, PlacedObject]
     marks: Table[string, LayerMark]
+    lookUps: int
+    ownSpaces: Table[SpacePlace, KeptSpace]
+      ## The colour spaces that are written in these resources or use their names.
+    ownBytes: int
+    ownUnder: ReadState
+      ## The reader, and the state of its table, that they were read with.
 
 func initResources*(
     dict: sink PdfDict, budget = ValueBudget(), holder = 0'i32
@@ -124,7 +131,39 @@ proc entry*(
     res: var Resources, r: var PdfReader, kind: ResourceKind, name: string
 ): PdfObject =
   ## What stands beside `name`, which can be a reference, or null.
+  inc res.lookUps
   res.named(r, kind).values.getOrDefault(name)
+
+func lookUps*(res: Resources): int =
+  ## How often `entry` was asked. What is read without another call of it is the same for
+  ## all resources of the file.
+  res.lookUps
+
+proc ownSpace*(res: var Resources, r: PdfReader, place: SpacePlace): Option[KeptSpace] =
+  ## The colour space that these resources keep for the place. None of them is used with
+  ## another reader or after a correction of the table, as a part of one can stand under
+  ## a reference.
+  if res.ownUnder != r.spaces.state:
+    res.ownSpaces.clear()
+    res.ownBytes = 0
+    res.ownUnder = r.spaces.state
+  result = none(KeptSpace)
+  res.ownSpaces.withValue(place, kept):
+    result = some(kept[])
+
+proc keepOwn*(res: var Resources, r: PdfReader, place: SpacePlace, kept: KeptSpace) =
+  ## Keeps a colour space that holds for these resources alone, with them. Past
+  ## `maxCachedBytes` they start over: what is chosen again is read again.
+  let
+    cap = r.limits.maxCachedBytes
+    bytes = cost(kept) + 2 * place.name.len
+  if bytes <= cap:
+    if res.ownBytes > cap - bytes or res.ownSpaces.len == 0:
+      # Starting over is cheap. The default is 64 slots.
+      res.ownSpaces = initTable[SpacePlace, KeptSpace](0)
+      res.ownBytes = 0
+    res.ownSpaces[place] = kept
+    res.ownBytes += bytes
 
 proc find(
     res: var Resources, r: var PdfReader, kind: ResourceKind, name: string
