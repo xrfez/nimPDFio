@@ -1,6 +1,8 @@
 ## Without the modules under test this file does not compile. Each guard below was
 ## also seen to fail on its own: the size check taken out (the oversized picture was
-## not refused), the Adobe mark ignored or /ColorTransform ignored ("samples differ"),
+## not refused); the size check raising `PdfError` instead of `PdfLimitError`
+## ("JPEG: a picture of 64 x 48 pixels is over the limit of 3071 [PdfError]");
+## the Adobe mark ignored or /ColorTransform ignored ("samples differ"),
 ## the "no picture" refusal taken out (an empty picture came back), the row count taken
 ## as the full height ("decodedRows"), damage reported as a cut (the damaged case),
 ## the headers read by a peek that stops at the frame header (a mark behind it is not
@@ -23,7 +25,7 @@
 
 import std/[assertions, options, os, strutils]
 import nimJPEGio
-import nimPDFio/objects
+import nimPDFio/[limits, objects]
 import nimPDFio/images/[dct, raw]
 
 const
@@ -125,7 +127,7 @@ block every_fixture_matches_its_samples:
     doAssert info.components == comps and info.bitsPerComponent == 8, name
     doAssert image.width == info.width and image.height == info.height, name
     doAssert image.components == comps and image.bitsPerComponent == 8, name
-    doAssert image.status == rsWhole and image.decodedRows == image.height, name
+    doAssert image.status == dsWhole and image.decodedRows == image.height, name
     # three components come out as RGB; grey and four components as stored (YCCK as CMYK)
     let ext = if comps == 3: ".rgb" else: ".stored"
     doAssert image.samples == expected(name, ext), name & ": samples differ"
@@ -293,7 +295,7 @@ block adobe_between_progressive_scans_does_not_count:
   let info = jpegInfo(late)
   doAssert info.adobeTransform.isNone and info.colorTransform == 1, "mark between scans"
   let image = decode(late)
-  doAssert image.status == rsWhole and image.samples == expected(name, ".rgb"),
+  doAssert image.status == dsWhole and image.samples == expected(name, ".rgb"),
     "mark between scans changed samples"
   doAssert decode(late, some(0)).samples == expected(name, ".stored")
 
@@ -334,7 +336,7 @@ block cut_in_the_middle:
     whole = decode(data)
     image = decode(data[0 ..< data.len * 3 div 4])
     rows = image.decodedRows
-  doAssert image.status == rsCut
+  doAssert image.status == dsCut
   doAssert rows > 8 and rows < 48 and rows mod 8 == 0, "decodedRows " & $rows
   doAssert image.samples.len == whole.samples.len
   # all but the last row of blocks is complete; nothing is there from `rows` on
@@ -348,20 +350,20 @@ block cut_before_any_row:
     inc p
   let at = p + 2 + int(data[p + 2]) * 256 + int(data[p + 3])
   let image = decode(data[0 ..< at])
-  doAssert image.status == rsCut, $image.status
+  doAssert image.status == dsCut, $image.status
   doAssert image.decodedRows == 0, "decodedRows " & $image.decodedRows
   doAssert image.samples.count('\0') == image.samples.len
 
 block cut_progressive:
   let data = fixture("progressive_64x48")
   let image = decode(data[0 ..< data.len * 3 div 4])
-  doAssert image.status == rsCut
+  doAssert image.status == dsCut
   doAssert image.decodedRows == 48
   var sos = 0
   while not (data[sos] == 0xFF and data[sos + 1] == 0xDA):
     inc sos
   let early = decode(data[0 ..< sos + 40]) # inside the first DC scan
-  doAssert early.status == rsCut and early.decodedRows < 48
+  doAssert early.status == dsCut and early.decodedRows < 48
 
 block damaged:
   var data = fixture("grey_64x48_rst3")
@@ -370,7 +372,7 @@ block damaged:
     inc p
   data[p + 1] = 0xD5 # a restart marker out of order
   let image = decode(data)
-  doAssert image.status == rsDamaged, $image.status
+  doAssert image.status == dsDamaged, $image.status
   doAssert image.decodedRows > 0 and image.decodedRows < 48
 
 proc checkDamaged(data: seq[byte], what: string) =
@@ -410,9 +412,12 @@ block nothing_to_show:
 
 block pixel_limit:
   let data = fixture("grey_64x48_q75")
-  doAssert jpegDecode(data, none(int), 64 * 48).status == rsWhole
-  doAssertRaises PdfError:
+  doAssert jpegDecode(data, none(int), 64 * 48).status == dsWhole
+  try:
     discard jpegDecode(data, none(int), 64 * 48 - 1)
+    doAssert false, "passed the limit"
+  except PdfLimitError as e:
+    doAssert e.limit == "maxPixels"
   var huge = data
   var p = 0
   while not (huge[p] == 0xFF and huge[p + 1] == 0xC0):
@@ -421,8 +426,11 @@ block pixel_limit:
     huge[i] = 0xFF # 65535 x 65535
   doAssert jpegInfo(huge).width == 65535
   let before = getTotalMem()
-  doAssertRaises PdfError:
+  try:
     discard jpegDecode(huge, none(int), 1 shl 20)
+    doAssert false, "passed the limit"
+  except PdfLimitError as e:
+    doAssert e.limit == "maxPixels"
   doAssert getTotalMem() - before < 1 shl 24, "memory was taken for a refused picture"
 
 block grey_takes_no_color_transform:
@@ -439,4 +447,4 @@ block only_the_callers_limit_counts:
     data[i] = 0x20
     data[i + 1] = 0x08
   let image = jpegDecode(data, none(int), 8200 * 8200)
-  doAssert image.width == 8200 and image.status != rsWhole
+  doAssert image.width == 8200 and image.status != dsWhole

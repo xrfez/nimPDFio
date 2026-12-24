@@ -351,7 +351,7 @@ proc passDamage(d: var Decoder, src: openArray[byte], rowStart: int64): bool =
       d.aboveIsGood = false
       result = true
 
-proc readRows(d: var Decoder, src: openArray[byte]): RawStatus =
+proc readRows(d: var Decoder, src: openArray[byte]): DecodeStatus =
   ## Reads rows until the picture ends or cannot go on.
   var passed = false
   var next = d.toNextRow(src)
@@ -370,18 +370,18 @@ proc readRows(d: var Decoder, src: openArray[byte]): RawStatus =
       next = Next.Junk
   let anyHeight = d.params.rows < 1
   if passed:
-    result = rsDamaged
+    result = dsDamaged
   elif d.hasAllRows:
-    result = rsWhole # whatever follows them
+    result = dsWhole # whatever follows them
   elif next == Next.Junk:
-    result = rsDamaged
+    result = dsDamaged
   elif d.rows > 0 and (
     next == Next.BlockEnd and (anyHeight or d.params.endOfBlock) or
     next == Next.DataEnd and anyHeight and not d.params.endOfBlock
   ):
-    result = rsWhole
+    result = dsWhole
   else:
-    result = rsCut
+    result = dsCut
 
 proc ccittDecode*(
     src: openArray[byte], params: CcittParams, maxPixels: Natural
@@ -390,23 +390,23 @@ proc ccittDecode*(
   ##
   ## The height is the number of rows read. When the data is cut or damaged before `rows`
   ## rows, it is `rows`, and the rest is white. With `endOfBlock` there can be more rows than
-  ## `rows`, and also fewer in a picture that is `rsWhole`.
+  ## `rows`, and also fewer in a picture that is `dsWhole`.
   ##
   ## In Group 4, one end-of-line code before a row is passed over, whatever `endOfLine`
   ## says. Two in a row end the picture. Damage ends the picture, except in Group 3 data
   ## with end-of-line codes: there reading goes on at the next line. The row above stands in
   ## for a damaged row, or a white one when that was damaged too. A row coded against a
-  ## damaged one counts as damaged. The status is then `rsDamaged`, and `decodedRows` counts
+  ## damaged one counts as damaged. The status is then `dsDamaged`, and `decodedRows` counts
   ## up to the last good row. Uncompressed mode and other extensions are not supported and
   ## count as damage.
   ##
-  ## The status says how the picture ends. `rsWhole`: every one of `rows` was read without
+  ## The status says how the picture ends. `dsWhole`: every one of `rows` was read without
   ## damage, or the pattern ended a picture that has a row, or, with `rows` unknown and
-  ## `endOfBlock` false, the data ended between rows. `rsCut`: the data ended inside a row or
-  ## before `rows` rows, or no row was read; the rest up to `rows` is white. `rsDamaged`: a
+  ## `endOfBlock` false, the data ended between rows. `dsCut`: the data ended inside a row or
+  ## before `rows` rows, or no row was read; the rest up to `rows` is white. `dsDamaged`: a
   ## row could not be read, and the picture ended there or went on past it. Pass the image's
   ## height as `rows` when it is known: with `rows` unknown and `endOfBlock` false, a picture
-  ## that was cut between two rows is `rsWhole` with the rows read.
+  ## that was cut between two rows is `dsWhole` with the rows read.
   ##
   ## Raises `PdfLimitError` when the picture would pass `maxPixels` pixels: for `rows` rows,
   ## or one if they are not known, before anything is read, and otherwise before the row that
@@ -425,7 +425,7 @@ proc ccittDecode*(
     maxRows: maxRows,
   )
   let status = d.readRows(src)
-  if status != rsWhole and d.rows < params.rows:
+  if status != dsWhole and d.rows < params.rows:
     d.addWhite(params.rows - d.rows)
     d.rows = params.rows
   result = RawImage(

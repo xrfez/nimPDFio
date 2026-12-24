@@ -85,14 +85,14 @@ proc checkShape(image: RawImage, params: CcittParams) {.raises: [].} =
   doAssert image.components == 1 and image.bitsPerComponent == 1
   doAssert image.samples.len == image.height * rowBytes
   doAssert image.decodedRows in 0 .. image.height
-  if image.status == rsWhole:
+  if image.status == dsWhole:
     doAssert image.height > 0 and image.decodedRows == image.height
   else:
     doAssert image.height >= params.rows
   if not params.endOfBlock and params.rows > 0:
     doAssert image.height <= params.rows
   let white = if params.blackIs1: '\x00' else: '\xff'
-  if image.status == rsCut:
+  if image.status == dsCut:
     for i in image.decodedRows * rowBytes ..< image.samples.len:
       doAssert image.samples[i] == white, "a row that was not read is not white"
 

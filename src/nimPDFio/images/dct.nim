@@ -3,7 +3,7 @@
 
 import std/options
 import nimJPEGio
-import ../objects
+import ../[limits, objects]
 import ./raw
 
 type DctInfo* = object ## What the headers of a JPEG stream say.
@@ -55,8 +55,10 @@ proc jpegInfo*(src: openArray[byte]): DctInfo =
   ## the first scan. A table after the frame is not checked, so a mark after a
   ## table a decode would refuse is still reported.
   ##
-  ## Raises `PdfError` when there is no frame header, or one of a kind of JPEG that
-  ## is not supported.
+  ## Raises `PdfError` when no frame was accepted: the bytes are not a JPEG stream,
+  ## a marker or table before the frame is not valid, the data ends too soon, the
+  ## frame header is not valid, the frame is a kind that is not supported, or it is
+  ## larger than the decoder allows.
   let info = scanHeaders(src)
   DctInfo(
     width: info.width,
@@ -68,12 +70,9 @@ proc jpegInfo*(src: openArray[byte]): DctInfo =
   )
 
 proc checkSize(info: JpegInfo, maxPixels: Natural) =
+  ## Raises `PdfLimitError` when the picture has more than `maxPixels` pixels.
   if int64(info.width) * int64(info.height) > int64(maxPixels):
-    raise newException(
-      PdfError,
-      "JPEG: a picture of " & $info.width & " x " & $info.height &
-        " pixels is over the limit of " & $maxPixels,
-    )
+    raise limitError("maxPixels")
 
 func decodedRows(res: JpegResult): int =
   ## The rows down to the last row of MCUs that has a decoded one. The good MCUs
@@ -91,7 +90,7 @@ proc jpegDecode*(
   ## Decodes a JPEG stream into 8-bit samples of 1 (grey), 3 (RGB) or 4 (CMYK)
   ## components. A stream that is cut or damaged gives the picture as far as it
   ## goes, with zero samples where nothing was decoded; see `RawImage.status`.
-  ## A file cut before anything was decoded is `rsCut` with no decoded rows.
+  ## A file cut before anything was decoded is `dsCut` with no decoded rows.
   ##
   ## `colorTransform` is the /ColorTransform of the PDF stream's parameters: 1 says
   ## that three components are YCbCr and four are YCCK, 0 that they are RGB or
@@ -107,8 +106,9 @@ proc jpegDecode*(
   ## array for a writer is for four-component files with an Adobe mark only:
   ## `[1 0 1 0 1 0 1 0]`. A four-component file without that mark is not inverted.
   ##
-  ## Raises `PdfError` when the picture has more than `maxPixels` pixels (before
-  ## its memory is taken) or when no scan was started, so nothing can be decoded.
+  ## Raises `PdfLimitError` when the picture has more than `maxPixels` pixels (before
+  ## its memory is taken). Raises `PdfError` when no scan was started, so nothing can
+  ## be decoded.
   let head = scanHeaders(src)
   checkSize(head, maxPixels)
   let output =
@@ -134,7 +134,7 @@ proc jpegDecode*(
     raise newException(PdfError, "JPEG: " & describe(res.status))
   result.status =
     case res.status
-    of jsOk: rsWhole
-    of jsTruncated: rsCut
-    else: rsDamaged
+    of jsOk: dsWhole
+    of jsTruncated: dsCut
+    else: dsDamaged
   result.decodedRows = decodedRows(res)
