@@ -20,6 +20,8 @@
 ## A default document wrote a file with no header. Without the early finish
 ## state check, a default document reports that it has no pages.
 ## Restoring the raw addPage resources parameter accepts a missing font reference.
+## Omitting `{.gcsafe.}` on addObject's forward declaration left finish unusable
+## from a thread.
 
 import std/[assertions, importutils, macros, strutils, times]
 import nimPDFio
@@ -435,3 +437,43 @@ block opacityResources:
   doAssert pdf.count("/Resources<<>>") == 1, "unexpected resources on empty page"
   doAssert pdf.count("/GS1 gs\n") == 4
   doAssert pdf.count("/GS2 gs\n") == 2
+
+proc writeOwned(slot: ptr string) {.thread.} =
+  var doc = initPdfDocument("Report", dateTime(2026, mDec, 24, 9, 30, 0, zone = utc()))
+  var drawn: Content
+  drawn.saved:
+    drawn.setOpacity(0.5, 0.25)
+    drawn.text(72, 700, sfCourier, 12, "Hello")
+    drawn.fillRect(36, 40, 80, 24, rgb(0.2, 0.4, 0.8))
+  doc.addPage(Sheet, drawn)
+  doc.addPage(Sheet, "0 0 m 72 36 l S\n")
+  var bytes = doc.take()
+  doc.finish()
+  bytes.add doc.take()
+  var writer = initPdfWriter()
+  let held = writer.reserve()
+  let named = writer.add(toPdf(PdfName("Mark")))
+  var catalog: PdfDict
+  catalog["Type"] = toPdf(PdfName("Catalog"))
+  catalog["Mark"] = toPdf(named)
+  writer.put(held, toPdf(catalog))
+  writer.finish(held)
+  bytes.add writer.take()
+  slot[] = bytes
+
+block writtenOnAnyThread:
+  var main = ""
+  writeOwned(addr main)
+  doAssert "/Title(Report)" in main
+  doAssert "/CreationDate(D:20261224093000Z)" in main
+  doAssert "/BaseFont/Courier" in main
+  doAssert "/Type/ExtGState" in main
+  doAssert main.count("/Type/Page/") == 2
+  doAssert main.count("%%EOF\n") == 2
+  var slots: array[3, string]
+  var threads: array[3, Thread[ptr string]]
+  for i in 0 .. slots.high:
+    createThread(threads[i], writeOwned, addr slots[i])
+  joinThreads(threads)
+  for made in slots:
+    doAssert made == main, "a thread wrote different bytes"

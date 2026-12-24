@@ -1,13 +1,13 @@
 # Write a table to a PDF file
 
-Clone the repository. Save the program below as `squares.nim` in an empty
-folder and run:
+Clone nimPDFio and nimDeflate into one folder, as README.md shows. Save the
+program below as `squares.nim` in an empty folder and run:
 
 ```sh
-nim c -r --path:<clone>/src squares.nim
+nim c -r --path:<clones>/nimPDFio/src --path:<clones>/nimDeflate/src squares.nim
 ```
 
-Replace `<clone>` with the path of the clone. That command works in an empty
+Replace `<clones>` with the path of that folder. That command works in an empty
 folder: it does not need `nimPDFio` already on Nim's import path. The program
 opens `squares.pdf` in the current directory, creating an empty file or
 truncating an existing one, then writes 60 rows across three US Letter pages
