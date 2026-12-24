@@ -6,7 +6,7 @@
 ## Pool limit failures were checked with the capacity guard removed from append.
 ## The text blocks failed before the list had fonts and glyph infos. Each check of addGlyphInfo
 ## and addGlyphRun was then removed alone, and each bound of a part and of an index.
-import std/[assertions, importutils, random]
+import std/[assertions, importutils, options, random]
 import nimPDFio/geometry
 import nimPDFio/draw/[build, list]
 from nimPDFio/limits import PdfLimitError
@@ -167,6 +167,19 @@ block clipLinks:
       "clip from hidden layer still applies"
     inc picked
   doAssert picked == 1
+
+block pendingRectangle:
+  # `tdrawclips` has the shapes. Without the count of the verbs, the last one is read
+  # past the end of a path with fewer verbs than points.
+  var b = initDrawBuilder(Page)
+  doAssert b.pendingRect.isNone, "an empty path"
+  let p = Point(x: 1, y: 1)
+  b.cubicTo(p, p, p)
+  b.lineTo(p)
+  doAssert b.pendingRect.isNone, "a path that starts with a curve"
+  b.dropPath()
+  discard b.rectangle(Near)
+  doAssert b.pendingRect.isNone, "a rectangle that is committed"
 
 block masksAndSharedGlyphs:
   var b = initDrawBuilder(Page)

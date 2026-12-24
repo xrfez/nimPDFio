@@ -47,8 +47,10 @@ for note in drawing.notes:
 
 ## What the list holds
 
-- Coordinates are in the page's own units, the same as those of `cropBox`. `rotation` and
-  `userUnit` of the page are not applied. The crop box is the clip `WholePage`.
+- Coordinates are in the page's own units, the same as those of `cropBox`. A path is placed
+  by the matrix in force at the operator that ends it, also when a `cm` or a `Q` changed the
+  matrix while it was open. `rotation` and `userUnit` of the page are not applied. The crop
+  box is the clip `WholePage`.
 - An area is a `dkFill` and a line is a `dkStroke`. An operator that does both, such as `B`,
   gives two items that share one path.
 - The width and the dashes of a style are in the units that were in force for the line. `pen`
@@ -56,6 +58,22 @@ for note in drawing.notes:
 - Equal styles, colours and visibility rules are stored once.
 - Colours are RGB with 8 bits each. CMYK is converted as the standard says for devices without
   a profile: red is 1 - min(1, cyan + black), and so on for the others.
+
+## Clips
+
+`clip` of an item is the innermost link of a chain in the list's `clips`. The item shows
+where all links from there to `WholePage` let it through. An item that lies within a
+rectangle names the next link outwards instead.
+
+- `W` and `W*` clip what comes after the path, not what the path itself paints. `evenOdd` of
+  the link is their own rule. That of the item is the painting operator's.
+- A path that is one upright rectangle on the page is a `ckRect`, whose `box` is the shape.
+  A rectangle within another gives one link with what they share. Every other path is a
+  `ckPath`, and `data` is its `PathId`, the same as that of the items it paints.
+- A clip without area, such as that of a single point, hides everything after it. The items
+  stay in the list, with an empty `box`.
+- A clip ends with the `Q` or the form around it. One that is set in a hidden layer cuts what
+  follows the layer, too.
 
 ## Forms
 
@@ -67,11 +85,11 @@ leaves open ends with it, and a `Q` in it cannot undo a `q` of the page.
   the content that draws it, looked up again at each drawing. Two callers can therefore
   find two different things under one name. A dictionary that is present but lacks a name
   does not take that name from the caller.
-- `/BBox` is a clip of the list, `ckRect`, as long as its sides are upright on the page.
-  When the form is turned or slanted by another angle, `dfClip` tells that the clip is
-  missing.
-- A form without a usable `/BBox` is drawn without its clip, and one with an unusable
-  `/Matrix` or `/Resources` as if it had none. `dfDamage` counts each time it is drawn.
+- `/BBox` is a clip of the list: a `ckRect` when its sides are upright on the page, and a
+  `ckPath` of its four corners when the form is turned or slanted by another angle.
+- A form without a usable `/BBox`, or with one whose corners are too large for a `float32`,
+  is drawn without its clip, and one with an unusable `/Matrix` or `/Resources` as if it
+  had none. `dfDamage` counts each time it is drawn.
 - A form is read and unpacked once for a page, however often it is drawn.
 
 ## Layers
@@ -173,6 +191,9 @@ drawn. These limits of `PdfLimits` raise `PdfLimitError` when a page passes them
 | `maxResourceValues` | What is read to look up the names in the content, with what the forms and the layer rules refer to |
 | `maxLayerDepth` | How deep a layer rule nests its expressions |
 
+More than 1,024 clips within each other raise `PdfLimitError` as well. Rectangles directly
+within each other count as one.
+
 ## What is missing
 
 `notes` says what a page holds that its list lacks, each kind once with a count.
@@ -184,12 +205,11 @@ drawn. These limits of `PdfLimits` raise `PdfLimitError` when a page passes them
 | `dfForm` | Each form that would draw itself, directly or through others | Left out there. |
 | `dfShading` | Each one painted | Left out. |
 | `dfPattern` | Each path painted with one | The area or line with the pattern is left out. |
-| `dfClip` | Each path set as a clip, and each turned or slanted `/BBox` | What follows is drawn whole. |
 | `dfGroup` | Each transparency group drawn | Its parts are drawn one by one, like those of any form. |
 | `dfLayer` | Each part or form marked with `/OC` that names no layer among those passed | It always shows, or as the marks around it say. |
 | `dfBlendMode`, `dfSoftMask` | Each time one is set | What follows is drawn without it. |
 | `dfColourSpace` | Each time one is set that is no device space | One component is read as grey, three as RGB and four as CMYK. Any other number gives black. A tint of 1 is therefore white. |
-| `dfDamage` | Each operator | An operator takes the operands directly before it. With more before those it is carried out, with fewer or one of another kind it is left out, a mark excepted, which still opens; each is counted. Programs that show PDFs differ in both cases. An unknown operator or a `Q` or `EMC` without its beginning is left out. A path with a coordinate too large for a `float32` is left out whole, and so is one that is never painted, or not before the form that follows it. |
+| `dfDamage` | Each operator | An operator takes the operands directly before it. With more before those it is carried out, with fewer or one of another kind it is left out, a mark excepted, which still opens; each is counted. Programs that show PDFs differ in both cases. An unknown operator or a `Q` or `EMC` without its beginning is left out. A path with a coordinate too large for a `float32` is left out whole, and so is one that is never painted, or not before the form that follows it. The clip such a path was to set is left out with it. A `W` or `W*` without any path sets no clip. |
 | `dfContent` | Each stream, and each use of a form | A stream of the page that cannot be unpacked is left out. When there is no other, its error is raised. A form that cannot be unpacked is left out. |
 
 Passed over without a note are entries that only guide a device or a printer, such as `ri`,

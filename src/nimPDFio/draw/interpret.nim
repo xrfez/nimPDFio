@@ -248,8 +248,10 @@ proc perform(
     result = p.painter.extendPath(s, operator, needed)
   of op"S", op"s", op"f", op"F", op"f*", op"B", op"B*", op"b", op"b*", op"n":
     result = p.painter.paintPath(painting(operator))
-  of op"W", op"W*":
-    p.painter.clips = true
+  of op"W":
+    p.painter.clipRule = crNonZero
+  of op"W*":
+    p.painter.clipRule = crEvenOdd
   # Colours
   of op"g":
     p.painter.state.fill.setDevice(csGrey, s, needed)

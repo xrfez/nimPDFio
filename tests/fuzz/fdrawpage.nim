@@ -147,6 +147,10 @@ proc checkDrawing(d: PageDrawing) =
   for i, style in d.list.styles:
     for other in d.list.styles.toOpenArray(max(0, i - 5), i - 1):
       doAssert style != other or style.dashCount > 0, "a style is stored twice"
+  for i, clip in d.list.clips:
+    if i > 0:
+      doAssert clip.parent.int in 0 ..< i and clip.kind in {ckRect, ckPath}
+      doAssert clip.kind == ckRect or clip.data in 0 ..< d.list.pathCount
   for i, rule in d.list.rules:
     for j in rule.first ..< rule.first + rule.count:
       doAssert d.list.ruleArgs[j].int < i

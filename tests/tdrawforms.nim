@@ -85,7 +85,8 @@ block matrixAndBox:
   for matrix in ["1 1 -1 1 0 0", "1 0.1 0 1 0 0", "1 0 0.1 1 0 0"]:
     let slanted =
       page("/F0 Do", [form("0 0 m 9 9 l S", &"/BBox[0 0 10 20]/Matrix[{matrix}]")])
-    doAssert slanted.told == "1 clips" and slanted.list.items[0].clip == WholePage
+    let link = slanted.list.clips[slanted.list.items[0].clip.int]
+    doAssert link.kind == ckPath and slanted.told == "", slanted.told
   # Content that lies within the box needs no clip.
   doAssert page("/F0 Do", [form(Line, "/BBox[-9 -9 9 9]")]).list.items[0].clip ==
     WholePage
@@ -100,7 +101,9 @@ block boxesWithin:
 
 block boxTooLarge:
   let huge = '9'.repeat(60)
-  page("/F0 Do", [form(Line, &"/BBox[-{huge} 0 {huge} 9]")]).check([Drawn], "1 clips")
+  page("/F0 Do", [form(Line, &"/BBox[-{huge} 0 {huge} 9]")]).check(
+    [Drawn], "1 damaged operators"
+  )
 
 block stateOfItsOwn:
   # A form starts with the state in force, and what it sets ends with it.

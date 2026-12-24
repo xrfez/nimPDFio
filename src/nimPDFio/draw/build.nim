@@ -1,7 +1,7 @@
 ## Internal construction of a page drawing list.
 ## Invalid numbers and glyph references raise PdfValueError and leave the builder unchanged.
 ## PdfLimitError ends the page. Discard the builder when a limit is exceeded.
-import std/[fenv, importutils, math, tables]
+import std/[fenv, importutils, math, options, tables]
 import ../geometry
 from ../limits import PdfLimitError, limitError
 from ../objects import PdfValueError
@@ -71,7 +71,7 @@ proc append[T](pool: var seq[T], entries: openArray[T], limit: int): int32 {.inl
 
 proc initDrawBuilder*(
     page: Box,
-    maxClipDepth: Natural = 64,
+    maxClipDepth: Natural = 1024,
     maxPoolLen: range[1 .. int32.high.int] = int32.high,
 ): DrawBuilder =
   ## Start a page with an unconditional rule and a page clip.
@@ -124,6 +124,41 @@ proc dropPath*(b: var DrawBuilder) =
   ## Discard the segments added since the last committed path.
   b.list.verbPool.setLen(b.list.spans[^1].verb)
   b.list.pointPool.setLen(b.list.spans[^1].point)
+
+func isLevel(a, b: float32): bool =
+  const Slack = 0.001 # Far less than can be seen.
+  abs(a.float64 - b.float64) <= Slack
+
+func areCorners(a, b, c, d: Point): bool =
+  ## Whether these are the corners of an upright rectangle, in turn, with a level side
+  ## from `a` to `b`.
+  isLevel(a.y, b.y) and isLevel(b.x, c.x) and isLevel(c.y, d.y) and isLevel(d.x, a.x)
+
+func isRect(verbs: openArray[PathVerb], p: openArray[Point]): bool =
+  ## Whether a path is one upright rectangle. Its last line may go back to the first
+  ## corner, and a close may follow.
+  result = p.len in 4 .. 5 and verbs.len >= p.len
+  if result:
+    # With a line for each further point, all that can follow them is a close.
+    for i in 1 ..< p.len:
+      result = result and verbs[i] == pvLine
+    if p.len == 5:
+      result = result and isLevel(p[4].x, p[0].x) and isLevel(p[4].y, p[0].y)
+    result =
+      result and
+      (areCorners(p[0], p[1], p[2], p[3]) or areCorners(p[1], p[2], p[3], p[0]))
+
+func pendingRect*(b: DrawBuilder): Option[Box] =
+  ## Return the bounds of the pending path when it is a single rectangle with upright
+  ## sides, closed or not. A side may lean by a thousandth of a page unit, as it does
+  ## after a quarter turn with rounded numbers.
+  let first = b.list.spans[^1]
+  template points(): untyped =
+    b.list.pointPool.toOpenArray(first.point.int, b.list.pointPool.high)
+
+  result = none(Box)
+  if isRect(b.list.verbPool.toOpenArray(first.verb.int, b.list.verbPool.high), points()):
+    result = some(box(points()))
 
 proc addRule*(
     b: var DrawBuilder, op: VisOp, args: openArray[VisId] = [], layer = NoLayer
