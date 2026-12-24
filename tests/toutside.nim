@@ -19,8 +19,11 @@
 ## and a picture's x and y swapped.
 ## The PNGs' pixels caught a plain one with the wrong /Colors, without /DecodeParms, and
 ## with a palette said to be one colour shorter.
+## The fonts' check caught Poppler giving no width to the euro and ornaments of
+## the symbolic fonts, and MuPDF copying ZapfDingbats as its codes.
 ## Raw pages have no resources. qpdf and the blue ticket check that page.
-import std/[assertions, os, osproc, strutils, tempfiles, times]
+import std/[algorithm, assertions, os, osproc, strutils, tempfiles, times]
+from std/unicode import Rune, runes, `$`, `==`
 import nimPDFio
 import ./fuzz/fpng
 
@@ -455,6 +458,105 @@ proc render(tool, pdf: string, pages: int, poppler: bool) =
     else:
       readPicture(path, Shapes).checkShapes()
 
+type Placed = object ## A word the document of all fonts draws, and where.
+  text: string
+  font: StandardFont
+  x, y: float64
+
+proc fonts(path: string): seq[seq[Placed]] =
+  ## For each font a page with a sample word and then every character it shows.
+  result = @[]
+  var doc = initPdfDocument()
+  for font in StandardFont:
+    var c: Content
+    var words: seq[Placed] = @[]
+    proc place(text: string, x, y: float64) =
+      c.text(x, y, font, 20, text)
+      words.add Placed(text: text, font: font, x: x, y: y)
+
+    case font
+    of sfSymbol:
+      place("αβ∑", 30, 750)
+    of sfZapfDingbats:
+      place("✓", 30, 750)
+    else:
+      place("Waffle,", 30, 750)
+    var n = 0
+    # The two spaces and the soft hyphen are no words to a reader of text.
+    for code in 0x21 .. 0xFFFF:
+      if code notin [0xA0, 0xAD, 0x0394, 0x03A9, 0x03BC] and code notin 0xD800 .. 0xDFFF:
+        let text = $Rune(code)
+        if font.firstUnencodable(text) == -1:
+          place(text, float64(30 + n mod 16 * 36), float64(710 - n div 16 * 40))
+          inc n
+    doc.addPage(PageSize(width: 612, height: 792), c)
+    result.add words
+  doc.finish()
+  writeFile(path, doc.take())
+
+func visible(text: string): seq[Rune] =
+  result = @[]
+  for r in text.runes:
+    if int(r) notin [0x0C, 0x0A, 0x0D, 0x20]:
+      result.add r
+  result.sort(
+    proc(a, b: Rune): int =
+      cmp(int(a), int(b))
+  )
+
+proc checkCopy(pdf: string, page: int, extracted: string, words: seq[Placed]) =
+  var drawn = ""
+  for word in words:
+    drawn.add word.text
+  doAssert visible(extracted) == visible(drawn),
+    pdf & " page " & $page & " gave " & extracted
+  doAssert words[0].text in extracted, pdf & " lost " & words[0].text
+
+proc checkWidths(boxes: string, words: seq[Placed]) =
+  ## Each word Poppler reports is as wide as `textWidth` says.
+  for word in words:
+    # Poppler's own Courier gives this sign 603 units in place of 600.
+    if not (word.font == sfCourier and word.text == "±"):
+      var found = false
+      for line in boxes.splitLines:
+        if "<word " in line:
+          let fields = line.split('"')
+          let
+            left = parseFloat(fields[1])
+            baseline = 792 - word.y
+          if abs(left - word.x) < 0.01 and
+              baseline in parseFloat(fields[3]) .. parseFloat(fields[7]):
+            found = true
+            let
+              width = parseFloat(fields[5]) - left
+              expected = word.font.textWidth(20, word.text)
+            doAssert abs(width - expected) < 0.01,
+              $word.font & " " & word.text & " is " & $width & " wide, not " & $expected
+      doAssert found, $word.font & " has no word at " & word.text
+
+proc checkFonts(dir: string) =
+  let
+    pdf = dir / "fonts.pdf"
+    pages = fonts(pdf)
+  for name in ["qpdf", "pdftotext", "mutool"]:
+    let tool = findExe(name)
+    if tool.len > 0:
+      for i, words in pages:
+        let
+          page = $(i + 1)
+          output = dir / "fonts.txt"
+        case name
+        of "pdftotext":
+          run(tool, "-raw", "-f", page, "-l", page, "-enc", "UTF-8", pdf, output)
+          checkCopy(pdf, i + 1, readFile(output), words)
+          run(tool, "-bbox", "-f", page, "-l", page, pdf, output)
+          checkWidths(readFile(output), words)
+        of "mutool":
+          run(tool, "draw", "-q", "-F", "txt", "-o", output, pdf, page)
+          checkCopy(pdf, i + 1, readFile(output), words)
+      if name == "qpdf":
+        run(tool, "--check", pdf)
+
 proc checkDocuments() =
   let dir = createTempDir("pdf-", "")
   defer:
@@ -464,6 +566,7 @@ proc checkDocuments() =
   tickets(dir / "tickets.pdf")
   pictures(dir / "pictures.pdf")
   pngs(dir / "pngs.pdf")
+  checkFonts(dir)
   for name in ["qpdf", "pdfinfo", "pdftotext", "pdftoppm", "mutool"]:
     let tool = findExe(name)
     if tool.len == 0:

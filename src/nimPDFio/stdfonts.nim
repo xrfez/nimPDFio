@@ -1,18 +1,42 @@
-## Measures and encodes UTF-8 text for the standard Courier fonts.
+## Measures and encodes UTF-8 text for the 14 standard PDF fonts.
 
-from std/strutils import align, strip, toHex
-from std/unicode import Rune, fastRuneAt, size, validateUtf8
+import std/[options, tables]
+from std/strutils import align, parseEnum, strip, toHex
+from std/unicode import Rune, fastRuneAt, runeAt, size, validateUtf8
 import ./objects
+import ./fonts/[encodings, glyphnames, std14]
 
 type
   StandardFont* = enum
-    ## Standard PDF fonts with a fixed advance of 600 units per thousand.
+    ## The 14 fonts every PDF viewer has, so none is stored in the file. The
+    ## Courier ones give every character 600 units per thousand of the font
+    ## size; the others have a width for each character, taken from Adobe's
+    ## metrics. No kerning is applied.
+    ##
+    ## Courier, Helvetica and Times show the characters of WinAnsiEncoding.
+    ## `sfSymbol` shows Greek letters and mathematical signs, `sfZapfDingbats`
+    ## ornaments such as ✓ and ★. Each of these two has its own set of
+    ## characters, which has no Latin letters. The space is in both.
     sfCourier = "Courier"
     sfCourierBold = "Courier-Bold"
+    sfCourierOblique = "Courier-Oblique"
+    sfCourierBoldOblique = "Courier-BoldOblique"
+    sfHelvetica = "Helvetica"
+    sfHelveticaBold = "Helvetica-Bold"
+    sfHelveticaOblique = "Helvetica-Oblique"
+    sfHelveticaBoldOblique = "Helvetica-BoldOblique"
+    sfTimesRoman = "Times-Roman"
+    sfTimesBold = "Times-Bold"
+    sfTimesItalic = "Times-Italic"
+    sfTimesBoldItalic = "Times-BoldItalic"
+    sfSymbol = "Symbol"
+    ## Also takes Δ, Ω and μ. They share the glyphs of ∆ (increment), Ω (ohm)
+    ## and µ (micro), and are copied out of the file as those signs.
+    sfZapfDingbats = "ZapfDingbats"
 
   PdfEncodingError* = object of PdfValueError
-    ## A font cannot write a character: a standard font has no WinAnsiEncoding byte for it, a
-    ## font file no sound glyph.
+    ## A font cannot write a character: a standard font has no code for it, a font file no
+    ## sound glyph.
     rune*: Rune ## The first unsupported character.
 
 func winAnsi(r: Rune): int =
@@ -77,7 +101,58 @@ func winAnsi(r: Rune): int =
   else:
     -1
 
-iterator characters(s: string): tuple[pos: int, r: Rune, code: int] =
+proc ownCodes(encoding: SimpleEncoding): Table[int, int] {.compileTime.} =
+  ## The code of each character a symbolic font shows, as viewers copy it.
+  result = initTable[int, int]()
+  for code in byte.low .. byte.high:
+    let name = encoding.glyphName(code)
+    if name.isSome:
+      let text = glyphText(name.get, encoding == SimpleEncoding.ZapfDingbats).text
+      result[int(text.runeAt(0))] = int(code)
+
+proc symbolCodes(): Table[int, int] {.compileTime.} =
+  result = ownCodes(SimpleEncoding.Symbol)
+  # The glyph list reads these three glyphs as signs, people type the letters.
+  for (letter, sign) in [(0x0394, 0x2206), (0x03A9, 0x2126), (0x03BC, 0x00B5)]:
+    result[letter] = result[sign]
+
+proc advances(font: StandardFont): array[byte, int16] {.compileTime.} =
+  ## The width of the glyph behind each code, 0 for a code without one.
+  let encoding =
+    case font
+    of sfSymbol: SimpleEncoding.Symbol
+    of sfZapfDingbats: SimpleEncoding.ZapfDingbats
+    else: WinAnsiEncoding
+  # Both enums spell the BaseFont names.
+  let face = parseEnum[Std14Font]($font)
+  for code in byte.low .. byte.high:
+    let name = encoding.glyphName(code)
+    if name.isSome:
+      result[code] = int16(face.glyphWidth(name.get).get)
+
+proc allAdvances(): array[StandardFont, array[byte, int16]] {.compileTime.} =
+  for font in StandardFont:
+    result[font] = advances(font)
+
+const
+  CourierFonts = {sfCourier .. sfCourierBoldOblique}
+  SymbolCodes = symbolCodes()
+  DingbatCodes = ownCodes(SimpleEncoding.ZapfDingbats)
+  Advances = allAdvances()
+
+func fontCode(font: StandardFont, r: Rune): int =
+  ## The byte that shows `r` in `font`, or -1.
+  case font
+  of sfSymbol:
+    SymbolCodes.getOrDefault(int(r), -1)
+  of sfZapfDingbats:
+    DingbatCodes.getOrDefault(int(r), -1)
+  else:
+    winAnsi(r)
+
+iterator characters(
+    font: StandardFont, s: string
+): tuple[pos: int, r: Rune, code: int] =
   let bad = validateUtf8(s)
   if bad >= 0:
     raise newException(PdfValueError, "invalid UTF-8 at byte " & $bad)
@@ -89,20 +164,21 @@ iterator characters(s: string): tuple[pos: int, r: Rune, code: int] =
     # validateUtf8 checks byte structure but permits non-shortest forms and non-scalars.
     if i - start != r.size or int(r) in 0xD800 .. 0xDFFF or int(r) > 0x10FFFF:
       raise newException(PdfValueError, "invalid UTF-8 at byte " & $start)
-    yield (start, r, winAnsi(r))
+    yield (start, r, font.fontCode(r))
 
 func firstUnencodable*(font: StandardFont, s: string): int =
-  ## Returns the UTF-8 byte index of the first character outside WinAnsiEncoding,
+  ## Returns the UTF-8 byte index of the first character `font` cannot show,
   ## or -1 if all fit. Invalid UTF-8 raises `PdfValueError`.
   result = -1
-  for (pos, _, code) in characters(s):
+  for (pos, _, code) in characters(font, s):
     if code < 0 and result == -1:
       result = pos
 
 iterator winAnsiBytes*(font: StandardFont, s: string): char =
-  ## Yields one byte per character. Raises `PdfValueError` for malformed UTF-8
-  ## and `PdfEncodingError` for a character outside WinAnsiEncoding.
-  for (_, r, code) in characters(s):
+  ## Yields one byte per character, in the encoding of `font`: WinAnsiEncoding,
+  ## or the font's own for Symbol and ZapfDingbats. Raises `PdfValueError` for
+  ## malformed UTF-8 and `PdfEncodingError` for a character the font cannot show.
+  for (_, r, code) in characters(font, s):
     if code < 0:
       let hex = toHex(int(r)).strip(leading = true, trailing = false, chars = {'0'})
       let message = $font & " cannot encode U+" & hex.align(4, '0')
@@ -116,11 +192,18 @@ func checkSize*(size: float64) =
     raise newException(PdfValueError, "invalid PDF font size " & $size)
 
 func textWidth*(font: StandardFont, size: float64, s: string): float64 =
-  ## Returns the advance in points for UTF-8 text at the given point size.
+  ## Returns the advance in points for UTF-8 text at the given point size,
+  ## without kerning, as `Content.text` draws it.
   ## Raises `PdfEncodingError` for an unsupported character and `PdfValueError`
   ## for invalid UTF-8 or a size outside 0.000001 to 1e12 points.
   checkSize(size)
-  var count = 0
-  for _ in font.winAnsiBytes(s):
-    inc count
-  result = float64(count) * size * 0.6
+  if font in CourierFonts:
+    var count = 0
+    for _ in font.winAnsiBytes(s):
+      inc count
+    result = float64(count) * size * 0.6
+  else:
+    var units = 0
+    for b in font.winAnsiBytes(s):
+      units += int(Advances[font][byte(b)])
+    result = float64(units) * size / 1000

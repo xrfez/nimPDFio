@@ -364,6 +364,29 @@ block fontResources:
       inc page
   doAssert page == expected.len
 
+block symbolicFontObjects:
+  # Failed with /Encoding on every font, and without /ToUnicode or /Widths.
+  var doc = initPdfDocument()
+  var c: Content
+  for font in StandardFont:
+    c.text(1, 2, font, 10, " ")
+  doc.addPage(Sheet, c)
+  doc.finish()
+  let pdf = doc.take()
+  doAssert pdf.count("/Type/Font/") == 14
+  let objects = pdf.objectsByNumber()
+  for font in StandardFont:
+    let name = "/Type/Font/Subtype/Type1/BaseFont/" & $font
+    for body in objects:
+      if name & "/" in body:
+        if font in {sfSymbol, sfZapfDingbats}:
+          doAssert "/Encoding" notin body, body
+          doAssert "/FirstChar 32/LastChar 255/Widths[" in body, body
+          let cmap = objects[body.numberAfter("/ToUnicode ")]
+          doAssert (if font == sfSymbol: "<61> <03B1>" else: "<33> <2713>") in cmap
+        else:
+          doAssert body == "<<" & name & "/Encoding/WinAnsiEncoding>>", body
+
 macro firstExample(file: static string): untyped =
   ## Compiles the first Nim block of a document, as a reader would paste it.
   let text = staticRead(file).replace("\r\n", "\n")

@@ -1,9 +1,10 @@
 ## Writes a PDF one page at a time from drawing operations or raw streams.
 
-import std/[options, tables, times]
+import std/[options, strutils, tables, times, unicode]
 import ./[objects, filewriter, stdfonts, content, textstring]
 import ./images/png
 import ./write/image
+import ./fonts/[encodings, glyphnames, std14]
 import nimDeflate/deflate
 
 const
@@ -106,16 +107,76 @@ proc appendChild(d: var PdfDocument, level: int, child: PdfRef, count: int): Pdf
   d.levels[level].count += count
   result = d.levels[level].id
 
+type SymbolicFont = object
+  ## What the font object of Symbol or ZapfDingbats says about its codes.
+  ## MuPDF copies ZapfDingbats text as the codes without `toUnicode`. Poppler
+  ## drops the euro of Symbol without it, and gives that and 14 ornaments no
+  ## width without `widths`.
+  toUnicode: string
+  widths: seq[int] ## From code 32 up to 255, 0 for a code without a glyph.
+
+proc toUnicode(chars: seq[string]): string {.compileTime.} =
+  result =
+    "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n" &
+    "/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n" &
+    "1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
+  # A block may hold 100 entries.
+  for first in countup(0, chars.high, 100):
+    let last = min(first + 99, chars.high)
+    result.add $(last - first + 1) & " beginbfchar\n"
+    for i in first .. last:
+      result.add chars[i]
+    result.add "endbfchar\n"
+  result.add "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n"
+
+proc symbolicFont(
+    encoding: SimpleEncoding, face: Std14Font
+): SymbolicFont {.compileTime.} =
+  var chars: seq[string] = @[]
+  var widths: seq[int] = @[]
+  for code in byte(32) .. byte.high:
+    let name = encoding.glyphName(code)
+    var width = 0
+    if name.isSome:
+      let text = glyphText(name.get, encoding == SimpleEncoding.ZapfDingbats).text
+      chars.add "<" & toHex(code) & "> <" & toHex(int(text.runeAt(0)), 4) & ">\n"
+      width = face.glyphWidth(name.get).get
+    widths.add width
+  result = SymbolicFont(toUnicode: toUnicode(chars), widths: widths)
+
+const
+  SymbolObject = symbolicFont(SimpleEncoding.Symbol, Std14Font.Symbol)
+  DingbatsObject = symbolicFont(SimpleEncoding.ZapfDingbats, Std14Font.ZapfDingbats)
+
+proc describe(d: var PdfDocument, dict: var PdfDict, font: SymbolicFont) =
+  var widths: seq[PdfObject] = @[]
+  for width in font.widths:
+    widths.add toPdf(width)
+  dict["FirstChar"] = toPdf(32)
+  dict["LastChar"] = toPdf(255)
+  dict["Widths"] = toPdf(widths)
+  dict["ToUnicode"] = toPdf(d.writer.add(toPdf(PdfDict(), font.toUnicode)))
+
+proc fontObject(d: var PdfDocument, font: StandardFont): PdfRef =
+  var dict: PdfDict
+  dict["Type"] = toPdf(PdfName("Font"))
+  dict["Subtype"] = toPdf(PdfName("Type1"))
+  dict["BaseFont"] = toPdf(PdfName($font))
+  # A symbolic font without /Encoding keeps its built-in one.
+  case font
+  of sfSymbol:
+    d.describe(dict, SymbolObject)
+  of sfZapfDingbats:
+    d.describe(dict, DingbatsObject)
+  else:
+    dict["Encoding"] = toPdf(PdfName("WinAnsiEncoding"))
+  result = d.writer.add(toPdf(dict))
+
 proc fontResources(d: var PdfDocument, used: set[StandardFont]): PdfDict =
   var fonts: PdfDict
   for font in used:
     if d.fonts[font].num == 0:
-      var dict: PdfDict
-      dict["Type"] = toPdf(PdfName("Font"))
-      dict["Subtype"] = toPdf(PdfName("Type1"))
-      dict["BaseFont"] = toPdf(PdfName($font))
-      dict["Encoding"] = toPdf(PdfName("WinAnsiEncoding"))
-      d.fonts[font] = d.writer.add(toPdf(dict))
+      d.fonts[font] = d.fontObject(font)
     fonts[$font] = toPdf(d.fonts[font])
   result = PdfDict()
   result["Font"] = toPdf(fonts)

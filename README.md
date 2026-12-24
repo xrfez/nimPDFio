@@ -3,8 +3,8 @@
 A PDF library for Nim, in early development. It writes PDF files and opens them.
 Its API may still change.
 
-- Writing: pages of Courier text, lines, shapes, colours, clipping and pictures,
-  enough for a ruled table over many pages or a plot.
+- Writing: pages of text in the 14 standard fonts, lines, shapes, colours, clipping
+  and pictures, enough for a ruled table over many pages or a plot.
 - Reading: the pages with their boxes and rotation, the layers, where a map on a
   page lies in the world, and the objects and streams. A damaged file is mended
   where that is possible, and `notes` tells what was worked around.
@@ -125,9 +125,9 @@ the bytes so far. After at least one page, call `finish` and append one last
 `take` to complete the file.
 The document accepts a UTF-8 title and an optional creation date, a `DateTime`.
 
-Use `Content.text` to place UTF-8 text in `sfCourier` or `sfCourierBold`.
+Use `Content.text` to place UTF-8 text in one of the 14 standard fonts, such as `sfHelvetica`.
 `textWidth` measures it in points. Both raise `PdfEncodingError` on a character
-outside WinAnsiEncoding. Use `firstUnencodable` to find its byte index before
+the font cannot show. Use `firstUnencodable` to find its byte index before
 drawing. All three reject malformed UTF-8 with `PdfValueError`.
 
 Use `addJpeg`, `addPng` or `addImage` to put a JPEG file, a PNG file or pixels into
