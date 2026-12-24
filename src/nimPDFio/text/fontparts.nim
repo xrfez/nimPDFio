@@ -1,55 +1,15 @@
-## What the modules of a font share: the answers a font gives for a code, and careful
-## reading of the values in its dictionaries.
+## What the modules of a font share: careful reading of the values in its dictionaries,
+## and the record of the parts found at fault.
 
 import std/[math, options]
 import ../[filters, limits, objects, reader]
+import ../fonts/codes
 
-type
-  FontKind* = enum
-    ## The kinds of fonts. `$` gives the /Subtype, that of the descendant for a composite
-    ## font: the last two.
-    ftType1 = "Type1"
-    ftMmType1 = "MMType1"
-    ftTrueType = "TrueType"
-    ftType3 = "Type3"
-    ftCidType0 = "CIDFontType0"
-    ftCidType2 = "CIDFontType2"
+export CodeGlyph, CodeText, FontKind, FontPart, GlyphStatus, TextSource
 
-  FontPart* = enum ## A part of a font that can be missing, damaged or not read here.
-    fpSubtype = "kind of font"
-    fpProgram = "font program"
-    fpEncoding = "encoding"
-    fpToUnicode = "Unicode map"
-    fpWidths = "widths"
-
-  TextSource* = enum ## Where the text of a code comes from.
-    tsNone ## Nothing says what the code means.
-    tsToUnicode ## The font's /ToUnicode map.
-    tsEncoding ## A glyph name of the font's encoding or of its program.
-    tsGuessed
-      ## Likely, but not said by the file: from the shape's place in the program's
-      ## Unicode table, from an encoding the file does not name, or only a part of it.
-
-  CodeText* = object ## The text of a code.
-    text*: string ## UTF-8, one character or several. Empty only for `tsNone`.
-    source*: TextSource
-
-  GlyphStatus* = enum ## Whether a code has a glyph number, or why it has none.
-    gsNoGlyph ## The font program has no glyph for the code.
-    gsFound
-    gsNotEmbedded ## The file holds no program for the font.
-    gsUnsupported
-      ## The program is of a kind not read here: CFF, Type 1, WOFF, or the drawings of a
-      ## Type 3 font.
-    gsDamaged ## The program cannot be read.
-
-  CodeGlyph* = object ## The glyph of a code.
-    number*: int ## The glyph in the embedded font program. 0 unless found.
-    status*: GlyphStatus
-
-  Loading* = object ## What the reading of one font has met so far.
-    missing*: set[FontPart]
-    entriesLeft*: int
+type Loading* = object ## What the reading of one font has met so far.
+  missing*: set[FontPart]
+  entriesLeft*: int
 
 proc spend*(state: var Loading, entries: int) =
   ## Counts work on the font's lists against `maxFontEntries`.

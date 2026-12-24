@@ -4,29 +4,25 @@
 import std/options
 from std/unicode import Rune, `$`
 import ../[limits, objects, reader]
-import ../fonts/[cmap, sfnt]
+import ../fonts/[cmap, codes, sfnt]
 from ../fonts/sfntcmap import unsupported
 import ./[charmaps, cidvalues, fontparts, fontprogram]
 
-type
-  VerticalMetrics* = object ## How a code is set in vertical writing, in em.
-    advance*: float64 ## Movement along the column, negative downwards.
-    originX*, originY*: float64
-      ## The point that is put on the column, counted from the glyph's horizontal origin.
+export VerticalMetrics
 
-  CompositeFont* = object
-    encoding, toUnicode: CMap ## `toUnicode` can be nil.
-    vertical*: bool ## Whether the font writes in columns.
-    defaultWidth: float64
-    widths: CidValues[1]
-    defaultOriginY, defaultAdvance: float64
-    verticals: CidValues[3] ## Advance, origin x, origin y.
-    embedded*: bool
-    status: GlyphStatus ## `gsFound` when the program was read, else why not.
-    glyphCount: int
-    glyphMap: seq[byte]
-      ## Two bytes for each CID, its glyph. A CID past the end is its own glyph number.
-    characters: seq[int32] ## The character of each glyph, see `glyphCharacters`.
+type CompositeFont* = object
+  encoding, toUnicode: CMap ## `toUnicode` can be nil.
+  vertical*: bool ## Whether the font writes in columns.
+  defaultWidth: float64
+  widths: CidValues[1]
+  defaultOriginY, defaultAdvance: float64
+  verticals: CidValues[3] ## Advance, origin x, origin y.
+  embedded*: bool
+  status: GlyphStatus ## `gsFound` when the program was read, else why not.
+  glyphCount: int
+  glyphMap: seq[byte]
+    ## Two bytes for each CID, its glyph. A CID past the end is its own glyph number.
+  characters: seq[int32] ## The character of each glyph, see `glyphCharacters`.
 
 const Em = 1000.0 ## Units of a width in one em.
 

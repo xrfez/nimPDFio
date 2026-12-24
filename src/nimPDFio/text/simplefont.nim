@@ -4,15 +4,12 @@
 import std/options
 from std/unicode import Rune, `$`
 import ../[objects, reader]
-import ../fonts/[cmap, encodings, glyphnames, std14]
+import ../fonts/[cmap, codes, encodings, glyphnames, std14]
 import ./[charmaps, fontparts, fontprogram]
 
-type
-  SimpleCode* = object ## What a font says about one byte.
-    text*: CodeText
-    glyph*: CodeGlyph
-    width*: float64 ## In em.
+export SimpleCode
 
+type
   SimpleCodes* = array[byte, SimpleCode]
 
   Source = object ## What a font is worked out from.

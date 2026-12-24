@@ -34,6 +34,7 @@ or names a file that is gone.
 - `src/nimPDFio/textstring.nim` converts PDF text strings and calendar dates.
 - `src/nimPDFio/mapposition.nim` defines where a map on a page lies in the world.
 - `src/nimPDFio/layerid.nim` defines the number that stands for a layer.
+- `src/nimPDFio/fonts/codes.nim` defines what a font answers about a code: text, glyph and metrics.
 - `src/nimPDFio/fonts/encodings.nim` maps the bytes of a simple font to glyph names.
 - `src/nimPDFio/fonts/glyphnames.nim` converts Adobe glyph names to UTF-8 text.
 - `src/nimPDFio/fonts/glyphlistdata.nim` holds the generated glyph tables, included by `glyphnames.nim`.
