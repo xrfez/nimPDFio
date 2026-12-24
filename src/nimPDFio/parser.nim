@@ -8,20 +8,29 @@ proc parseValue(
   token: sink PdfToken,
   depth: int,
   limits: PdfLimits,
+  nulInName: var bool,
 ): PdfObject {.raises: [PdfSyntaxError, PdfLimitError].}
 
 proc parseArray(
-    data: openArray[byte], pos: var int, depth: int, limits: PdfLimits
+    data: openArray[byte],
+    pos: var int,
+    depth: int,
+    limits: PdfLimits,
+    nulInName: var bool,
 ): PdfObject =
   var values: seq[PdfObject] = @[]
   var token = nextToken(data, pos, limits)
   while token.kind != tkArrayEnd:
-    values.add parseValue(data, pos, token, depth, limits)
+    values.add parseValue(data, pos, token, depth, limits, nulInName)
     token = nextToken(data, pos, limits)
   result = PdfObject(kind: pkArray, arrayVal: values)
 
 proc parseDict(
-    data: openArray[byte], pos: var int, depth: int, limits: PdfLimits
+    data: openArray[byte],
+    pos: var int,
+    depth: int,
+    limits: PdfLimits,
+    nulInName: var bool,
 ): PdfObject =
   var entries: seq[tuple[key: string, value: PdfObject]] = @[]
   var key = nextToken(data, pos, limits)
@@ -30,9 +39,10 @@ proc parseDict(
       raise syntaxError(key.offset, "expected a PDF dictionary name")
     if entries.len >= limits.maxDictEntries:
       raise limitError("maxDictEntries")
+    nulInName = nulInName or key.nulInName
     let token = nextToken(data, pos, limits)
     # Parsed first: an error inside a half-built pair would leak its key.
-    let value = parseValue(data, pos, token, depth, limits)
+    let value = parseValue(data, pos, token, depth, limits, nulInName)
     entries.add (key.text, value)
     key = nextToken(data, pos, limits)
   # Inserting the pairs one at a time would scan all earlier keys for each.
@@ -74,11 +84,13 @@ proc parseValue(
     token: sink PdfToken,
     depth: int,
     limits: PdfLimits,
+    nulInName: var bool,
 ): PdfObject =
   case token.kind
   of tkInteger, tkReal:
     result = parseNumber(data, pos, token, limits)
   of tkName:
+    nulInName = nulInName or token.nulInName
     result = PdfObject(kind: pkName, nameVal: PdfName(token.text))
   of tkString:
     result = PdfObject(kind: pkString, strVal: token.text)
@@ -96,11 +108,22 @@ proc parseValue(
     if depth >= min(limits.maxDepth, MaxPdfDepth):
       raise limitError("maxDepth")
     if token.kind == tkArrayStart:
-      result = parseArray(data, pos, depth + 1, limits)
+      result = parseArray(data, pos, depth + 1, limits, nulInName)
     else:
-      result = parseDict(data, pos, depth + 1, limits)
+      result = parseDict(data, pos, depth + 1, limits, nulInName)
   else:
     raise syntaxError(token.offset, "expected a PDF object")
+
+proc parseObject*(
+    data: openArray[byte], pos: var int, limits: PdfLimits, nulInName: var bool
+): PdfObject =
+  ## As `parseObject` below, and sets `nulInName` to whether a name in the object is
+  ## spelled with `#00`, which the standard forbids. Such a name is kept with its zero byte.
+  var cursor = pos
+  nulInName = false
+  let token = nextToken(data, cursor, limits)
+  result = parseValue(data, cursor, token, 0, limits, nulInName)
+  pos = cursor
 
 proc parseObject*(
     data: openArray[byte], pos: var int, limits = PdfLimits()
@@ -111,7 +134,5 @@ proc parseObject*(
   ## (number 0 or above 2147483647, generation above 65535) becomes null.
   ## Raises PdfSyntaxError or PdfLimitError and leaves pos unchanged on failure.
   ## Container nesting is capped by MaxPdfDepth, whatever limits.maxDepth says.
-  var cursor = pos
-  let token = nextToken(data, cursor, limits)
-  result = parseValue(data, cursor, token, 0, limits)
-  pos = cursor
+  var nulInName = false
+  result = parseObject(data, pos, limits, nulInName)

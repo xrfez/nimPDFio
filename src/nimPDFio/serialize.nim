@@ -1,35 +1,62 @@
 ## Serializes PDF objects as file bytes.
 
-import std/strutils
+import std/[math, parseutils, strutils]
 import ./objects
 
 const
-  MaxReal = 1e12
-  RealDecimals = 6
   HexDigits = "0123456789abcdef"
-  # Name escapes cover delimiters, non-printable bytes and # (ISO 32000-1, 7.3.5).
+  # Name escapes cover delimiters, non-printable bytes and # (ISO 32000-1, 7.3.5). The
+  # standard has no name with a zero byte, but files do, and `#00` keeps it.
   RegularNameChars =
     {'!' .. '~'} - {'#', '(', ')', '<', '>', '[', ']', '{', '}', '/', '%'}
   PrintableStringChars = {' ' .. '~'} - {'(', ')', '\\'}
 
-proc addReal(dst: var string, value: float64) =
-  # An ordered comparison rejects NaN as well as values outside the range.
-  if not (abs(value) <= MaxReal):
-    raise newException(PdfValueError, "PDF real must be finite and within ±1e12")
+proc spellOutExponent(dst: var string, start, mark: int) =
+  # Rewrites the number at `start`, whose exponent is at `mark`, with the zeros that the
+  # exponent stands for, as PDF numbers have none: -1.5e-9 becomes -0.0000000015.
+  var exponent = 0
+  discard dst.parseInt(exponent, mark + 1)
+  let isNegative = dst[start] == '-'
+  var digits = dst[start + ord(isNegative) ..< mark]
+  if digits.len > 1:
+    digits.delete(1 .. 1) # The point always follows the first digit.
+  dst.setLen(start)
+  if isNegative:
+    dst.add '-'
+  if exponent < 0:
+    dst.add "0."
+    for _ in 1 ..< -exponent:
+      dst.add '0'
+    dst.add digits
+  else:
+    # Only numbers from 1e17 on have such an exponent, so all digits are before the point.
+    # With a point, no program takes the number for an integer that is too large.
+    dst.add digits
+    for _ in digits.len .. exponent:
+      dst.add '0'
+    dst.add ".0"
 
-  var text = formatFloat(value, ffDecimal, RealDecimals)
-  text.trimZeros()
-  if text == "-0":
-    text = "0"
-  dst.add text
+proc addReal(dst: var string, value: float64) =
+  case classify(value)
+  of fcNan, fcInf, fcNegInf:
+    raise newException(PdfValueError, "PDF real must be finite")
+  of fcNegZero:
+    # Without the point it would be read as the integer 0, which has no sign.
+    dst.add "-0.0"
+  else:
+    let start = dst.len
+    dst.addFloat(value) # The shortest digits that read back as the same value.
+    if dst.endsWith(".0"):
+      dst.setLen(dst.len - ".0".len)
+    else:
+      let mark = dst.find('e', start)
+      if mark >= 0:
+        dst.spellOutExponent(start, mark)
 
 proc addName(dst: var string, bytes: string) =
   dst.add '/'
   for c in bytes:
-    case c
-    of '\0':
-      raise newException(PdfValueError, "PDF name contains NUL")
-    of RegularNameChars:
+    if c in RegularNameChars:
       dst.add c
     else:
       dst.add '#'
@@ -141,10 +168,11 @@ proc addObject(dst: var string, o: PdfObject) =
 proc addPdf*(dst: var string, o: PdfObject) =
   ## Appends the file bytes of one PDF object. Supply any separator needed
   ## between the existing bytes in `dst` and the object.
-  ## Reals use up to six decimal places and a magnitude at most 1e12.
-  ## Raises `PdfValueError` for out-of-range or non-finite reals, NUL bytes in
-  ## names, nested streams, and non-positive reference numbers. On error,
-  ## `dst` retains its original bytes.
+  ## A real is written without an exponent, in the fewest digits that read back as the
+  ## same float64. That takes at most 327 bytes. A whole one below 1e17 has no point, so
+  ## it reads back as an integer. A zero byte in a name is written as `#00`.
+  ## Raises `PdfValueError` for non-finite reals, nested streams, and non-positive
+  ## reference numbers. On error, `dst` retains its original bytes.
   ## A stream's `/Length` is written from its data.
   ## Stream data is appended directly after the stream dictionary is validated.
   ## Use a separate destination string when appending a stream.

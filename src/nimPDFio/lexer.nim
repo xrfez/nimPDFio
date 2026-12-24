@@ -24,6 +24,9 @@ type
     intVal*: int64 ## Value of an integer token.
     realVal*: float64 ## Value of a real token.
     beyondInt64*: bool ## True for a real token spelled as an integer outside int64.
+    nulInName*: bool
+      ## True for a name token spelled with `#00`, which the standard forbids. The zero
+      ## byte is in `text`.
 
 const
   # The vertical tab is a regular character (ISO 32000-1, 7.2.2, table 1).
@@ -76,10 +79,11 @@ proc addByte(text: var string, c: char, maxBytes: int, limit: string) =
     raise limitError(limit)
   text.add c
 
-proc readName(data: openArray[byte], pos: var int, maxBytes: int): string =
+proc readName(
+    data: openArray[byte], pos: var int, maxBytes: int, hasNul: var bool
+): string =
   result = ""
   while peek(data, pos) notin White + Delimiters:
-    let offset = pos
     var c = char(data[pos])
     inc pos
     if c == '#' and data.len - pos >= 2:
@@ -88,7 +92,7 @@ proc readName(data: openArray[byte], pos: var int, maxBytes: int): string =
       if hi >= 0 and lo >= 0:
         c = char(hi * 16 + lo)
         if c == '\0':
-          raise syntaxError(offset, "NUL in PDF name")
+          hasNul = true
         pos += 2
     result.addByte(c, maxBytes, "maxNameBytes")
 
@@ -246,7 +250,7 @@ proc nextToken*(data: openArray[byte], pos: var int, limits = PdfLimits()): PdfT
       result.text = readLiteralString(data, cursor, limits.maxStringBytes)
     of '/':
       result.kind = tkName
-      result.text = readName(data, cursor, limits.maxNameBytes)
+      result.text = readName(data, cursor, limits.maxNameBytes, result.nulInName)
     of '<':
       if peek(data, cursor) == '<':
         result.kind = tkDictStart

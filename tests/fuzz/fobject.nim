@@ -13,6 +13,7 @@ proc objectSeeds*(): seq[string] =
   var dict: PdfDict
   dict["name#"] = toPdf(PdfName("A/B"))
   dict["string"] = toPdf("a(b)\\\0\r\n\xff")
+  dict["zero\0byte"] = toPdf(@[toPdf(1e-7), toPdf(-0.0), toPdf(1e20), toPdf(0.1 + 0.2)])
   dict["ref"] = toPdf(PdfRef(num: 42, gen: 17))
   let objects = [
     toPdf(dict),
@@ -33,13 +34,44 @@ proc canonicalObject(s: string): PdfObject {.raises: [].} =
   except PdfError as error:
     doAssert false, "parser rejected writer output: " & error.msg
 
-proc encode(s: var string, value: PdfObject) =
-  # The writer's recursive forward declaration lacks an effect annotation.
-  {.cast(raises: [PdfValueError]).}:
-    s.addPdf(value)
+proc encoded(value: PdfObject): string {.raises: [].} =
+  result = ""
+  try:
+    # The writer's recursive forward declaration lacks an effect annotation.
+    {.cast(raises: [PdfValueError]).}:
+      result.addPdf(value)
+  except PdfValueError as error:
+    doAssert false, "writer rejected what the parser read: " & error.msg
+
+func sameValue(a, b: PdfObject): bool {.raises: [].} =
+  ## Compares numbers by the bits of their float64, as a whole real reads back as an
+  ## integer.
+  func bits(o: PdfObject): uint64 =
+    if o.kind == pkInt:
+      cast[uint64](float64(o.intVal))
+    else:
+      cast[uint64](o.realVal)
+
+  if a.kind == pkReal:
+    result = b.kind in {pkInt, pkReal} and a.bits == b.bits
+  elif a.kind != b.kind:
+    result = false
+  elif a.kind == pkArray:
+    result = a.arrayVal.len == b.arrayVal.len
+    for i in 0 ..< min(a.arrayVal.len, b.arrayVal.len):
+      result = result and sameValue(a.arrayVal[i], b.arrayVal[i])
+  elif a.kind == pkDict:
+    result = a.dictVal.len == b.dictVal.len
+    for key, value in a.dictVal:
+      result = result and sameValue(value, b.dictVal.getOrDefault(key))
+  else:
+    # Object equality has a recursive forward declaration without an effect.
+    {.cast(raises: []).}:
+      result = a == b
 
 proc checkObject*(data: openArray[byte], start: int) {.raises: [].} =
-  ## A parse must report a PDF error or produce a value whose writable form is stable.
+  ## A parse must report a PDF error or produce a value that is written and read back
+  ## the same, and written again as the same bytes.
   var pos = start
   var value: PdfObject
   try:
@@ -48,24 +80,10 @@ proc checkObject*(data: openArray[byte], start: int) {.raises: [].} =
     doAssert pos == start, "parser advanced on error"
     return
   doAssert pos > start and pos <= data.len, "parser returned an invalid cursor"
-  var encoded = ""
-  try:
-    encode(encoded, value)
-  except PdfValueError:
-    # The writer has a narrower real-number range than the reader.
-    return
-
-  # Serialization rounds reals to six decimal places.
-  let canonical = canonicalObject(encoded)
-  var encodedAgain = ""
-  try:
-    encode(encodedAgain, canonical)
-  except PdfValueError as error:
-    doAssert false, "writer rejected its own output: " & error.msg
-  # Object equality also has a recursive forward declaration without an effect.
-  {.cast(raises: []).}:
-    doAssert canonicalObject(encodedAgain) == canonical,
-      "unstable PDF object round trip"
+  let written = encoded(value)
+  let canonical = canonicalObject(written)
+  doAssert sameValue(value, canonical), "value changed by writing it"
+  doAssert encoded(canonical) == written, "unstable PDF object round trip"
 
 when isMainModule:
   when defined(fuzzSeeds):

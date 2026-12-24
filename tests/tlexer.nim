@@ -1,7 +1,7 @@
 ## Before the lexer existed, importing it failed. Removing its cursor, token length,
 ## numeric conversion, delimiter, string termination, or byte validation checks breaks these cases.
 ## So does counting the vertical tab as white space, raising for an integer outside int64, or
-## leaving its token unmarked.
+## leaving its token unmarked. A name with `#00` was refused, and its token must be marked.
 
 import std/[assertions, strutils]
 import nimPDFio/[lexer, limits, objects]
@@ -82,7 +82,13 @@ block stringsAndNames:
   doAssert token("/").text == ""
   doAssert token("/#F").text == "#F"
   doAssert token("/#1x").text == "#1x"
-  syntaxAt("/x#00", 2)
+  for (s, name, hasNul) in [
+    ("/x#00", "x\0", true),
+    ("/#00#41", "\0A", true),
+    ("/x#0", "x#0", false),
+    ("/x#30", "x0", false),
+  ]:
+    doAssert token(s).text == name and token(s).nulInName == hasNul, s
   syntaxAt("<4z>", 2)
   syntaxAt("<1", 2)
   syntaxAt("(a(b)", 5)

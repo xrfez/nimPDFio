@@ -359,22 +359,29 @@ func isCatalog(objects: seq[FoundObject], at: PdfRef): bool =
     cmp(found.num, num)
   i >= 0 and objects[i].gen == at.gen and objects[i].isCatalog
 
-proc readAgain(s: Scanner, data: string, trailer: FoundTrailer): PdfDict =
+proc readAgain(
+    s: Scanner, data: string, trailer: FoundTrailer, notes: var seq[PdfNote]
+): PdfDict =
   var pos = trailer.dict.a
-  parseObject(data.toOpenArrayByte(0, trailer.dict.b), pos, s.limits).dictVal
+  var nulInName = false
+  result = parseObject(
+    data.toOpenArrayByte(0, trailer.dict.b), pos, s.limits, nulInName
+  ).dictVal
+  if nulInName:
+    notes.add PdfNote(what: nkNulInName)
 
-proc chooseTrailer(s: Scanner, data: string): PdfDict =
+proc chooseTrailer(s: Scanner, data: string, notes: var seq[PdfNote]): PdfDict =
   ## The last trailer whose `/Root` leads to a catalog. Else the last one with its
   ## `/Root` set to the last catalog, if the file has one.
   var chosen = s.trailers.high
   while chosen >= 0 and not s.objects.isCatalog(s.trailers[chosen].root):
     dec chosen
   if chosen >= 0:
-    result = s.readAgain(data, s.trailers[chosen])
+    result = s.readAgain(data, s.trailers[chosen], notes)
   else:
     result = PdfDict()
     if s.trailers.len > 0:
-      result = s.readAgain(data, s.trailers[^1])
+      result = s.readAgain(data, s.trailers[^1], notes)
     var last = FoundObject(start: -1)
     for found in s.objects:
       if found.isCatalog and found.start > last.start:
@@ -413,7 +420,7 @@ proc rebuildXref*(data: string, limits = PdfLimits()): XrefTable =
     refuse("encryption")
   result = XrefTable(base: base, tables: move(s.tables))
   result.superseded = s.objects.keepLast(base)
-  result.trailer = s.chooseTrailer(data)
+  result.trailer = s.chooseTrailer(data, result.notes)
   result.entries = newSeqOfCap[XrefEntry](s.objects.len)
   for found in s.objects:
     result.entries.add XrefEntry(

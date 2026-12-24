@@ -1,6 +1,7 @@
 ## Before the modules existed, importing them failed. Each guard was removed alone, and the
 ## case named for it failed. Letting an entry inside a stream end it, even one that leads
 ## to the text of an object header, makes oneMoreEntryAtEveryByte fail.
+## An object that holds a name with `#00` could not be loaded: namesWithZeroByte.
 
 import std/[assertions, importutils, strutils, tables]
 import nimPDFio/[document, filewriter, limits, objects, reader, serialize, xref]
@@ -578,6 +579,27 @@ block keptObjects:
   # Without the file's bytes, only what was kept can answer.
   r.data = ""
   doAssert r.load(PdfRef(num: 1)).strVal == text
+
+block namesWithZeroByte:
+  # The object is kept whole, and a note says what is odd about it.
+  const
+    Page = "<</Type/Page/Tag/a#00b>>"
+    Odd = "<</Size 9/Root 1 0 R/#00 5>>"
+  let body = Head & "1 0 obj\n" & Page & "\nendobj\n"
+  let entries = "0 2\n" & FreeHead & body.entry("1 0 obj")
+  var r = openPdf(closed(body, entries))
+  doAssert r.notes.len == 0
+  var written = ""
+  written.addPdf(r.load(PdfRef(num: 1)))
+  doAssert written == Page
+  doAssert r.notes == @[PdfNote(what: nkNulInName, num: 1)]
+
+  # In a trailer, read by the table or found by the scan.
+  let sound = closed(body, entries, Odd)
+  doAssert openPdf(sound).notes == @[PdfNote(what: nkNulInName)]
+  let scanned = openPdf(body & "trailer\n" & Odd & "\n")
+  doAssert PdfNote(what: nkNulInName) in scanned.notes, $scanned.notes
+  doAssert scanned.trailer["\0"] == toPdf(5)
 
 block readerLimitsReachObjects:
   overLimit("maxStringBytes"):

@@ -457,7 +457,8 @@ block newerTableIsGarbage:
     checkWhole(pdf[0 ..< table] & garbage & "\n" & pdf[trailer .. ^1], [Unreadable])
   # So long a number passes a limit.
   checkWhole(
-    pdf[0 ..< table] & repeat('9', 90) & "\n" & pdf[trailer .. ^1],
+    pdf[0 ..< table] & repeat('9', PdfLimits().maxNumberBytes + 1) & "\n" &
+      pdf[trailer .. ^1],
     [PdfNote(what: nkRebuiltTooLarge)],
   )
   # The trailer is gone as well, and the older one leads to the same catalog.

@@ -1,6 +1,11 @@
 ## With serialization absent, the public `addPdf` procedure fails to compile.
-## Disabling real checks and normalization, escaping, token separators, stream
-## checks and length replacement or reference checks breaks the corresponding case.
+## Disabling the real check, escaping, token separators, stream checks and length
+## replacement or reference checks breaks the corresponding case.
+## With six decimals 47.12345678901 and 0.0000001 changed and 1e20 was refused. Without
+## the zeros of an exponent, the case for -0.0 or the point from 1e17 on, oddReals fails,
+## and without the first two sameBits does as well.
+## Refusing a zero byte in a name, in the writer or the lexer, breaks oddNames.
+## With `maxNumberBytes` at 64, sameBits stops at the first long number.
 ## Writing the stream dictionary into the destination breaks rollback.
 ## Routing top-level streams through nested serialization rejects a valid stream.
 ## Skipping the stream data loses the body when appending a large stream.
@@ -8,8 +13,9 @@
 ## Appending /Length although one was written, or not appending a missing one,
 ## breaks the /Length cases.
 
-import std/[assertions, strutils]
+import std/[assertions, random, strutils]
 import nimPDFio
+import nimPDFio/[limits, parser]
 
 proc encoded(o: PdfObject): string =
   result = ""
@@ -69,8 +75,89 @@ proc checkLargeStream() =
   badDict["Invalid"] = toPdf(PdfRef())
   expectInvalid(toPdf(badDict, data), "PDF reference object number must be positive")
 
+proc parsed(s: string): PdfObject =
+  var pos = 0
+  result = parseObject(s.toOpenArrayByte(0, s.high), pos)
+  doAssert pos == s.len, s
+
+func bits(o: PdfObject): uint64 =
+  ## The number as a float64. A whole real is written without a point, and so it is read
+  ## as an integer.
+  if o.kind == pkInt:
+    cast[uint64](float64(o.intVal))
+  else:
+    cast[uint64](o.realVal)
+
+proc checkOddReals() =
+  # What stands in a file, its value and what is written for it. The first column gives
+  # qpdf 11.3 and MuPDF 1.21 the same value to the digits they keep, with these exceptions:
+  # MuPDF reads the smallest denormal as 1 and wraps numbers outside int32, and
+  # `qpdf --qdf` fails for an integer outside int64, but not when it has a point.
+  let smallest = "0." & repeat('0', 323) & "5"
+  let large = "1" & repeat('0', 308)
+  for (spelled, value, written) in [
+    ("-0.0", -0.0, "-0.0"),
+    ("-0", 0.0, "0"),
+    (smallest, 5e-324, smallest),
+    (large, 1e308, large & ".0"),
+    ("0.30000000000000004", 0.1 + 0.2, "0.30000000000000004"),
+    ("5.", 5.0, "5"),
+    (".5", 0.5, "0.5"),
+    ("+3", 3.0, "3"),
+    ("1.2345", 1.2345, "1.2345"),
+    ("3.141592653589793238462643", 3.141592653589793, "3.141592653589793"),
+    ("47.12345678901", 47.12345678901, "47.12345678901"),
+    ("0.0000001", 1e-7, "0.0000001"),
+    ("99999999999999999999", 1e20, "100000000000000000000.0"),
+  ]:
+    let o = parsed(spelled)
+    doAssert o.bits == cast[uint64](value), spelled
+    doAssert encoded(o) == written, spelled & " was written as " & encoded(o)
+    doAssert parsed(written).bits == o.bits, spelled
+  # qpdf makes strings of these and MuPDF null. PDF has no exponents.
+  for spelled in ["1.2.3", "1e5"]:
+    doAssertRaises PdfSyntaxError:
+      discard parsed(spelled)
+
+proc checkOddNames() =
+  # qpdf refuses the object for `#00` and warns of a `#` without two hex digits. MuPDF
+  # takes `#00` for the four characters, and cuts a name after 127 bytes.
+  let long = "/" & repeat('n', 128)
+  for (spelled, name, written) in [
+    ("/", "", "/"),
+    ("/#", "#", "/#23"),
+    ("/#G1", "#G1", "/#23G1"),
+    ("/#20", " ", "/#20"),
+    ("/#00", "\0", "/#00"),
+    ("/a#00b", "a\0b", "/a#00b"),
+    ("/\x80\xFF", "\x80\xFF", "/#80#ff"),
+    (long, long[1 ..^ 1], long),
+  ]:
+    let o = parsed(spelled)
+    doAssert o == toPdf(PdfName(name)), spelled
+    doAssert encoded(o) == written, spelled
+    doAssert parsed(written) == o, spelled
+
+proc checkSameBits() =
+  var random = initRand(20261224)
+  var checked = 0
+  var longest = 0
+  while checked < 100_000:
+    let value = cast[float64](random.next())
+    if abs(value) < Inf:
+      let written = encoded(toPdf(value))
+      doAssert parsed(written).bits == cast[uint64](value), written
+      longest = max(longest, written.len)
+      inc checked
+  # The longest there is: a sign, "0." and 324 digits.
+  doAssert encoded(toPdf(-5e-324)).len == 327
+  doAssert longest <= 327 and 327 <= PdfLimits().maxNumberBytes
+
 proc main*() =
   checkStreamDictNotCopied()
+  checkOddReals()
+  checkOddNames()
+  checkSameBits()
   checkLengthPlaces()
   checkLargeStream()
   block scalars:
@@ -86,15 +173,20 @@ proc main*() =
     )
 
   block reals:
-    doAssert encoded(toPdf(0.1 + 0.2)) == "0.3", "reals must trim trailing zeros"
-    doAssert encoded(toPdf(-1e-7)) == "0", "rounded zero must lose its negative sign"
-    doAssert encoded(toPdf(-0.0)) == "0"
+    doAssert encoded(toPdf(0.25)) == "0.25"
+    doAssert encoded(toPdf(-1e-7)) == "-0.0000001"
+    doAssert encoded(toPdf(-1.5e-9)) == "-0.0000000015"
     doAssert encoded(toPdf(-0.000001)) == "-0.000001"
     doAssert encoded(toPdf(0.000001)) == "0.000001"
     doAssert encoded(toPdf(1e12)) == "1000000000000"
     doAssert encoded(toPdf(-1e12)) == "-1000000000000"
-    for real in [NaN, Inf, NegInf, 1e12 + 1, -1e12 - 1]:
-      expectInvalid(toPdf(real), "PDF real must be finite and within ±1e12")
+    doAssert encoded(toPdf(-1e16)) == "-10000000000000000"
+    doAssert encoded(toPdf(-1e17)) == "-100000000000000000.0"
+    doAssert encoded(toPdf(1.25e18)) == "1250000000000000000.0"
+    # Rounded to its shortest digits, this one is outside int64.
+    doAssert encoded(toPdf(float64(low(int64)))) == "-9223372036854776000.0"
+    for real in [NaN, Inf, NegInf]:
+      expectInvalid(toPdf(real), "PDF real must be finite")
 
   block names:
     doAssert encoded(toPdf(PdfName(""))) == "/"
@@ -109,12 +201,12 @@ proc main*() =
         expected.add '#' & toHex(i, 2).toLowerAscii
     doAssert encoded(toPdf(PdfName(bytes))) == expected,
       "name bytes must escape as lowercase hex"
-    expectInvalid(toPdf(PdfName("a\0b")), "PDF name contains NUL")
+    doAssert encoded(toPdf(PdfName("a\0b"))) == "/a#00b"
     var d: PdfDict
     d["a b"] = toPdf(PdfName("c/d"))
     doAssert encoded(toPdf(d)) == "<</a#20b/c#2fd>>"
     d["a\0b"] = toPdf(1)
-    expectInvalid(toPdf(d), "PDF name contains NUL")
+    doAssert encoded(toPdf(d)) == "<</a#20b/c#2fd/a#00b 1>>"
 
   block strings:
     doAssert encoded(toPdf("")) == "()"

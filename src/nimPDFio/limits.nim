@@ -9,7 +9,8 @@ type
     maxDepth*: int = MaxPdfDepth ## Array and dictionary nesting.
     maxNameBytes*: int = 1024 ## Decoded bytes in one name.
     maxStringBytes*: int = 16 * 1024 * 1024 ## Decoded bytes in one string.
-    maxNumberBytes*: int = 64 ## Bytes in one number token.
+    maxNumberBytes*: int = 512
+      ## Bytes in one number token. The writer uses up to 327 for a real.
     maxDictEntries*: int = 1_000_000
       ## Input pairs in one dictionary, including repeated keys.
     maxObjects*: int = 8_388_607
