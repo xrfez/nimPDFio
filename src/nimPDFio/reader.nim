@@ -1,10 +1,10 @@
 ## Opens a PDF file held in memory and loads its objects one at a time.
 
 import std/[algorithm, hashes, options, sets, strutils, tables]
-import ./[lexer, limits, objects, parser, repair, streamdata, xref]
+import ./[fileend, lexer, limits, objects, parser, repair, streamdata, xref]
 import ./read/[objectstream, unpack]
 
-export PdfNote, PdfNoteKind
+export fileend, PdfNote, PdfNoteKind
 
 type
   ParsedObject = object
@@ -25,6 +25,7 @@ type
     table: XrefTable
     scanned: bool
       ## The file was read whole in search of its objects, which is done once.
+    rebuilt: bool ## The table was made or corrected by that search.
     places: seq[int] ## Where objects and tables start. Empty until a search needs it.
     kept: Table[int32, ParsedObject]
     keptBytes, keptSlots: int
@@ -50,6 +51,7 @@ proc rebuildTable(
     raise error
   r.table.notes.add PdfNote(what: why)
   r.scanned = true
+  r.rebuilt = true
 
 proc openPdf*(data: sink string, limits = PdfLimits()): PdfReader =
   ## Opens a file from its bytes and takes ownership of them. Reads the header, the
@@ -80,6 +82,10 @@ func trailer*(r: PdfReader): lent PdfDict =
   ## when a damaged file has neither a trailer nor a catalog.
   r.table.trailer
 
+func bytes*(r: PdfReader): lent string =
+  ## Borrows the whole file as it was given to `openPdf`.
+  r.data
+
 func limits*(r: PdfReader): PdfLimits =
   ## Returns the limits the file was opened with.
   r.limits
@@ -100,6 +106,38 @@ func refs*(r: PdfReader): seq[PdfRef] =
   ## Lists the objects in use, ascending by number. None of them is loaded, so some
   ## may turn out to be damaged. A scan that corrects the table can add to the list.
   r.table.refs
+
+func reachablePlaces(r: PdfReader): seq[PdfObjectPlace] =
+  ## Lists the objects in use, without those whose entry leads elsewhere even after the
+  ## scan: `load` cannot reach them either.
+  result = @[]
+  for at in r.table.refs:
+    let entry = r.table.entryOf(at.num)
+    if entry.holder > 0:
+      result.add PdfObjectPlace(id: at, holder: entry.holder, index: entry.offset)
+    else:
+      # An entry may lead to white space or a comment before the object.
+      let there = objectAt(r.data, r.table.base, entry.offset, r.limits)
+      if there.num == int64(at.num) and there.gen == int64(at.gen):
+        result.add PdfObjectPlace(id: at, offset: there.start - r.table.base)
+
+func fileEnd*(r: PdfReader): PdfFileEnd =
+  ## Tells what an update behind this file has to go on from.
+  ## A wrong entry is found only when an object is loaded through it, as `load` says. So
+  ## `rebuilt`, `places` and `highestNum` can change with a call of `load`.
+  ## Copies the trailer. For a file whose tables were rebuilt it also reads the header of
+  ## every object, and leaves out of `places` those that `load` does not find.
+  result = PdfFileEnd(
+    kind: r.table.kind,
+    length: r.data.len,
+    base: r.table.base,
+    tablePosition: r.table.start,
+    highestNum: r.table.highestNum,
+    trailer: r.table.trailer,
+    rebuilt: r.rebuilt,
+  )
+  if r.rebuilt:
+    result.places = r.reachablePlaces
 
 func entryOf(r: PdfReader, at: PdfRef): XrefEntry =
   ## Returns a free entry when the reference names no object.
@@ -126,6 +164,7 @@ proc correctTable(r: var PdfReader) =
   if not r.scanned:
     r.scanned = true
     if r.table.correct(r.data, r.limits):
+      r.rebuilt = true
       r.noted.incl PdfNote(what: nkRebuiltMisplaced)
       # A stream may have been read without the object that holds its length.
       r.forgetKept()
@@ -430,6 +469,17 @@ proc load*(r: var PdfReader, at: PdfRef): PdfObject =
   ## `maxObjectStreamObjects` objects, and `PdfUnsupportedError`, whose `feature` names it,
   ## for a filter that `decoded` refuses.
   r.withData(r.fetch(at))
+
+proc streamPlace*(r: var PdfReader, at: PdfRef): Slice[int] =
+  ## Returns where the data of the stream `at` lies in `bytes`, still encoded: the same
+  ## bytes that `load` gives as `streamData`. The slice is empty for a stream without
+  ## data, for an object of another kind, and for one that is free or absent. An object
+  ## that is itself a reference is not followed.
+  ## Adds the notes and raises the errors of `load`, but copies no data.
+  let parsed = r.fetch(at)
+  result = 0 .. -1
+  if parsed.value.kind == pkStream:
+    result = parsed.data
 
 proc resolve*(r: var PdfReader, value: sink PdfObject): PdfObject =
   ## Follows `value` while it is a reference and returns the first object that is none.

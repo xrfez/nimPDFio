@@ -733,6 +733,55 @@ Writes the font files that pages use, each once with only the letters shown, the
 
 Raises: Exception, PdfSyntaxError, PdfUnsupportedError, PdfValueError, ValueError.
 
+## nimPDFio/fileend
+
+### `PdfTableKind`
+
+```text
+PdfTableKind = enum
+  ptClassic, ## Lines of text and a trailer. The table of a hybrid file is one too: its trailer
+              ## names a stream in `/XRefStm`.
+  ptStream                   ## A stream, whose dictionary is the trailer.
+```
+
+How a cross-reference table is stored.
+
+### `PdfObjectPlace`
+
+```text
+PdfObjectPlace = object
+  id*: PdfRef
+  holder*: int32             ## The object stream that holds the object, or 0 for one that lies in the file.
+  offset*: int64 ## Where the object's number stands, counted from `PdfFileEnd.base`. 0 for an object
+                 ## in an object stream.
+  index*: int64 ## The index in the object stream, as the file's table gives it. 0 for an object
+                ## that lies in the file.
+```
+
+Where one object in use lies.
+
+### `PdfFileEnd`
+
+```text
+PdfFileEnd = object
+  kind*: PdfTableKind        ## The kind of the newest table. Classic for a file that was opened without one.
+  length*: int               ## Bytes in the file, any before the header included.
+  base*: int ## Where the header stands, or 0 without a header. Every offset in the file counts
+             ## from here.
+  tablePosition*: int ## Where the last `startxref` leads to, counted from the start of the file. So
+                      ## `/Prev` of an update is `tablePosition - base`, but not when `rebuilt`: the table
+                      ## there is a wrong one. -1 when the tables could not be read at opening.
+  highestNum*: int32 ## The highest object number in the tables, free ones included. `/Size` can say
+                     ## another, and has no part in it.
+  trailer*: PdfDict ## The newest trailer, with the entries that describe its table, such as `/XRefStm`
+                    ## or `/W`.
+  rebuilt*: bool ## The tables of the file are wrong or missing, and the reader made or corrected its
+                 ## own. An update then needs a whole new table.
+  places*: seq[PdfObjectPlace] ## Every object that can be reached, ascending by number. Empty unless `rebuilt`.
+```
+
+The state of a file that an update has to go on from.
+
 ## nimPDFio/filewriter
 
 ### `PdfWriter`
@@ -1389,6 +1438,14 @@ func trailer(r: PdfReader): lent PdfDict
 
 Raises nothing.
 
+### `bytes`
+
+```text
+func bytes(r: PdfReader): lent string
+```
+
+Raises nothing.
+
 ### `limits`
 
 ```text
@@ -1419,6 +1476,16 @@ Lists the objects in use, ascending by number. None of them is loaded, so some m
 
 Raises nothing.
 
+### `fileEnd`
+
+```text
+func fileEnd(r: PdfReader): PdfFileEnd
+```
+
+Tells what an update behind this file has to go on from. A wrong entry is found only when an object is loaded through it, as `load` says. So `rebuilt`, `places` and `highestNum` can change with a call of `load`. Copies the trailer. For a file whose tables were rebuilt it also reads the header of every object, and leaves out of `places` those that `load` does not find.
+
+Raises nothing.
+
 ### `load`
 
 ```text
@@ -1426,6 +1493,16 @@ proc load(r: var PdfReader; at: PdfRef): PdfObject
 ```
 
 Returns the object that `at` refers to, or null when the object is free or absent or has another generation. An empty object returns null and adds a note. An object that is itself a reference comes back as one, which `resolve` follows. A stream comes back with its data as stored, still encoded, and without its `/Length`: the length of `streamData` says it, even where the file's was wrong. A `/Length` that leads to `endstream` is believed. Otherwise the end of the data is searched for up to the next object or cross-reference table. Notes record any repaired length, start or missing closing marker. Parsed objects and their cache slots are kept up to about `maxCachedBytes`. A cached stream holds the position of its data. The first entry that leads to no object, or to another one, has the whole file scanned for its objects, once. The entries that are wrong then lead to the last object of their number, and `notes` says so. An object that was null because its table starts at a wrong number can be loaded from then on. Raises `PdfSyntaxError` when the scan does not find the object either, or would refuse the file, or when the object is damaged, and `PdfLimitError` when it exceeds a limit. An object that lies in an object stream is null instead, and noted, when it cannot be read there. The object stream is unpacked at the first call for one of its objects and kept up to `maxCachedBytes`, together with the parsed objects. Raises `PdfLimitError` when it takes more than `maxDecodedStreamBytes` or lists more than `maxObjectStreamObjects` objects, and `PdfUnsupportedError`, whose `feature` names it, for a filter that `decoded` refuses.
+
+Raises: PdfError, PdfLimitError, PdfSyntaxError.
+
+### `streamPlace`
+
+```text
+proc streamPlace(r: var PdfReader; at: PdfRef): Slice[int]
+```
+
+Returns where the data of the stream `at` lies in `bytes`, still encoded: the same bytes that `load` gives as `streamData`. The slice is empty for a stream without data, for an object of another kind, and for one that is free or absent. An object that is itself a reference is not followed. Adds the notes and raises the errors of `load`, but copies no data.
 
 Raises: PdfError, PdfLimitError, PdfSyntaxError.
 
