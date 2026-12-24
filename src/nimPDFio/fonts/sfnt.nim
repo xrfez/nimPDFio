@@ -502,6 +502,20 @@ func glyphOf*(f: SfntFont, platform, encoding, code: int): int =
   ## character does.
   f.knownGlyph(f.cmap.glyph(f.data, (platform, encoding), code))
 
+iterator characters*(f: SfntFont): tuple[rune: Rune, glyph: int] =
+  ## Yields each character that has a glyph in the font's largest Unicode table, in ascending
+  ## order, with the glyph that `glyphOf` finds. When the ranges of codes are out of order,
+  ## characters that `glyphOf` still finds can be missing; `damagedTables` then lists cmap.
+  ##
+  ## Raises as the search by character does.
+  for codes in f.cmap.unicodeRanges(f.data, f.glyphCount):
+    for code in codes.a .. min(codes.b, 0x10FFFF):
+      # Halves of a surrogate pair are no characters.
+      if code notin 0xD800'i64 .. 0xDFFF'i64:
+        let glyph = f.glyphOf(Rune(code))
+        if glyph > 0:
+          yield (Rune(code), glyph)
+
 func hasCmap*(f: SfntFont, platform, encoding: int): bool =
   ## Whether the font has a character table for the platform and encoding, in any format.
   (platform, encoding) in f.cmap

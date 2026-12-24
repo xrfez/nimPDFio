@@ -1,4 +1,5 @@
-## Checks font files: parsing one, then every question a caller can ask of the result.
+## Checks font files: parsing one, then every question a caller can ask of the result, and of
+## the font to write with that is made of it.
 ##
 ## Build with Clang, --noMain:on, --panics:on, -d:noSignalHandler, -d:useMalloc,
 ## and -fsanitize=fuzzer,address,undefined in both --passC and --passL.
@@ -7,12 +8,15 @@
 
 import std/[assertions, options, unicode]
 import nimPDFio/[geometry, limits, objects]
-import nimPDFio/fonts/[glyf, sfnt]
+import nimPDFio/fonts/[glyf, sfnt, ttsubset]
+import nimPDFio/stdfonts
+import nimPDFio/write/fontface
 
 type FontTable* = tuple[tag, bytes: string]
 
 const
   MaxGlyphs = 300 ## Keeps one input fast, and lets inputs reach the limit.
+  MaxMeasured = 500 ## Characters of one font that are measured one by one.
   TrueType* = "\x00\x01\x00\x00"
 
 func be16*(values: varargs[int]): string =
@@ -232,6 +236,16 @@ func glyphSeeds*(): seq[string] =
     fontFile(glyphFontTables([curve], long = true)),
   ]
 
+func faceSeeds*(): seq[string] =
+  ## Builds fonts that text can be written with: shapes and characters.
+  let shape = simpleGlyph(@[(0, 0, true), (300, 600, false), (600, 0, true)])
+  let composite = compositeGlyph(be16(0x0023, 1, 10, 20), be16(0x0003, 2, 30, 40))
+  let tables = glyphFontTables([shape, shape, shape, composite])
+  for (encoding, bytes) in [(1, cmapSegments()), (10, cmapGroups())]:
+    result.add fontFile(
+      tables & (tag: "cmap", bytes: cmapTable([(3, encoding, bytes)]))
+    )
+
 proc checkTables(font: SfntFont) {.raises: [].} =
   for tag in ["head", "glyf", "CFF ", "cmap"]:
     try:
@@ -309,6 +323,15 @@ proc checkCharacters(font: SfntFont) {.raises: [].} =
         doAssert glyph in 0 ..< font.glyphCount
         doAssert glyph == 0 or font.hasCmap(platform, encoding)
 
+proc checkWalk(font: SfntFont) {.raises: [].} =
+  ## The walk must give the characters in order, each once and with the glyph a search finds.
+  answered:
+    var last = -1
+    for (r, glyph) in font.characters:
+      doAssert int(r) > last and int(r) notin 0xD800 .. 0xDFFF and int(r) <= 0x10FFFF
+      doAssert glyph > 0 and glyph == font.glyphOf(r)
+      last = int(r)
+
 proc checkOutlines(font: SfntFont) {.raises: [].} =
   ## Every outline must be a sound path of finite points.
   for glyph in 0 .. font.glyphCount:
@@ -326,6 +349,33 @@ proc checkOutlines(font: SfntFont) {.raises: [].} =
     for p in shown.path.points:
       doAssert p.isFinite, "a point is not finite"
 
+proc checkFace(file: string, index: int) {.raises: [].} =
+  ## A font that was made must measure every character it does not refuse, and be cut down to
+  ## any of them without losing one.
+  try:
+    let face = newFontFace(file, index)
+    var measured = 0
+    var used: seq[uint16] = @[]
+    for (r, glyph) in face.parsed.characters:
+      if measured < MaxMeasured:
+        inc measured
+        let letter = r.toUTF8
+        try:
+          let width = face.textWidth(float64(face.parsed.unitsPerEm), letter)
+          doAssert width == float64(face.parsed.advanceWidth(glyph))
+          doAssert face.firstUnencodable(letter) == -1
+          doAssert int(face.characterOf(glyph)) in 1 .. int(r)
+          if measured mod 3 > 0:
+            used.add uint16(glyph)
+        except PdfEncodingError, PdfUnsupportedError:
+          doAssert face.firstUnencodable(letter) == 0
+    var damaged: seq[uint16] = @[]
+    discard face.parsed.subset(used, damaged)
+    for glyph in used:
+      doAssert glyph notin damaged, "a letter that would be left empty"
+  except PdfError:
+    discard
+
 proc checkFont*(data: openArray[byte]) {.raises: [].} =
   ## A font file must be refused with a PDF error or answer every question within its bounds.
   var file = newString(data.len)
@@ -341,7 +391,9 @@ proc checkFont*(data: openArray[byte]) {.raises: [].} =
       checkDamaged(font)
       checkGlyphs(font)
       checkCharacters(font)
+      checkWalk(font)
       checkOutlines(font)
+      checkFace(file, index)
     except PdfError:
       discard
 
@@ -350,7 +402,7 @@ when isMainModule:
     import std/[os, syncio]
     let corpus = paramStr(1)
     createDir(corpus)
-    for i, seed in fontSeeds() & glyphSeeds():
+    for i, seed in fontSeeds() & glyphSeeds() & faceSeeds():
       writeFile(corpus / ("font-" & $i), seed)
   else:
     proc initialize(

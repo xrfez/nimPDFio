@@ -11,7 +11,8 @@ type
     sfCourierBold = "Courier-Bold"
 
   PdfEncodingError* = object of PdfValueError
-    ## A Unicode character has no WinAnsiEncoding byte.
+    ## A font cannot write a character: a standard font has no WinAnsiEncoding byte for it, a
+    ## font file no sound glyph.
     rune*: Rune ## The first unsupported character.
 
 func winAnsi(r: Rune): int =
