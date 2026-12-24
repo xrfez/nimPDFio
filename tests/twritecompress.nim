@@ -10,7 +10,7 @@
 
 import std/[assertions, strutils]
 import nimPDFio
-import nimDeflate/[inflate, deflate]
+import nimDeflate/[adler32, inflate, deflate]
 
 const Sheet = PageSize(width: 612, height: 792)
 

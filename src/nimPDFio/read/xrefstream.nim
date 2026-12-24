@@ -130,7 +130,7 @@ proc undoFlate(
   case inflated.status
   of isOk, isTrailing:
     discard
-  of isNoAdler, isBadAdler:
+  of isNoChecksum, isBadChecksum:
     faults.incl rfFlateFrame
   of isTooLong:
     raise limitError("maxDecodedStreamBytes")

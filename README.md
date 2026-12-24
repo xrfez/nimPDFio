@@ -35,7 +35,7 @@ the headers of JPEG pictures, and [checksums](https://github.com/nim-lang/checks
 and [nimcrypto](https://github.com/cheatfate/nimcrypto), which only the modules in
 `nimPDFio/crypto/` use, for files protected by a password.
 
-Or clone this repository, nimDeflate 0.3.0 or newer and nimJPEGio 0.1.1 or newer,
+Or clone this repository, nimDeflate 0.5.0 or newer and nimJPEGio 0.3.0 or newer,
 and give the compiler the three `src` folders:
 
 ```sh

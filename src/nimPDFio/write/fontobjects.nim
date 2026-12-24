@@ -3,7 +3,7 @@
 
 import std/[algorithm, options, sequtils, sets, strutils]
 from std/unicode import Rune
-import nimDeflate/inflate
+import nimDeflate/adler32
 import ../objects
 import ../fonts/[sfnt, ttsubset]
 import ./fontface
