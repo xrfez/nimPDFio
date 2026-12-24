@@ -92,6 +92,11 @@ func bytesBehind[T](value: T): int =
     for field in fields(value):
       result += bytesBehind(field)
 
+func heldBytes*(space: ColorSpace): int =
+  ## Estimates the memory that a space takes beside its own size: nothing for a device
+  ## space or a calibrated one.
+  bytesBehind(space)
+
 func cost*(kept: KeptSpace): int =
   ## Estimates the memory that keeping this takes.
   const
@@ -100,7 +105,7 @@ func cost*(kept: KeptSpace): int =
     Fixed = 4 * (Slot + sizeof(PdfRef))
   result = Fixed + bytesBehind(kept.refusal)
   if kept.model != nil:
-    result += sizeof(ColorSpace) + bytesBehind(kept.model[])
+    result += sizeof(ColorSpace) + heldBytes(kept.model[])
 
 func bytes*(c: SpaceCache): int {.inline.} =
   ## Returns the sum of what the kept spaces cost.
