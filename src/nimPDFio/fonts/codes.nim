@@ -44,7 +44,7 @@ type
     number*: int ## The glyph in the embedded font program. 0 unless found.
     status*: GlyphStatus
 
-  SimpleCode* = object ## What a font says about one byte.
+  SimpleCode* = object ## What a font says about one code.
     text*: CodeText
     glyph*: CodeGlyph
     width*: float64 ## In em.

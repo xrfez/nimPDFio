@@ -1,5 +1,5 @@
 ## Internal construction of a page drawing list.
-## Invalid numbers raise PdfValueError and leave the builder unchanged.
+## Invalid numbers and glyph references raise PdfValueError and leave the builder unchanged.
 ## PdfLimitError ends the page. Discard the builder when a limit is exceeded.
 import std/[fenv, importutils, math, tables]
 import ../geometry
@@ -41,6 +41,14 @@ func requireFinite[T: SomeFloat](values: openArray[T], what: string) {.inline.} 
 func requireBox(b: Box, what: string) {.inline.} =
   if b != EmptyBox:
     requireFinite([b.x0, b.y0, b.x1, b.y1], what)
+
+func requireIndex(index: int32, count: int, what: string) {.inline.} =
+  if index.int notin 0 ..< count:
+    raise newException(PdfValueError, what & " is not in the drawing list")
+
+func requirePart(part: Part, items: int) {.inline.} =
+  if part.first < 0 or part.count < 0 or part.count.int > items - part.first.int:
+    raise newException(PdfValueError, "a glyph's part is not in the drawing list")
 
 proc poolError(): ref PdfLimitError {.noinline, raises: [].} =
   limitError("maxPoolLen")
@@ -205,17 +213,42 @@ proc addStyle*(
   stored.dashCount = dashes.len.int32
   result = b.list.styles.append(stored, b.maxPoolLen)
 
-proc addGlyphRun*(
-    b: var DrawBuilder, glyphs: openArray[Glyph], m: array[4, float32]
-): int32 =
-  ## Store glyph placements that share a transform. Each glyph refers to an existing outline path.
-  requireFinite(m, "a glyph transform")
+proc addFont*(b: var DrawBuilder, font: sink DrawFont): int32 =
+  ## Store a font for glyph runs to refer to and return its index.
+  b.list.fonts.append(font, b.maxPoolLen)
+
+proc addGlyphInfo*(b: var DrawBuilder, info: sink GlyphInfo): int32 =
+  ## Store what is known of one code of a font and return its index.
+  ## An outline other than -1 must be a finished path, and the part must have been added.
+  ## Otherwise, or for a measure that is not finite, PdfValueError is raised.
+  requireFinite([info.facts.width], "a glyph width")
+  requireFinite(
+    [info.vertical.advance, info.vertical.originX, info.vertical.originY],
+    "a vertical glyph measure",
+  )
+  if info.outline != -1:
+    requireIndex(info.outline, b.list.pathCount, "a glyph's outline")
+  requirePart(info.part, b.list.partItems.len)
+  result = b.list.glyphInfo.append(info, b.maxPoolLen)
+
+proc addGlyphRun*(b: var DrawBuilder, glyphs: openArray[Glyph], run: GlyphRun): int32 =
+  ## Store the glyphs of one text operator and return the index of their run.
+  ## `first` and `count` of `run` are ignored and follow from `glyphs`. The font, a stroke
+  ## paint other than -1 and the info of each glyph must have been added before.
+  ## Otherwise, or for a number that is not finite, PdfValueError is raised.
+  requireFinite(run.m, "a glyph transform")
+  requireFinite([run.right.x, run.right.y], "a text direction")
+  requireFinite([run.strokeAlpha], "a stroke alpha")
+  requireIndex(run.font, b.list.fonts.len, "a glyph run's font")
+  if run.stroke != -1:
+    requireIndex(run.stroke, b.list.paints.len, "a glyph run's stroke paint")
   for glyph in glyphs:
     requireFinite([glyph.x, glyph.y], "a glyph origin")
-  let first = b.list.glyphs.append(glyphs, b.maxPoolLen)
-  result = b.list.runs.append(
-    GlyphRun(first: first, count: glyphs.len.int32, m: m), b.maxPoolLen
-  )
+    requireIndex(glyph.info, b.list.glyphInfo.len, "a glyph's info")
+  var stored = run
+  stored.first = b.list.glyphs.append(glyphs, b.maxPoolLen)
+  stored.count = glyphs.len.int32
+  result = b.list.runs.append(stored, b.maxPoolLen)
 
 proc addImage*(b: var DrawBuilder, image: ImagePlace): int32 =
   ## Store an image placement and return its index.
@@ -263,7 +296,7 @@ proc prepared(b: DrawBuilder, item: DrawItem): DrawItem =
     result.clip = link.parent
 
 proc addPart*(b: var DrawBuilder, items: openArray[DrawItem]): Part =
-  ## Store a mask or tiling cell's items separately from the page's paint order.
+  ## Store the items of a mask, tiling cell or Type 3 glyph separately from the page's paint order.
   let first = poolIndex(b.list.partItems.len, b.maxPoolLen)
   try:
     for item in items:

@@ -1,7 +1,10 @@
 ## A page in paint order. Each item carries its paint, bounds, clip and visibility.
 ## Only a group spans multiple items. Paths and glyph outlines share geometry pools.
+## Text is kept as runs of placed glyphs, with the meaning of each code beside its shape.
 import ../[geometry, layerid]
-export layerid
+import ../fonts/codes
+from ../fonts/cmap import CmapCode
+export layerid, codes, CmapCode
 
 type
   VisId* = distinct int32 ## Index into a drawing list's visibility rules.
@@ -57,7 +60,8 @@ type
     dashFirst*, dashCount*: int32
     dashPhase*: float32
 
-  Part* = object ## A range of `partItems` for a mask or one cell of a tiling pattern.
+  Part* = object
+    ## A range of `partItems` for a mask, one cell of a tiling pattern or a Type 3 glyph.
     first*, count*: int32
 
   Mask* = object
@@ -70,14 +74,38 @@ type
     inside*: int32
     isolated*, knockout*: bool
 
-  Glyph* = object ## A placed glyph referencing a reusable outline in em units.
-    outline*: PathId
-    x*, y*: float32 ## Origin in page points.
+  DrawFont* = object
+    ## One font of the page. The list owns no reader and no font program.
+    name*: string ## /BaseFont, with its subset prefix.
+    kind*: FontKind
+    missing*: set[FontPart]
+    embedded*, vertical*: bool
 
-  GlyphRun* = object
-    ## A range of placed glyphs with a common linear transform from em units to page points.
+  GlyphInfo* = object
+    ## What is known of one code of one font, shared by all its places.
+    code*: CmapCode ## Leading zeros count.
+    facts*: SimpleCode ## Text, glyph number, width in em.
+    vertical*: VerticalMetrics
+    outline*: int32 = -1
+      ## PathId of the shape in em, -1 when there is none to be had. A blank has an empty
+      ## path.
+    part*: Part ## The drawing of a Type 3 glyph, else empty.
+    incomplete*, substituted*: bool
+
+  Glyph* = object ## One placement.
+    x*, y*: float32 ## The pen, with the rise, in page points.
+    info*: int32 ## Index in glyphInfo.
+
+  GlyphRun* = object ## Placements of one text operator, which share a transform.
     first*, count*: int32
-    m*: array[4, float32]
+    font*: int32 ## Index in fonts.
+    stroke*: int32 ## Index of a stroke's paint, -1 for none.
+    m*: array[4, float32] ## From em to the page, without the translation.
+    right*: Point
+      ## One em along the line before horizontal scaling: where a vertical glyph's origin
+      ## is measured.
+    strokeAlpha*: float32
+    mode*: range[0'u8 .. 7'u8] ## Tr.
 
   ImagePlace* = object
     ## One use of an image, with a transform from the unit square to the page.
@@ -140,6 +168,8 @@ type
     dashes: seq[float32]
     masks: seq[Mask]
     groups: seq[Group]
+    fonts: seq[DrawFont]
+    glyphInfo: seq[GlyphInfo]
     runs: seq[GlyphRun]
     glyphs: seq[Glyph]
     images: seq[ImagePlace]
@@ -161,7 +191,7 @@ func items*(l: DrawList): lent seq[DrawItem] {.inline.} =
   l.items
 
 func partItems*(l: DrawList): lent seq[DrawItem] {.inline.} =
-  ## Borrow the items stored for masks and tiling cells.
+  ## Borrow the items stored for masks, tiling cells and Type 3 glyphs.
   l.partItems
 
 func rules*(l: DrawList): lent seq[VisRule] {.inline.} =
@@ -195,6 +225,14 @@ func masks*(l: DrawList): lent seq[Mask] {.inline.} =
 func groups*(l: DrawList): lent seq[Group] {.inline.} =
   ## Borrow the compositing groups.
   l.groups
+
+func fonts*(l: DrawList): lent seq[DrawFont] {.inline.} =
+  ## Borrow the fonts that the glyph runs refer to.
+  l.fonts
+
+func glyphInfo*(l: DrawList): lent seq[GlyphInfo] {.inline.} =
+  ## Borrow what is known of the codes that the placed glyphs refer to.
+  l.glyphInfo
 
 func runs*(l: DrawList): lent seq[GlyphRun] {.inline.} =
   ## Borrow the glyph run definitions.
