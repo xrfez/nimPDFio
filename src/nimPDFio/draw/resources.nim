@@ -1,0 +1,283 @@
+## Looks up the names that a page's content uses. Each name is looked up once.
+
+import std/[options, tables]
+import ../[limits, objects, reader]
+from ./list import VisId
+
+type
+  ResourceKind* = enum ## The dictionaries of `/Resources` that are read here.
+    rkState = "ExtGState"
+    rkColourSpace = "ColorSpace"
+    rkObject = "XObject"
+    rkMark = "Properties"
+
+  ColourSpace* = enum
+    ## How the operands of a colour are read.
+    csGrey
+    csRgb
+    csCmyk
+    csPattern
+    csOther ## Read by the number of operands, like the device space with that many.
+    csUnknown ## The name leads to no colour space.
+
+  ObjectKind* = enum ## What `Do` places on the page.
+    xkUnknown ## The name leads to nothing that can be drawn.
+    xkImage
+    xkForm
+
+  StateChange* = object ## What a dictionary of `/ExtGState` sets.
+    width*: Option[float64] ## The line width, when `/LW` is set.
+    miterLimit*: Option[float64] ## The mitre limit, when `/ML` is set.
+    dashPhase*: Option[float64] ## Where a dash pattern starts, when `/D` is set.
+    cap*: Option[float64] ## The line cap code, when `/LC` is set.
+    join*: Option[float64] ## The line join code, when `/LJ` is set.
+    dashes*: Option[seq[float32]] ## Set together with `dashPhase`.
+    dashIndex*: int32 = -1
+      ## Where the caller keeps `dashes`, once it has looked at them.
+    fillAlpha*: Option[float64] ## The opacity of a fill, when `/ca` is set.
+    strokeAlpha*: Option[float64] ## The opacity of a stroke, when `/CA` is set.
+    blends*: bool ## A blend mode other than the normal one.
+    masks*: bool ## A soft mask.
+    faulty*: bool ## The dictionary, or a value in it, is missing or of the wrong kind.
+
+  PlacedObject* = object ## What a name of `/XObject` leads to.
+    kind*: ObjectKind
+    id*: PdfRef
+
+  LayerMark* = object ## The `/OC` entry of a form, or what marked content names for it.
+    value*: PdfObject ## As written, since only the reference tells which layer is meant.
+    holder*: int32 ## The number of the object that `value` stands in.
+    rule*: Option[VisId] ## Where the caller keeps the rule, once it has read it.
+
+  Named = object ## One of the dictionaries by name, so that many names are found fast.
+    values: Table[string, PdfObject]
+    holder: int32
+
+  ValueBudget* = ref object
+    ## Counts the values read for a page, which all its resources share.
+    valuesRead: int
+
+  Resources* = object
+    ## A resource dictionary and what was found in it. Construct with `initResources`.
+    dict: PdfDict
+    budget: ValueBudget
+    holder: int32 ## The number of the object that `dict` stands in.
+    entries: array[ResourceKind, Option[Named]]
+    states: Table[string, StateChange]
+    spaces: Table[string, ColourSpace]
+    objects: Table[string, PlacedObject]
+    marks: Table[string, LayerMark]
+
+func initResources*(
+    dict: sink PdfDict, budget = ValueBudget(), holder = 0'i32
+): Resources =
+  ## Looks names up in `dict`, the `/Resources` of a page or a form. Notes on what is
+  ## written in it have the number `holder`, that of the object it stands in.
+  Resources(dict: dict, budget: budget, holder: holder)
+
+func valueCount(value: PdfObject): int =
+  ## The size of a value, counting long text by its length.
+  const TextPerValue = 64
+  result = 1
+  case value.kind
+  of pkArray:
+    for element in value.arrayVal:
+      result += valueCount(element)
+  of pkDict, pkStream:
+    let dict = if value.kind == pkDict: value.dictVal else: value.streamDict
+    for _, entry in dict:
+      result += 1 + valueCount(entry)
+  of pkString:
+    result += value.strVal.len div TextPerValue
+  else:
+    discard
+
+proc find*(budget: ValueBudget, r: var PdfReader, value: PdfObject): PdfFound =
+  ## The value itself, or what it refers to. Many names can lead to the same large
+  ## object, which is copied each time, so the limit is on the sum.
+  result = PdfFound(value: value)
+  if value.kind == pkRef:
+    result = r.lookUp(value)
+    budget.valuesRead += valueCount(result.value)
+    if budget.valuesRead > r.limits.maxResourceValues:
+      raise limitError("maxResourceValues")
+
+proc follow(res: Resources, r: var PdfReader, value: PdfObject): PdfObject =
+  res.budget.find(r, value).value
+
+proc named(res: var Resources, r: var PdfReader, kind: ResourceKind): lent Named =
+  ## The dictionary of this kind, which is empty when there is none.
+  if res.entries[kind].isNone:
+    var named = Named(holder: res.holder)
+    let found = res.budget.find(r, res.dict.getOrDefault($kind))
+    if found.id.num != 0:
+      named.holder = found.id.num
+    if found.value.kind == pkDict:
+      for key, value in found.value.dictVal:
+        named.values[key] = value
+    res.entries[kind] = some(named)
+  result = res.entries[kind].get
+
+proc find(
+    res: var Resources, r: var PdfReader, kind: ResourceKind, name: string
+): PdfFound =
+  ## What `name` stands for, or null.
+  let value = res.named(r, kind).values.getOrDefault(name)
+  result = res.budget.find(r, value)
+
+func number*(value: PdfObject): Option[float64] =
+  ## The number, or none for any other value.
+  case value.kind
+  of pkInt:
+    some(float64(value.intVal))
+  of pkReal:
+    some(value.realVal)
+  else:
+    none(float64)
+
+proc readDash(
+    res: var Resources, r: var PdfReader, value: PdfObject, change: var StateChange
+) =
+  ## Reads `[lengths phase]`.
+  change.faulty = true
+  if value.kind == pkArray and value.arrayVal.len == 2:
+    let
+      lengths = res.follow(r, value.arrayVal[0])
+      phase = res.follow(r, value.arrayVal[1]).number
+    if lengths.kind == pkArray and phase.isSome:
+      var dashes = newSeqOfCap[float32](lengths.arrayVal.len)
+      for element in lengths.arrayVal:
+        let length = res.follow(r, element).number
+        if length.isSome:
+          dashes.add float32(length.get)
+      if dashes.len == lengths.arrayVal.len:
+        change.dashes = some(dashes)
+        change.dashPhase = phase
+        change.faulty = false
+
+proc readBlendMode(
+    res: var Resources, r: var PdfReader, value: PdfObject, change: var StateChange
+) =
+  ## Reads a name, or an array of which the first known name counts. An unknown one is
+  ## the normal mode.
+  const
+    Normal = ["Normal", "Compatible"]
+    Others = [
+      "Multiply", "Screen", "Overlay", "Darken", "Lighten", "ColorDodge", "ColorBurn",
+      "HardLight", "SoftLight", "Difference", "Exclusion", "Hue", "Saturation", "Color",
+      "Luminosity",
+    ]
+  let names =
+    if value.kind == pkArray:
+      value.arrayVal
+    else:
+      @[value]
+  for element in names:
+    let mode = res.follow(r, element)
+    if mode.kind != pkName:
+      change.faulty = true
+    elif string(mode.nameVal) in Normal:
+      break
+    elif string(mode.nameVal) in Others:
+      change.blends = true
+      break
+
+proc readState(res: var Resources, r: var PdfReader, dict: PdfDict): StateChange =
+  ## Reads the entries that change how paths are drawn, and passes over the others. A null
+  ## entry counts as absent.
+  var
+    change = StateChange()
+    faulty = false
+  template take(key: string, target: untyped) =
+    let value = res.follow(r, dict.getOrDefault(key))
+    if value.kind != pkNull:
+      target = value.number
+      faulty = faulty or target.isNone
+
+  take("LW", change.width)
+  take("LC", change.cap)
+  take("LJ", change.join)
+  take("ML", change.miterLimit)
+  take("ca", change.fillAlpha)
+  take("CA", change.strokeAlpha)
+  let dash = res.follow(r, dict.getOrDefault("D"))
+  if dash.kind != pkNull:
+    res.readDash(r, dash, change)
+  let mode = res.follow(r, dict.getOrDefault("BM"))
+  if mode.kind != pkNull:
+    res.readBlendMode(r, mode, change)
+  let mask = res.follow(r, dict.getOrDefault("SMask"))
+  change.masks = mask.kind == pkDict
+  if mask.kind notin {pkNull, pkName, pkDict}:
+    faulty = true
+  change.faulty = change.faulty or faulty
+  result = change
+
+proc stateChange*(res: var Resources, r: var PdfReader, name: string): var StateChange =
+  ## What the operator `gs` sets with this name. Reads a dictionary once.
+  if name notin res.states:
+    let value = res.find(r, rkState, name).value
+    res.states[name] =
+      if value.kind == pkDict:
+        res.readState(r, value.dictVal)
+      else:
+        StateChange(faulty: true)
+  result = res.states.mgetOrPut(name)
+
+func spaceNamed(name: PdfName): ColourSpace =
+  case string(name)
+  of "DeviceGray": csGrey
+  of "DeviceRGB": csRgb
+  of "DeviceCMYK": csCmyk
+  of "Pattern": csPattern
+  else: csUnknown
+
+proc readSpace(res: var Resources, r: var PdfReader, value: PdfObject): ColourSpace =
+  result = csUnknown
+  if value.kind == pkName:
+    result = spaceNamed(value.nameVal)
+  elif value.kind == pkArray and value.arrayVal.len > 0:
+    let family = res.follow(r, value.arrayVal[0])
+    if family.kind == pkName:
+      result = spaceNamed(family.nameVal)
+      if result == csUnknown:
+        result = csOther
+
+proc colourSpace*(res: var Resources, r: var PdfReader, name: string): ColourSpace =
+  ## The colour space that `cs` or `CS` selects with this name.
+  result = spaceNamed(PdfName(name))
+  if result == csUnknown:
+    if name notin res.spaces:
+      res.spaces[name] = res.readSpace(r, res.find(r, rkColourSpace, name).value)
+    result = res.spaces.getOrDefault(name)
+
+proc readObjectKind(
+    res: var Resources, r: var PdfReader, value: PdfObject
+): ObjectKind =
+  result = xkUnknown
+  if value.kind == pkStream:
+    let subtype = res.follow(r, value.streamDict.getOrDefault("Subtype"))
+    if subtype.kind == pkName:
+      case string(subtype.nameVal)
+      of "Image":
+        result = xkImage
+      of "Form":
+        result = xkForm
+      else:
+        discard
+
+proc placed*(res: var Resources, r: var PdfReader, name: string): PlacedObject =
+  ## What the operator `Do` places with this name.
+  if name notin res.objects:
+    let found = res.find(r, rkObject, name)
+    res.objects[name] =
+      PlacedObject(kind: res.readObjectKind(r, found.value), id: found.id)
+  result = res.objects.getOrDefault(name)
+
+proc mark*(res: var Resources, r: var PdfReader, name: string): var LayerMark =
+  ## What the operator `BDC` marks content with by this name. The value is null when the
+  ## name leads to nothing.
+  if name notin res.marks:
+    let value = res.named(r, rkMark).values.getOrDefault(name)
+    res.marks[name] = LayerMark(value: value, holder: res.named(r, rkMark).holder)
+  result = res.marks.mgetOrPut(name)

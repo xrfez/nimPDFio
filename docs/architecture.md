@@ -87,5 +87,11 @@ decoding comes from nimJPEGio.
 - `src/nimPDFio/doc/mapterrago.nim` reads a map position in TerraGo's form.
 - `src/nimPDFio/doc/mapwork.nim` bounds what reading a map position may cost.
 - `src/nimPDFio/doc/layers.nim` lists the layers of a file and tells which content shows.
+- `src/nimPDFio/draw/interpret.nim` reads what a page and its forms draw into a drawing list.
+- `src/nimPDFio/draw/forms.nim` reads the forms that a page draws.
+- `src/nimPDFio/draw/painter.nim` keeps the drawing state and adds what is painted to the list.
+- `src/nimPDFio/draw/resources.nim` looks up the names that a page's content uses.
+- `src/nimPDFio/draw/scan.nim` cuts a page's content into operators and operands.
+- `src/nimPDFio/draw/visibility.nim` tells which layers each part of a page belongs to.
 - `src/nimPDFio/paint/functions.nim` evaluates the functions stored in PDF files.
 - `src/nimPDFio/paint/calculator.nim` runs the calculator programs of type 4 functions.
