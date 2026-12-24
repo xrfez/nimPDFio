@@ -126,27 +126,38 @@ proc compositeFont(r: var PdfReader, state: var Loading, dict: PdfDict): PdfFont
     kind: kind, name: name, embedded: parts.embedded, composite: true, parts: parts
   )
 
+proc loadFont*(r: var PdfReader, value: sink PdfObject, bytesLeft: var int): PdfFont =
+  ## Loads a font like the other `loadFont`, for a caller that loads many. `bytesLeft` is
+  ## what the streams of all of them together may still unpack to. It goes down by those
+  ## of this font, also when an error is raised, and `PdfLimitError` for
+  ## `maxDecodedStreamBytes` is raised when it does not suffice.
+  let found = r.lookUp(value).value
+  if found.kind != pkDict:
+    raise
+      newException(PdfValueError, "expected a font dictionary, found " & $found.kind)
+  var state = Loading(entriesLeft: r.limits.maxFontEntries, bytesLeft: bytesLeft)
+  try:
+    result =
+      if r.isComposite(found.dictVal):
+        r.compositeFont(state, found.dictVal)
+      else:
+        r.simpleFont(state, found.dictVal)
+  finally:
+    bytesLeft = state.bytesLeft
+  result.missing = state.missing
+
 proc loadFont*(r: var PdfReader, value: sink PdfObject): PdfFont =
   ## Loads the font that `value` is or refers to, as found under /Font in a page's
   ## resources. Load a font once and keep it: this reads its whole font program, and the
   ## font holds the bytes of the program from then on.
   ##
   ## Raises `PdfValueError` when there is no dictionary, and `PdfLimitError` when a part
-  ## exceeds a limit. A composite font whose codes cannot be told apart raises too:
+  ## exceeds a limit, or all its streams together `maxDecodedStreamBytes`. A composite font whose codes cannot be told apart raises too:
   ## `PdfUnsupportedError` for an encoding by a predefined character map other than
   ## Identity-H and Identity-V, whose name is the `feature`, and `PdfSyntaxError` for one
   ## that is absent or cannot be read.
-  let found = r.lookUp(value).value
-  if found.kind != pkDict:
-    raise
-      newException(PdfValueError, "expected a font dictionary, found " & $found.kind)
-  var state = Loading(entriesLeft: r.limits.maxFontEntries)
-  result =
-    if r.isComposite(found.dictVal):
-      r.compositeFont(state, found.dictVal)
-    else:
-      r.simpleFont(state, found.dictVal)
-  result.missing = state.missing
+  var bytesLeft = r.limits.maxDecodedStreamBytes
+  result = r.loadFont(value, bytesLeft)
 
 # Asking about a code
 

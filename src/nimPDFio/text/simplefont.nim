@@ -308,7 +308,7 @@ proc loadSimple*(
     let drawings = r.entry(dict, "CharProcs").kind == pkDict
     source.program.status = if drawings: gsUnsupported else: gsNotEmbedded
   else:
-    source.program = r.loadProgram(descriptor)
+    source.program = r.loadProgram(state, descriptor)
     if source.program.kind == fkCff and source.program.cff.isCid:
       # Its glyphs have no names that a code could lead to. Common viewers draw nothing.
       source.program = FontProgram(status: gsDamaged)

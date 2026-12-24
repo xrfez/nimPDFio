@@ -383,10 +383,20 @@ func pageBox(box: PdfBox): Box =
 
   Box(x0: edge(box.left), y0: edge(box.bottom), x1: edge(box.right), y1: edge(box.top))
 
-proc resourcesHolder(r: var PdfReader, page: PdfPage): int32 =
-  ## The number of the object that the page's resources stand in, as far as it is known.
-  let own = r.lookUp(page.dict.getOrDefault("Resources"))
-  result = if own.id.num != 0 and own.value.kind == pkDict: own.id.num else: page.id.num
+proc pageResources(
+    r: var PdfReader, page: PdfPage, forms: var Forms, budget: ValueBudget
+): ref Resources =
+  ## The page's resources, which its forms share when they name the same object.
+  let
+    entry = page.dict.getOrDefault("Resources")
+    own = r.lookUp(entry)
+    isNamed = own.id.num != 0 and own.value.kind == pkDict
+    # As far as it is known, for notes.
+    holder = if isNamed: own.id.num else: page.id.num
+  new(result)
+  result[] = initResources(page.resources, budget, holder)
+  if isNamed:
+    forms.share(entry.refVal, result)
 
 proc drawList*(r: var PdfReader, page: PdfPage, layers = PdfLayers()): PageDrawing =
   ## Lists the lines and areas of a page in the order they are painted, with those of the
@@ -396,15 +406,13 @@ proc drawList*(r: var PdfReader, page: PdfPage, layers = PdfLayers()): PageDrawi
   ## once with `layers(r)` and pass them for all pages of the file. `list.shown` then
   ## tells what a choice of layers shows. What belongs to a layer that is not in `layers`
   ## always shows, and `dfLayer` counts it, which is the case for all without `layers`.
-  let
-    budget = ValueBudget()
-    resources = new Resources
-  resources[] = initResources(page.resources, budget, r.resourcesHolder(page))
+  let budget = ValueBudget()
   var p = Interpreter(
     painter:
       initPainter(pageBox(page.cropBox), initVisibility(layers, budget), r.limits),
     forms: initForms(budget),
   )
+  let resources = r.pageResources(page, p.forms, budget)
   var content = p.readContent(r, page.contents)
   p.contentBytes = content.len
   p.run(r, layers, resources[], content)

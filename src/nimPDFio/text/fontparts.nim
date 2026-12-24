@@ -10,6 +10,7 @@ export CodeGlyph, CodeText, FontKind, FontPart, GlyphStatus, TextSource
 type Loading* = object ## What the reading of one font has met so far.
   missing*: set[FontPart]
   entriesLeft*: int
+  bytesLeft*: int ## How much the streams of the font may still unpack to.
 
 proc spend*(state: var Loading, entries: int) =
   ## Counts work on the font's lists against `maxFontEntries`.
@@ -79,9 +80,14 @@ proc dictAt*(r: var PdfReader, dict: PdfDict, key: string): PdfDict =
   if value.kind == pkDict:
     result = value.dictVal
 
-proc streamBytes*(r: var PdfReader, at: PdfRef): Option[seq[byte]] =
-  ## The unpacked data of a stream, none when it cannot be unpacked at all.
+proc streamBytes*(r: var PdfReader, state: var Loading, at: PdfRef): Option[seq[byte]] =
+  ## The unpacked data of a stream, none when it cannot be unpacked at all. Counts it
+  ## against `maxDecodedStreamBytes`, which all streams of a font share.
   try:
     result = some(r.decoded(at))
   except PdfSyntaxError, PdfUnsupportedError:
     result = none(seq[byte])
+  if result.isSome:
+    if result.get.len > state.bytesLeft:
+      raise limitError("maxDecodedStreamBytes")
+    state.bytesLeft -= result.get.len

@@ -105,17 +105,20 @@ proc readProgram(data: seq[byte], maxGlyphs: int): FontProgram =
   except PdfSyntaxError:
     result = FontProgram(status: gsDamaged)
 
-proc loadProgram*(r: var PdfReader, descriptor: PdfDict): FontProgram =
+proc loadProgram*(
+    r: var PdfReader, state: var Loading, descriptor: PdfDict
+): FontProgram =
   ## Reads the font file of a descriptor. Neither its key nor its /Subtype counts, nor do
-  ## /Length1 to /Length3.
+  ## /Length1 to /Length3. The unpacked bytes count against the streams left in `state`.
   ##
-  ## Raises `PdfLimitError` for a program with more glyphs than `maxGlyphs`.
+  ## Raises `PdfLimitError` for a program with more glyphs than `maxGlyphs`, or when the
+  ## streams left in `state` do not suffice.
   result = FontProgram(status: gsNotEmbedded)
   for key in ProgramKeys:
     if result.status == gsNotEmbedded:
       let file = r.lookUp(descriptor.getOrDefault(key))
       if file.value.kind == pkStream:
-        let data = r.streamBytes(file.id)
+        let data = r.streamBytes(state, file.id)
         result =
           if data.isSome:
             readProgram(data.get, max(0, r.limits.maxGlyphs))

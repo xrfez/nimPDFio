@@ -30,6 +30,10 @@ func initForms*(budget: ValueBudget): Forms =
   ## A form without resources uses those of the content that draws it.
   Forms(budget: budget)
 
+proc share*(forms: var Forms, id: PdfRef, resources: ref Resources) =
+  ## Lets the forms that name the dictionary `id` use what was found in it for the page.
+  forms.shared[id] = resources
+
 proc readNumbers[N: static int](
     forms: Forms, r: var PdfReader, value: PdfObject
 ): Option[array[N, float64]] =

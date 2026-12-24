@@ -29,7 +29,7 @@ proc loadEncoding(
 ) =
   ## Without this map nothing tells where a code ends, so that a font without one is
   ## refused.
-  let loaded = r.loadMap(dict.getOrDefault("Encoding"))
+  let loaded = r.loadMap(state, dict.getOrDefault("Encoding"))
   if loaded.unknown.len > 0:
     raise unsupported(loaded.unknown)
   if loaded.map == nil:
@@ -77,7 +77,7 @@ proc loadGlyphMap(
   let map = r.lookUp(dict.getOrDefault("CIDToGIDMap"))
   var usable = map.value.kind == pkNull or map.value.name == "Identity"
   if map.value.kind == pkStream:
-    font.glyphMap = r.streamBytes(map.id).get(@[])
+    font.glyphMap = r.streamBytes(state, map.id).get(@[])
     usable = font.glyphMap.len > 0
   if not usable:
     state.missing.incl fpProgram
@@ -88,7 +88,7 @@ proc loadGlyphs(
     font: var CompositeFont,
     dict, descriptor: PdfDict,
 ) =
-  font.program = r.loadProgram(descriptor)
+  font.program = r.loadProgram(state, descriptor)
   if font.program.status == gsFound:
     font.characters = font.program.font.glyphCharacters
     r.loadGlyphMap(state, font, dict)
