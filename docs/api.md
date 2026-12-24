@@ -404,6 +404,86 @@ Returns the catalog that the trailer's `/Root` leads to. One without `/Type /Cat
 
 Raises: PdfError, PdfLimitError, PdfSyntaxError.
 
+## nimPDFio/doc/info
+
+### `PdfVersion`
+
+```text
+PdfVersion = object
+  major*, minor*: int
+```
+
+A version of the PDF format, such as 1.7. 0.0 when a file states none.
+
+### `DocumentDate`
+
+```text
+DocumentDate = object
+  date*: Option[PdfDate] ## None when the text is empty or is no date. Import `nimPDFio/textstring` to name
+                         ## its type.
+  text*: string              ## The text as written, in valid UTF-8. Empty when absent.
+```
+
+A date as a file states it.
+
+### `DocumentInfo`
+
+```text
+DocumentInfo = object
+  title*, author*, subject*, keywords*: string
+  creator*: string           ## The program that made the document the PDF was made from.
+  producer*: string          ## The program that made the PDF.
+  created*, modified*: DocumentDate
+  language*: string          ## The catalog's `/Lang`, such as `en-US`. It is not checked.
+  version*: PdfVersion       ## The higher of the header's and the catalog's.
+```
+
+What a file says about itself. Every text is valid UTF-8, and empty when the file gives none.
+
+### `$`
+
+```text
+func `$`(version: PdfVersion): string
+```
+
+Writes the version as a file does, such as `1.7`.
+
+Raises nothing.
+
+### `&lt;`
+
+```text
+func `<`(a, b: PdfVersion): bool
+```
+
+True when `a` is an older version than `b`.
+
+Raises nothing.
+
+### `&lt;=`
+
+```text
+func `<=`(a, b: PdfVersion): bool
+```
+
+True when `a` is `b` or an older version.
+
+Raises nothing.
+
+### `documentInfo`
+
+```text
+proc documentInfo(r: var PdfReader): DocumentInfo
+```
+
+Returns what the file says about itself: the entries of the `/Info` dictionary that the newest trailer names, the catalog's language, and the version. An `/Info` that only an older trailer names does not count. None of it is checked against the file.
+
+A text or date that is no string is left out. A date that is none, such as one in a month 13, is given as its text alone and never as another date. `parsePdfDate` in `nimPDFio/textstring` tells which spellings are read. All of this is noted, as are an `/Info` that is no dictionary, a version that is none, and a file without a catalog, which has no language. A catalog beyond a limit is noted under the object `/Root` names; without a usable `/Root`, under 0. What is absent or null is not noted.
+
+An object beyond a limit counts as null, with a note. Raises `PdfUnsupportedError` when an object it needs lies in an object stream with a filter that `decoded` refuses.
+
+Raises: PdfError.
+
 ## nimPDFio/doc/layers
 
 ### `PdfLayer`
@@ -2112,7 +2192,12 @@ PdfNoteKind = enum
   nkLayerRepeated = "the lists of layers hold the object more than once",
   nkLayerOnAndOff = "the layer is both in /ON and in /OFF",
   nkLayerUnlisted = "pages use layers that /OCProperties does not list", nkLayerSearchCut = "the search for unlisted layers left something out at a limit", nkLayerRuleWrong = "an /OC value holds something unusable, or no listed layer",
-  nkLayerRuleLoop = "the visibility expression is a part of itself", nkNamesWrong = "the lists of named places hold something that cannot be used", nkNamesRepeated = "the tree of named places holds an object or a name more than once"
+  nkLayerRuleLoop = "the visibility expression is a part of itself", nkNamesWrong = "the lists of named places hold something that cannot be used", nkNamesRepeated = "the tree of named places holds an object or a name more than once",
+  nkCatalogMissing = "the file has no catalog that can be read",
+  nkInfoWrong = "/Info leads to no dictionary, so it gives nothing",
+  nkInfoText = "an entry of /Info is no text string, or is partly unreadable",
+  nkInfoDate = "a date in /Info is no date, so only its text is given", nkLangWrong = "the catalog\'s /Lang is no text string, or is partly unreadable",
+  nkVersionWrong = "the header or the catalog\'s /Version gives no version"
 ```
 
 The faults a reader works around instead of refusing the file. The text of each says to a user what is wrong. At most one `nkRebuilt` note is given for a file.

@@ -1,5 +1,5 @@
 ## Converts PDF text strings and reads and writes PDF calendar dates.
-import std/[options, strutils, unicode]
+import std/[options, parseutils, strutils, unicode]
 import ./[limits, objects]
 
 type DecodedText* = object ## Decoded PDF text and its repair status.
@@ -243,10 +243,15 @@ func digits(s: string, start, width: int): int =
 
 const DateWhite = {'\0', '\t', '\v', '\n', '\f', '\r', ' '}
 
-func dateEnd(s: string): int =
-  result = s.len
-  while result > 0 and s[result - 1] in DateWhite:
-    dec result
+func dateBounds(s: string): Slice[int] =
+  ## Leaves out white space and NUL bytes on both sides, then the prefix D:.
+  result = 0 .. s.high
+  while result.b >= 0 and s[result.b] in DateWhite:
+    dec result.b
+  while result.a < result.b and s[result.a] in DateWhite:
+    inc result.a
+  if s.continuesWith("D:", result.a):
+    result.a += 2
 
 func parseOffset(s: string, start, finish: int): Option[int] =
   let n = finish - start
@@ -294,36 +299,96 @@ func parseOffset(s: string, start, finish: int): Option[int] =
   else:
     raise newException(PdfSyntaxError, "invalid PDF date offset length")
 
+func expect(s: string, at: int, allowed: set[char]) =
+  if at >= s.len or s[at] notin allowed:
+    raise newException(PdfSyntaxError, "malformed ISO date at byte " & $at)
+
+func parseIsoDate(s: string, start, finish: int): PdfDate =
+  ## Reads YYYY-MM, YYYY-MM-DD, or a whole date, T or a space, and HH:mm or HH:mm:ss.
+  ## Only a time can have a fraction of its second and an offset.
+  result = PdfDate(year: digits(s, start, 4), month: digits(s, start + 5, 2))
+  if finish > start + 7:
+    s.expect(start + 7, {'-'})
+    result.day = digits(s, start + 8, 2)
+  if finish > start + 10:
+    s.expect(start + 10, {'T', ' '})
+    result.hour = digits(s, start + 11, 2)
+    s.expect(start + 13, {':'})
+    result.minute = digits(s, start + 14, 2)
+    var pos = start + 16
+    if pos < finish and s[pos] == ':':
+      result.second = digits(s, pos + 1, 2)
+      pos += 3
+      if pos < finish and s[pos] == '.':
+        s.expect(pos + 1, Digits)
+        pos += 1 + s.skipWhile(Digits, pos + 1)
+    if pos < finish:
+      result.offsetMinutes = parseOffset(s, pos, finish)
+
+func yearEnd(s: string, start: int): int =
+  ## Finds where the month stands. Some old programs wrote 19 and the years since 1900,
+  ## so 19100 for 2000. That is read only before all fields through seconds, as those 15
+  ## digits are one more than any other date has.
+  result = start + 4
+  if s.continuesWith("191", start):
+    let blank = int(s.continuesWith(" ", start + 5))
+    if s.skipWhile(Digits, start + 5 + blank) == 10:
+      result = start + 5 + blank
+
+func parseFields(s: string, start, finish: int): PdfDate =
+  ## Reads the year and as many two-digit fields as there are, then an offset.
+  let fields = yearEnd(s, start)
+  result =
+    if fields > start + 4:
+      PdfDate(year: 1900 + digits(s, start + 2, 3))
+    else:
+      PdfDate(year: digits(s, start, 4))
+  let size = finish - fields
+  if size > 0:
+    result.month = digits(s, fields, 2)
+  if size > 2:
+    result.day = digits(s, fields + 2, 2)
+  if size > 4:
+    result.hour = digits(s, fields + 4, 2)
+  if size > 6:
+    result.minute = digits(s, fields + 6, 2)
+  if size > 8:
+    result.second = digits(s, fields + 8, 2)
+  if size > 10:
+    result.offsetMinutes = parseOffset(s, fields + 10, finish)
+
 func parsePdfDate*(data: string): PdfDate =
   ## Reads a four-digit year and successive two-digit fields through seconds.
   ## Accepts an optional D: prefix and, after seconds, Z, Z00'00' or a signed
   ## offset of HH, HH', HH'mm', HH:mm or HHmm. The final apostrophe in HH'mm'
-  ## and Z00'00' is optional. A signed offset of zero is UTC. Trailing white
-  ## space and NUL bytes are ignored. Raises PdfSyntaxError for a malformed or
-  ## impossible date.
-  let finish = dateEnd(data)
-  let start = if data.startsWith("D:"): 2 else: 0
-  result = PdfDate(year: digits(data, start, 4))
-  let size = finish - start
-  if size > 4:
-    result.month = digits(data, start + 4, 2)
-  if size > 6:
-    result.day = digits(data, start + 6, 2)
-  if size > 8:
-    result.hour = digits(data, start + 8, 2)
-  if size > 10:
-    result.minute = digits(data, start + 10, 2)
-  if size > 12:
-    result.second = digits(data, start + 12, 2)
-  if size > 14:
-    result.offsetMinutes = parseOffset(data, start + 14, finish)
-  let invalid = result.invalidField
+  ## and Z00'00' is optional. A signed offset of zero is UTC. White space and NUL
+  ## bytes before and after the date are ignored.
+  ##
+  ## Also reads an ISO 8601 date with hyphens: YYYY-MM, YYYY-MM-DD, or a day, T or a
+  ## space, HH:mm or HH:mm:ss, and one of the offsets above. A fraction of the second is
+  ## left out. A year written as 19 and the years since 1900, as in 19100 for 2000, is
+  ## read when all fields through seconds follow.
+  ##
+  ## Raises PdfSyntaxError for a malformed or impossible date, and for the year 0.
+  let bounds = dateBounds(data)
+  let finish = bounds.b + 1
+  result =
+    if data.continuesWith("-", bounds.a + 4):
+      parseIsoDate(data, bounds.a, finish)
+    else:
+      parseFields(data, bounds.a, finish)
+  let invalid =
+    if result.year == 0:
+      "year 0" # A program that knows no date writes zeros.
+    else:
+      result.invalidField
   if invalid.len > 0:
     raise newException(PdfSyntaxError, "PDF date out of range: " & invalid)
 
 func formatPdfDate*(date: PdfDate): string =
   ## Writes D: and all fields through seconds. A known offset is written as
   ## Z for UTC or signed HH'mm' otherwise. Omits an absent offset.
+  ## Writes the year 0, which `parsePdfDate` refuses.
   ## Raises PdfValueError for invalid fields.
   let invalid = date.invalidField
   if invalid.len > 0:

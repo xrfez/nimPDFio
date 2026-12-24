@@ -1,6 +1,6 @@
 ## Reads the cross-reference tables of a PDF file, classic ones and streams, and the trailers.
 
-import std/[algorithm, options, strutils]
+import std/[algorithm, options, parseutils, strutils]
 import ./[fileend, lexer, limits, objects, parser, streamdata]
 import ./read/xrefstream
 
@@ -100,6 +100,12 @@ type
     nkNamesWrong = "the lists of named places hold something that cannot be used"
     nkNamesRepeated =
       "the tree of named places holds an object or a name more than once"
+    nkCatalogMissing = "the file has no catalog that can be read"
+    nkInfoWrong = "/Info leads to no dictionary, so it gives nothing"
+    nkInfoText = "an entry of /Info is no text string, or is partly unreadable"
+    nkInfoDate = "a date in /Info is no date, so only its text is given"
+    nkLangWrong = "the catalog's /Lang is no text string, or is partly unreadable"
+    nkVersionWrong = "the header or the catalog's /Version gives no version"
 
   PdfNote* = object ## One fault that was worked around.
     what*: PdfNoteKind
@@ -181,6 +187,14 @@ proc filePosition*(data: string, base: int, offset: int64): int =
 func headerPosition*(data: string): int =
   ## Finds the header in the first bytes of the file. Returns -1 when none is there.
   data.find(HeaderMark, 0, HeaderWindow + HeaderMark.high)
+
+func headerVersion*(data: string): string =
+  ## Returns the digits and points after `%PDF-`, such as `1.7`. Empty without a header.
+  ## `data` is a whole file.
+  result = ""
+  let mark = headerPosition(data)
+  if mark >= 0:
+    discard data.parseWhile(result, Digits + {'.'}, mark + HeaderMark.len)
 
 proc findHeader(data: string): int =
   result = headerPosition(data)
