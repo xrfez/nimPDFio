@@ -1,3 +1,4 @@
+## Runs alone: every random dashed scene has to be drawn within five seconds.
 ## With the optional picture module absent, the public import fails.
 ## Disabled stroke dispatch loses cap area. Removing the pick margin, pen
 ## validation, mitre limit or dash validation fails below. So does
@@ -12,11 +13,16 @@
 ## judged where the pen stretches it most; when a gap is closed under square or thin
 ## round caps; when a corner's caps are joined across the gap; when a closed contour
 ## is joined across a gap, or split though one dash covers it; when a zero dash at the
-## phase is dropped; when the smaller stretch cancels; when a hostile pattern is
-## stepped; when dashes outside the tile are walked by the widest reach; when a square
-## dot is left out or takes the direction of another line; and when a run is broken
-## while a dash of it is in sight.
-import std/[assertions, math, random]
+## phase is dropped; when the smaller stretch cancels; when dashes outside the tile are
+## outlined, straight or bent, or judged by the widest reach; and when a square dot is left out or takes
+## the direction of another line.
+## The walk along a dashed stroke fails below without its limit, or with a limit that
+## leaves out the contours; when a dash begins on the end of a line; when dots on the
+## end are left out; when a tiny negative phase stays a whole period; when far dashes
+## are not cut; when a dash in progress is dropped out of sight; when a mitre's tip is
+## taken for out of sight; and when the place in the pattern is worked out for each tile
+## instead of walked, which also never came to an end.
+import std/[assertions, math, monotimes, random, times]
 import nimPDFio/[geometry, draw/list, draw/build, picture/picture]
 import nimPDFio/picture/[coverage, stroke]
 
@@ -285,18 +291,19 @@ block openGapsAtCorners:
   doAssert maxX == 51, "caps across a gap do not invent a mitre"
 
   # Perimeter 32. One dash that covers it stays one outline; a gap at the seam does not.
-  proc ring(dashes: openArray[float32]): seq[byte] =
+  proc ring(dashes: openArray[float32], phase = 0.0): seq[byte] =
     var b = initDrawBuilder(Page)
     b.moveTo(Point(x: 5, y: 4))
     for p in [(12'f32, 4'f32), (12, 12), (4, 12), (4, 4)]:
       b.lineTo(Point(x: p[0], y: p[1]))
     b.closePath()
-    b.stroke(StrokeStyle(width: 2, cap: 2), dashes)
+    b.stroke(StrokeStyle(width: 2, cap: 2, dashPhase: phase), dashes)
     result = b.finish().render()
 
   let solidRing = ring([])
   doAssert ring([40'f32, 1]) == solidRing,
     "one dash around a closed contour stays one outline"
+  doAssert ring([40'f32, 1], -1e-20) == solidRing, "a phase just under zero is no phase"
   doAssert ring([30.5'f32, 1.5]).alphaArea < solidRing.alphaArea - 0.2,
     "a gap at the seam is not joined"
 
@@ -328,26 +335,95 @@ block dashFindings:
   let
     short = [Point(x: 8, y: 8), Point(x: 9, y: 8)]
     solid = chain(short, StrokeStyle(width: 1))
-  doAssert chain(short, StrokeStyle(width: 1), hostile).render == solid.render,
-    "a hostile pattern is drawn solid"
+  doAssert abs(chain(short, StrokeStyle(width: 1), hostile).alphaArea - 0.25) < 0.01,
+    "a pattern of many tiny dashes is drawn dash by dash"
 
-  proc walked(k: float32): int =
-    var b = initDrawBuilder(Box(x0: -1e7, y0: -1e7, x1: 1e7, y1: 1e7))
-    b.moveTo(Point(x: 8, y: -1e6))
-    b.lineTo(Point(x: 8, y: 1e6))
-    b.stroke(StrokeStyle(width: 1, cap: 2, pen: [k, 0, 0, 1]), [300'f32, 300])
-    let list = b.finish()
+  # The pattern counts once more for each contour, however short that is.
+  proc repeated(contours: int, dashes: openArray[float32]): seq[byte] =
+    var b = initDrawBuilder(Page)
+    for i in 1 .. contours:
+      let x = if i == contours: 8'f32 else: 80
+      b.moveTo(Point(x: x, y: 8))
+      b.lineTo(Point(x: x + 1, y: 8))
+    b.stroke(StrokeStyle(width: 1), dashes)
+    result = b.finish().render
+
+  doAssert repeated(41, hostile) != solid.render and
+    repeated(42, hostile) == solid.render,
+    "a hostile pattern past the limit is drawn solid"
+
+  proc drawn(list: DrawList): int =
     var
       c = initCoverage(64, 64, IdentityMatrix)
       s: Stroker
       points: seq[Vec] = @[]
-      rgba = newSeq[byte](4 * 64 * 64)
     c.begin(list.items[0].box, Page)
     s.stroke(c, list, list.items[0], IdentityMatrix, 64, 64, points)
-    result = s.steps
+    result = s.drawn
 
-  doAssert walked(1e5) == walked(1) and walked(1) < 20,
-    "dashes outside the tile are skipped by each axis, not the widest reach"
+  for k in [1'f32, 1e5]:
+    let upright = chain(
+      [Point(x: 8, y: -1e6), Point(x: 8, y: 1e6)],
+      StrokeStyle(width: 1, cap: 2, pen: [k, 0, 0, 1], dashPhase: 300),
+      [300'f32, 300],
+      Box(x0: -1e7, y0: -1e7, x1: 1e7, y1: 1e7),
+    )
+    doAssert upright.drawn == 1,
+      "dashes outside the tile are left out by each axis, not the widest reach"
+  let stairs = [Point(x: 90, y: 8), Point(x: 95, y: 8), Point(x: 95, y: 13)]
+  doAssert chain(stairs, StrokeStyle(width: 1), [7'f32, 1]).drawn == 0,
+    "a dash that turns a corner outside the tile is left out"
+
+block dashEnds:
+  let round = StrokeStyle(width: 2, cap: 1)
+  doAssert abs(chain(Line, round, [0'f32, 3]).alphaArea - 3 * PI) < 0.1,
+    "a dot on the end of a line is drawn"
+
+  # The matrix makes some of these lines longer than their whole periods by an ulp.
+  for i in 0 ..< 240:
+    let
+      scale = 1 + i.float / 100
+      periods = 1 + i mod 4
+      list = chain(
+        [Point(x: 2, y: 2), Point(x: 2 + 5 * periods.float32, y: 2)], round, [3'f32, 2]
+      )
+      view = PictureView(toPixels: [scale, 0, 0, scale, 0, 0], width: 80, height: 16)
+      ink = periods.float * (6 + PI) * scale * scale
+    doAssert abs(list.render(view).alphaArea - ink) < 0.02 * ink,
+      "no dash begins on the end of its line"
+
+  # One dash longer than the line is the line, cut where numbers lose its width.
+  let
+    far = Box(x0: -1e19, y0: -1e19, x1: 1e19, y1: 1e19)
+    ends = [Point(x: -1e18, y: -1e18), Point(x: 1e18, y: 1e18)]
+    line = chain(ends, round, page = far).render
+  doAssert line.alphaArea > 0 and chain(ends, round, [1e19'f32, 1], far).render == line,
+    "a dash that reaches far out keeps its width"
+
+block dashCount:
+  # A grid of 100 lines, dashed over three fifths of their length.
+  var b = initDrawBuilder(Box(x0: 0, y0: 0, x1: 400, y1: 400))
+  for i in 0 ..< 100:
+    b.moveTo(Point(x: 0, y: 4 * i.float32 + 2))
+    b.lineTo(Point(x: 400, y: 4 * i.float32 + 2))
+  b.stroke(StrokeStyle(width: 0.5), [3'f32, 2])
+  let grid = PictureView(toPixels: IdentityMatrix, width: 400, height: 400)
+  doAssert abs(b.finish().render(grid).alphaArea - 12_000) <= 120,
+    "a grid of 16,000 dashes keeps its gaps"
+
+  # [1 1] passes as many dashes and gaps as the line is long, and two more.
+  proc long(length: float32, dashes: openArray[float32]): seq[byte] =
+    chain(
+      [Point(x: 0, y: 8), Point(x: length, y: 8)],
+      StrokeStyle(width: 2),
+      dashes,
+      Box(x0: 0, y0: 0, x1: 1e7, y1: 16),
+    ).render
+
+  doAssert long(4_194_304, [1'f32, 1]) == long(4_194_304, []),
+    "a line past the limit is solid"
+  doAssert abs(long(4_194_302, [1'f32, 1]).alphaArea - 16) < 0.01,
+    "a line at the limit is drawn dash by dash"
 
 block squareDots:
   let
@@ -680,11 +756,251 @@ block longDashes:
     list = b.finish()
     whole = list.render
   doAssert list.alphaArea > 10
-  for i in 0 ..< 256:
-    let tile = PictureView(
-      toPixels: [1.0, 0, 0, 1, -float64(i mod 16), -float64(i div 16)],
-      width: 1,
-      height: 1,
+  for corner in 0 ..< 16:
+    let
+      (x, y) = (4 * (corner mod 4), 4 * (corner div 4))
+      view =
+        PictureView(toPixels: [1.0, 0, 0, 1, -x.float, -y.float], width: 4, height: 4)
+      tile = list.render(view)
+    for row in 0 ..< 4:
+      let at = 4 * ((y + row) * 16 + x)
+      doAssert whole[at ..< at + 16] == tile[16 * row ..< 16 * row + 16],
+        "a dash starts at the same place in every tile"
+
+type Scene = object
+  list: DrawList
+  toPixels: Matrix
+
+proc tilesAgree(scene: Scene, width, height, side: int): bool =
+  ## Whether square tiles show the same bytes as the whole picture.
+  let whole = scene.list.render(
+    PictureView(toPixels: scene.toPixels, width: width, height: height)
+  )
+  result = true
+  for y in 0 ..< height div side:
+    for x in 0 ..< width div side:
+      var view = PictureView(toPixels: scene.toPixels, width: side, height: side)
+      view.toPixels[4] -= float64(x * side)
+      view.toPixels[5] -= float64(y * side)
+      let tile = scene.list.render(view)
+      for row in 0 ..< side:
+        let at = 4 * ((y * side + row) * width + x * side)
+        result =
+          result and
+          whole.toOpenArray(at, at + 4 * side - 1) ==
+          tile.toOpenArray(4 * side * row, 4 * side * (row + 1) - 1)
+
+proc randomPath(b: var DrawBuilder, r: var Rand, scale: float, wholeNumbers: bool) =
+  ## Up to three contours in and around the picture, with coincident points, level and
+  ## upright lines, curves and, in some paths, points far outside.
+  proc coordinate(r: var Rand): float32 =
+    let v = r.rand(-20.0 .. 120.0) / scale
+    result =
+      if wholeNumbers:
+        round(v)
+      else:
+        v
+
+  let far = r.rand(11)
+  for contour in 0 .. r.rand(2):
+    var last = Point(x: r.coordinate, y: r.coordinate)
+    b.moveTo(last)
+    for i in 0 .. r.rand(5):
+      var p = Point(x: r.coordinate, y: r.coordinate)
+      case r.rand(13)
+      of 0:
+        p = last
+      of 1:
+        p.y = last.y
+      of 2:
+        p.x = last.x
+      else:
+        discard
+      if far == 0 and r.rand(2) == 0:
+        p = Point(x: p.x * 1e3, y: p.y * 1e3)
+      elif far == 1 and r.rand(4) == 0:
+        p = Point(x: p.x * 1e4, y: p.y * 1e4 + 13)
+      if r.rand(7) == 0:
+        b.cubicTo(
+          Point(x: r.coordinate, y: r.coordinate),
+          Point(x: r.coordinate, y: r.coordinate),
+          p,
+        )
+      else:
+        b.lineTo(p)
+      last = p
+    if r.rand(2) == 0:
+      b.closePath()
+
+proc randomScene(seed: int, wholeNumbers: bool): Scene =
+  ## Any path, pattern, phase and pen. Dashes and gaps of no length are common.
+  var
+    r = initRand(seed)
+    b = initDrawBuilder(Box(x0: -3e7, y0: -3e7, x1: 3e7, y1: 3e7))
+  let
+    s = r.sample([0.5, 1.0, 1.3, 2.0, 3.7])
+    x =
+      if wholeNumbers:
+        r.rand(8).float
+      else:
+        r.rand(8.0)
+    y =
+      if wholeNumbers:
+        r.rand(8).float
+      else:
+        r.rand(8.0)
+  result.toPixels =
+    case r.rand(9)
+    of 0:
+      [0.0, s, -s, 0, 90 + x, y]
+    of 1:
+      [s, 0.0, 0, -s, x, 90 + y]
+    of 2:
+      [s * 0.8, s * 0.6, -s * 0.6, s * 0.8, 40 + x, y - 20]
+    else:
+      [s, 0.0, 0, s, x, y]
+  b.randomPath(r, s, wholeNumbers)
+  var dashes: seq[float32] = @[]
+  for i in 0 .. r.rand(4):
+    dashes.add(
+      if wholeNumbers:
+        r.sample([0'f32, 0, 1, 2, 3, 5, 8, 26])
+      else:
+        r.sample([0'f32, 0, 0.5, 1, 3, 8, 13.7, 26, 40.25])
     )
-    doAssert list.render(tile) == whole[4 * i ..< 4 * i + 4],
-      "a dash starts at the same place in every tile"
+  if sum(dashes) == 0:
+    dashes[0] = 3
+  let style = StrokeStyle(
+    width: r.sample([0'f32, 0.4, 1, 2, 3, 6, 11]),
+    pen: r.sample(
+      [
+        [1'f32, 0, 0, 1],
+        [1'f32, 0, 0, 1],
+        [2'f32, 0, 0, 0.5],
+        [1'f32, 0.5, -0.3, 1.2],
+        [1'f32, 0, 0, -1],
+      ]
+    ),
+    miterLimit: r.sample([1'f32, 2, 10, 30]),
+    cap: r.rand(2).uint8,
+    join: r.rand(2).uint8,
+    dashPhase:
+      r.sample([0'f32, sum(dashes), dashes[0], -r.rand(50.0), r.rand(60.0), 1000.5]),
+  )
+  b.stroke(style, dashes)
+  result.list = b.finish()
+
+proc cornerScene(seed: int): Scene =
+  ## Level and upright lines of whole periods, so that corners fall on ends of dashes.
+  var
+    r = initRand(seed)
+    b = initDrawBuilder(Box(x0: -1e4, y0: -1e4, x1: 1e4, y1: 1e4))
+    at = Point(x: r.rand(-8 .. 8).float32, y: r.rand(-8 .. 8).float32)
+  let
+    s = r.sample([0.7, 1.1, 1.3, 1.7, 2.3])
+    turn =
+      if r.rand(2) == 0:
+        0.0
+      else:
+        r.rand(TAU)
+    unit = r.sample([2.5, 5, 10])
+  result.toPixels = [
+    s * cos(turn),
+    s * sin(turn),
+    -s * sin(turn),
+    s * cos(turn),
+    48 + r.rand(8.0),
+    48 + r.rand(8.0),
+  ]
+  b.moveTo(at)
+  for i in 0 .. r.rand(3 .. 14):
+    let step = unit * r.rand(1 .. 6).float * r.sample([-1.0, 1])
+    if i mod 2 == 0:
+      at.x += step
+    else:
+      at.y += step
+    b.lineTo(at)
+  b.stroke(
+    StrokeStyle(
+      width: r.sample([1'f32, 2, 3]),
+      cap: r.rand(2).uint8,
+      join: r.rand(2).uint8,
+      dashPhase: r.sample([0'f32, 2.5, 5, 10]),
+    ),
+    r.sample(
+      [@[3'f32, 2], @[2.5'f32, 2.5], @[5'f32], @[1'f32, 4], @[0'f32, 5], @[4'f32, 1]]
+    ),
+  )
+  result.list = b.finish()
+
+block dashTiles:
+  const
+    Seeds = 300
+    MostTime = initDuration(seconds = 5)
+  type Maker = enum
+    anywhere
+    wholeNumbers
+    cornersOnDashEnds
+
+  for maker in Maker:
+    for seed in 1 .. Seeds:
+      let
+        scene =
+          case maker
+          of anywhere:
+            randomScene(seed, wholeNumbers = false)
+          of wholeNumbers:
+            randomScene(seed, wholeNumbers = true)
+          of cornersOnDashEnds:
+            cornerScene(seed)
+        start = getMonoTime()
+        agree = scene.tilesAgree(96, 96, 32)
+      doAssert agree, "tiles equal the whole picture: " & $maker & " " & $seed
+      doAssert getMonoTime() - start < MostTime,
+        "a dashed scene is drawn in time: " & $maker & " " & $seed
+
+block dashWalk:
+  # A pattern without gaps, round a path whose lines leave the picture.
+  let
+    start = getMonoTime()
+    noGaps = Scene(
+      toPixels: IdentityMatrix,
+      list: chain(
+        [
+          Point(x: 1, y: 27),
+          Point(x: 100, y: 27),
+          Point(x: 130, y: 42.2),
+          Point(x: 90, y: 51.2),
+          Point(x: 1, y: 42.2),
+        ],
+        StrokeStyle(width: 1),
+        [6'f32, 0],
+        Box(x0: 0, y0: 0, x1: 200, y1: 100),
+      ),
+    )
+  doAssert noGaps.tilesAgree(32, 64, 16) and
+    getMonoTime() - start < initDuration(seconds = 5), "a pattern without gaps ends"
+  doAssert abs(
+    noGaps.list.render(PictureView(toPixels: IdentityMatrix, width: 32, height: 64)).alphaArea -
+      62
+  ) < 1, "and is drawn"
+
+  # Both corners fall on the end of a gap, out of sight of the tile the path returns to.
+  for cap in 1'u8 .. 2:
+    let returning = Scene(
+      toPixels: [1.1, 0, 0, 1.1, 0, 0],
+      list: chain(
+        [Point(x: 2, y: 2), Point(x: 32, y: 2), Point(x: 32, y: 17), Point(x: 2, y: 17)],
+        StrokeStyle(width: 2, cap: cap),
+        [3'f32, 2],
+      ),
+    )
+    doAssert returning.tilesAgree(32, 32, 16), "a path comes back at the same dash"
+
+  # The tip of a mitre is seen, but neither of its lines.
+  let
+    sharp = [Point(x: 60, y: 2), Point(x: 24, y: 8), Point(x: 60, y: 14)]
+    solid = chain(sharp, StrokeStyle(width: 6, miterLimit: 10)).render
+  doAssert solid.alphaArea > 10 and
+    chain(sharp, StrokeStyle(width: 6, miterLimit: 10, dashPhase: 20), [200'f32, 5]).render ==
+    solid, "a dash turns a corner out of sight"

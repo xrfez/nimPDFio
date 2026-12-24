@@ -22,16 +22,19 @@ type
 
   Stroker* = object ## Buffers reused across the strokes of one picture.
     points, seam: seq[Vec]
+    dash: seq[Vec] ## The part laid so far of a dash that is not finished.
     ends: seq[float64] ## Where each dash and gap of the pattern ends.
     along: Vec ## Direction of a dash without length, in the pen's frame.
-    phase, travelled, left: float64
-    index: int
-    steps*: int ## Pattern elements walked by the last stroke, skips excluded.
+    phase: float64 ## Where in the pattern a contour starts, before the pattern's end.
+    drawn*: int ## Dashes outlined by the last stroke, those out of sight left out.
 
 const
   Edge = float64(1 shl 30)
     ## Cut longer lines here, before rounding swallows the pen's width.
-  DashStepLimit = 8_000 ## Past this many dashes the stroke is drawn solid.
+  DashLimit = 1 shl 22 ## Past this many dashes and gaps a stroke is drawn solid.
+  LineEnd = 1e-9
+    ## A dash or gap that ends this close to a line's end, as a share of the line's
+    ## length, ends there. The matrix can make a line longer by a rounding error.
 
 func length(a: Vec): float64 {.inline.} =
   sqrt(a.dot(a))
@@ -279,47 +282,17 @@ proc loadPattern(s: var Stroker, dashes: openArray[float32], phase: float64) =
   if not valid or period <= 0:
     raise newException(ValueError, "nonnegative dash lengths and a positive period")
   s.phase = floorMod(phase, period)
+  if s.phase >= period:
+    s.phase = 0 # A tiny negative phase is rounded up to the whole period.
 
 template elen(s: Stroker, i: int): float64 =
   s.ends[i] - (if i == 0: 0.0 else: s.ends[i - 1])
 
 proc elementAt(s: Stroker, pos: float64): int =
-  var i = s.ends.lowerBound(pos)
-  while i < s.ends.len and s.ends[i] == pos and elen(s, i) > 0:
-    inc i
-  result = if i >= s.ends.len: 0 else: i
-
-proc span(s: Stroker, a, b: float64): int =
-  let first = s.elementAt(a)
-  if b >= s.ends[^1]:
-    result = s.ends.len - first
-  else:
-    var last = s.elementAt(b)
-    if s.ends[last] - elen(s, last) == b and elen(s, last) == 0:
-      while last < s.ends.len and elen(s, last) == 0 and last - first <= DashStepLimit:
-        inc last
-      result = last - first
-    else:
-      result = last - first + ord(s.ends[last] - elen(s, last) != b)
-  result = clamp(result, 0, DashStepLimit + 1)
-
-proc dashSteps(s: Stroker, length: float64): int =
-  let n = s.ends.len
-  if n == 0 or length <= 0:
-    result = 0
-  else:
-    let period = s.ends[^1]
-    if length >= period * (DashStepLimit.float64 / n.float64 + 1):
-      result = DashStepLimit + 1
-    elif length < period - s.phase:
-      result = s.span(s.phase, s.phase + length)
-    else:
-      let
-        after = length - (period - s.phase)
-        full = int(after / period)
-      result = s.span(s.phase, period) + full * n
-      result += s.span(0, after - full.float64 * period)
-      result = min(result, DashStepLimit + 1)
+  ## The dash or gap at a place before the pattern's end.
+  result = s.ends.lowerBound(pos)
+  while s.ends[result] == pos and elen(s, result) > 0:
+    inc result
 
 func penLength(p: Pen, pts: seq[Vec], closed: bool): float64 =
   if pts.len > 1:
@@ -347,83 +320,32 @@ func visible(p: Pen, a, delta: Vec): tuple[first, last: float64] =
   if result.first > result.last:
     result = (1.0, 1.0)
 
-proc place(s: var Stroker, travelled: float64) =
-  let pos = floorMod(s.phase + travelled, s.ends[^1])
-  s.travelled = travelled
-  s.index = s.elementAt(pos)
-  s.left = s.ends[s.index] - pos
-
-proc advance(s: var Stroker) =
-  inc s.steps
-  inc s.index
-  if s.index == s.ends.len:
-    s.index = 0
-  s.left = elen(s, s.index)
-
-proc lay(s: var Stroker, at: Vec) =
-  if s.points.len == 0 or s.points[^1] != at:
-    s.points.add(at)
-
-proc closeDash(s: var Stroker, c: var Coverage, p: Pen) =
-  if s.points.len > 0:
-    c.outline(p, s.points, false, s.along)
-    s.points.setLen(0)
-
-proc dashSegment(s: var Stroker, c: var Coverage, p: Pen, a, b: Vec) =
+func reaches(p: Pen, dash: openArray[Vec]): bool =
+  ## Whether the ink of a dash can fall inside the picture.
+  var
+    least = dash[0]
+    most = dash[0]
+  for at in dash:
+    least = Vec(x: min(least.x, at.x), y: min(least.y, at.y))
+    most = Vec(x: max(most.x, at.x), y: max(most.y, at.y))
   let
-    delta = b - a
-    total = p.metric.linear(delta).length
-    shown = p.visible(a, delta)
-    base = s.travelled
-    vis0 = shown.first * total
-    vis1 = shown.last * total
-  var here = 0.0
-  template at(d: float64): Vec =
-    a + delta * (if total <= 0: 0.0 else: clamp(d, 0.0, total) / total)
+    beyond =
+      # How far caps and joins stand out, in pen radii.
+      if dash.len > 2 and p.style.join == 0:
+        max(1.5, p.style.miterLimit)
+      else:
+        1.5
+    margin = Vec(x: 2 + beyond * p.xReach, y: 2 + beyond * p.yReach)
+    first = least - margin - p.origin
+    last = most - p.origin + margin
+  result =
+    last.x >= 0 and last.y >= 0 and first.x <= p.extent.x and first.y <= p.extent.y
 
-  if total > 0:
-    s.along = p.segment(delta).dir
-  while here < total or total == 0 and here == 0 and s.left == 0:
-    let
-      dash = s.index mod 2 == 0
-      skip =
-        s.points.len == 0 and total > 0 and
-        (here < vis0 or here >= vis1 and not (dash and s.left > total - here))
-    if skip and here < total:
-      let ending = here >= vis1
-      var land = if ending: total else: vis0
-      s.place(base + land)
-      let full = elen(s, s.index)
-      if s.index mod 2 == 0 and s.left > 0 and s.left < full and full - s.left <= land:
-        land = land - (full - s.left)
-        s.place(base + land)
-        s.lay(at(land))
-      if ending:
-        if s.points.len > 0:
-          s.lay(b)
-        break
-      here = land
-    elif s.left == 0:
-      if dash and here >= vis0 and here <= vis1:
-        c.outline(p, [at(here)], false, s.along)
-      s.advance()
-      if total == 0 and s.left != 0:
-        break
-    elif here + s.left <= total:
-      if dash and (s.points.len > 0 or (here < vis1 and here + s.left > vis0)):
-        s.lay(at(here))
-        s.lay(at(here + s.left))
-        s.closeDash(c, p)
-      here += s.left
-      s.travelled = base + here
-      s.advance()
-    else:
-      if dash:
-        s.lay(at(here))
-        s.lay(b)
-      s.left -= total - here
-      s.travelled = base + total
-      break
+func isDistant(pts: openArray[Vec]): bool =
+  ## Whether a point lies past `Edge`, so that the lines have to be cut there.
+  result = false
+  for at in pts:
+    result = result or max(abs(at.x), abs(at.y)) > Edge
 
 func trimmed(a, b: Vec): tuple[start, finish: Vec] =
   let d = b - a
@@ -478,34 +400,76 @@ proc solidPieces(s: var Stroker, c: var Coverage, p: Pen, pts: seq[Vec], closed:
   if s.points.len > 0:
     c.outline(p, s.points, seam)
 
+proc drawDash(s: var Stroker, c: var Coverage, p: Pen) =
+  ## Draws the dash in `s.dash` as an open path, if it can be seen, and empties it.
+  if s.dash.len > 0 and p.reaches(s.dash):
+    inc s.drawn
+    if s.dash.isDistant:
+      s.solidPieces(c, p, s.dash, false)
+    else:
+      c.outline(p, s.dash, false, s.along)
+  s.dash.setLen(0)
+
 proc dashContour(s: var Stroker, c: var Coverage, p: Pen, pts: seq[Vec], closed: bool) =
-  let
-    length = p.penLength(pts, closed)
-    index = s.elementAt(s.phase)
-  if closed and index mod 2 == 0 and elen(s, index) > 0 and
-      s.ends[index] - s.phase >= length:
+  ## Draws the dashes of a contour in one walk from its start, the same walk in every
+  ## tile: the picture decides only which dashes are drawn.
+  ## - The place on the contour (`index`, `left`, `here`) never depends on the picture
+  ##   and only moves forward.
+  ## - `s.dash` holds points exactly while a dash that has begun is not finished.
+  ## - Every pass of the inner loop enters the next dash or gap, so `DashLimit`, which
+  ##   the caller holds the stroke to, also limits the passes.
+  var
+    index = s.elementAt(s.phase) # The dash (even) or gap (odd) under the walk.
+    left = s.ends[index] - s.phase # What remains of it.
+    a = pts[0]
+  template enterNext() =
+    inc index
+    if index == s.ends.len:
+      index = 0
+    left = elen(s, index)
+
+  if closed and index mod 2 == 0 and left >= p.penLength(pts, closed):
     s.solidPieces(c, p, pts, closed)
-    inc s.steps
   else:
-    var a = pts[0]
-    s.place(0)
-    s.points.setLen(0)
     for i in 1 .. pts.high + ord(closed):
       let
         b = pts[i mod pts.len]
-        cut = trimmed(a, b)
-      if cut.start != a:
-        s.closeDash(c, p)
-        s.place(s.travelled + p.metric.linear(cut.start - a).length)
-      s.dashSegment(c, p, cut.start, cut.finish)
-      if cut.finish != b:
-        s.closeDash(c, p)
-        s.place(s.travelled + p.metric.linear(b - cut.finish).length)
-      a = b
-    s.closeDash(c, p)
-    while s.left == 0 and s.index mod 2 == 0 and s.steps <= DashStepLimit:
-      c.outline(p, [a], false, s.along)
-      s.advance()
+        delta = b - a
+        total = p.metric.linear(delta).length
+      if total > 0:
+        let
+          shown = p.visible(a, delta)
+          first = shown.first * total
+          last = shown.last * total
+          close = LineEnd * total
+        var here = 0.0 # How far along this line the walk is.
+        s.along = p.segment(delta).dir
+        while here < total and left <= total - here + close:
+          let stop =
+            if left >= total - here - close:
+              total
+            else:
+              here + left
+          if index mod 2 == 0 and (s.dash.len > 0 or (stop >= first and here <= last)):
+            if s.dash.len == 0:
+              s.dash.add(a + delta * (here / total))
+            s.dash.add(a + delta * (stop / total))
+            s.drawDash(c, p)
+          here = stop
+          enterNext()
+        if here < total:
+          if index mod 2 == 0: # The dash goes on around the corner, or is cut off.
+            if s.dash.len == 0:
+              s.dash.add(a + delta * (here / total))
+            s.dash.add(b)
+          left -= total - here
+        a = b
+    s.drawDash(c, p)
+    while left == 0: # Dots on the very end. Some dash or gap of a pattern has a length.
+      if index mod 2 == 0:
+        s.dash.add(a)
+        s.drawDash(c, p)
+      enterNext()
 
 proc stroke*(
     s: var Stroker,
@@ -516,8 +480,10 @@ proc stroke*(
     width, height: int,
     points: var seq[Vec],
 ) =
-  ## Outlines of a stroke. Fine dashes, or a count past the limit, are solid at this scale.
-  s.steps = 0
+  ## Outlines of a stroke. Dashes too fine to see, or more dashes and gaps than
+  ## `DashLimit`, are drawn solid. The stroke and the scale decide, never the picture.
+  s.drawn = 0
+  s.ends.setLen(0)
   let
     style = list.styles[item.style]
     p = initPen(style, m, width, height)
@@ -527,23 +493,21 @@ proc stroke*(
     s.loadPattern(
       list.dashes.toOpenArray(first, first + style.dashCount.int - 1), style.dashPhase
     )
-    var total = 0
-    if p.narrowest * s.ends[^1] / s.ends.len.float64 >= 0.25:
+    let
+      numbers = s.ends.len.float64
+      period = s.ends[^1]
+      tooFine = p.narrowest * period / numbers < 0.25
+    var count = 0.0 # Dashes and gaps, no fewer than the walk will pass.
+    if not tooFine:
       for closed in contours(list.verbs(path), list.points(path), m, points):
-        if total <= DashStepLimit:
-          total += s.dashSteps(p.penLength(points, closed))
-    if p.narrowest * s.ends[^1] / s.ends.len.float64 < 0.25 or total > DashStepLimit:
+        count += (p.penLength(points, closed) / period + 1) * numbers
+    if tooFine or not (count <= DashLimit): # The count of an endless line is no number.
       s.ends.setLen(0)
-  else:
-    s.ends.setLen(0)
   let dashed = s.ends.len > 0
   for closed in contours(list.verbs(path), list.points(path), m, points):
-    var distant = false
-    for pt in points:
-      distant = distant or max(abs(pt.x), abs(pt.y)) > Edge
     if dashed and points.len > 1 and p.penLength(points, closed) > 0:
       s.dashContour(c, p, points, closed)
-    elif distant:
+    elif points.isDistant:
       s.solidPieces(c, p, points, closed)
     else:
       c.outline(p, points, closed)
