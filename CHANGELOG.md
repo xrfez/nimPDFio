@@ -15,7 +15,8 @@
   objects, parse CMS signature data and X.509 certificates, and verify RSA or ECDSA signatures
   with a supplied public key. `openPdf` gives no signature verdict.
 - Use `nimPDFio/draw/interpret` to get page geometry, clips, layer visibility and placed
-  glyph runs with text and any available outlines. `nimPDFio/picture/picture` renders
+  text as glyph runs: one `dkGlyphs` item for each text operator, in page order, with the
+  place, text, width and any available outline of each glyph. `nimPDFio/picture/picture` renders
   supported fills and strokes and counts skipped items. The image decoders handle JPEG,
   CCITT fax and supported JBIG2 data.
 
@@ -28,6 +29,9 @@
 - Use named paper sizes, `mm`, `inch`, `millimetres`, `inches`, `landscape` and `Content.rotate`.
 - Use `nimPDFio/edit/edit` to change a PDF's objects in memory and `nimPDFio/edit/update` to save
   changes behind the original bytes of an eligible PDF.
+- Give layers with `addLayer(name, visible, locked, parent)` and draw on each inside a
+  `Content.layer(handle)` block. A viewer that lists layers lets its user switch each one. The
+  list keeps the order of adding, with children below their parent, and may have 64 levels.
 
 ### Changed
 
@@ -63,6 +67,9 @@
   `dsCut` and `dsDamaged`. `jpegDecode` raises `PdfLimitError` when it exceeds `maxPixels`.
 - `initDrawBuilder`'s default `maxClipDepth` is 1024, not 64. Pass 64 to keep the old limit.
 - `parsePdfDate` now raises `PdfSyntaxError` for year zero, which 0.1.0 accepted.
+- The fonts of a page count together against `maxResourceValues`: each takes 1,024 first, then
+  one for each entry of its lists, and gives back what it does not use. A font loaded alone
+  gets the whole limit.
 
 ### Refused
 
@@ -78,6 +85,7 @@
   operands. An invalid computed stack count is reported when the function runs.
 - `parsePdfDate` reads common ISO-style dates, leading padding and older year encodings
   such as `19100` for 2000.
+- `parsePdfDate` no longer raises `IndexDefect` for a date that ends early in its year.
 
 ## 0.1.0
 
