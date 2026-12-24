@@ -10,7 +10,7 @@ srcDir        = "src"
 
 requires "nim >= 2.4.2"
 requires "https://github.com/xrfez/nimJPEGio >= 0.1.1"
-requires "https://github.com/xrfez/nimDeflate >= 0.3.0"
+requires "https://github.com/xrfez/nimDeflate >= 0.5.0"
 requires "https://github.com/nim-lang/checksums >= 0.2.2"
 requires "https://github.com/cheatfate/nimcrypto >= 0.7.3"
 requires "https://github.com/status-im/nim-bearssl >= 0.3.1"

@@ -18,6 +18,7 @@ import std/[assertions, strutils]
 import nimPDFio
 import nimPDFio/images/png
 import nimDeflate/deflate
+from nimDeflate/inflate import describe, isBadChecksum, isNoChecksum
 import ./fuzz/fpng
 
 const
@@ -334,10 +335,10 @@ block wrongData:
       "the picture data is damaged: the data is shorter than it should be",
     masked.file(packed(newString(19))):
       "the picture data is damaged: the data is longer than it should be",
-    masked.file(badSum): "the picture data is damaged: the checksum does not match",
+    masked.file(badSum): "the picture data is damaged: " & isBadChecksum.describe,
     masked.file(badBlock): "the picture data is damaged: a block has the reserved type",
     masked.file(unpackable[0 ..^ 5]):
-      "the picture data is damaged: the checksum is missing or incomplete",
+      "the picture data is damaged: " & isNoChecksum.describe,
     masked.file(packed("\5" & newString(17))): "a row has an unknown filter",
     header(2, 2, 2, 3, 1) & chunk("PLTE", "abcdefghi") &
       chunk("IDAT", packed("\0\0\0\0\0\xC0")) & End: "a pixel has colour 3 of 3",

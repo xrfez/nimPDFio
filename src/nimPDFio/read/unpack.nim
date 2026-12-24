@@ -228,7 +228,7 @@ proc undoFlate(src: openArray[byte], maxOut: int, faults: var Faults): seq[byte]
   of isOk, isTrailing:
     if unframed:
       faults.incl nkFlateFrame
-  of isNoAdler, isBadAdler:
+  of isNoChecksum, isBadChecksum:
     faults.incl nkFlateFrame
   of isTooLong:
     raise limitError("maxDecodedStreamBytes")
