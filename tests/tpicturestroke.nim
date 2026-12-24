@@ -17,11 +17,15 @@
 ## outlined, straight or bent, or judged by the widest reach; and when a square dot is left out or takes
 ## the direction of another line.
 ## The walk along a dashed stroke fails below without its limit, or with a limit that
-## leaves out the contours; when a dash begins on the end of a line; when dots on the
-## end are left out; when a tiny negative phase stays a whole period; when far dashes
-## are not cut; when a dash in progress is dropped out of sight; when a mitre's tip is
-## taken for out of sight; and when the place in the pattern is worked out for each tile
-## instead of walked, which also never came to an end.
+## leaves out the contours; when a dash begins on the end of a line; when a dot is drawn
+## on the end of an open line; when a tiny negative phase stays a whole period; when far
+## dashes are not cut; when a dash in progress is dropped out of sight; when a mitre's
+## tip is taken for out of sight; and when the place in the pattern is worked out for
+## each tile instead of walked, which also never came to an end.
+## The contour's rounding allowance fails below when it is left out of a closed seam,
+## of a corner, or of the end of an open line. So does an allowance large enough to
+## swallow the last gap of a whole-number line far from the origin, or to change the
+## ink of a finely digitised line.
 import std/[assertions, math, monotimes, random, times]
 import nimPDFio/[geometry, draw/list, draw/build, picture/picture]
 import nimPDFio/picture/[coverage, stroke]
@@ -376,8 +380,8 @@ block dashFindings:
 
 block dashEnds:
   let round = StrokeStyle(width: 2, cap: 1)
-  doAssert abs(chain(Line, round, [0'f32, 3]).alphaArea - 3 * PI) < 0.1,
-    "a dot on the end of a line is drawn"
+  doAssert abs(chain(Line, round, [0'f32, 3]).alphaArea - 2 * PI) < 0.1,
+    "no dot is drawn on the end of an open line"
 
   # The matrix makes some of these lines longer than their whole periods by an ulp.
   for i in 0 ..< 240:
@@ -932,6 +936,113 @@ proc cornerScene(seed: int): Scene =
     ),
   )
   result.list = b.finish()
+
+block dashAllowance:
+  ## A turned line of whole periods, through the builder, at the failing view scale.
+  const
+    ViewScale = 1.5
+    S2 = ViewScale * ViewScale
+    UserLine = [(0.0, 0.0), (20.0, 0.0)]
+    Rect = [(0.0, 0.0), (20.0, 0.0), (20.0, 8.0), (0.0, 8.0)]
+    Near = [0.0, 1000.0]
+
+  proc turnedInk(
+      user: openArray[(float64, float64)],
+      closed: bool,
+      deg: int,
+      place, scale: float64,
+      style: StrokeStyle,
+      dashes: openArray[float32],
+  ): float64 =
+    let
+      t = degToRad(deg.float64)
+      cs = cos(t)
+      sn = sin(t)
+      ox = place * (cs + sn) + 10
+      oy = place * (cs - sn) + 10
+    var
+      pts: seq[Point] = @[]
+      lo = Point(x: float32(Inf), y: float32(Inf))
+    for (ux, uy) in user:
+      let
+        x = ux + ox
+        y = uy + oy
+      pts.add Point(x: float32(cs * x - sn * y), y: float32(sn * x + cs * y))
+      lo = Point(x: min(lo.x, pts[^1].x), y: min(lo.y, pts[^1].y))
+    var
+      b =
+        initDrawBuilder(Box(x0: lo.x - 50, y0: lo.y - 50, x1: lo.x + 50, y1: lo.y + 50))
+      turned = style
+    turned.pen = [float32(cs), float32(sn), float32(-sn), float32(cs)]
+    b.moveTo(pts[0])
+    for i in 1 ..< pts.len:
+      b.lineTo(pts[i])
+    if closed:
+      b.closePath()
+    b.stroke(turned, dashes)
+    let
+      drawing = b.finish()
+      side = max(80, int(scale * 40) + 8)
+      view = PictureView(
+        toPixels: [
+          scale, 0, 0, scale, -scale * (float64(lo.x) - 8), -scale * (float64(lo.y) - 8)
+        ],
+        width: side,
+        height: side,
+      )
+    result = drawing.render(view).alphaArea
+
+  template overTurns(places: openArray[float64], note: string, wrong: untyped) =
+    for place {.inject.} in places:
+      var bad = 0
+      for deg {.inject.} in 0 .. 90:
+        if wrong:
+          inc bad
+      doAssert bad == 0, note & " at " & $int(place) & ": " & $bad & " of 91"
+
+  overTurns(
+    [0.0, 1000.0, 5_000_000.0], "a closed dash of the contour's length is joined"
+  ):
+    let
+      dashed =
+        turnedInk(Rect, true, deg, place, ViewScale, StrokeStyle(width: 1.5), [56'f32])
+      solid = turnedInk(Rect, true, deg, place, ViewScale, StrokeStyle(width: 1.5), [])
+    abs(dashed - solid) > 0.3
+
+  overTurns(Near, "no fifth dot on an open line"):
+    let ink = turnedInk(
+      UserLine, false, deg, place, ViewScale, StrokeStyle(width: 2, cap: 1), [3'f32, 2]
+    )
+    abs(ink / (4 * (6 + PI) * S2) - 1) > 0.02
+
+  overTurns(Near, "a dash that ends on a corner does not turn it"):
+    let ink =
+      turnedInk(Rect, true, deg, place, ViewScale, StrokeStyle(width: 1.5), [4'f32])
+    abs(ink - 7 * 4 * 1.5 * S2) > 0.5
+
+  overTurns(Near, "an open dotted line has five dots"):
+    let ink = turnedInk(
+      UserLine, false, deg, place, ViewScale, StrokeStyle(width: 2, cap: 1), [0'f32, 4]
+    )
+    abs(ink / (5 * PI * S2) - 1) > 0.03
+
+  let far = turnedInk(
+    UserLine, false, 0, 5_000_000, ViewScale, StrokeStyle(width: 2, cap: 1), [3'f32, 2]
+  )
+  doAssert abs(far / (4 * (6 + PI) * S2) - 1) <= 0.02,
+    "a whole-number line far from the origin keeps its last gap"
+  var fine: seq[(float64, float64)] = @[]
+  for i in 0 .. 800:
+    fine.add((i.float64 * 0.025, 0.0))
+  let digitised =
+    turnedInk(fine, false, 0, 10_000, ViewScale, StrokeStyle(width: 1), [3'f32, 2])
+  doAssert abs(digitised / (12 * S2) - 1) <= 0.01,
+    "a finely digitised line far out keeps its pattern"
+  doAssert abs(
+    chain(
+      [Point(x: 8, y: 8), Point(x: 8, y: 8)], StrokeStyle(width: 2, cap: 1), [0'f32, 4]
+    ).alphaArea - PI
+  ) < 0.04, "a line that is a single point keeps its dot"
 
 block dashTiles:
   const

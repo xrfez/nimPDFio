@@ -32,9 +32,10 @@ const
   Edge = float64(1 shl 30)
     ## Cut longer lines here, before rounding swallows the pen's width.
   DashLimit = 1 shl 22 ## Past this many dashes and gaps a stroke is drawn solid.
-  LineEnd = 1e-9
-    ## A dash or gap that ends this close to a line's end, as a share of the line's
-    ## length, ends there. The matrix can make a line longer by a rounding error.
+  Float32Slack = 1.0 / (1 shl 22)
+    ## Points and pen are 32-bit floats, right to one part in 2^24. A place along a
+    ## contour is known no better than this share of the contour's length plus its
+    ## distance from the origin: four such parts, twice the most that was measured.
 
 func length(a: Vec): float64 {.inline.} =
   sqrt(a.dot(a))
@@ -302,6 +303,15 @@ func penLength(p: Pen, pts: seq[Vec], closed: bool): float64 =
       result += p.metric.linear(b - a).length
       a = b
 
+func slack(p: Pen, pts: seq[Vec], length: float64): float64 =
+  ## How far a place along a contour of this length can be off by the rounding of its
+  ## points and pen, in the pattern's units. A dash or gap that ends this close to the
+  ## end of a line ends there. One value for the contour, the same in every tile.
+  var far = 0.0 # `pts` leave out the view's shift, so this is measured on the page.
+  for at in pts:
+    far = max(far, p.metric.linear(at).length)
+  result = Float32Slack * (far + length)
+
 func visible(p: Pen, a, delta: Vec): tuple[first, last: float64] =
   result = (0.0, 1.0)
   for (start, step, origin, extent, reach) in [
@@ -418,6 +428,9 @@ proc dashContour(s: var Stroker, c: var Coverage, p: Pen, pts: seq[Vec], closed:
   ## - `s.dash` holds points exactly while a dash that has begun is not finished.
   ## - Every pass of the inner loop enters the next dash or gap, so `DashLimit`, which
   ##   the caller holds the stroke to, also limits the passes.
+  ## A dash or gap that ends within the contour's rounding of a line's end ends there,
+  ## so a corner is not turned by a hair and a closed contour covered to that tolerance
+  ## is joined. No dash begins on the end of an open line.
   var
     index = s.elementAt(s.phase) # The dash (even) or gap (odd) under the walk.
     left = s.ends[index] - s.phase # What remains of it.
@@ -428,7 +441,10 @@ proc dashContour(s: var Stroker, c: var Coverage, p: Pen, pts: seq[Vec], closed:
       index = 0
     left = elen(s, index)
 
-  if closed and index mod 2 == 0 and left >= p.penLength(pts, closed):
+  let
+    length = p.penLength(pts, closed)
+    close = p.slack(pts, length)
+  if closed and index mod 2 == 0 and left >= length - close:
     s.solidPieces(c, p, pts, closed)
   else:
     for i in 1 .. pts.high + ord(closed):
@@ -441,7 +457,6 @@ proc dashContour(s: var Stroker, c: var Coverage, p: Pen, pts: seq[Vec], closed:
           shown = p.visible(a, delta)
           first = shown.first * total
           last = shown.last * total
-          close = LineEnd * total
         var here = 0.0 # How far along this line the walk is.
         s.along = p.segment(delta).dir
         while here < total and left <= total - here + close:
@@ -465,11 +480,6 @@ proc dashContour(s: var Stroker, c: var Coverage, p: Pen, pts: seq[Vec], closed:
           left -= total - here
         a = b
     s.drawDash(c, p)
-    while left == 0: # Dots on the very end. Some dash or gap of a pattern has a length.
-      if index mod 2 == 0:
-        s.dash.add(a)
-        s.drawDash(c, p)
-      enterNext()
 
 proc stroke*(
     s: var Stroker,
@@ -481,7 +491,9 @@ proc stroke*(
     points: var seq[Vec],
 ) =
   ## Outlines of a stroke. Dashes too fine to see, or more dashes and gaps than
-  ## `DashLimit`, are drawn solid. The stroke and the scale decide, never the picture.
+  ## `DashLimit`, are drawn solid. A dash or gap within the contour's rounding of a
+  ## line's end ends there, and none begins on the end of an open line. The stroke
+  ## and the scale decide, never the picture.
   s.drawn = 0
   s.ends.setLen(0)
   let

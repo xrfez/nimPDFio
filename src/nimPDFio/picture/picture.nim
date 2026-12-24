@@ -95,7 +95,8 @@ proc picture*(
   ## wide fade to preserve their ink, and their caps and joins keep only their area.
   ## Every dash is drawn by itself, with its own two caps. Joins appear only inside a
   ## dash that turns a corner. Where the ends of two meet inside one pixel, that spot
-  ## can be a little too dark. A dash without length shows its cap. A stroke turns
+  ## can be a little too dark. A dash without length shows its cap, and none begins
+  ## on the end of an open line. A stroke turns
   ## solid, at its original opacity, when its dashes and gaps average under a quarter of
   ## a pixel where the pen makes them shortest, or when it has more than 4,194,304 of
   ## them. This depends on the stroke and the scale, never on the tile. Every tile
