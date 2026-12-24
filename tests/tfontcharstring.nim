@@ -2,6 +2,9 @@
 ## Before the module existed, importing it failed. Removing any one check of the module breaks
 ## a case below: of the operands an operator needs and leaves, the numbers, the subroutines,
 ## the ends of programs, the parts of an accented letter, the limits and the range of points.
+## An empty subroutine used to be taken as missing, so the line after the call was dropped:
+## that case failed before the fix. A skip of two only when the count mod 4 is 2 reads past
+## the stack.
 
 import std/[assertions, math, random, strutils]
 import nimPDFio/geometry
@@ -396,9 +399,209 @@ block damagedEnds:
   # A subroutine without a return goes back at its end.
   marked "0 hmoveto -107 callsubr 6 vlineto endchar",
     "M 0 0 L 5 0 L 5 6 Z", programs("5 hlineto")
-  # An empty one can be a damaged one.
-  marked "0 hmoveto 5 hlineto -107 callsubr 6 vlineto endchar",
-    "M 0 0 L 5 0 Z", programs("")
+  # An empty one returns at once. Before the fix this was missing and the line was dropped.
+  doAssert shown("0 hmoveto 5 hlineto -107 callsubr 6 vlineto endchar", programs("")) ==
+    ("M 0 0 L 5 0 L 5 6 Z", false)
+  doAssert shown(
+    "0 hmoveto 5 hlineto -107 callgsubr 6 vlineto endchar", @[], programs("")
+  ) == ("M 0 0 L 5 0 L 5 6 Z", false)
+
+proc outlineOf(file: string): Shown =
+  let outline = parseCff(file, 100).outline(1)
+  result = (drawn(outline.path), outline.incomplete)
+
+proc withDamagedPlace(kind: string): Shown =
+  ## A subroutine that is in the list, but whose offsets end before they start.
+  let text = "0 hmoveto 5 hlineto -107 " & kind & " 6 vlineto endchar"
+  let items = programs("7 hlineto return")
+  let subr = cffIndex(items)
+  doAssert subr.len > 5 and subr[2] == '\1', kind
+  let damaged = subr[0 .. 2] & "\x03\x01" & subr[5 .. ^1]
+  let locals =
+    if kind == "callsubr":
+      items
+    else:
+      @[]
+  let globals =
+    if kind == "callgsubr":
+      items
+    else:
+      @[]
+  let file = cffFont(fontWith(programs(text), locals, globals))
+  doAssert file.count(subr) == 1, kind
+  let font = parseCff(file.replace(subr, damaged), 100)
+  let place =
+    if kind == "callsubr":
+      font.localSubr(1, 0)
+    else:
+      font.globalSubr(0)
+  doAssert place.a == 0 and place.len == 0, kind
+  result = outlineOf(font.data)
+
+block emptyAndMissingSubroutines:
+  # FreeType draws (10, 0) to (30, 0). An empty call returns and marks nothing.
+  for kind in ["callsubr", "callgsubr"]:
+    let locals =
+      if kind == "callsubr":
+        programs("")
+      else:
+        @[]
+    let globals =
+      if kind == "callgsubr":
+        programs("")
+      else:
+        @[]
+    let got = shown("10 hmoveto -107 " & kind & " 20 hlineto endchar", locals, globals)
+    doAssert got == ("M 10 0 L 30 0 Z", false), kind & ": " & $got
+  # Numbers stay on the stack. Many empty calls are not nesting, and are not damage.
+  doAssert shown("0 hmoveto 1 2 -107 callsubr rlineto endchar", programs("")) ==
+    ("M 0 0 L 1 2 Z", false)
+  doAssert shown(
+    "0 hmoveto " & "-107 callsubr ".repeat(20) & "5 hlineto endchar", programs("")
+  ) == ("M 0 0 L 5 0 Z", false)
+  # One that is missing is still told, local and global.
+  doAssert shown("0 hmoveto 5 hlineto -108 callsubr 6 vlineto endchar", programs("")) ==
+    ("M 0 0 L 5 0 Z", true)
+  doAssert shown(
+    "0 hmoveto 5 hlineto -108 callgsubr 6 vlineto endchar", @[], programs("")
+  ) == ("M 0 0 L 5 0 Z", true)
+  # So is one whose place in the file is damaged. A sound copy of it draws the 7.
+  for kind in ["callsubr", "callgsubr"]:
+    let text = "0 hmoveto 5 hlineto -107 " & kind & " 6 vlineto endchar"
+    let items = programs("7 hlineto return")
+    let locals =
+      if kind == "callsubr":
+        items
+      else:
+        @[]
+    let globals =
+      if kind == "callgsubr":
+        items
+      else:
+        @[]
+    doAssert shown(text, locals, globals) == ("M 0 0 L 5 0 L 12 0 L 12 6 Z", false),
+      kind
+    doAssert withDamagedPlace(kind) == ("M 0 0 L 5 0 Z", true), kind
+
+func closed(parts: seq[string]): string =
+  if parts.len == 0:
+    ""
+  else:
+    parts.join(" ") & " Z"
+
+func curvePart(x, y: var int, dx1, dy1, dx2, dy2, dx3, dy3: int): string =
+  let
+    x1 = x + dx1
+    y1 = y + dy1
+    x2 = x1 + dx2
+    y2 = y1 + dy2
+    x3 = x2 + dx3
+    y3 = y2 + dy3
+  x = x3
+  y = y3
+  result = "C " & $x1 & " " & $y1 & " " & $x2 & " " & $y2 & " " & $x3 & " " & $y3
+
+func linePart(x, y: var int, dx, dy: int): string =
+  x += dx
+  y += dy
+  result = "L " & $x & " " & $y
+
+func foursExpect(count: int, horizontal: bool): Shown =
+  ## hhcurveto or vvcurveto. Two numbers are skipped when the count mod 4 is 2 or 3, so
+  ## the fourth number of each group is still on the stack.
+  var n = newSeq[int](count)
+  for i in 0 ..< count:
+    n[i] = i + 1
+  let skip = if count mod 4 >= 2: 2 else: 0
+  var at = skip
+  var aside = 0
+  if (count - at) mod 4 == 1:
+    aside = n[at]
+    inc at
+  var x = 0
+  var y = 0
+  var parts: seq[string] = @[]
+  while at < count:
+    let along = n[at]
+    let dx = n[at + 1]
+    let dy = n[at + 2]
+    let last = n[at + 3]
+    let dx1 = if horizontal: along else: aside
+    let dy1 = if horizontal: aside else: along
+    let dx3 = if horizontal: last else: 0
+    let dy3 = if horizontal: 0 else: last
+    if parts.len == 0:
+      parts.add "M 0 0"
+    parts.add curvePart(x, y, dx1, dy1, dx, dy, dx3, dy3)
+    aside = 0
+    at += 4
+  result = (closed(parts), skip > 0 or count < 4)
+
+func curveLineExpect(count: int): Shown =
+  ## rcurveline: groups of six, then one line. Too few numbers stop the program.
+  if count < 2:
+    result = ("", true)
+  else:
+    let curves = (count - 2) div 6
+    var n = newSeq[int](count)
+    for i in 0 ..< count:
+      n[i] = i + 1
+    var x = 0
+    var y = 0
+    var parts: seq[string] = @[]
+    for i in 0 ..< curves:
+      let at = 6 * i
+      if parts.len == 0:
+        parts.add "M 0 0"
+      parts.add curvePart(
+        x, y, n[at], n[at + 1], n[at + 2], n[at + 3], n[at + 4], n[at + 5]
+      )
+    if parts.len == 0:
+      parts.add "M 0 0"
+    parts.add linePart(x, y, n[6 * curves], n[6 * curves + 1])
+    result = (closed(parts), 6 * curves + 2 < count)
+
+func lineCurveExpect(count: int): Shown =
+  ## rlinecurve: pairs, then one curve. Too few numbers stop the program.
+  if count < 6:
+    result = ("", true)
+  else:
+    let lines = (count - 6) div 2
+    var n = newSeq[int](count)
+    for i in 0 ..< count:
+      n[i] = i + 1
+    var x = 0
+    var y = 0
+    var parts: seq[string] = @[]
+    for i in 0 ..< lines:
+      if parts.len == 0:
+        parts.add "M 0 0"
+      parts.add linePart(x, y, n[2 * i], n[2 * i + 1])
+    let at = 2 * lines
+    if parts.len == 0:
+      parts.add "M 0 0"
+    parts.add curvePart(
+      x, y, n[at], n[at + 1], n[at + 2], n[at + 3], n[at + 4], n[at + 5]
+    )
+    result = (closed(parts), 2 * lines + 6 < count)
+
+func numberList(count: int): string =
+  for i in 1 .. count:
+    result.add $i & " "
+
+block everyOperandCount:
+  # The same result for every count from 0 to 48. A skip of two only when the count mod 4
+  # is 2 draws a number that was never pushed for hhcurveto and vvcurveto.
+  for count in 0 .. 48:
+    let nums = numberList(count)
+    let hh = shown("0 hmoveto " & nums & "hhcurveto endchar")
+    doAssert hh == foursExpect(count, true), "hhcurveto " & $count & ": " & $hh
+    let vv = shown("0 hmoveto " & nums & "vvcurveto endchar")
+    doAssert vv == foursExpect(count, false), "vvcurveto " & $count & ": " & $vv
+    let curved = shown("0 hmoveto " & nums & "rcurveline endchar")
+    doAssert curved == curveLineExpect(count), "rcurveline " & $count & ": " & $curved
+    let lined = shown("0 hmoveto " & nums & "rlinecurve endchar")
+    doAssert lined == lineCurveExpect(count), "rlinecurve " & $count & ": " & $lined
 
 block accents:
   const Letter = "0 hmoveto 5 hlineto 5 vlineto endchar"

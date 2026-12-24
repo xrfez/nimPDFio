@@ -3,8 +3,8 @@
 ##
 ## A program puts numbers on a stack, and an operator uses those that stand there. Places
 ## count from the last point, so nothing after a damaged operator can be placed: a program
-## stops there. A damaged glyph never raises: what was drawn is kept and
-## `GlyphOutline.incomplete` is set. Hints are passed over.
+## stops there. A reserved operator is marked and skipped. A damaged glyph never raises:
+## what was drawn is kept and `GlyphOutline.incomplete` is set. Hints are passed over.
 
 import std/[algorithm, math, options]
 import ../[geometry, limits]
@@ -254,8 +254,9 @@ func alternatingLines(d: var Drawing, p: var Program, horizontalFirst: bool) =
 
 func firstOfFours(d: var Drawing, p: Program): int =
   ## Returns where the numbers of the four operators below start. They come in groups of
-  ## four, and one more can stand at one end.
-  result = p.count and 2
+  ## four, and one more can stand at one end. Skipping two when the count mod 4 is 2 or 3
+  ## keeps the read of the fourth number inside the stack.
+  result = if p.count mod 4 >= 2: 2 else: 0
   if result > 0 or p.count < 4:
     d.incomplete = true
 
@@ -492,6 +493,7 @@ func run(
 
 func call(d: var Drawing, f: CffFont, p: var Program, isGlobal: bool) =
   ## Runs a subroutine. Their numbers are shifted, so that the shortest ones are all used.
+  ## An empty one returns at once. Running it would mark the outline incomplete.
   let count =
     if isGlobal:
       f.globalSubrCount
@@ -510,13 +512,16 @@ func call(d: var Drawing, f: CffFont, p: var Program, isGlobal: bool) =
       f.globalSubr(index)
     else:
       f.localSubr(p.glyph, index)
-  if bytes.len == 0:
+  # A place at 0 is missing or damaged. An empty subroutine is there and has no bytes:
+  # do not run it, or the empty range marks the outline incomplete.
+  if bytes.a == 0:
     fail("a call of a missing subroutine")
-  if p.depth == MaxDepth:
-    fail("too many calls inside one another")
-  inc p.depth
-  d.run(f, p, bytes)
-  dec p.depth
+  elif bytes.len > 0:
+    if p.depth == MaxDepth:
+      fail("too many calls inside one another")
+    inc p.depth
+    d.run(f, p, bytes)
+    dec p.depth
 
 func draw(d: var Drawing, p: var Program, operator: int) =
   ## Runs an operator that uses up all numbers on the stack.
@@ -593,9 +598,10 @@ func outline*(f: CffFont, glyph: Natural): GlyphOutline {.raises: [].} =
   ## A damaged program is run up to the damage. The outline is then marked `incomplete`, as it
   ## is when an operator has more numbers than it uses, a program does not end as it must, or
   ## an accent or its letter is missing. So is a glyph that passes a limit: 65536 points,
-  ## 1048576 numbers and operators, or subroutines nested 16 deep. The advance is 0 when
-  ## damage hides what the width is based on. Programs of type 1, which a few old fonts have,
-  ## are not read: they give an empty, incomplete outline.
+  ## 1048576 numbers and operators, or subroutines nested 16 deep. An empty subroutine returns
+  ## at once and is not marked; a missing one, or one whose place is damaged, stops the
+  ## program. The advance is 0 when damage hides what the width is based on. Programs of type
+  ## 1, which a few old fonts have, are not read: they give an empty, incomplete outline.
   if glyph < f.glyphCount:
     if f.charstringType == 2:
       var drawing = Drawing(matrix: f.fontMatrix(glyph))
