@@ -9,7 +9,7 @@
 
 import std/[assertions, sequtils, strutils]
 import nimPDFio/limits
-import nimPDFio/codecs/[ascii, decoded, predictor, runlength]
+import nimPDFio/codecs/[ascii, decoded, lzw, predictor, runlength]
 
 const OutputCap = 1 shl 16
 
@@ -65,10 +65,39 @@ proc runLengthEncoded*(data: string): string =
     pos += run
   result.add char(128)
 
+proc lzwEncoded*(data: string): string =
+  ## A code for each byte, without a dictionary. The reader still makes an entry for each, so
+  ## the codes widen as they would, up to a full table.
+  result = ""
+  var held = 0
+  var bits = 0
+  template put(code, width: int) =
+    held = ((held shl width) or code) and 0xffffff
+    bits += width
+    while bits >= 8:
+      bits -= 8
+      result.add char((held shr bits) and 0xff)
+
+  var width = 9
+  put(256, width)
+  for i, c in data:
+    put(ord(c), width)
+    # The first code makes no entry; each later one does. Early change widens one sooner.
+    if width < 12 and 258 + i + 1 >= 1 shl width:
+      inc width
+  put(257, width)
+  put(0, 7)
+
+proc lzwEarly(
+    src: openArray[byte], maxOut: Natural
+): Decoded {.nimcall, raises: [PdfLimitError].} =
+  lzwDecode(src, true, maxOut)
+
 const Codecs* = [
   Codec(name: "ASCIIHex", decode: asciiHexDecode, encode: hexEncoded),
   Codec(name: "ASCII85", decode: ascii85Decode, encode: ascii85Encoded),
   Codec(name: "RunLength", decode: runLengthDecode, encode: runLengthEncoded),
+  Codec(name: "LZW", decode: lzwEarly, encode: lzwEncoded),
 ]
 
 template bytes*(s: string): openArray[byte] =
@@ -248,6 +277,15 @@ proc codecSeeds*(): seq[string] =
   for bits in 0 .. 4:
     result.add char(Codecs.len) & "\x02\x03" & char(bits) & "\x03" & raw
 
+proc checkLateChange(src: openArray[byte]) {.raises: [].} =
+  ## LZW without early change keeps to its cap and its status too.
+  try:
+    let output = lzwDecode(src, false, OutputCap)
+    doAssert output.data.len <= OutputCap, "LZW passed its cap"
+    output.checkFault(src.len)
+  except PdfLimitError:
+    discard
+
 proc checkCodec*(data: openArray[byte]) {.raises: [].} =
   ## Checks the codec that the first byte chooses, with the other bytes as its input. The
   ## number after the decoders' chooses `unpredict`, laid out by the four bytes that follow.
@@ -255,6 +293,8 @@ proc checkCodec*(data: openArray[byte]) {.raises: [].} =
     let choice = int(data[0]) mod (Codecs.len + 1)
     if choice < Codecs.len:
       Codecs[choice].checkDecoder(data.toOpenArray(1, data.high))
+      if Codecs[choice].name == "LZW":
+        checkLateChange(data.toOpenArray(1, data.high))
     elif data.len >= 5:
       let p = fuzzedPredictor([data[1], data[2], data[3], data[4]])
       checkPredictor(data.toOpenArray(5, data.high), p)
