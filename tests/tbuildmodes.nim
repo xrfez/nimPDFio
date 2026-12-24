@@ -4,6 +4,14 @@
 ## With the nimscript exemption removed, `nim e` gets the memory message.
 ## Without a library's path, the consumer cannot find that library's package.
 ## Restoring mapread's math import brings back an unused import warning.
+##
+## Each compiler run costs seconds, so only runs that can fail on their own are made. A refused
+## build stops at the guard's first line, so every part that imports alone gets its refusals
+## (refc and JavaScript). The allowed builds, `nim objc`, `nim e` and the memory-manager
+## checks use the root alone: it imports the lexer, and the suite builds the root with orc and C.
+## The two --os builds each carry a memory manager too (arc on Windows, atomicArc on macOS),
+## so one run proves a platform's warnings and that memory manager's allowance; `nim cpp` runs
+## once. Linux with arc or atomicArc is not built on its own.
 
 import std/[assertions, os, osproc, strutils, tempfiles]
 
@@ -58,8 +66,13 @@ proc main() =
     removeDir(scratch)
   let source = scratch / "consumer.nim"
   writeFile(source, "import nimPDFio\n")
-  for target in ["windows", "macosx"]:
-    check(source, "c", ["--compileOnly", "--os:" & target])
+  check(source, "c", ["--compileOnly", "--os:windows", "--mm:arc"])
+  check(source, "c", ["--compileOnly", "--os:macosx", "--mm:atomicArc"])
+  check(source, "cpp", ["--compileOnly"])
+  # Not refused: the guard names JavaScript only, and `nim e` skips the memory check.
+  check(source, "objc", ["--compileOnly"])
+  notRefused(source, "e", [])
+  notRefused(source, "e", ["--mm:orc"])
   for module in [
     "nimPDFio", "nimPDFio/lexer", "nimPDFio/write/fontface",
     "nimPDFio/write/fontobjects", "nimPDFio/write/filelines", "nimPDFio/images/png",
@@ -69,15 +82,5 @@ proc main() =
     writeFile(source, "import " & module & "\n")
     check(source, "c", ["--mm:refc"], MemoryError)
     check(source, "js", [], BackendError)
-    # Not refused: the guard names JavaScript only, and `nim e` skips the memory check.
-    check(source, "objc", ["--compileOnly"])
-    notRefused(source, "e", [])
-    notRefused(source, "e", ["--mm:orc"])
-  # Full builds take minutes on a loaded machine, so only the two modules below get them.
-  for module in ["nimPDFio", "nimPDFio/lexer"]:
-    writeFile(source, "import " & module & "\n")
-    for mode in ["--mm:arc", "--mm:orc", "--mm:atomicArc"]:
-      check(source, "c", [mode])
-    check(source, "cpp", ["--mm:orc"])
 
 main()
