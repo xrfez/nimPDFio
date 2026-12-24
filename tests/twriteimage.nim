@@ -12,8 +12,10 @@
 ## (savedAndTransformed) and height (wrongOperands). Numbering handles for each document apart let a foreign
 ## handle draw another picture (unknownHandle). A packed string that grows failed
 ## peakIsTwoPictures, and a document that keeps the JPEG bytes failed picturesLeave.
+## Asking for one stored block for pixels or a mask failed pictureAsksForTheLongest
+## with "pixels asked for 65546".
 
-import std/[assertions, os, strutils]
+import std/[assertions, importutils, os, strutils]
 import nimPDFio
 import nimDeflate/[deflate, inflate]
 
@@ -327,6 +329,24 @@ when compileOption("threads"):
     joinThread(worker)
     doc.addPage(Sheet, job.page)
     doAssert "/XObject<</Im1 1 0 R>>" in doc.written().join("\n")
+
+block pictureAsksForTheLongest:
+  # Pixels and a mask reserve every stored block, not one.
+  privateAccess(PdfDocument)
+  const
+    Side = 300
+    Pixels = Side * Side * 3
+    Mask = Side * Side
+  proc longest(bytes: int): int =
+    bytes + 5 * (bytes div 65535 + 1) + 6
+
+  var doc = initPdfDocument()
+  discard doc.addImage(Side, Side, 3, newString(Pixels))
+  doAssert doc.packRoom[0] == 0, "a picture without a mask noted two rooms"
+  doAssert doc.packRoom[1] == longest(Pixels), "pixels asked for " & $doc.packRoom[1]
+  discard doc.addImage(Side, Side, 3, newString(Pixels), newString(Mask))
+  doAssert doc.packRoom[0] == longest(Mask), "mask asked for " & $doc.packRoom[0]
+  doAssert doc.packRoom[1] == longest(Pixels), "pixels asked for " & $doc.packRoom[1]
 
 when declared(getMaxMem):
   proc addNoise() =

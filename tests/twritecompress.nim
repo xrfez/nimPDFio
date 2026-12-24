@@ -5,8 +5,10 @@
 ## the unpacked page alive failed the last block. Ignoring decimal length
 ## widths kept the one-byte saving in lengthDigits from packing. Capping
 ## compression at 7 made level 8 fail with the distinct-level fixture.
+## Asking for the longest stored result for a page failed pageAsksForOneBlock
+## with "page asked for 70016".
 
-import std/[assertions, strutils]
+import std/[assertions, importutils, strutils]
 import nimPDFio
 import nimDeflate/[inflate, deflate]
 
@@ -123,6 +125,23 @@ block sameBytes:
   # Pinned, so that every platform must give these very bytes.
   let pinned = (pdf.len, adler32(pdf.bytesOf))
   doAssert pinned == (1364, 3538033225'u32), "other bytes: " & $pinned
+
+block pageAsksForOneBlock:
+  # A page reserves one stored block, not a second copy of its bytes.
+  privateAccess(PdfDocument)
+  const Bytes = 70_000
+  var doc = initPdfDocument()
+  doc.addPage(Sheet, newString(Bytes))
+  doAssert doc.packRoom[1] == min(Bytes, 65535) + 11,
+    "page asked for " & $doc.packRoom[1]
+  var drawn: Content
+  while drawn.bytes.len <= 65535:
+    drawn.line(0, 0, 1, 1, 1)
+  let drawnBytes = drawn.bytes.len
+  var fromContent = initPdfDocument()
+  fromContent.addPage(Sheet, drawn)
+  doAssert fromContent.packRoom[1] == min(drawnBytes, 65535) + 11,
+    "content page asked for " & $fromContent.packRoom[1]
 
 when declared(getOccupiedMem):
   proc addLargePage() =
