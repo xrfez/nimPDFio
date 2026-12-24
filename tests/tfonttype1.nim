@@ -494,6 +494,38 @@ block namesOfKnownEncodings:
   doAssert not has("ISOLatin1Encoding", 0x80, "Euro")
   doAssert has("ExpertEncoding", 0x30, "zerooldstyle")
 
+block codeNames:
+  # Taking the name from the glyph lost those that the font has no glyph for.
+  let own = parseType1(
+    withEncoding(Filled & "dup 65 /Q put dup 66 /A put\nreadonly def\n"), NoLimit
+  )
+  doAssert own.codeName(65) == "Q" and own.codeName(66) == "A"
+  doAssert own.codeName(67) == "" and own.codeName(255) == ""
+  let standard = parseType1(type1Font(Small), NoLimit)
+  doAssert standard.codeName(32) == "space" and standard.codeName(0) == ""
+
+block cutPrograms:
+  let file = type1Font(Small)
+  let clear = Small.clearText
+  let lastProgram = bytesOf("DD")
+  let past = clear.len + 4 + Small.privateText.rfind(lastProgram) + lastProgram.len
+    # 4 lead bytes
+  var told = 0
+  for length in clear.len ..< past:
+    try:
+      doAssert parseType1(file[0 ..< length], NoLimit).isCut, $length
+      inc told
+    except PdfSyntaxError:
+      discard # nothing is left of the programs
+  doAssert told > 0
+  for length in past .. file.len:
+    doAssert not parseType1(file[0 ..< length], NoLimit).isCut, $length
+  # A dictionary with more room than glyphs is no sign of a cut.
+  doAssert not parseType1(edited(("/CharStrings 5", "/CharStrings 9")), NoLimit).isCut
+  # The first list counts, and is whole.
+  let twice = Small.privateText & Small.charstringsText[0 .. ^60]
+  doAssert not parseType1(withPrivate(twice)[0 .. ^Trailer.len], NoLimit).isCut
+
 block clearKeys:
   proc read(sub, by: string, damaged: varargs[string]): Type1Font =
     doAssert sub in Small.clearText, sub

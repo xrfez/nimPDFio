@@ -129,11 +129,23 @@ func data*(f: SfntFont): lent string {.inline.} =
   ## The whole font file.
   f.data
 
-func claimedRange(f: SfntFont, entry: int): Slice[int64] =
+func claimedRange(data: string, entry: int): Slice[int64] =
   ## Returns where a table lies by its directory entry, even if the file is shorter.
-  let file = 0 .. f.data.high
-  let start = u32At(f.data, file, entry + 8)
-  result = start .. start + u32At(f.data, file, entry + 12) - 1
+  let file = 0 .. data.high
+  let start = u32At(data, file, entry + 8)
+  result = start .. start + u32At(data, file, entry + 12) - 1
+
+func tableRange(data: string, tables: Table[string, int], tag: string): Slice[int] =
+  let entry = tables.getOrDefault(tag, -1)
+  if entry < 0:
+    result = 0 .. -1
+  else:
+    let claimed = claimedRange(data, entry)
+    if claimed.b >= data.len:
+      raise syntaxError(
+        entry, "font table " & escape(tag) & " runs past the end of the file"
+      )
+    result = int(claimed.a) .. int(claimed.b)
 
 func tableRange*(f: SfntFont, tag: string): Slice[int] =
   ## Returns where the table lies in `data`, ready for `toOpenArrayByte`. The range is empty
@@ -141,31 +153,22 @@ func tableRange*(f: SfntFont, tag: string): Slice[int] =
   ##
   ## Raises `PdfSyntaxError` when the table runs past the end of the file, also for one that
   ## `parseSfnt` read as far as it goes.
-  let entry = f.tables.getOrDefault(tag, -1)
-  if entry < 0:
-    result = 0 .. -1
-  else:
-    let claimed = f.claimedRange(entry)
-    if claimed.b >= f.data.len:
-      raise syntaxError(
-        entry, "font table " & escape(tag) & " runs past the end of the file"
-      )
-    result = int(claimed.a) .. int(claimed.b)
+  tableRange(f.data, f.tables, tag)
 
 func remainingRange(f: SfntFont, start: int64): Slice[int] =
   ## Returns what the file has of a table that runs past its end: the bytes from `start` to
   ## the next table or, without one, to the end of the file.
   result = int(start) .. f.data.high
   for entry in f.tables.values:
-    let other = f.claimedRange(entry)
+    let other = claimedRange(f.data, entry)
     if other.a > start and other.len > 0:
       result.b = int(min(result.b, other.a - 1))
 
 func presentPart*(f: SfntFont, tag: string): tuple[table: Slice[int], cut: bool] =
   ## Returns where the table lies in the file, and whether the file ends before the table does.
   let entry = f.tables.getOrDefault(tag, -1)
-  if entry >= 0 and f.claimedRange(entry).b >= f.data.len:
-    result = (f.remainingRange(f.claimedRange(entry).a), true)
+  if entry >= 0 and claimedRange(f.data, entry).b >= f.data.len:
+    result = (f.remainingRange(claimedRange(f.data, entry).a), true)
   else:
     result = (f.tableRange(tag), false)
 
@@ -201,15 +204,28 @@ func checkVersion(data: string, start: int64) =
   else:
     raise syntaxError(int(start), "not a TrueType or OpenType font")
 
-proc readDirectory(f: var SfntFont, start: int64) =
-  checkVersion(f.data, start)
-  let file = 0 .. f.data.high
-  let count = u16At(f.data, file, start + 4)
+func readDirectory(data: string, start: int64): Table[string, int] =
+  ## Finds where the entry of each table stands.
+  checkVersion(data, start)
+  let file = 0 .. data.high
+  let count = u16At(data, file, start + 4)
   requireBytes(file, start + 12, 16 * count)
   for i in 0 ..< count:
     let entry = int(start) + 12 + 16 * i
     # The first of two entries with the same tag counts.
-    discard f.tables.hasKeyOrPut(f.data[entry ..< entry + 4], entry)
+    discard result.hasKeyOrPut(data[entry ..< entry + 4], entry)
+
+func cffTable*(data: string): Slice[int] =
+  ## Returns where the CFF program of a font file lies in `data`, empty when it has none. Of
+  ## a collection, that of the first font. Only the table directory is read, as a PDF may
+  ## hold a font file that has no other table. A "CFF2" table counts too.
+  ##
+  ## Raises `PdfSyntaxError` for a damaged directory and a table that runs past the end of
+  ## the file, and `PdfUnsupportedError` for the files that `parseSfnt` does not read.
+  let tables = readDirectory(data, findFont(data, 0).start)
+  result = tableRange(data, tables, "CFF ")
+  if result.len == 0:
+    result = tableRange(data, tables, "CFF2")
 
 proc readHead(f: var SfntFont) =
   let head = f.requiredTable("head")
@@ -532,7 +548,7 @@ proc parseSfnt*(data: sink string, maxGlyphs: Natural, index: Natural = 0): Sfnt
   ## file.
   let (start, count) = findFont(data, index)
   result = SfntFont(data: ensureMove(data), fontCount: count)
-  result.readDirectory(start)
+  result.tables = readDirectory(result.data, start)
   result.readHead()
   result.readGlyphCount(maxGlyphs)
   result.readHorizontal()

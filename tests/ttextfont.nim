@@ -7,11 +7,10 @@
 ##   (simplefont.nim:150).
 ## codesOfAnotherFont: size of a code (font.nim:148); value of a code (font.nim:148).
 ## standardFont: a standard font has its own encoding (simplefont.nim:59).
-## embeddedSymbolFonts: an embedded Symbol or ZapfDingbats keeps its own, guessed
-##   (simplefont.nim:59); not stated when embedded (simplefont.nim:65).
+## cells: an embedded Symbol or ZapfDingbats keeps its own, guessed; not stated when
+##   embedded (simplefont.nim, `defaultEncoding`).
 ## nameLikeAStandardFont: widths of a font named alike noted (simplefont.nim:189).
-## type1OwnEncoding: OpenType only (fontprogram.nim:79); likely name is a guess
-##   (simplefont.nim:248).
+## type1DamagedProgram: likely name is a guess (simplefont.nim, `guessTexts`).
 ## macTableByName: Mac byte only without a name (fontprogram.nim:191); by code only
 ##   without a named base (simplefont.nim:218).
 ## oneCharacterForOneGlyph: whole name known (fontprogram.nim:138); one character a name
@@ -98,6 +97,8 @@ import nimPDFio/text/font
 import ./fuzz/[fdocpages, ftextfont]
 from ./fuzz/ffontsfnt import
   FontTable, be16, be32, cmapSegments, cmapTable, fontFile, postTable, requiredTables
+from ./fuzz/ffontcff import cffFont, cidFont
+from ./fuzz/ffonttype1 import smallFont, type1Font
 
 # Files and programs
 
@@ -245,15 +246,15 @@ block standardSymbolFonts:
   changed.says(65, "\u2701", tsEncoding)
 
 block embeddedSymbolFonts:
-  # Embedded, and its program unreadable: Symbol's and ZapfDingbats' own letters still
-  # stand, guessed rather than stated, and the widths follow their names.
+  # Embedded, and its program unreadable, which is as if there were none: Symbol's and
+  # ZapfDingbats' own letters stand, and the widths follow their names.
   let symbol = loaded(
     "<</Subtype/Type1/BaseFont/Symbol/FontDescriptor<</FontFile 2 0 R>>>>",
     [streamOf("%!PS-AdobeFont-1.0")],
   )
-  symbol.says(0x41, "\u0391", tsGuessed)
-  symbol.says(0x42, "\u0392", tsGuessed)
-  symbol.says(0x27, "\u220B", tsGuessed)
+  symbol.says(0x41, "\u0391", tsEncoding)
+  symbol.says(0x42, "\u0392", tsEncoding)
+  symbol.says(0x27, "\u220B", tsEncoding)
   symbol.wide(0x41, 0.722)
   symbol.wide(0x27, 0.439)
   symbol.lacksParts({fpProgram, fpWidths})
@@ -261,7 +262,7 @@ block embeddedSymbolFonts:
     "<</Subtype/Type1/BaseFont/ZapfDingbats/FontDescriptor<</FontFile 2 0 R>>>>",
     [streamOf("%!PS-AdobeFont-1.0")],
   )
-  dingbats.says(33, "\u2701", tsGuessed)
+  dingbats.says(33, "\u2701", tsEncoding)
   dingbats.wide(33, 0.974)
   dingbats.lacksParts({fpProgram, fpWidths})
 
@@ -283,11 +284,11 @@ block widthsBeforeMetrics:
   font.lacksParts({fpProgram})
 
 block type1Program:
-  # Its text and widths are there although the program is not read.
+  # Its text and widths are there although its glyphs are not told.
   let font = loaded(
     "<</Subtype/MMType1/BaseFont/Map_367" & Letters & Widths &
       "/FontDescriptor<</Flags 32/FontFile 2 0 R>>>>",
-    [streamOf("%!PS-AdobeFont")],
+    [streamOf(type1Font(smallFont()))],
   )
   doAssert font.kind == ftMmType1 and font.embedded
   font.says(66, "é", tsEncoding)
@@ -295,8 +296,8 @@ block type1Program:
   font.lacks(66, gsUnsupported)
   font.lacksParts({fpProgram})
 
-block type1OwnEncoding:
-  # The program has an encoding of its own, so that the standard one is a guess.
+block type1DamagedProgram:
+  # A program that cannot be read has no encoding: the standard one is a guess.
   let latin = loaded(
     "<</Subtype/Type1/BaseFont/Map/FontDescriptor<</FontFile3 2 0 R/Flags 32>>" &
       "/Encoding<</Differences[66/eacute]>>" & Widths & ">>",
@@ -304,7 +305,7 @@ block type1OwnEncoding:
   )
   latin.says(65, "A", tsGuessed)
   latin.says(66, "é", tsEncoding)
-  latin.lacks(65, gsUnsupported)
+  latin.lacks(65, gsDamaged)
 
 # TrueType with names
 
@@ -659,7 +660,8 @@ block openTypeFile:
   let dict = trueType(Letters & Widths, file = "/FontFile3 2 0 R")
   let file = program([(3, 1, run(0x41, 9))])
   loaded(dict, [streamOf(file, "/Subtype/OpenType")]).draws(65, 9)
-  loaded(dict, [streamOf(file, "/Subtype/Type1C")]).lacks(65, gsUnsupported)
+  # The bytes say what it is, not the /Subtype.
+  loaded(dict, [streamOf(file, "/Subtype/Type1C")]).draws(65, 9)
 
 block unknownKind:
   let file = streamOf(program([(3, 1, run(0x41, 9))]))
@@ -1279,22 +1281,21 @@ block damagedCompositeProgram:
     doAssert font.embedded == (why != gsNotEmbedded)
 
 block cffPrograms:
-  # A CFF program in a file with tables: its glyph numbers are not told.
-  let wrapped = streamOf(
-    fontFile(requiredTables() & (tag: "CFF ", bytes: "\1\0\4\1"), version = "OTTO"),
-    "/Subtype/OpenType",
-  )
-  let cut = streamOf(
-    fontFile(requiredTables() & (tag: "CFF ", bytes: "\1\0\4\1"), "OTTO")[0 .. ^2],
-    "/Subtype/OpenType",
-  )
-  for file in [wrapped, cut, streamOf("\1\0\4\1", "/Subtype/CIDFontType0C")]:
+  # A CFF program, bare or in a file with tables: its glyph numbers are not told.
+  let cff = cffFont(cidFont())
+  let file = fontFile(requiredTables() & (tag: "CFF ", bytes: cff & "\0"), "OTTO")
+  let cut = file[0 .. file.rfind(cff) + cff.high]
+  for (file, why) in {
+    streamOf(file, "/Subtype/OpenType"): gsUnsupported,
+    streamOf(cut, "/Subtype/OpenType"): gsDamaged,
+    streamOf(cff, "/Subtype/CIDFontType0C"): gsUnsupported,
+  }:
     let font = loaded(
       composite("/W[1[500]]").replace("Type2", "Type0").replace("File2", "File3"),
       [file],
     )
     doAssert font.kind == ftCidType0 and font.embedded
-    font.lacks(pair(1), gsUnsupported)
+    font.lacks(pair(1), why)
     font.wide(pair(1), 0.5)
     font.lacksParts({fpProgram})
 

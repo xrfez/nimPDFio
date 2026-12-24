@@ -337,6 +337,23 @@ block tableBytes:
   let empty = font.tableRange("CFF ")
   doAssert font.data.toOpenArrayByte(empty.a, empty.b).len == 0
 
+block cffTables:
+  # No other table is needed. "CFF " comes before "CFF2".
+  let both = @[
+    (tag: "CFF2", bytes: "newer"),
+    (tag: "CFF ", bytes: "plain"),
+    (tag: "head", bytes: ""),
+  ]
+  for (tables, bytes) in {
+    both: "plain", both[0 .. 0]: "newer", both[2 .. 2]: "", requiredTables(): ""
+  }:
+    for file in [fontFile(tables, "OTTO"), collection([tables, requiredTables()])]:
+      doAssert file[cffTable(file)] == bytes, bytes
+  let file = fontFile(both[1 .. 1], "OTTO")
+  for damaged in [file[0 ..< file.len - 4], file[0 .. 20], "", "OTTO", "nonsense"]:
+    doAssertRaises PdfSyntaxError:
+      discard cffTable(damaged)
+
 block overlappingAndRepeatedTables:
   # A table laid over head reads the same bytes.
   let file = fontFile(requiredTables() & (tag: "glyf", bytes: "12345678"))

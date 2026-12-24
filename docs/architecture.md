@@ -120,7 +120,7 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5 and SHA-2 from checks
 - `src/nimPDFio/text/font.nim` tells the text, width, glyph and shape of each code of a shown text.
 - `src/nimPDFio/text/simplefont.nim` loads fonts whose codes are single bytes.
 - `src/nimPDFio/text/compositefont.nim` loads fonts whose codes lead through a character map.
-- `src/nimPDFio/text/fontprogram.nim` finds glyphs in the font program that a file holds.
+- `src/nimPDFio/text/fontprogram.nim` reads the font program that a file holds: its kind, its encoding and its glyphs.
 - `src/nimPDFio/text/charmaps.nim` loads the character maps that a font refers to.
 - `src/nimPDFio/text/cidvalues.nim` reads the width lists of a composite font.
 - `src/nimPDFio/text/fontparts.nim` holds what the font modules share.

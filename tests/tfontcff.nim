@@ -192,6 +192,48 @@ block encodingFormats:
     doAssert supplemented.glyphOf(byte('z')) == 2
     doAssert supplemented.glyphOf(0xFF) == 4
 
+block codeNames:
+  # Taking the name from the glyph lost those that the font has no glyph for.
+  var parts = namedFont()
+  parts.encoding = "\0\4ABab\0"
+  let own = parsed(parts)
+  doAssert own.codeName(byte('B')) == "B" and own.codeName(byte('a')) == "alpha"
+  doAssert own.codeName(byte('C')) == ""
+  parts.encoding = "\x80\1A\3" & "z" & be16(35) & "A" & be16(392) & "q" & be16(36)
+  let supplemented = parsed(parts, "Encoding")
+  doAssert supplemented.codeName(byte('z')) == "B"
+  doAssert supplemented.codeName(byte('A')) == "beta"
+  doAssert supplemented.codeName(byte('q')) == "C" # it has no such glyph
+  parts.encoding = ""
+  let standard = parsed(parts)
+  doAssert standard.codeName(byte('C')) == "C" and standard.codeName(0) == ""
+  doAssert parsed(cidFont()).codeName(byte('A')) == ""
+  # A charset that ends early names no more glyphs, so that their codes have none.
+  parts.charset = "\x09"
+  parts.encoding = "\0\1A"
+  doAssert parsed(parts, "charset").codeName(byte('A')) == ""
+  parts.charset = namedFont().charset
+  for (length, told) in {127: true, 128: false}:
+    parts.strings[0] = repeat('x', length)
+    parts.encoding = "\0\3ABa"
+    doAssert (parsed(parts).codeName(byte('a')).len > 0) == told
+
+block cutPrograms:
+  let parts = namedFont()
+  let file = cffFont(parts)
+  let index = cffIndex(parts.charstrings)
+  let past = file.find(index) + index.len
+  var told = 0
+  for length in 0 ..< past:
+    try:
+      doAssert parseCff(file[0 ..< length], NoLimit).isCut, $length
+      inc told
+    except PdfSyntaxError:
+      discard # nothing is left of the programs
+  doAssert told > 0
+  for length in past .. file.len:
+    doAssert not parseCff(file[0 ..< length], NoLimit).isCut, $length
+
 block numberForms:
   var parts = namedFont()
   proc defaultWidth(bytes: string): float64 =

@@ -129,7 +129,7 @@ proc compositeFont(r: var PdfReader, state: var Loading, dict: PdfDict): PdfFont
 proc loadFont*(r: var PdfReader, value: sink PdfObject): PdfFont =
   ## Loads the font that `value` is or refers to, as found under /Font in a page's
   ## resources. Load a font once and keep it: this reads its whole font program, and the
-  ## font holds the bytes of a TrueType program from then on.
+  ## font holds the bytes of the program from then on.
   ##
   ## Raises `PdfValueError` when there is no dictionary, and `PdfLimitError` when a part
   ## exceeds a limit. A composite font whose codes cannot be told apart raises too:
@@ -163,8 +163,9 @@ func nextCode*(font: PdfFont, text: openArray[byte], pos: int): CmapCode =
     result = CmapCode(value: uint32(text[pos]), size: 1, valid: true)
 
 func text*(font: PdfFont, code: CmapCode): CodeText =
-  ## The Unicode text of a code, and where it comes from: /ToUnicode, else an encoding the
-  ## file names, else a guess from the font's kind or from its program.
+  ## The Unicode text of a code, and where it comes from: /ToUnicode, else an encoding that
+  ## the file names or an embedded Type 1 or CFF program has, else a guess from the font's
+  ## kind or from its program.
   if font.composite:
     result = font.parts.text(code)
   elif code.isByte:
