@@ -80,9 +80,15 @@ proc countForm(p: var Interpreter, form: Form, limits: PdfLimits) =
   p.contentBytes += form.content.len
 
 proc runForm(
-    p: var Interpreter, r: var PdfReader, layers: PdfLayers, form: Form, rule: VisId
+    p: var Interpreter,
+    r: var PdfReader,
+    layers: PdfLayers,
+    form: Form,
+    caller: var Resources,
+    rule: VisId,
 ) =
   ## Draws a form that shows by `rule`. The state after it is the one before it.
+  ## A form without its own dictionary uses `caller`, and does not keep those names.
   let
     marks = p.painter.marks.beginForm(p.painter.builder, rule)
     floor = p.painter.beginForm(r.limits)
@@ -94,7 +100,10 @@ proc runForm(
   form.running = true
   inc p.formDepth
   form.content.rewind()
-  p.run(r, layers, form.resources[], form.content)
+  if form.resources == nil:
+    p.run(r, layers, caller, form.content)
+  else:
+    p.run(r, layers, form.resources[], form.content)
   dec p.formDepth
   form.running = false
   p.section = section
@@ -102,7 +111,11 @@ proc runForm(
   p.painter.marks.endForm(marks)
 
 proc drawForm(
-    p: var Interpreter, r: var PdfReader, layers: PdfLayers, id: PdfRef
+    p: var Interpreter,
+    r: var PdfReader,
+    layers: PdfLayers,
+    id: PdfRef,
+    caller: var Resources,
 ): bool =
   ## False when an entry of the form is left out.
   let form = p.forms.form(r, id)
@@ -120,7 +133,7 @@ proc drawForm(
         Always
       else:
         p.ruleOf(r, layers, form.mark)
-    p.runForm(r, layers, form, rule)
+    p.runForm(r, layers, form, caller, rule)
     result = not form.faulty
 
 proc placeObject(
@@ -133,7 +146,7 @@ proc placeObject(
     p.painter.tell(dfImage)
     result = true
   of xkForm:
-    result = p.drawForm(r, layers, placed.id)
+    result = p.drawForm(r, layers, placed.id, res)
   of xkUnknown:
     result = false
 
@@ -375,7 +388,7 @@ proc drawList*(r: var PdfReader, page: PdfPage, layers = PdfLayers()): PageDrawi
   var p = Interpreter(
     painter:
       initPainter(pageBox(page.cropBox), initVisibility(layers, budget), r.limits),
-    forms: initForms(resources, budget),
+    forms: initForms(budget),
   )
   var content = p.readContent(r, page.contents)
   p.contentBytes = content.len

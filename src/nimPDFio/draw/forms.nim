@@ -12,6 +12,8 @@ type
     matrix*: Matrix
     box*: Option[PdfBox] ## The clip, in the units of the content.
     resources*: ref Resources
+      ## Nil when the form has no `/Resources`. Names are then the caller's, at each
+      ## drawing, and are not kept here.
     content*: ContentScanner
     mark*: LayerMark ## Its value is null for a form that belongs to no layer.
     grouped*: bool ## It is a transparency group.
@@ -20,14 +22,13 @@ type
     running*: bool ## Set by the caller while it draws this form.
 
   Forms* = object ## The forms of a page. Construct with `initForms`.
-    pageResources: ref Resources
     budget: ValueBudget
     known: Table[PdfRef, Form]
     shared: Table[PdfRef, ref Resources] ## Many forms can name one large dictionary.
 
-func initForms*(pageResources: ref Resources, budget: ValueBudget): Forms =
-  ## A form without resources uses `pageResources`.
-  Forms(pageResources: pageResources, budget: budget)
+func initForms*(budget: ValueBudget): Forms =
+  ## A form without resources uses those of the content that draws it.
+  Forms(budget: budget)
 
 proc readNumbers[N: static int](
     forms: Forms, r: var PdfReader, value: PdfObject
@@ -73,7 +74,6 @@ proc readBox(forms: Forms, r: var PdfReader, form: Form, dict: PdfDict) =
 proc readResources(
     forms: var Forms, r: var PdfReader, form: Form, dict: PdfDict, id: PdfRef
 ) =
-  form.resources = forms.pageResources
   let entry = dict.getOrDefault("Resources")
   if entry.kind == pkRef and entry.refVal in forms.shared:
     form.resources = forms.shared.getOrDefault(entry.refVal)

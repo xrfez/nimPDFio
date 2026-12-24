@@ -60,7 +60,9 @@ starts with the graphics state in force and its own `/Matrix`. Whatever it chang
 leaves open ends with it, and a `Q` in it cannot undo a `q` of the page.
 
 - Names are looked up in the form's `/Resources`. A form without that entry uses those of
-  the page.
+  the content that draws it, looked up again at each drawing. Two callers can therefore
+  find two different things under one name. A dictionary that is present but lacks a name
+  does not take that name from the caller.
 - `/BBox` is a clip of the list, `ckRect`, as long as its sides are upright on the page.
   When the form is turned or slanted by another angle, `dfClip` tells that the clip is
   missing.

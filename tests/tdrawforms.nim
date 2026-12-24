@@ -6,6 +6,7 @@
 ## stateOfItsOwn: the state restored, `Q` that stops at the form, `BX` and `BI` of their own
 ## pathsCut: a path left open before a form and at its end
 ## ownResources, sharedResources: whose names count, and one dictionary read once
+## callerResources: a form without resources used the page's /Box, so the square was black
 ## faultyEntries: each entry of the wrong kind
 ## drawsItself: the form that is running
 ## unreadableForm: the content that cannot be unpacked
@@ -136,10 +137,12 @@ block ownResources:
     Grey = "/Resources<</ColorSpace<</C/DeviceGray>>/XObject<</F1 9 0 R>>>>"
     Set = "/C cs 0.2 0.4 1 sc 0 0 m 1 1 l f"
     Rgb = "fill 51,102,255: 0 0 m 1 1 l"
-  # Without resources of its own a form uses those of the page, at any depth.
+  # Without resources of its own a form uses those of the content that draws it.
   page("/F0 Do", [form(Set)], more = Red).check([Rgb])
   page("/F0 Do", [form(Set, Whole & "/Resources null")], more = Red).check([Rgb])
-  page("/F0 Do", [form("/F1 Do", Whole & Grey), form(Set)], more = Red).check([Rgb])
+  page("/F0 Do", [form("/F1 Do", Whole & Grey), form(Set)], more = Red).check(
+    ["fill 255,255,255: 0 0 m 1 1 l"]
+  )
   # With some, nothing of the page's counts.
   page("/F0 Do", [form(Set, Whole & Grey)], more = Red).check(
     ["fill 255,255,255: 0 0 m 1 1 l"]
@@ -148,6 +151,76 @@ block ownResources:
     [Rgb],
     "1 damaged operators", # The name is unknown, and three numbers are read as RGB.
   )
+
+block callerResources:
+  # A form without /Resources takes the names of whoever draws it, at that drawing.
+  # The page's /Box is black. A caller with its own /Box draws the other colour.
+  const
+    Square = "0 0 1 1 re f"
+    Red = "fill 255,0,0: 0 0 m 1 0 l 1 1 l 0 1 l h"
+    Blue = "fill 0,0,255: 0 0 m 1 0 l 1 1 l 0 1 l h"
+    Black = "fill 0,0,0: 0 0 m 1 0 l 1 1 l 0 1 l h"
+    RedBox = form("1 0 0 rg " & Square)
+    BlueBox = form("0 0 1 rg " & Square)
+    BlackBox = form("0 g " & Square)
+    Bare = form("/Box Do")
+  proc draw(content, resources: string, forms: openArray[string]): PageDrawing =
+    var r = openPdf(pageFile([content], resources, forms))
+    result = r.drawList(r.page(r.readPages, 0))
+
+  # From the page: the page is the caller.
+  draw("/F0 Do", "<</XObject<</F0 8 0 R/Box 9 0 R>>>>", [Bare, BlackBox]).check([Black])
+  # From a form that has its own /Box. The page's black square must not win.
+  draw(
+    "/F0 Do",
+    "<</XObject<</F0 8 0 R/Box 11 0 R>>>>",
+    [
+      form("/In Do", Whole & "/Resources<</XObject<</Box 10 0 R/In 9 0 R>>>>"), Bare,
+      RedBox, BlackBox,
+    ],
+  )
+    .check([Red])
+  # Two callers of one form, one name, two squares. The page's /Box is neither.
+  draw(
+    "/F0 Do /F1 Do",
+    "<</XObject<</F0 8 0 R/F1 9 0 R/Box 13 0 R>>>>",
+    [
+      form("/In Do", Whole & "/Resources<</XObject<</Box 11 0 R/In 10 0 R>>>>"),
+      form("/In Do", Whole & "/Resources<</XObject<</Box 12 0 R/In 10 0 R>>>>"),
+      Bare,
+      RedBox,
+      BlueBox,
+      BlackBox,
+    ],
+  )
+    .check([Red, Blue])
+  # Three deep: the middle form has no dictionary, so the inner one still sees the outer.
+  draw(
+    "/F0 Do",
+    "<</XObject<</F0 8 0 R/Box 12 0 R>>>>",
+    [
+      form(
+        "/Mid Do", Whole & "/Resources<</XObject<</Box 11 0 R/Mid 9 0 R/In 10 0 R>>>>"
+      ),
+      form("/In Do"),
+      Bare,
+      RedBox,
+      BlackBox,
+    ],
+  )
+    .check([Red])
+  # A dictionary that is present but lacks the name does not borrow it.
+  draw(
+    "/F0 Do",
+    "<</XObject<</F0 8 0 R/Box 11 0 R>>>>",
+    [
+      form("/In Do", Whole & "/Resources<</XObject<</Box 10 0 R/In 9 0 R>>>>"),
+      form("/Box Do", Whole & "/Resources<<>>"),
+      RedBox,
+      BlackBox,
+    ],
+  )
+    .check([], "1 damaged operators")
 
 block sharedResources:
   # Reading the 1,000 states again for each form would take over 100,000 values.
