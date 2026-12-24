@@ -8,18 +8,11 @@
 
 import std/[algorithm, math, options]
 import ../[geometry, limits]
-import ./[cff, encodings, outline, sfntcmap]
+import ./[cff, encodings, glyphdrawing, outline, sfntcmap]
 
 export GlyphOutline
 
 const
-  # What one outline may hold. They bound the time and memory that a font can ask for.
-  MaxPoints = 65536 ## As many as the outline of a TrueType glyph can have.
-  MaxSteps = 1 shl 20 ## Numbers and operators. More than `MaxPoints` points need.
-  MaxDepth = 16
-    ## Subroutines inside one another. The format allows 10, but fonts with more exist, and
-    ## FreeType runs 16.
-  MaxNumbers = 48 ## On the stack. The format allows no more.
   MaxStored = 32 ## Numbers that a program can put aside.
   NumberLimit = 32768.0 ## No number is farther from 0. The format has no larger ones.
 
@@ -76,31 +69,17 @@ const
   OpHflex1 = OpEscape shl 8 or 36
   OpFlex1 = OpEscape shl 8 or 37
 
-type
-  Drawing = object ## What the program of a glyph and those of its parts share.
-    path: Path
-    matrix: Matrix ## From the units of the programs to em units.
-    isOpen: bool ## Whether the last contour can go on.
-    incomplete: bool
-    pointsLeft: int = MaxPoints
-    stepsLeft: int = MaxSteps
-
-  Program = object ## The state of one glyph's program.
-    glyph: int ## Says which local subroutines the program calls.
-    isPart: bool ## Whether another glyph's program asked for this glyph.
-    numbers: array[MaxNumbers, float64]
-    count: int ## Of the numbers on the stack.
-    stored: array[MaxStored, float64]
-    x, y: float64 ## The last point.
-    stems: int ## Each has a bit in the masks.
-    widthPassed: bool ## Whether an operator came that can have the width before it.
-    width: Option[float64] ## As the program has it: how far from the nominal width.
-    depth: int ## Subroutines that are running.
-    ended: bool
-
-proc fail(problem: string) {.noinline, noreturn.} =
-  ## Stops the program. `runGlyph` keeps what it drew.
-  raise syntaxError(0, "charstring with " & problem)
+type Program = object ## The state of one glyph's program.
+  glyph: int ## Says which local subroutines the program calls.
+  isPart: bool ## Whether another glyph's program asked for this glyph.
+  numbers: array[MaxNumbers, float64]
+  count: int ## Of the numbers on the stack.
+  stored: array[MaxStored, float64]
+  stems: int ## Each has a bit in the masks.
+  widthPassed: bool ## Whether an operator came that can have the width before it.
+  width: Option[float64] ## As the program has it: how far from the nominal width.
+  depth: int ## Subroutines that are running.
+  ended: bool
 
 # The stack
 
@@ -139,52 +118,6 @@ func takeWidth(p: var Program, isThere: bool): int =
     result = 1
   p.widthPassed = true
 
-# Drawing
-
-func addSegment(d: var Drawing, p: Program, verb: PathVerb, points: openArray[Point]) =
-  ## Adds a line or curve. The first one after a move starts a contour at the last point.
-  let needed = points.len + ord(not d.isOpen)
-  if needed > d.pointsLeft:
-    fail("too many points")
-  for point in points:
-    if not point.isFinite:
-      fail("a point out of range")
-  if not d.isOpen:
-    let start = d.matrix.apply(p.x, p.y)
-    if not start.isFinite:
-      fail("a start out of range")
-    d.path.verbs.add pvMove
-    d.path.points.add start
-    d.isOpen = true
-  d.path.verbs.add verb
-  d.path.points.add points
-  d.pointsLeft -= needed
-
-func closeContour(d: var Drawing) =
-  if d.isOpen:
-    d.path.verbs.add pvClose
-    d.isOpen = false
-
-func lineBy(d: var Drawing, p: var Program, dx, dy: float64) =
-  d.addSegment(p, pvLine, [d.matrix.apply(p.x + dx, p.y + dy)])
-  p.x += dx
-  p.y += dy
-
-func curveBy(d: var Drawing, p: var Program, dx1, dy1, dx2, dy2, dx3, dy3: float64) =
-  ## Draws a curve. Each distance is from the point before.
-  let
-    x1 = p.x + dx1
-    y1 = p.y + dy1
-    x2 = x1 + dx2
-    y2 = y1 + dy2
-    x3 = x2 + dx3
-    y3 = y2 + dy3
-  d.addSegment(
-    p, pvCubic, [d.matrix.apply(x1, y1), d.matrix.apply(x2, y2), d.matrix.apply(x3, y3)]
-  )
-  p.x = x3
-  p.y = y3
-
 # The operators that draw. When there are too many numbers, those are used that FreeType
 # uses, and the outline is marked.
 
@@ -193,64 +126,34 @@ func moveBy(d: var Drawing, p: var Program, operator: int) =
   let used = if operator == OpRmoveto: 2 else: 1
   if p.count > used + p.takeWidth(p.count > used):
     d.incomplete = true
-  d.closeContour()
-  if operator != OpHmoveto:
-    p.y += p.pop
-  if operator != OpVmoveto:
-    p.x += p.pop
-
-func lines(d: var Drawing, p: var Program, first, count: int) =
-  ## Draws `count` lines with the numbers from `first` on.
-  for i in 0 ..< count:
-    d.lineBy(p, p.numbers[first + 2 * i], p.numbers[first + 2 * i + 1])
-
-func curves(d: var Drawing, p: var Program, first, count: int) =
-  ## Draws `count` curves with the numbers from `first` on.
-  for i in 0 ..< count:
-    let at = first + 6 * i
-    d.curveBy(
-      p,
-      p.numbers[at],
-      p.numbers[at + 1],
-      p.numbers[at + 2],
-      p.numbers[at + 3],
-      p.numbers[at + 4],
-      p.numbers[at + 5],
-    )
+  let dy = if operator == OpHmoveto: 0.0 else: p.pop
+  let dx = if operator == OpVmoveto: 0.0 else: p.pop
+  d.moveTo(d.x + dx, d.y + dy)
 
 func linesAndCurves(d: var Drawing, p: var Program, operator: int) =
   ## Runs the operators whose numbers are all pairs of x and y.
   var used = 0
   case operator
   of OpRlineto:
-    d.lines(p, 0, p.count div 2)
     used = p.count div 2 * 2
+    d.lines(p.numbers.toOpenArray(0, used - 1))
   of OpRrcurveto:
-    d.curves(p, 0, p.count div 6)
     used = p.count div 6 * 6
+    d.curves(p.numbers.toOpenArray(0, used - 1))
   of OpRcurveline:
     p.need 2
-    let count = (p.count - 2) div 6
-    d.curves(p, 0, count)
-    d.lines(p, 6 * count, 1)
-    used = 6 * count + 2
+    let line = (p.count - 2) div 6 * 6
+    used = line + 2
+    d.curves(p.numbers.toOpenArray(0, line - 1))
+    d.lines(p.numbers.toOpenArray(line, used - 1))
   else: # OpRlinecurve
     p.need 6
-    let count = (p.count - 6) div 2
-    d.lines(p, 0, count)
-    d.curves(p, 2 * count, 1)
-    used = 2 * count + 6
+    let curve = (p.count - 6) div 2 * 2
+    used = curve + 6
+    d.lines(p.numbers.toOpenArray(0, curve - 1))
+    d.curves(p.numbers.toOpenArray(curve, used - 1))
   if used < p.count:
     d.incomplete = true
-
-func alternatingLines(d: var Drawing, p: var Program, horizontalFirst: bool) =
-  var horizontal = horizontalFirst
-  for i in 0 ..< p.count:
-    if horizontal:
-      d.lineBy(p, p.numbers[i], 0)
-    else:
-      d.lineBy(p, 0, p.numbers[i])
-    horizontal = not horizontal
 
 func firstOfFours(d: var Drawing, p: Program): int =
   ## Returns where the numbers of the four operators below start. They come in groups of
@@ -275,33 +178,10 @@ func straightCurves(d: var Drawing, p: var Program, horizontal: bool) =
       dy = p.numbers[at + 2]
       last = p.numbers[at + 3]
     if horizontal:
-      d.curveBy(p, along, aside, dx, dy, last, 0)
+      d.curveBy(along, aside, dx, dy, last, 0)
     else:
-      d.curveBy(p, aside, along, dx, dy, 0, last)
+      d.curveBy(aside, along, dx, dy, 0, last)
     aside = 0
-    at += 4
-
-func turningCurves(d: var Drawing, p: var Program, horizontalFirst: bool) =
-  ## Draws curves that start horizontal and end vertical, or the other way round, in turn.
-  ## One more number after them moves the last handle to the side.
-  var at = d.firstOfFours(p)
-  var horizontal = horizontalFirst
-  while at + 4 <= p.count:
-    let
-      along = p.numbers[at]
-      dx = p.numbers[at + 1]
-      dy = p.numbers[at + 2]
-      last = p.numbers[at + 3]
-      aside =
-        if p.count - at == 5:
-          p.numbers[at + 4]
-        else:
-          0.0
-    if horizontal:
-      d.curveBy(p, along, 0, dx, dy, aside, last)
-    else:
-      d.curveBy(p, 0, along, dx, dy, last, aside)
-    horizontal = not horizontal
     at += 4
 
 func flex(d: var Drawing, p: var Program, operator: int) =
@@ -323,22 +203,22 @@ func flex(d: var Drawing, p: var Program, operator: int) =
   let n = p.numbers
   case operator
   of OpHflex:
-    d.curveBy(p, n[0], 0, n[1], n[2], n[3], 0)
-    d.curveBy(p, n[4], 0, n[5], -n[2], n[6], 0)
+    d.curveBy(n[0], 0, n[1], n[2], n[3], 0)
+    d.curveBy(n[4], 0, n[5], -n[2], n[6], 0)
   of OpFlex:
-    d.curves(p, 0, 2)
+    d.curves(n.toOpenArray(0, 11))
   of OpHflex1:
-    d.curveBy(p, n[0], n[1], n[2], n[3], n[4], 0)
-    d.curveBy(p, n[5], 0, n[6], n[7], n[8], -(n[1] + n[3] + n[7]))
+    d.curveBy(n[0], n[1], n[2], n[3], n[4], 0)
+    d.curveBy(n[5], 0, n[6], n[7], n[8], -(n[1] + n[3] + n[7]))
   else:
     let dx = n[0] + n[2] + n[4] + n[6] + n[8]
     let dy = n[1] + n[3] + n[5] + n[7] + n[9]
-    d.curves(p, 0, 1)
+    d.curves(n.toOpenArray(0, 5))
     # The last number goes along the longer way, and the other one leads back.
     if abs(dx) > abs(dy):
-      d.curveBy(p, n[6], n[7], n[8], n[9], n[10], -dy)
+      d.curveBy(n[6], n[7], n[8], n[9], n[10], -dy)
     else:
-      d.curveBy(p, n[6], n[7], n[8], n[9], -dx, n[10])
+      d.curveBy(n[6], n[7], n[8], n[9], -dx, n[10])
 
 # The other operators
 
@@ -469,7 +349,8 @@ func addPart(d: var Drawing, f: CffFont, code, x, y: float64) =
   if code in 0.0 .. 255.0 and code == trunc(code):
     glyph = f.glyphOf(StandardEncoding.glyphName(byte(code)).get(""))
   if glyph > 0:
-    var part = Program(glyph: glyph, isPart: true, x: x, y: y)
+    var part = Program(glyph: glyph, isPart: true)
+    d.moveTo(x, y)
     d.runGlyph(f, part)
   else:
     d.incomplete = true
@@ -531,11 +412,12 @@ func draw(d: var Drawing, p: var Program, operator: int) =
   of OpRlineto, OpRrcurveto, OpRcurveline, OpRlinecurve:
     d.linesAndCurves(p, operator)
   of OpHlineto, OpVlineto:
-    d.alternatingLines(p, operator == OpHlineto)
+    d.alternatingLines(p.numbers.toOpenArray(0, p.count - 1), operator == OpHlineto)
   of OpHhcurveto, OpVvcurveto:
     d.straightCurves(p, operator == OpHhcurveto)
   of OpHvcurveto, OpVhcurveto:
-    d.turningCurves(p, operator == OpHvcurveto)
+    let first = d.firstOfFours(p)
+    d.turningCurves(p.numbers.toOpenArray(first, p.count - 1), operator == OpHvcurveto)
   of OpHflex, OpFlex, OpHflex1, OpFlex1:
     d.flex(p, operator)
   of OpHstem, OpVstem, OpHstemhm, OpVstemhm, OpHintmask, OpCntrmask:
@@ -551,9 +433,7 @@ func run(d: var Drawing, f: CffFont, p: var Program, bytes: Slice[int]) =
   var pos = bytes.a
   var returned = false
   while not (returned or p.ended):
-    if d.stepsLeft == 0:
-      fail("too many steps")
-    dec d.stepsLeft
+    d.countStep()
     if pos > bytes.b:
       # Other readers let a program end like this, but it can also have been cut off.
       d.incomplete = true
