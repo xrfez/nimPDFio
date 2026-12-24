@@ -193,7 +193,7 @@ Entries of 19 or 21 bytes instead of 20 are read without a note. A file gets at 
 of the `nkRebuilt` notes. Objects that stand in it twice are not noted.
 
 The modules that read the catalog and the pages add notes of their own:
-[doc-pages.md](doc-pages.md).
+[doc-pages.md](pages.md).
 
 ### Errors
 

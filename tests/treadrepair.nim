@@ -117,7 +117,7 @@ block objectsThatCannotExist:
     doAssert error.limit == "maxObjects"
 
 block embeddedFileWithoutALength:
-  # Read wrongly, as docs/reading.md says: the stream ends at the first endstream or not
+  # Read wrongly, as docs/guide/reading.md says: the stream ends at the first endstream or not
   # at all, so the objects of the file in it count and replace earlier ones.
   for length in ["7", "9999", "(a)", "3 0 R"]:
     let pdf =
@@ -179,7 +179,7 @@ block markersThatAreMissing:
     (2, "2 0 obj"),
     (3, "3 0 obj"),
   )
-  # Read wrongly, as docs/reading.md says: a stream that lost both words ends at the first
+  # Read wrongly, as docs/guide/reading.md says: a stream that lost both words ends at the first
   # endstream, which is that of the next stream. That one object is lost.
   finds(
     Head & "1 0 obj\n<<>>\nstream\nabc\n" & obj(2, stream("two")) & last,
@@ -324,7 +324,7 @@ block unsupportedFiles:
     stream("<</Filter/Standard/V 1/R 2/O(o)/U(u)>>"),
   ]:
     doAssert rebuildXref(one & obj(2, body)).entries.len == 2, body
-  # Not recognised, as docs/reading.md says: without a trailer entry, the strings of a
+  # Not recognised, as docs/guide/reading.md says: without a trailer entry, the strings of a
   # file encrypted for certificates come back as they are stored.
   let stored = "\x01\xFEcipher"
   var r = openPdf(one & obj(2, "(" & stored & ")") & obj(3, pubsec))

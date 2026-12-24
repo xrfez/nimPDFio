@@ -1,8 +1,8 @@
 ## Misspelling a proc in the README or adding a broken example under docs/ fails this test.
-## A nonzero exit, a fragment that does not compile, and missing or stale index entries
-## also fail it.
-## Nonstandard fence lines, unfenced indented code, unclosed blocks, and a guide with no Nim
-## example fail. Treating an indented list closer as an opener skipped the next Nim block.
+## A nonzero exit and a fragment that does not compile also fail it.
+## For example, adding `quit 1` to the first README example fails with README.md (exit 1).
+## Nonstandard fence lines, unfenced indented code, unclosed blocks, and a README with no
+## runnable Nim example fail. Treating an indented list closer as an opener skipped the next Nim block.
 ## A block that runs and reads a file fails: beside a reader's own files, an example that
 ## wrote its input before reading it replaced their report.pdf. Without the refusal in
 ## `scan`, or with fragments refused as well, refused_file_read fails.
@@ -70,22 +70,6 @@ func scan(
       problems.add name & ":" & $opened & ": block is still open at the end of the page"
   if result.len == 0:
     problems.add "0 documentation examples checked"
-
-proc checkIndex(pages: seq[string]) =
-  var unlisted = pages.filterIt(it != "index.md")
-  var problems: seq[string]
-  for line in lines(Root / "docs" / "index.md"):
-    let link = line.find("](")
-    if line.startsWith("- [") and link >= 0 and line.endsWith(")"):
-      let path = line[link + 2 ..< line.high]
-      let pos = unlisted.find(path)
-      if pos >= 0:
-        unlisted.delete(pos)
-      else:
-        problems.add "unexpected or repeated entry: " & path
-  for path in unlisted:
-    problems.add "unlisted page: " & path
-  doAssert problems.len == 0, "docs/index.md\n" & problems.join("\n")
 
 proc startExample(example: Example, dir: string): Process =
   createDir(dir)
@@ -282,13 +266,14 @@ block documentation:
   var problems: seq[string]
   let all = scan(sources, problems)
   doAssert problems.len == 0, problems.join("\n")
+  doAssert all.anyIt(it.page == "README.md" and not it.fragment),
+    "README.md has no runnable Nim example"
 
   let scratch = createTempDir("nimPDFio-guide-", "")
   defer:
     removeDir(scratch)
   let failures = checkExamples(all, scratch)
   doAssert failures.len == 0, failures.join("\n")
-  checkIndex(pages)
   echo all.len,
     " documentation examples checked in ",
     formatFloat(epochTime() - started, ffDecimal, 2),

@@ -156,7 +156,7 @@ for states in [known.states, @[true, false], @[false, true]]:
 - A mark is independent of `q` and `Q`. It goes on from one stream of the page to the next and
   may stay open at the end. A mark opened in a form ends with the form at the latest, and an
   `EMC` in the form does not end a mark around it.
-- [List the layers of a file](doc-list-the-layers.md) tells what an `/OC` entry can say.
+- [List the layers of a file](list-the-layers.md) tells what an `/OC` entry can say.
 
 ## What it takes
 

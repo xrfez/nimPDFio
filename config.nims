@@ -83,3 +83,6 @@ task depsSync, "Check out every unmounted dependency at its locked commit":
 
 task depsCheck, "nim.cfg, atlas.lock, the nimble file and deps/ agree":
   selfExec "r --hints:off --warnings:off tools/deps.nim check"
+
+task apidoc, "Write docs/api.md from the doc comments (tests/tpages.nim checks it)":
+  selfExec "r --hints:off --warnings:off tools/apidoc.nim"

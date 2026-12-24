@@ -439,7 +439,7 @@ doAssert tableText.count(" re f Q") == 2
 doAssert tableText.count(" l S Q") == 50
 doAssert tablePdf.endsWith("%%EOF\n")
 
-firstExample("../docs/write-shapes.md")
+firstExample("../docs/guide/write-shapes.md")
 let shapesText = pdf.unpacked()
 doAssert "\n1 0 0 1 48 600 cm\nq\n0 0 200 80 re W n\n0 0.3 0.7 RG\n" in shapesText
 doAssert "0 0 200 80 re S\nQ\n" in shapesText and pdf.endsWith("%%EOF\n")
