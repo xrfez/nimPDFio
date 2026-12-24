@@ -115,6 +115,14 @@ type
     nkInfoDate = "a date in /Info is no date, so only its text is given"
     nkLangWrong = "the catalog's /Lang is no text string, or is partly unreadable"
     nkVersionWrong = "the header or the catalog's /Version gives no version"
+    nkBookmarkList =
+      "the list of bookmarks ends early at something that is no dictionary"
+    nkBookmarkEntry =
+      "the title, colour, style or open state of the bookmark is not wholly usable"
+    nkBookmarkRepeated =
+      "the list of bookmarks leads back to an object already used, and ends there"
+    nkBookmarkDepth =
+      "what stands below the bookmark is nested too deep and is left out"
 
   PdfNote* = object ## One fault that was worked around.
     what*: PdfNoteKind

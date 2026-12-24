@@ -62,7 +62,10 @@ type
       ## Things looked at in the search for layers that no list names. The search ends
       ## there with the note `nkLayerSearchCut` and raises no error.
     maxTargetBytes*: int = 512 * 1024 * 1024
-      ## Approximate memory of the objects looked up for the named places of a file.
+      ## Approximate memory of the objects looked up for the named places of a file and
+      ## for all targets read with them. An object counts each time it is looked up.
+      ## Counted apart, it also bounds the list of bookmarks together with the titles,
+      ## colours and other entries looked up for it.
     maxGlyphs*: int = 65_535 ## Glyphs in one font program.
     maxFontEntries*: int = 1_000_000 ## Entries read from the lists of one font.
     maxCmapEntries*: int = 262_144
