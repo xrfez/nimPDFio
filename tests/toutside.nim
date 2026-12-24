@@ -36,8 +36,10 @@
 ## pdftotext, or a qpdf that only exits 99. Not asking fontconfig fails with a
 ## FONTCONFIG_FILE that has DejaVu and no URW fonts: ZapfDingbats is blank in
 ## pdftoppm.
-## qpdf names the version of each file: it caught a header that always says 1.7.
-import std/[algorithm, assertions, os, osproc, strutils, tables, tempfiles, times]
+## qpdf names the version of each file: it caught a header that always says 1.7. It
+## prints the trailer: it caught an /ID that was left out.
+import
+  std/[algorithm, assertions, options, os, osproc, strutils, tables, tempfiles, times]
 from std/unicode import Rune, runes, `$`, `==`
 import nimPDFio
 import ./fuzz/[ffontsfnt, fpng]
@@ -698,13 +700,24 @@ proc smallFile(w: var PdfWriter): PdfRef =
   )
 
 proc checkVersions(qpdf, dir: string) =
-  for version in PdfVersion:
+  for version in NewFileVersion:
     let pdf = dir / "version" & $version & ".pdf"
     var w = initPdfWriter(version)
     w.finish(w.smallFile())
     writeFile(pdf, w.take())
     let (output, status) = execCmdEx(quoteShellCommand([qpdf, "--check", pdf]))
     doAssert status == 0 and "PDF Version: " & $version in output, output
+
+proc checkIdentity(qpdf, dir: string) =
+  let pdf = dir / "identity.pdf"
+  var w = initPdfWriter()
+  let id = PdfFileId(original: "\1\xFE", current: "\2\xFD")
+  w.finish(w.smallFile(), id = some(id))
+  writeFile(pdf, w.take())
+  run(qpdf, "--check", pdf)
+  let (output, status) =
+    execCmdEx(quoteShellCommand([qpdf, "--show-object=trailer", pdf]))
+  doAssert status == 0 and "/ID [ <01fe> <02fd> ]" in output, output
 
 proc checkDocuments() =
   let dir = createTempDir("pdf-", "")
@@ -720,6 +733,7 @@ proc checkDocuments() =
   checkFonts(dir, programs)
   if programs["qpdf"].len > 0:
     checkVersions(programs["qpdf"], dir)
+    checkIdentity(programs["qpdf"], dir)
   for name in ["qpdf", "pdfinfo", "pdftotext", "pdftoppm", "mutool"]:
     let tool = programs[name]
     if tool.len > 0:

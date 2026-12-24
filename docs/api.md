@@ -784,14 +784,24 @@ The state of a file that an update has to go on from.
 
 ## nimPDFio/filewriter
 
-### `PdfVersion`
+### `NewFileVersion`
 
 ```text
-PdfVersion = enum
+NewFileVersion = enum
   pdf14 = "1.4", pdf15 = "1.5", pdf16 = "1.6", pdf17 = "1.7", pdf20 = "2.0"
 ```
 
 The versions of the format that a new file can state, as its header spells them.
+
+### `PdfFileId`
+
+```text
+PdfFileId = object
+  original*: string          ## Stays the same in every later version of the file.
+  current*: string           ## Differs in each version. In a new file it equals `original`.
+```
+
+Two byte strings that tell a file from others, for `/ID` in its trailer.
 
 ### `PdfWriter`
 
@@ -874,12 +884,13 @@ Raises nothing.
 ### `finish`
 
 ```text
-proc finish(w: var PdfWriter; root: PdfRef; info = PdfRef())
+proc finish(w: var PdfWriter; root: PdfRef; info = PdfRef();
+            id = none(PdfFileId))
 ```
 
-Appends the cross-reference table and trailer. Supply the catalog as `root` and optionally the information dictionary as `info`. Raises `PdfValueError` for unwritten objects, unknown trailer references or object offsets exceeding ten digits. Only `take` may follow success.
+Appends the cross-reference table and trailer. Supply the catalog as `root` and optionally the information dictionary as `info`. `id` is written as `/ID`, in hexadecimal. Without it the file has none: none is made up. Raises `PdfValueError`, with nothing written, for unwritten objects, unknown trailer references, object offsets exceeding ten digits or an `id` with an empty half. Only `take` may follow success.
 
-Raises: Exception, PdfValueError, ValueError.
+Raises: PdfValueError.
 
 ## nimPDFio/filters
 

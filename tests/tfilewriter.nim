@@ -14,8 +14,10 @@
 ## borrowedRefused. Without a check of the writer's state useWithoutInit,
 ## oneWritePerReservation and borrowedRefused fail.
 ## A header that says 1.7 whatever the version fails eachVersion.
+## Without the check of either half of an identity emptyIdentity fails, and with the
+## halves swapped, or written as literal strings, identity does.
 
-import std/[assertions, importutils, strutils]
+import std/[assertions, importutils, options, strutils]
 import nimPDFio
 
 template rejectsState(expected: string, body: untyped) =
@@ -114,6 +116,39 @@ block eachVersion:
     doAssert w.take() == header & "%\xE2\xE3\xCF\xD3\n"
   var default = initPdfWriter()
   doAssert default.take() == "%PDF-1.7\n%\xE2\xE3\xCF\xD3\n"
+
+block identity:
+  const Id = PdfFileId(original: "\0(\\)\xFF", current: "new")
+  var plain, named = initPdfWriter()
+  let
+    root = plain.add(toPdf(PdfDict()))
+    info = plain.add(toPdf(PdfDict()))
+  doAssert named.add(toPdf(PdfDict())) == root
+  doAssert named.add(toPdf(PdfDict())) == info
+  plain.finish(root, info)
+  named.finish(root, info, some(Id))
+  let
+    without = plain.take()
+    pdf = named.take()
+    entry = "/ID[<00285C29FF><6E6577>]"
+  doAssert "trailer\n<</Size 3/Root 1 0 R/Info 2 0 R" & entry & ">>\nstartxref\n" in pdf
+  doAssert pdf.replace(entry, "") == without, "an identity changed more than its entry"
+  doAssert openPdf(pdf).trailer["ID"] == toPdf(@[toPdf(Id.original), toPdf(Id.current)])
+
+  var alone = initPdfWriter()
+  alone.finish(alone.add(toPdf(PdfDict())), id = some(Id))
+  doAssert "trailer\n<</Size 2/Root 1 0 R" & entry & ">>\n" in alone.take()
+
+block emptyIdentity:
+  var w = initPdfWriter()
+  let root = w.add(toPdf(PdfDict()))
+  discard w.take()
+  for id in [PdfFileId(current: "b"), PdfFileId(original: "a"), PdfFileId()]:
+    doAssertRaises PdfValueError:
+      w.finish(root, id = some(id))
+    doAssert w.take() == "", "a refused identity left bytes in the writer"
+  w.finish(root, id = some(PdfFileId(original: "a", current: "b")))
+  doAssert "/ID[<61><62>]" in w.take()
 
 block oneWritePerReservation:
   var w = initPdfWriter()

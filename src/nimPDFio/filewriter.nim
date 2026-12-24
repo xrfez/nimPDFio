@@ -1,6 +1,7 @@
 ## Builds a PDF in chunks with a classic cross-reference table.
 
-from std/strutils import align
+import std/options
+from std/strutils import align, toHex
 import ./[objects, serialize]
 
 const
@@ -9,13 +10,18 @@ const
   StreamMargin = 1024 # For a stream's dictionary and the small objects after it.
 
 type
-  PdfVersion* = enum
+  NewFileVersion* = enum
     ## The versions of the format that a new file can state, as its header spells them.
     pdf14 = "1.4"
     pdf15 = "1.5"
     pdf16 = "1.6"
     pdf17 = "1.7"
     pdf20 = "2.0"
+
+  PdfFileId* = object
+    ## Two byte strings that tell a file from others, for `/ID` in its trailer.
+    original*: string ## Stays the same in every later version of the file.
+    current*: string ## Differs in each version. In a new file it equals `original`.
 
   PdfWriter* = object
     ## Owns the pending bytes and one absolute offset per indirect object.
@@ -132,11 +138,23 @@ proc take*(w: var PdfWriter): string =
   w.taken += w.pending.len
   result = move(w.pending)
 
-proc finish*(w: var PdfWriter, root: PdfRef, info = PdfRef()) =
+func trailerDict(size: int, root, info: PdfRef, id: Option[PdfFileId]): string =
+  # Written here, not by addPdf, as that has no hexadecimal strings.
+  result = "<</Size " & $size & "/Root " & $root.num & " 0 R"
+  if info.num != 0:
+    result.add "/Info " & $info.num & " 0 R"
+  if id.isSome:
+    let parts = id.get
+    result.add "/ID[<" & parts.original.toHex & "><" & parts.current.toHex & ">]"
+  result.add ">>"
+
+proc finish*(w: var PdfWriter, root: PdfRef, info = PdfRef(), id = none(PdfFileId)) =
   ## Appends the cross-reference table and trailer. Supply the catalog as
-  ## `root` and optionally the information dictionary as `info`.
-  ## Raises `PdfValueError` for unwritten objects, unknown trailer references
-  ## or object offsets exceeding ten digits. Only `take` may follow success.
+  ## `root` and optionally the information dictionary as `info`. `id` is written
+  ## as `/ID`, in hexadecimal. Without it the file has none: none is made up.
+  ## Raises `PdfValueError`, with nothing written, for unwritten objects, unknown
+  ## trailer references, object offsets exceeding ten digits or an `id` with an
+  ## empty half. Only `take` may follow success.
   w.requireOpen()
   for i, offset in w.offsets:
     if offset == Reserved:
@@ -146,20 +164,18 @@ proc finish*(w: var PdfWriter, root: PdfRef, info = PdfRef()) =
         newException(PdfValueError, "PDF object offset exceeds ten digits: " & $offset)
   if not w.allocated(root) or (info.num != 0 and not w.allocated(info)):
     raise newException(PdfValueError, "unknown PDF trailer reference")
+  if id.isSome:
+    let parts = id.get
+    if parts.original.len == 0 or parts.current.len == 0:
+      raise newException(PdfValueError, "empty half of a PDF file identity")
 
-  let size = w.offsets.len + 1
-  var trailer: PdfDict
-  trailer["Size"] = toPdf(size)
-  trailer["Root"] = toPdf(root)
-  if info.num != 0:
-    trailer["Info"] = toPdf(info)
-
-  let start = w.taken + w.pending.len
+  let
+    size = w.offsets.len + 1
+    start = w.taken + w.pending.len
   w.pending.add "xref\n0 " & $size & "\n0000000000 65535 f \n"
   for offset in w.offsets:
     w.pending.add align($offset, 10, '0')
     w.pending.add " 00000 n \n"
-  w.pending.add "trailer\n"
-  w.pending.addPdf(toPdf(trailer))
+  w.pending.add "trailer\n" & trailerDict(size, root, info, id)
   w.pending.add "\nstartxref\n" & $start & "\n%%EOF\n"
   w.finished = true
