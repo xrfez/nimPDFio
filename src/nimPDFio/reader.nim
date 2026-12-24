@@ -51,8 +51,8 @@ proc openPdf*(data: sink string, limits = PdfLimits()): PdfReader =
   ## header, while the `offset` of a `PdfSyntaxError` counts from the start of `data`.
   ## Raises the first error, a `PdfSyntaxError` or `PdfLimitError`, when the scan finds
   ## no object, and `PdfLimitError` for an object number above `maxObjects`. Raises
-  ## `PdfUnsupportedError` for a trailer `/Encrypt` entry, a cross-reference stream, a
-  ## hybrid file with `/XRefStm`, and a damaged file with object streams.
+  ## `PdfUnsupportedError` for a trailer `/Encrypt` entry, and for a damaged file with
+  ## cross-reference streams or object streams.
   result = PdfReader(limits: limits)
   try:
     result.table = readXref(data, limits)
@@ -65,7 +65,8 @@ proc openPdf*(data: sink string, limits = PdfLimits()): PdfReader =
     result.noted.incl note
 
 func trailer*(r: PdfReader): lent PdfDict =
-  ## Borrows the newest trailer. Its `/Root` refers to the document catalog. It is empty
+  ## Borrows the newest trailer. Its `/Root` refers to the document catalog. For a table
+  ## that is a stream it is the stream's dictionary, with entries such as `/W`. It is empty
   ## when a damaged file has neither a trailer nor a catalog.
   r.table.trailer
 
@@ -138,6 +139,10 @@ proc findBody(r: var PdfReader, at: PdfRef): int =
 proc parseValue(r: var PdfReader, at: PdfRef, pos: var int): PdfObject =
   ## Reads an object in use without the data of a stream, and leaves `pos` after its
   ## value.
+  # An object in an object stream has no bytes of its own in the file. Whoever asks for
+  # one, `streamLength` included, comes through here, so this is the place to unpack it.
+  if r.entryOf(at).holder > 0:
+    refuse("object stream")
   pos = r.findBody(at)
   pos = afterTrivia(r.data, pos, r.data.len)
   if keywordAt(r.data, ObjectEnd, pos, r.data.len):
@@ -351,6 +356,9 @@ proc keep(r: var PdfReader, num: int32, parsed: ParsedObject) =
 
 proc withData(r: var PdfReader, parsed: sink ParsedObject): PdfObject =
   ## Gives a stream its data, which stays in the file until a caller asks for it.
+  # Stored data leaves the file here and nowhere else, so decryption belongs here. A
+  # cross-reference stream is never encrypted: `readXref` reads it on its own, and one
+  # that is loaded by its number has to come back as it is.
   let span = parsed.data
   result = parsed.value
   if result.kind == pkStream:
@@ -385,7 +393,8 @@ proc load*(r: var PdfReader, at: PdfRef): PdfObject =
   ## table starts at a wrong number can be loaded from then on.
   ## Raises `PdfSyntaxError` when the scan does not find the object either, or would
   ## refuse the file, or when the object is damaged, and `PdfLimitError` when it exceeds
-  ## a limit.
+  ## a limit. Raises `PdfUnsupportedError` for an object inside an object stream, and for
+  ## a stream whose `/Length` is one.
   r.withData(r.fetch(at))
 
 proc resolve*(r: var PdfReader, value: sink PdfObject): PdfObject =
@@ -404,7 +413,8 @@ proc lookUp*(r: var PdfReader, value: sink PdfObject): PdfFound =
   ## Follows `value` while it is a reference, and leaves the data of a stream in the
   ## file. A damaged object, or a circle of references, counts as null and is noted.
   ## Raises `PdfLimitError` when an object exceeds a limit, and after
-  ## `maxReferenceHops` references that form no circle.
+  ## `maxReferenceHops` references that form no circle. Raises `PdfUnsupportedError` for
+  ## an object inside an object stream.
   result = PdfFound(value: value)
   var followed: seq[PdfRef] = @[]
   while result.value.kind == pkRef:

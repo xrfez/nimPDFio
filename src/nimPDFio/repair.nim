@@ -170,10 +170,6 @@ proc skipStream(s: var Scanner, data: string, dict: PdfDict, afterMark: int): bo
   result = stop >= 0
   s.pos = if result: stop else: afterMark
 
-func hasType(dict: PdfDict, name: string): bool =
-  let kind = dict.getOrDefault("Type")
-  kind.kind == pkName and string(kind.nameVal) == name
-
 func isEncryptionDict(dict: PdfDict): bool =
   ## The dictionary of the standard security handler: `/Filter/Standard`, `/O` and `/U`.
   ## A signature has a `/Filter` and `/R` as well, and a hint stream `/Filter` and `/V`.
@@ -442,7 +438,7 @@ proc correct*(table: var XrefTable, data: string, limits = PdfLimits()): bool =
   var corrected: seq[XrefEntry] = @[]
   var underOtherNumbers: seq[int64] = @[]
   for entry in table.entries:
-    if entry.inUse:
+    if entry.isPlaced:
       let there = objectAt(data, table.base, entry.offset, limits)
       if there.num != entry.num:
         underOtherNumbers.add there.start - table.base

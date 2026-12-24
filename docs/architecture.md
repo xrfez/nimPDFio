@@ -83,6 +83,7 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5 and SHA-2 from checks
 - `src/nimPDFio/parser.nim` parses one PDF object from bytes.
 - `src/nimPDFio/reader.nim` opens a file held in memory and loads its objects.
 - `src/nimPDFio/xref.nim` reads the cross-reference tables and trailers of a file.
+- `src/nimPDFio/read/xrefstream.nim` reads the rows of a table that is stored as a stream.
 - `src/nimPDFio/repair.nim` rebuilds the table of a damaged file from its objects.
 - `src/nimPDFio/streamdata.nim` finds where the data of a stream starts and ends.
 - `src/nimPDFio/filters.nim` unpacks the streams of a file, filter by filter.
