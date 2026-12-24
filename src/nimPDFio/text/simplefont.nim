@@ -32,11 +32,15 @@ const
     ## Its own letters, embedded or not.
 
 func read(source: Source): bool =
-  ## Whether the font program can be asked.
+  ## Whether the font program can be asked for glyphs.
   source.program.status == gsFound
 
 func embedded(source: Source): bool =
   source.program.status != gsNotEmbedded
+
+func hasProgram(source: Source): bool =
+  ## Whether the file holds a program that counts. One that cannot be read does not.
+  source.program.status notin {gsNotEmbedded, gsDamaged}
 
 # The encoding
 
@@ -48,20 +52,20 @@ func namedEncoding(name: string): Option[SimpleEncoding] =
 func defaultEncoding(
     source: Source
 ): tuple[base: Option[SimpleEncoding], stated: bool] =
-  ## The encoding of a font that names no usable one, as common viewers read it: a
-  ## standard font has its own, and Symbol or ZapfDingbats keeps it when embedded too, as a
-  ## guess. A TrueType font has that of Windows, any other the standard one. Only a standard
-  ## font that is not embedded is `stated`. /Flags plays no part.
+  ## The encoding of a font that names no usable one and whose program brings none, as
+  ## common viewers read it: a standard font has its own, and Symbol or ZapfDingbats keeps
+  ## it when embedded too, as a guess. A TrueType font has that of Windows, any other the
+  ## standard one. Only a standard font without a program is `stated`. /Flags plays no part.
   if source.kind == ftType3:
     result = (none(SimpleEncoding), false)
   elif source.standard.isSome and
-      (not source.embedded or source.standard.get in OwnLetters):
+      (not source.hasProgram or source.standard.get in OwnLetters):
     let own =
       case source.standard.get
       of Std14Font.Symbol: SimpleEncoding.Symbol
       of Std14Font.ZapfDingbats: SimpleEncoding.ZapfDingbats
       else: StandardEncoding
-    result = (some(own), not source.embedded)
+    result = (some(own), not source.hasProgram)
   elif source.kind == ftTrueType:
     result = (some(WinAnsiEncoding), false)
   else:
@@ -96,7 +100,8 @@ proc applyDifferences(
     state.missing.incl fpEncoding
 
 proc loadNames(r: var PdfReader, state: var Loading, source: Source): Names =
-  ## Works out the encoding: the one the font names, or its default, with /Differences.
+  ## Works out the encoding: the one the font names, else that of its program, else its
+  ## default, with /Differences.
   let encoding = r.entry(source.dict, "Encoding")
   var baseName = encoding.name
   var differences = toPdf()
@@ -108,17 +113,23 @@ proc loadNames(r: var PdfReader, state: var Loading, source: Source): Names =
   var base = namedEncoding(baseName)
   result.named = base.isSome
   var stated = result.named
-  if base.isNone:
-    if baseName.len > 0:
+  if base.isNone and baseName.len > 0:
+    state.missing.incl fpEncoding
+  if base.isNone and source.program.hasEncoding:
+    result.names = source.program.codeNames
+    result.stated = {byte.low .. byte.high}
+    if not source.program.encodingSound:
       state.missing.incl fpEncoding
-    (base, stated) = source.defaultEncoding
-    if not stated and not source.embedded and differences.kind == pkNull:
-      state.missing.incl fpEncoding
-  if base.isSome:
-    for code in byte.low .. byte.high:
-      result.names[code] = glyphName(base.get, code).get("")
-      if stated:
-        result.stated.incl code
+  else:
+    if base.isNone:
+      (base, stated) = source.defaultEncoding
+      if not stated and not source.hasProgram and differences.kind == pkNull:
+        state.missing.incl fpEncoding
+    if base.isSome:
+      for code in byte.low .. byte.high:
+        result.names[code] = glyphName(base.get, code).get("")
+        if stated:
+          result.stated.incl code
   r.applyDifferences(state, differences, result)
 
 # The widths
@@ -298,6 +309,9 @@ proc loadSimple*(
     source.program.status = if drawings: gsUnsupported else: gsNotEmbedded
   else:
     source.program = r.loadProgram(descriptor)
+    if source.program.kind == fkCff and source.program.cff.isCid:
+      # Its glyphs have no names that a code could lead to. Common viewers draw nothing.
+      source.program = FontProgram(status: gsDamaged)
   let names = r.loadNames(state, source)
   r.fillWidths(state, source, names.names, result.codes)
   r.fillGlyphs(state, source, names, result.codes)

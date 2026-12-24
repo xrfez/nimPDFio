@@ -36,8 +36,8 @@ type
     gsFound
     gsNotEmbedded ## The file holds no program for the font.
     gsUnsupported
-      ## The program is of a kind not read here: CFF, Type 1, WOFF, or the drawings of a
-      ## Type 3 font.
+      ## The glyphs of such a program are not told here: Type 1, CFF, WOFF, or the drawings
+      ## of a Type 3 font.
     gsDamaged ## The program cannot be read.
 
   CodeGlyph* = object ## The glyph of a code.

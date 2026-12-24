@@ -4,10 +4,10 @@
 ## Guards, each removed alone, under the block that failed first without it:
 ## notAByte: code of a simple font is one byte (font.nim, `outline`).
 ## pastTheEnd: number within the program (fontprogram.nim, `outline`).
-## noShapes: CFF shapes in an OpenType file are not read (fontprogram.nim, `parsed`).
+## noShapes: only a TrueType program gives shapes (fontprogram.nim, `outline`).
 ## mapToGlyphZero: CID covered by the map (compositefont.nim, `glyphNumber`).
-## heldBytes: the bytes of an OpenType file with CFF shapes are let go (fontprogram.nim,
-##   `parsed`).
+## heldBytes: of an OpenType file with CFF shapes only the CFF program is kept
+##   (fontprogram.nim, `readSfnt`).
 ## Shown for another reason: codeWithoutAGlyph with none for glyph 0, emptyGlyph with none
 ## for an empty path, codeWithAGlyph with a font that does not keep its program, and
 ## damagedGlyph with none for an incomplete outline.
@@ -19,6 +19,8 @@ import nimPDFio/fonts/[glyf, sfnt]
 import nimPDFio/text/font
 from ./fuzz/fdocpages import fileOf
 import ./fuzz/ffontsfnt
+from ./fuzz/ffontcff import cffFont, namedFont
+from ./fuzz/ffonttype1 import smallFont, type1Font
 
 const NoLimit = 0xFFFF
 
@@ -160,19 +162,29 @@ block damagedGlyph:
     let shape = font.outline(code).get
     doAssert shape.incomplete and shape.path.verbs.len == 4, $shape
 
-let cff = fontFile(
-  requiredTables() & @[(tag: "CFF ", bytes: "\1\0\4\1" & newString(1_000_000))]
-)
+const PadSize = 1_000_000
+
+let
+  cff = cffFont(namedFont())
+  openType = fontFile(
+    requiredTables() &
+      @[(tag: "CFF ", bytes: cff), (tag: "pad ", bytes: newString(PadSize))]
+  )
 
 block noShapes:
-  let others = [streamOf("bad"), streamOf("x"), streamOf(cff, "/Subtype/OpenType")]
+  let others = [
+    streamOf("bad"),
+    streamOf(cff),
+    streamOf(openType, "/Subtype/OpenType"),
+    streamOf(type1Font(smallFont())),
+  ]
   for (file, why) in {
     "": gsNotEmbedded,
     "/FontFile2 2 0 R": gsDamaged,
     "/FontFile2 7": gsDamaged,
     "/FontFile3 3 0 R": gsUnsupported, # CFF
     "/FontFile3 4 0 R": gsUnsupported, # CFF in an OpenType file
-    "/FontFile 3 0 R": gsUnsupported, # Type 1
+    "/FontFile 5 0 R": gsUnsupported, # Type 1
   }:
     for code in [65, 66, 0]:
       loaded(simple(file = file), others).showsNothing(letter(code), why)
@@ -200,19 +212,21 @@ when declared(getOccupiedMem) and not defined(useMalloc):
     doAssert kept.embedded
 
   block heldBytes:
-    const Size = 1_000_000
-    let large = streamOf(
-      program(3, 1, characters(0x41, 1), @[(tag: "pad ", bytes: newString(Size))])
-    )
-    for font in [simple(), composite()]:
-      let bytes = font.held(large)
-      doAssert bytes in Size ..< Size + Size div 4, "not one copy: " & $bytes
-    let shapeless = streamOf(cff, "/Subtype/OpenType")
+    let padding = newString(PadSize)
+    let large =
+      streamOf(program(3, 1, characters(0x41, 1), @[(tag: "pad ", bytes: padding)]))
+    let largeCff = streamOf(cff & padding)
+    let largeType1 = streamOf(type1Font(smallFont()) & padding)
+    for file in [large, largeCff, largeType1]:
+      for font in [simple(), composite()]:
+        let bytes = font.held(file)
+        doAssert bytes in PadSize ..< PadSize + PadSize div 4, "not one copy: " & $bytes
+    let shapeless = streamOf(openType, "/Subtype/OpenType")
     for font in [
       simple(file = "/FontFile3 2 0 R"), composite(file = "/FontFile3 2 0 R")
     ]:
       let bytes = font.held(shapeless)
-      doAssert bytes < Size div 4, "a program without use is kept: " & $bytes
+      doAssert bytes < PadSize div 4, "the file around the program is kept: " & $bytes
 
 block installedFont:
   const Places = [

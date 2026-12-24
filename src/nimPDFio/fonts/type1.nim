@@ -47,6 +47,8 @@ type
     byName: seq[tuple[name: string, glyph: int32]] ## In order, for a quick search.
     subrs: Table[int, Slice[int]]
     codes: array[256, int32] ## The glyph of each code.
+    codeNames: seq[string] ## The name at each code, empty for .notdef.
+    cut: bool ## Whether the data ends inside the list of the glyphs' programs.
     lenIV: int ## The random bytes before each program, or -1 when none is encrypted.
 
   CodeNames = array[256, string]
@@ -500,6 +502,7 @@ proc readCharstrings(f: var Type1Font, s: var Scanner, maxGlyphs: int) =
     let keep = f.names.len == 1 and f.programs[0].len == 0
     var list = ProgramList()
     var found = 0
+    var cut = false
     var token = s.next
     if s.isWord(token, "dict"):
       token = s.next
@@ -511,6 +514,7 @@ proc readCharstrings(f: var Type1Font, s: var Scanner, maxGlyphs: int) =
             s.readClosing(list)
           else:
             list.damaged = true
+          cut = cut or read == prCut
           if read != prNone:
             inc found
             if keep:
@@ -518,6 +522,9 @@ proc readCharstrings(f: var Type1Font, s: var Scanner, maxGlyphs: int) =
         token = s.next
       if token.kind == tkEnd or found > count.get:
         list.damaged = true
+      # Without a program that is cut, a full list lacks no more than its last word.
+      if keep and token.kind == tkEnd and (cut or found < count.get):
+        f.cut = true
     else:
       s.pos = token.start
     if list.damaged or (found > 0 and not keep):
@@ -586,6 +593,15 @@ func glyphOf*(f: Type1Font, code: byte): int {.inline.} =
   ## Finds the glyph of a code in the font's built-in encoding. Returns 0 when there is none.
   int(f.codes[code])
 
+func codeName*(f: Type1Font, code: byte): string =
+  ## The name at a code of the font's built-in encoding, also when the font has no glyph of
+  ## that name. Empty when the encoding leaves the code out or gives it .notdef.
+  f.codeNames[code]
+
+func isCut*(f: Type1Font): bool {.inline.} =
+  ## Whether the data ends before the programs of all glyphs. The last ones are missing then.
+  f.cut
+
 func charstring*(f: Type1Font, glyph: Natural): string =
   ## Decrypts the glyph's program. It is empty when the font has no such glyph, or damage
   ## hides its program.
@@ -642,3 +658,4 @@ proc parseType1*(data: sink string, maxGlyphs: Natural): Type1Font =
   for code, name in names:
     if name.len > 0:
       result.codes[code] = int32(result.glyphOf(name))
+  result.codeNames = @names

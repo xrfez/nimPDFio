@@ -63,6 +63,7 @@ type
       ## Of each glyph the CID, or the number of its name. A damaged charset lacks the last ones.
     glyphOfSid: Table[uint16, uint16] ## The first glyph of each number in `sids`.
     codes: array[256, uint16] ## The glyph of each code.
+    codeSids: array[256, uint16] ## The number of the name at each code, 0 for none.
     matrix: Matrix ## Of a glyph without a font dictionary.
     fontDicts: seq[FontDict]
     groups: seq[int16]
@@ -96,6 +97,7 @@ const
   LastOperator = 27 ## The bytes above start a number.
   MaxOperands = 48 ## The format allows no more.
   MaxRealLength = 64 ## Characters of a real number. Sound ones have fewer than 20.
+  MaxNameLength = 127 ## PostScript allows no more.
   MaxFontDicts = 256 ## A glyph names its font dictionary with one byte.
   DefaultMatrix: Matrix = [0.001, 0, 0, 0.001, 0, 0]
   NoBytes = 0 .. -1
@@ -413,6 +415,11 @@ proc readCharset(f: var CffFont, top: var Dict) =
 proc setCode(f: var CffFont, code, glyph: int) =
   if code <= 0xFF and glyph < f.glyphCount:
     f.codes[code] = uint16(glyph)
+    f.codeSids[code] =
+      if glyph < f.sids.len:
+        f.sids[glyph]
+      else:
+        0
   else:
     f.addDamage "Encoding"
 
@@ -443,6 +450,7 @@ proc readEncodingTable(f: var CffFont, table: Slice[int]) =
       let code = u8At(f.data, table, pos + 1 + 3 * i)
       let sid = uint16(u16At(f.data, table, pos + 2 + 3 * i))
       f.setCode(code, int(f.glyphOfSid.getOrDefault(sid)))
+      f.codeSids[code] = sid # also of a name that no glyph has
       if sid notin f.glyphOfSid:
         f.addDamage "Encoding"
 
@@ -453,6 +461,7 @@ proc readEncoding(f: var CffFont, top: var Dict) =
   elif start < PredefinedEncodings.len:
     for code, sid in PredefinedEncodings[start]:
       f.codes[code] = f.glyphOfSid.getOrDefault(sid)
+      f.codeSids[code] = uint16(sid)
   else:
     f.lesser("Encoding"):
       f.readEncodingTable(start .. f.data.high)
@@ -680,6 +689,14 @@ func glyphOf*(f: CffFont, code: byte): int {.inline.} =
   ## as in every font by CID.
   int(f.codes[code])
 
+func codeName*(f: CffFont, code: byte): string =
+  ## The name at a code of the font's built-in encoding, also when the font has no glyph of
+  ## that name. Empty when the encoding leaves the code out, and in every font by CID. A
+  ## name longer than PostScript allows is left out: one string can name every code.
+  let sid = int(f.codeSids[code])
+  if sid > 0 and f.stringBytes(sid).len <= MaxNameLength:
+    result = f.text(sid)
+
 func glyphOfCid*(f: CffFont, cid: int): int =
   ## Finds the first glyph with the CID. Returns 0 when there is none, as in every font by
   ## name. There a PDF's CIDs are the numbers of the glyphs themselves.
@@ -690,6 +707,11 @@ func charstring*(f: CffFont, glyph: Natural): Slice[int] =
   ## Returns where the glyph's program lies in `data`, ready for `toOpenArrayByte`. The range
   ## is empty when the font has no such glyph, or damage hides its program.
   entry(f.data, f.charstrings, glyph).bytes
+
+func isCut*(f: CffFont): bool =
+  ## Whether the data ends before the programs of all glyphs. The last ones are missing then.
+  let past = offsetAt(f.data, f.charstrings, f.charstrings.count)
+  result = f.charstrings.stringsBase + past > f.data.len
 
 func globalSubrCount*(f: CffFont): int {.inline.} =
   ## The number of subroutines for all glyphs. A program calls them by a number that is

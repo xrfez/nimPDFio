@@ -10,6 +10,8 @@ import ./fdocpages
 from ./ffontsfnt import
   FontTable, be16, cmapGroups, cmapRun, cmapSegments, cmapTable, fontFile, postTable,
   requiredTables
+from ./ffontcff import cffFont, cidFont, namedFont
+from ./ffonttype1 import smallFont, type1Font
 
 const Separator = "\n\xFF\n" ## Between the bodies of objects in the fuzzer's input.
 
@@ -63,6 +65,20 @@ proc fontSeeds*(): seq[string] =
     [
       "<</Subtype/Type0/Encoding/Identity-V/DescendantFonts[<</Subtype/CIDFontType2" &
         "/FontDescriptor<</FontFile2 2 0 R>>>>]>>", program,
+    ].join(Separator),
+    [
+      "<</Subtype/Type1/Encoding<</Differences[67/A]>>" &
+        "/FontDescriptor<</FontFile 2 0 R>>>>",
+      streamOf(type1Font(smallFont())),
+    ].join(Separator),
+    [
+      "<</Subtype/Type1/FontDescriptor<</FontFile3 2 0 R>>>>",
+      streamOf(cffFont(namedFont()), "/Subtype/Type1C"),
+    ].join(Separator),
+    [
+      "<</Subtype/Type0/Encoding/Identity-H/DescendantFonts[<</Subtype/CIDFontType0" &
+        "/FontDescriptor<</FontFile3 2 0 R>>>>]>>",
+      streamOf(fontFile([(tag: "CFF ", bytes: cffFont(cidFont()))], "OTTO")),
     ].join(Separator),
   ]
 
