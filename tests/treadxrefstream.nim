@@ -12,7 +12,8 @@
 ##   xref.nim: /W and `stream` (notATable); `endstream` and the note of an odd start (oddLength); a number past int32
 ##   (hugeNumber); /Encrypt (encrypted); an integer in /XRefStm, the free entries behind
 ##   the stream (hybrid); the sums over all tables (limitsOfAllTables); `isPlaced` in
-##   `keepNewest` and `listPlaces` (packedEntriesAreNoPlaces).
+##   `keepNewest` and `listPlaces` (packedEntriesAreNoPlaces); the room made at once, by
+##   adding the entries one at a time (roomForAllRows).
 ##   repair.nim: `isPlaced` in `correct` (correctionLeavesPackedObjects).
 ##   reader.nim: the refusal of an object in an object stream (packedObjects).
 
@@ -196,6 +197,12 @@ block oddIndex:
     damaged(file("/Type/XRef/Size 4/Index" & index & W121), "holds no counts")
   for size in ["", "/Size -1", "/Size 4.0", "/Size 9 0 R"]:
     damaged(file("/Type/XRef/Index[0 4]" & size & W121), "no usable /Size")
+
+block roomForAllRows:
+  # Growing row by row would leave room for more than the 1,000 rows.
+  let table = readXref(file(packed(newSeq[Row](1000)), "/Type/XRef/Size 1000" & W121))
+  doAssert table.entries.len == 1000
+  doAssert table.entries.capacity == 1000, $table.entries.capacity
 
 block sameNumberTwice:
   # The first one counts.

@@ -279,6 +279,9 @@ proc addRows(table: var XrefTable, rows: RowTable, num, section: int32) =
   for fault in rows.faults:
     table.notes.add PdfNote(what: notes[fault], num: num)
   var hasUnknown = false
+  var next = table.entries.len
+  # Room for all of them at once, as a table can hold millions.
+  table.entries.setLen(next + rows.rowCount)
   for row in rows.rows:
     var entry = XrefEntry(num: row.num, section: section)
     case row.kind
@@ -292,7 +295,8 @@ proc addRows(table: var XrefTable, rows: RowTable, num, section: int32) =
       entry.offset = row.detail
     of rkUnknown:
       hasUnknown = true
-    table.entries.add entry
+    table.entries[next] = entry
+    inc next
   # One note for all of them, as a small file can hold millions.
   if hasUnknown:
     table.notes.add PdfNote(what: nkTableRow, num: num)
