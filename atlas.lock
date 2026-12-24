@@ -23,11 +23,18 @@
       "url": "https://github.com/cheatfate/nimcrypto",
       "commit": "b3dbc9c4d08e58c5b7bfad6dc7ef2ee52f2f4c08",
       "version": ""
+    },
+    "nim-bearssl": {
+      "dir": "$deps/bearssl",
+      "url": "https://github.com/status-im/nim-bearssl",
+      "commit": "6a98e65d6860971a4b5e7672a5c5ad8a737d5ef8",
+      "version": ""
     }
   },
   "nimcfg": [
     "############# begin Atlas config section ##########",
     "--noNimblePath",
+    "--path:\"deps/bearssl\"",
     "--path:\"deps/checksums/src\"",
     "--path:\"deps/nimcrypto\"",
     "--path:\"deps/nimdeflate/src\"",
@@ -53,6 +60,7 @@
       "requires \"https://github.com/xrfez/nimDeflate >= 0.3.0\"",
       "requires \"https://github.com/nim-lang/checksums >= 0.2.2\"",
       "requires \"https://github.com/cheatfate/nimcrypto >= 0.7.3\"",
+      "requires \"https://github.com/status-im/nim-bearssl >= 0.3.1\"",
       ""
     ]
   }
