@@ -23,9 +23,6 @@
 ## - operators, their operands and maxLayerDepth: expressionsWrong, expressionLimits
 ## - an expression in itself, and one read once: expressionsInCircles
 ## - what a reference among members led to is remembered: largeObjectAmongMembers
-## - note only when /AS names a category a group has in /Usage: automaticStates
-##   Before that check, CreatorInfo-only /Usage, empty /Usage, and /AS for View
-##   and Print with no /Usage each got nkLayerAutomatic.
 
 import std/[assertions, sequtils, strutils, tables, times]
 import nimPDFio/[geometry, limits, objects, reader]
@@ -283,9 +280,8 @@ block otherConfigs:
   doAssert odd.configs == @["Print", ""]
   doAssert read(configs(" 7"), [note(nkLayerConfig, 1)]).configs.len == 0
 
-block automaticStates:
-  # Before the category check, CreatorInfo-only /Usage, empty /Usage, and /AS
-  # for View and Print with no /Usage each got nkLayerAutomatic.
+block usageNotRead:
+  # Before /AS and /Usage were left unread, a category in both gave a note.
   let creator = "/Usage<</CreatorInfo<</Creator(Acme)>>>>"
   let info =
     listing("<</OCGs[3 0 R 4 0 R]/D<<>>>>", group("a", creator), group("b", creator))
@@ -326,62 +322,44 @@ block automaticStates:
   for cat in ["View", "Print", "Export", "Zoom", "Language", "User"]:
     let layer = group("a", "/Usage<</" & cat & "<<>>>>")
     let apps = "/AS[<</Category[/" & cat & "]/OCGs[3 0 R]>>]"
-    doAssert read(
-      listing("<</OCGs[3 0 R]/D<<" & apps & ">>>>", layer), [note(nkLayerAutomatic)]
-    ).states == @[true], cat
+    doAssert read(listing("<</OCGs[3 0 R]/D<<" & apps & ">>>>", layer)).states == @[
+      true
+    ], cat
   let all = "/AS[<</Category[/Print]>>]"
   let applied = listing(
     "<</OCGs[3 0 R 4 0 R]/D<<" & all & ">>>>", group("a"), group("b", printUsage)
   )
-  doAssert read(applied, [note(nkLayerAutomatic)]).states == @[true, true]
+  doAssert read(applied).states == @[true, true]
   let later = "/AS[<</Category[/View]>><</Category[/Zoom]/OCGs[3 0 R]>>]"
-  doAssert read(
-    listing("<</OCGs[3 0 R]/D<<" & later & ">>>>", zoomOnly), [note(nkLayerAutomatic)]
-  ).list.len == 1
+  doAssert read(listing("<</OCGs[3 0 R]/D<<" & later & ">>>>", zoomOnly)).list.len == 1
   let indirect = listing(
     "<</OCGs[3 0 R]/D<</AS 5 0 R>>>>",
     group("a", "/Usage 4 0 R"),
     "<</Zoom<</max 2>>>>",
     "[<</Category[/Zoom]/OCGs[3 0 R]>>]",
   )
-  doAssert read(indirect, [note(nkLayerAutomatic)]).states == @[true]
+  doAssert read(indirect).states == @[true]
   let byName = listing(
     "<</OCGs[3 0 R]/D<</AS[<</Category[4 0 R]>>]>>>>",
     group("a", "/Usage<</User<</Name(ada)>>>>"),
     "/User",
   )
-  doAssert read(byName, [note(nkLayerAutomatic)]).list.len == 1
+  doAssert read(byName).list.len == 1
   doAssert read(abc("/AS[<</Category[/Print]/OCGs/no>>]", "", printUsage)).list.len == 3
   doAssert read(abc("/AS[<</Category[/Print]/OCGs[1 0 R]>>]", "", printUsage)).list.len ==
     3
   doAssert read(abc("/AS[/no]")).list.len == 3
   doAssert read(abc("/AS/no")).list.len == 3
   doAssert read(
-    listing("<</OCGs[3 0 R]/D<</AS[<</Category/Print>>]>>>>", group("a", printUsage)),
-    [note(nkLayerAutomatic)],
+    listing("<</OCGs[3 0 R]/D<</AS[<</Category/Print>>]>>>>", group("a", printUsage))
   ).list.len == 1
-
-block automaticAtScale:
-  # Ten /AS entries over 10_000 layers: nine name a category nobody has, and one
-  # names Export on every layer, of which the last has it.
-  const Count = 10_000
-  var objects: seq[string] = @[]
-  var refs = ""
-  for i in 0 ..< Count:
-    if i == Count - 1:
-      objects.add group("last", "/Usage<</Export<</ExportState/OFF>>>>")
-    else:
-      objects.add group($i)
-    refs.add $(i + 3) & " 0 R "
-  var apps = ""
-  for i in 0 ..< 9:
-    apps.add "<</Event/View/Category[/View]>>"
-  apps.add "<</Event/Export/Category[/Export]/OCGs[" & refs & "]>>"
-  let pdf = listing("<</OCGs[" & refs & "]/D<</AS[" & apps & "]>>>>", objects)
-  let started = cpuTime()
-  let layers = read(pdf, [note(nkLayerAutomatic)])
-  doAssert layers.list.len == Count and layers.list[Count - 1].on
-  doAssert cpuTime() - started < 10
+  let hidden = listing(
+    "<</OCGs[3 0 R 4 0 R 5 0 R]/D<</OFF[4 0 R]>>>>",
+    group("a"),
+    group("b", "/Usage<</View<</ViewState/ON>>>>"),
+    group("c"),
+  )
+  doAssert read(hidden).states == @[true, false, true]
 
 block listLimits:
   let three = abc("/Order[[(One)3 0 R[4 0 R]]]")

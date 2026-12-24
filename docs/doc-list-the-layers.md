@@ -119,13 +119,10 @@ rules, such as the rules of a drawing list.
 
 ## What is not applied
 
-A file can ask that layers switch themselves by zoom, or for print and export. An entry
-of `/AS` names categories, and a viewer applies that category of `/Usage` to the groups
-named in the entry's `/OCGs`, or to every layer when `/OCGs` is absent. These states are
-not applied. The note `nkLayerAutomatic` tells that the entry names `View`, `Print`,
-`Export`, `Zoom`, `Language` or `User` and one of those groups has it, so a viewer would
-change a state that is left alone. `/CreatorInfo` and `/PageElement` never count.
-`/Intent` and `/ListMode` are not read.
+A file can ask a viewer to switch layers by itself: within a zoom range, for print or for
+export, by `/AS` in the configuration and `/Usage` in a layer. Neither is read: the states
+are those of the default configuration, and no note tells of it. Viewers differ in what they
+apply. `/Intent` and `/ListMode` are not read.
 
 ## Limits and faults
 
