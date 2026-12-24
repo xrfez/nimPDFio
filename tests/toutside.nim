@@ -36,6 +36,7 @@
 ## pdftotext, or a qpdf that only exits 99. Not asking fontconfig fails with a
 ## FONTCONFIG_FILE that has DejaVu and no URW fonts: ZapfDingbats is blank in
 ## pdftoppm.
+## qpdf names the version of each file: it caught a header that always says 1.7.
 import std/[algorithm, assertions, os, osproc, strutils, tables, tempfiles, times]
 from std/unicode import Rune, runes, `$`, `==`
 import nimPDFio
@@ -661,6 +662,50 @@ proc checkNamedSigns(dir: string, programs: Table[string, string]) =
           doAssert picture.dark(x + 1, 26, x + advance - 1, 50),
             $sign.font & " " & sign.text & " is blank in " & picture.path
 
+proc smallFile(w: var PdfWriter): PdfRef =
+  ## Writes one empty page into `w` and returns the catalog.
+  let
+    tree = w.reserve()
+    content = w.add(PdfDict(), "q Q")
+    box = toPdf(@[toPdf(0), toPdf(0), toPdf(72), toPdf(72)])
+    page = w.add(
+      toPdf(
+        initPdfDict(
+          @[
+            ("Type", toPdf(PdfName("Page"))),
+            ("Parent", toPdf(tree)),
+            ("MediaBox", box),
+            ("Resources", toPdf(PdfDict())),
+            ("Contents", toPdf(content)),
+          ]
+        )
+      )
+    )
+  w.put(
+    tree,
+    toPdf(
+      initPdfDict(
+        @[
+          ("Type", toPdf(PdfName("Pages"))),
+          ("Kids", toPdf(@[toPdf(page)])),
+          ("Count", toPdf(1)),
+        ]
+      )
+    ),
+  )
+  result = w.add(
+    toPdf(initPdfDict(@[("Type", toPdf(PdfName("Catalog"))), ("Pages", toPdf(tree))]))
+  )
+
+proc checkVersions(qpdf, dir: string) =
+  for version in PdfVersion:
+    let pdf = dir / "version" & $version & ".pdf"
+    var w = initPdfWriter(version)
+    w.finish(w.smallFile())
+    writeFile(pdf, w.take())
+    let (output, status) = execCmdEx(quoteShellCommand([qpdf, "--check", pdf]))
+    doAssert status == 0 and "PDF Version: " & $version in output, output
+
 proc checkDocuments() =
   let dir = createTempDir("pdf-", "")
   defer:
@@ -673,6 +718,8 @@ proc checkDocuments() =
   let programs = findPrograms()
   checkNamedSigns(dir, programs)
   checkFonts(dir, programs)
+  if programs["qpdf"].len > 0:
+    checkVersions(programs["qpdf"], dir)
   for name in ["qpdf", "pdfinfo", "pdftotext", "pdftoppm", "mutool"]:
     let tool = programs[name]
     if tool.len > 0:

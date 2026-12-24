@@ -8,18 +8,28 @@ const
   MaxOffset = 9_999_999_999'i64
   StreamMargin = 1024 # For a stream's dictionary and the small objects after it.
 
-type PdfWriter* = object
-  ## Owns the pending bytes and one absolute offset per indirect object.
-  ## Construct with `initPdfWriter` and append each chunk in order.
-  ## An operation on a writer that has not been initialized raises `AssertionDefect`.
-  pending: string
-  taken: int64
-  offsets: seq[int64]
-  finished: bool
+type
+  PdfVersion* = enum
+    ## The versions of the format that a new file can state, as its header spells them.
+    pdf14 = "1.4"
+    pdf15 = "1.5"
+    pdf16 = "1.6"
+    pdf17 = "1.7"
+    pdf20 = "2.0"
 
-func initPdfWriter*(): PdfWriter =
-  ## Starts a PDF 1.7 file with a binary marker.
-  PdfWriter(pending: "%PDF-1.7\n%\xE2\xE3\xCF\xD3\n")
+  PdfWriter* = object
+    ## Owns the pending bytes and one absolute offset per indirect object.
+    ## Construct with `initPdfWriter` and append each chunk in order.
+    ## An operation on a writer that has not been initialized raises `AssertionDefect`.
+    pending: string
+    taken: int64
+    offsets: seq[int64]
+    finished: bool
+
+func initPdfWriter*(version = pdf17): PdfWriter =
+  ## Starts a file with a header that states `version`, and a binary marker. Whether
+  ## the objects written later keep to that version is not checked.
+  PdfWriter(pending: "%PDF-" & $version & "\n%\xE2\xE3\xCF\xD3\n")
 
 proc requireInitialized(w: PdfWriter) {.inline.} =
   doAssert w.taken != 0 or w.pending.len != 0, "PDF writer not initialized"

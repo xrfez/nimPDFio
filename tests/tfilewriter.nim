@@ -13,6 +13,7 @@
 ## /Length of the caller's borrowedBytes, and a missing rollback in `put` or `add`
 ## borrowedRefused. Without a check of the writer's state useWithoutInit,
 ## oneWritePerReservation and borrowedRefused fail.
+## A header that says 1.7 whatever the version fails eachVersion.
 
 import std/[assertions, importutils, strutils]
 import nimPDFio
@@ -98,6 +99,21 @@ block missingObject:
   doAssert pdf.startsWith("%PDF-1.7\n")
   doAssert pdf.count("\nxref\n") == 1
   doAssert "/Info" notin pdf
+
+block eachVersion:
+  # The header is all that differs, and the default is 1.7.
+  const Headers = [
+    pdf14: "%PDF-1.4\n",
+    pdf15: "%PDF-1.5\n",
+    pdf16: "%PDF-1.6\n",
+    pdf17: "%PDF-1.7\n",
+    pdf20: "%PDF-2.0\n",
+  ]
+  for version, header in Headers:
+    var w = initPdfWriter(version)
+    doAssert w.take() == header & "%\xE2\xE3\xCF\xD3\n"
+  var default = initPdfWriter()
+  doAssert default.take() == "%PDF-1.7\n%\xE2\xE3\xCF\xD3\n"
 
 block oneWritePerReservation:
   var w = initPdfWriter()

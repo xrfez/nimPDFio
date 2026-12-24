@@ -784,6 +784,15 @@ The state of a file that an update has to go on from.
 
 ## nimPDFio/filewriter
 
+### `PdfVersion`
+
+```text
+PdfVersion = enum
+  pdf14 = "1.4", pdf15 = "1.5", pdf16 = "1.6", pdf17 = "1.7", pdf20 = "2.0"
+```
+
+The versions of the format that a new file can state, as its header spells them.
+
 ### `PdfWriter`
 
 ```text
@@ -795,10 +804,10 @@ Owns the pending bytes and one absolute offset per indirect object. Construct wi
 ### `initPdfWriter`
 
 ```text
-func initPdfWriter(): PdfWriter
+func initPdfWriter(version = pdf17): PdfWriter
 ```
 
-Starts a PDF 1.7 file with a binary marker.
+Starts a file with a header that states `version`, and a binary marker. Whether the objects written later keep to that version is not checked.
 
 Raises nothing.
 
