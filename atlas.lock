@@ -3,7 +3,7 @@
     "nimJPEGio": {
       "dir": "$deps/nimjpegio",
       "url": "https://github.com/xrfez/nimJPEGio",
-      "commit": "fd4d24fb7acde33452ab25ecf1468d789d770715",
+      "commit": "8cd6e4c1a8af88eacc202ccddc3214d2ad6235e0",
       "version": ""
     },
     "nimDeflate": {
@@ -56,7 +56,7 @@
       "# Dependencies",
       "",
       "requires \"nim >= 2.4.2\"",
-      "requires \"https://github.com/xrfez/nimJPEGio >= 0.1.1\"",
+      "requires \"https://github.com/xrfez/nimJPEGio >= 0.3.0\"",
       "requires \"https://github.com/xrfez/nimDeflate >= 0.5.0\"",
       "requires \"https://github.com/nim-lang/checksums >= 0.2.2\"",
       "requires \"https://github.com/cheatfate/nimcrypto >= 0.7.3\"",
