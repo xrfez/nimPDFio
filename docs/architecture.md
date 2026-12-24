@@ -61,6 +61,7 @@ decoding comes from nimJPEGio.
 - `src/nimPDFio/serialize.nim` turns a PDF object into file bytes.
 - `src/nimPDFio/filewriter.nim` writes indirect objects and the cross-reference table.
 - `src/nimPDFio/stdfonts.nim` measures and encodes text for the standard Courier fonts.
+- `src/nimPDFio/write/image.nim` describes pictures as PDF image objects and names them by handles.
 - `src/nimPDFio/content.nim` builds the drawing operators of a page.
 - `src/nimPDFio/document.nim` writes a document page by page.
 
