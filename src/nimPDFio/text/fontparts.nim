@@ -41,7 +41,7 @@ type
     gsUnsupported
       ## The program is of a kind not read here: CFF, Type 1, WOFF, or the drawings of a
       ## Type 3 font.
-    gsDamaged ## The program, or the map that leads to its glyphs, cannot be read.
+    gsDamaged ## The program cannot be read.
 
   CodeGlyph* = object ## The glyph of a code.
     number*: int ## The glyph in the embedded font program. 0 unless found.

@@ -22,11 +22,10 @@ type
     defaultOriginY, defaultAdvance: float64
     verticals: CidValues[3] ## Advance, origin x, origin y.
     embedded*: bool
-    status: GlyphStatus ## `gsFound` when CIDs can lead to glyphs, else why not.
+    status: GlyphStatus ## `gsFound` when the program was read, else why not.
     glyphCount: int
-    ownGlyphs: bool
-      ## `glyphMap` gives the glyph of a CID. Else both are the same number.
-    glyphMap: seq[byte] ## Two bytes for each CID.
+    glyphMap: seq[byte]
+      ## Two bytes for each CID, its glyph. A CID past the end is its own glyph number.
     characters: seq[int32] ## The character of each glyph, see `glyphCharacters`.
 
 const Em = 1000.0 ## Units of a width in one em.
@@ -78,24 +77,16 @@ proc loadMetrics(
 proc loadGlyphMap(
     r: var PdfReader, state: var Loading, font: var CompositeFont, dict: PdfDict
 ) =
-  ## Reads /CIDToGIDMap. A name other than Identity, or a map that cannot be read, leaves
-  ## the font without glyphs: taking CIDs for glyph numbers would draw wrong ones.
-  let entry = dict.getOrDefault("CIDToGIDMap")
-  if entry.kind != pkNull:
-    let map = r.lookUp(entry)
-    if map.value.kind == pkName:
-      if map.value.name != "Identity": # no other name exists
-        state.missing.incl fpProgram
-        font.status = gsDamaged
-    else:
-      var data = none(seq[byte])
-      if map.value.kind == pkStream:
-        data = r.streamBytes(map.id)
-      if data.isSome:
-        font.ownGlyphs = true
-        font.glyphMap = data.get
-      else:
-        font.status = gsDamaged
+  ## Reads /CIDToGIDMap. Only a stream changes anything: a CID it covers has the glyph it
+  ## says, every other CID is its own glyph number, as viewers draw it. A value that is
+  ## neither /Identity nor a stream with data is noted.
+  let map = r.lookUp(dict.getOrDefault("CIDToGIDMap"))
+  var usable = map.value.kind == pkNull or map.value.name == "Identity"
+  if map.value.kind == pkStream:
+    font.glyphMap = r.streamBytes(map.id).get(@[])
+    usable = font.glyphMap.len > 0
+  if not usable:
+    state.missing.incl fpProgram
 
 proc loadGlyphs(
     r: var PdfReader,
@@ -110,7 +101,7 @@ proc loadGlyphs(
     font.glyphCount = program.font.glyphCount
     font.characters = program.font.glyphCharacters
     r.loadGlyphMap(state, font, dict)
-  if font.status != gsFound:
+  else:
     state.missing.incl fpProgram
 
 proc loadComposite*(
@@ -168,12 +159,8 @@ func glyph*(font: CompositeFont, code: CmapCode): CodeGlyph =
   else:
     let cid = font.cid(code)
     var number = cid
-    if font.ownGlyphs:
-      number =
-        if 2 * cid + 1 < font.glyphMap.len:
-          int(font.glyphMap[2 * cid]) shl 8 or int(font.glyphMap[2 * cid + 1])
-        else:
-          0
+    if 2 * cid + 1 < font.glyphMap.len:
+      number = int(font.glyphMap[2 * cid]) shl 8 or int(font.glyphMap[2 * cid + 1])
     if number in 1 ..< font.glyphCount:
       result = CodeGlyph(number: number, status: gsFound)
 

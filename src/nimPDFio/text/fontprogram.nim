@@ -110,13 +110,10 @@ func hasUnicode*(font: SfntFont): bool =
   for encoding in 0 .. 3:
     result = result or font.hasCmap(0, encoding)
 
-func looksSymbolic*(font: SfntFont): bool =
-  ## Whether the font has a symbol table and nothing better.
-  font.hasSymbols and not font.hasUnicode
-
-func hasCodes*(font: SfntFont): bool =
-  ## Whether a table leads from the codes of a text to glyphs, without any names.
-  font.hasSymbols or font.hasCmap(MacRoman.platform, MacRoman.encoding)
+func hasOnlyCodes*(font: SfntFont): bool =
+  ## Whether its tables lead from the codes of a text to glyphs, and none from characters.
+  let codes = font.hasSymbols or font.hasCmap(MacRoman.platform, MacRoman.encoding)
+  result = codes and not font.hasUnicode
 
 func charactersSound*(font: SfntFont): bool =
   ## False when a character table was damaged, or is in a format not read here.
@@ -169,25 +166,25 @@ proc findNamed(font: SfntFont, names: CodeNames, glyphs: var array[byte, int]) =
     except PdfUnsupportedError:
       discard # an old format of names, which has none for us
 
-proc codeGlyphs*(font: SfntFont, names: CodeNames, symbolic: bool): array[byte, int] =
+proc codeGlyphs*(font: SfntFont, names: CodeNames, byCode: bool): array[byte, int] =
   ## Finds the glyph of every code, 0 where the font has none.
   ##
-  ## A symbolic font is asked by the code itself first, any other by the name of the code.
-  ## The other way is used too where nothing contradicts it, as flags are often wrong.
+  ## The font is asked by the code itself first when `byCode`, else by the code's name. The
+  ## other way is used too where nothing contradicts it, as flags are often wrong.
   let hasUnicode = font.hasUnicode
   for code, name in names:
     var glyph = 0
-    if symbolic:
+    if byCode:
       glyph = font.symbolGlyph(int(code))
     if glyph == 0 and name.len > 0:
       glyph = font.unicodeGlyph(name)
-    if glyph == 0 and symbolic:
+    if glyph == 0 and byCode:
       glyph = font.macGlyph(int(code))
     if glyph == 0 and name in MacCodes:
       glyph = font.macGlyph(MacCodes.getOrDefault(name))
     result[code] = glyph
   font.findNamed(names, result)
-  if not symbolic and not hasUnicode:
+  if not byCode and not hasUnicode:
     for code, glyph in result.mpairs:
       if glyph == 0:
         glyph = font.symbolGlyph(int(code))

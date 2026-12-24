@@ -2,70 +2,82 @@
 ## font programs built byte by byte. Before the module existed, importing it failed.
 ##
 ## Guards, each removed alone, under the block that failed first without it:
-## codesOfAString: position in the string (font.nim:155).
+## codesOfAString: position in the string (font.nim:155); metric of a known name only
+##   (simplefont.nim:148).
 ## codesOfAnotherFont: size of a code (font.nim:147); value of a code (font.nim:147).
-## nameLikeAStandardFont: Widths no list or absent (simplefont.nim:154).
-## type1OwnEncoding: OpenType only (fontprogram.nim:79); own encoding is a guess
-##   (simplefont.nim:67); embedded font named like a standard one (simplefont.nim:73).
-## macTableByName: Mac byte only without a name (fontprogram.nim:194).
-## oneCharacterForOneGlyph: whole name known (fontprogram.nim:141); one character a name
-##   (fontprogram.nim:143); part of a name is a guess (simplefont.nim:220).
+## standardFont: a standard font has its own encoding (simplefont.nim:57).
+## nameLikeAStandardFont: widths of a font named alike noted (simplefont.nim:181).
+## type1OwnEncoding: OpenType only (fontprogram.nim:79); likely name is a guess
+##   (simplefont.nim:244).
+## macTableByName: Mac byte only without a name (fontprogram.nim:191); by code only
+##   without a named base (simplefont.nim:214).
+## oneCharacterForOneGlyph: whole name known (fontprogram.nim:138); one character a name
+##   (fontprogram.nim:140); part of a name is a guess (simplefont.nim:230).
 ## symbolTableUnderAWrongFlag: symbol table by code only without Unicode
-##   (fontprogram.nim:190).
-## symbolicTextFromUnicodeTable: private characters (fontprogram.nim:217); no-break
-##   space (fontprogram.nim:217); shared glyph (fontprogram.nim:223); codes of its own
-##   (simplefont.nim:71).
-## notEmbedded: guessed encoding noted (simplefont.nim:122).
-## trueTypeWithoutEncoding: Windows when a nonsymbolic TrueType names none
-##   (simplefont.nim:64); only when the file names none (simplefont.nim:121); that reading
-##   is not stated (simplefont.nim:65); the program does not state it (simplefont.nim:263).
-## widthsBeforeMetrics: metrics only when /Widths is absent (simplefont.nim:194).
-## type3: size of FontMatrix (simplefont.nim:161); scale is a number
-##   (simplefont.nim:163).
+##   (fontprogram.nim:187).
+## symbolTable: the program's name before the guess (simplefont.nim:246).
+## symbolicTextFromUnicodeTable: private characters (fontprogram.nim:214); no-break
+##   space (fontprogram.nim:214); shared glyph (fontprogram.nim:220); symbolic flag asks
+##   by code (simplefont.nim:213).
+## symbolicWithEncoding: flags without contradiction (simplefont.nim:201).
+## trueTypeWithoutEncoding: a TrueType font is Windows (simplefont.nim:64); the guess
+##   before the program's name (simplefont.nim:246); names without a table for codes
+##   (fontprogram.nim:116).
+## type3: no base (simplefont.nim:55); no metrics (simplefont.nim:183); guessed encoding
+##   noted (simplefont.nim:114); size of FontMatrix (simplefont.nim:155); scale is a
+##   number (simplefont.nim:157).
 ## damagedToUnicode: unreadable stream (fontparts.nim:126); damaged map caught
 ##   (charmaps.nim:18); ToUnicode is a stream (charmaps.nim:69); unsound map noted
 ##   (charmaps.nim:71); missing map noted (charmaps.nim:71).
-## damagedWidths: FirstChar range noted (simplefont.nim:142); FirstChar range
-##   (simplefont.nim:145); width no number noted (simplefont.nim:150); too few widths
-##   noted (simplefont.nim:152); MissingWidth no number noted (simplefont.nim:190).
+## damagedWidths: FirstChar range noted (simplefont.nim:132); FirstChar range
+##   (simplefont.nim:135); width no number noted (simplefont.nim:140); MissingWidth no
+##   number noted (simplefont.nim:191).
 ## damagedEncoding: range of a whole number (fontparts.nim:102); whole numbers only
-##   (fontparts.nim:102); name past the codes (simplefont.nim:92); number past the codes
-##   noted (simplefont.nim:89); other element noted (simplefont.nim:98); Differences no
-##   list (simplefont.nim:102); Encoding no name (simplefont.nim:113); unknown encoding
-##   name (simplefont.nim:118).
+##   (fontparts.nim:102); name past the codes (simplefont.nim:84); number past the codes
+##   noted (simplefont.nim:81); other element noted (simplefont.nim:90); Differences no
+##   list (simplefont.nim:94).
 ## damagedProgram: program that is no stream (fontprogram.nim:89); damaged program
 ##   caught (fontprogram.nim:66); unsupported program caught (fontprogram.nim:64).
 ## unreadCharacterTable: table in an unread format (fontprogram.nim:98); damaged cmap
-##   noted (fontprogram.nim:123); unread cmap format noted (fontprogram.nim:127);
-##   character table fault noted (simplefont.nim:210).
-## unknownKind: unknown kind is a guess (simplefont.nim:68); unknown kind noted
-##   (font.nim:64); simple kinds before DescendantFonts (font.nim:73).
+##   noted (fontprogram.nim:120); unread cmap format noted (fontprogram.nim:124);
+##   character table fault noted (simplefont.nim:219).
+## unknownKind: unknown kind noted (font.nim:64); simple kinds before DescendantFonts
+##   (font.nim:73).
 ## noFont: font is a dictionary (font.nim:133).
 ## fontLimits: entry budget (fontparts.nim:56); negative glyph limit
 ##   (fontprogram.nim:84).
 ## largeObjectManyTimes: weight of a followed object (fontparts.nim:85).
 ## mapsInACircle: map in a circle (charmaps.nim:35).
 ## mapsWithoutEnd: length of a chain of maps (charmaps.nim:36).
-## identity: glyphs of the font (compositefont.nim:177); glyph 0
-##   (compositefont.nim:177); glyph with a character (compositefont.nim:186); unique
-##   character (compositefont.nim:187); CID past a run (cidvalues.nim:128).
+## identity: absent map not noted (compositefont.nim:84); glyphs of the font
+##   (compositefont.nim:164); glyph 0 (compositefont.nim:164); glyph with a character
+##   (compositefont.nim:173); unique character (compositefont.nim:174); CID past a run
+##   (cidvalues.nim:128).
 ## widthsOfCids: CID before the first (cidvalues.nim:127).
-## damagedWidthsOfCids: DW no number noted (compositefont.nim:60); DW2 of two
-##   (compositefont.nim:66); DW2 numbers (compositefont.nim:69); DW2 no list noted
-##   (compositefont.nim:74); room for N numbers (cidvalues.nim:39); all N numbers
+## damagedWidthsOfCids: DW no number noted (compositefont.nim:59); DW2 of two
+##   (compositefont.nim:65); DW2 numbers (compositefont.nim:68); DW2 no list noted
+##   (compositefont.nim:73); room for N numbers (cidvalues.nim:39); all N numbers
 ##   (cidvalues.nim:47); last CID in a list (cidvalues.nim:61); unusable value noted
 ##   (cidvalues.nim:63); range without an end (cidvalues.nim:71); range without values
 ##   (cidvalues.nim:71); odd range noted (cidvalues.nim:73); range up to the last CID
 ##   (cidvalues.nim:75); start of an entry (cidvalues.nim:85); second element there
 ##   (cidvalues.nim:85); range after damage (cidvalues.nim:91); passed-over element
 ##   noted (cidvalues.nim:113); W no list noted (cidvalues.nim:118).
-## glyphMaps: odd name of a glyph map (compositefont.nim:87); odd name damages the glyphs
-##   (compositefont.nim:89); damaged glyph map (compositefont.nim:98); absent program
-##   noted (compositefont.nim:113); end of the glyph map (compositefont.nim:173); status
-##   of the program (compositefont.nim:166).
-## embeddedCmap: damaged encoding noted (compositefont.nim:47).
-## predefinedCmaps: predefined map refused (compositefont.nim:40).
-## noEncoding: no encoding refused (compositefont.nim:42).
+## glyphMaps: map is a stream (compositefont.nim:85); end of the map
+##   (compositefont.nim:162).
+## cells: own encoding only when not embedded (simplefont.nim:57); Encoding no name noted
+##   (simplefont.nim:105); unusable name noted (simplefont.nim:111).
+## cellsByCode: by code when the program has only codes (simplefont.nim:214); a Unicode
+##   table is none for codes (fontprogram.nim:116).
+## cellsOfWidths: Widths is a list (simplefont.nim:176); widths of an embedded font noted
+##   (simplefont.nim:181); too few widths noted (simplefont.nim:142).
+## cellsOfGlyphMaps: Identity not noted (compositefont.nim:84); empty map noted
+##   (compositefont.nim:87); unusable map noted (compositefont.nim:88).
+## embeddedCmap: damaged encoding noted (compositefont.nim:46).
+## predefinedCmaps: predefined map refused (compositefont.nim:39).
+## noEncoding: no encoding refused (compositefont.nim:41).
+## damagedCompositeProgram: absent program noted (compositefont.nim:104); status of the
+##   program (compositefont.nim:157).
 ## cffPrograms: CFF shapes (fontprogram.nim:62); cut CFF table (fontprogram.nim:53).
 ## damagedDescendant: list of descendants not empty (font.nim:78); descendant is a
 ##   dictionary (font.nim:80); absent descendant noted (font.nim:107); composite font
@@ -76,6 +88,7 @@
 
 import std/[assertions, math, options, strutils]
 import nimPDFio/[limits, objects, parser, reader]
+import nimPDFio/fonts/[encodings, glyphnames, std14]
 import nimPDFio/text/font
 import ./fuzz/[fdocpages, ftextfont]
 from ./fuzz/ffontsfnt import
@@ -241,21 +254,7 @@ block widthsBeforeMetrics:
   font.wide(65, 0.5)
   font.wide(67, 0.7005)
   font.wide(68, 0.123) # outside /Widths: MissingWidth, not the metrics
-  font.wide(7, 0.123) # neither
   font.lacksParts({fpProgram})
-  # One stated width; the other codes take MissingWidth, or 0 when it is absent.
-  let one = loaded(
-    "<</Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 65/Widths[600]" &
-      "/FontDescriptor<</Flags 32/MissingWidth 100>>>>"
-  )
-  one.wide(65, 0.6)
-  one.wide(68, 0.1)
-  one.wide(88, 0.1)
-  let none = loaded(
-    "<</Subtype/Type1/BaseFont/Helvetica/FirstChar 65/LastChar 65/Widths[600]" &
-      "/FontDescriptor<</Flags 32>>>>"
-  )
-  none.wide(68, 0)
 
 block type1Program:
   # Its text and widths are there although the program is not read.
@@ -272,19 +271,14 @@ block type1Program:
 
 block type1OwnEncoding:
   # The program has an encoding of its own, so that the standard one is a guess.
-  func entries(flags: int): string =
-    "<</Subtype/Type1/BaseFont/Map/FontDescriptor<</FontFile3 2 0 R/Flags " & $flags &
-      ">>/Encoding<</Differences[66/eacute]>>" & Widths & ">>"
-
-  let latin = loaded(entries(32), [streamOf("\1\0", "/Subtype/Type1C")])
+  let latin = loaded(
+    "<</Subtype/Type1/BaseFont/Map/FontDescriptor<</FontFile3 2 0 R/Flags 32>>" &
+      "/Encoding<</Differences[66/eacute]>>" & Widths & ">>",
+    [streamOf("\1\0", "/Subtype/Type1C")],
+  )
   latin.says(65, "A", tsGuessed)
   latin.says(66, "é", tsEncoding)
   latin.lacks(65, gsUnsupported)
-  let symbolic = loaded(entries(4), [streamOf("\1\0", "/Subtype/Type1C")])
-  symbolic.says(65, "", tsNone)
-  symbolic.says(66, "é", tsEncoding)
-  let arial = loaded(entries(4).replace("/Map", "/ArialMT"), [streamOf("\1\0")])
-  arial.says(65, "", tsNone)
 
 # TrueType with names
 
@@ -302,14 +296,11 @@ block nonsymbolicTrueType:
   font.lacksParts({})
 
 block trueTypeWithoutEncoding:
-  # No /Encoding: the codes are Windows, and that is a guess from the kind. The program's
-  # own names must not make it look stated.
+  # The program has no table for the codes, only names. They must not make the guessed
+  # encoding look stated.
   let names = ownNames(".notdef", "quotesingle", "grave", "eacute", "Euro")
   let font = loaded(trueType(Widths), [streamOf(program([], names = names))])
-  font.says(0x27, "\u0027", tsGuessed)
-  font.says(0x60, "\u0060", tsGuessed)
   font.says(0xE9, "é", tsGuessed)
-  font.says(0x80, "€", tsGuessed)
   font.draws(0x27, 1)
   font.lacksParts({})
 
@@ -394,7 +385,7 @@ block symbolTable:
     font.draws(68, 7) # only the Mac table has it
     font.says(65, "A", tsEncoding) # the names of the program
     font.says(66, "é", tsEncoding)
-    font.says(67, "", tsNone)
+    font.says(67, "C", tsGuessed) # the program's name for it means nothing
     font.lacksParts({})
 
 block symbolicTextFromUnicodeTable:
@@ -406,7 +397,6 @@ block symbolicTextFromUnicodeTable:
   font.draws(1, 1)
   font.says(1, "A", tsGuessed)
   font.says(3, "", tsNone)
-  font.says(65, "", tsNone) # the codes are the font's own, so that 65 need not be A
   var shared = newSeq[int](0x81)
   shared[0] = 3 # U+0020
   shared[0x22] = 2 # U+0042
@@ -432,6 +422,12 @@ block symbolicWithEncoding:
   font.draws(65, 8)
   font.draws(66, 10)
   font.says(65, "A", tsEncoding)
+  # Flags that say both say nothing.
+  let both = loaded(
+    trueType("/Encoding/WinAnsiEncoding" & Widths, flags = 36),
+    [streamOf(program(symbols))],
+  )
+  both.draws(65, 9)
 
 block symbolicWithoutCodes:
   # Nothing but a Unicode table: the characters of Windows are the only way in.
@@ -440,14 +436,6 @@ block symbolicWithoutCodes:
   font.draws(65, 9)
   font.says(65, "A", tsGuessed)
 
-block noFlags:
-  # The program tells whether it is symbolic when the flags do not.
-  let dict =
-    "<</Subtype/TrueType/BaseFont/Map" & Widths & "/FontDescriptor<</FontFile2 2 0 R>>>>"
-  let font = loaded(dict, [streamOf(program([(3, 0, run(0xF041, 8))]))])
-  font.draws(65, 8)
-  font.says(65, "", tsNone)
-
 block notEmbedded:
   # Only a name, widths and flags, as whole files of maps have them.
   let latin = loaded(trueType("/Encoding/WinAnsiEncoding" & Widths, file = ""))
@@ -455,19 +443,6 @@ block notEmbedded:
   latin.wide(65, 0.5)
   latin.lacks(65, gsNotEmbedded)
   latin.lacksParts({fpProgram})
-  let bare = loaded(trueType(Widths, file = ""))
-  bare.says(65, "A", tsGuessed)
-  bare.says(0x27, "\u0027", tsGuessed)
-  bare.lacksParts({fpProgram, fpEncoding})
-  let symbols = loaded(trueType(Widths, flags = 4, file = ""))
-  symbols.says(65, "", tsNone)
-  symbols.wide(65, 0.5)
-  symbols.lacksParts({fpProgram, fpEncoding})
-  let arial = loaded(
-    "<</Subtype/TrueType/BaseFont/Arial" & Widths & "/FontDescriptor<</Flags 4>>>>"
-  )
-  arial.says(65, "A", tsGuessed)
-  arial.lacksParts({fpProgram, fpEncoding})
 
 # Type 3
 
@@ -488,6 +463,9 @@ block type3:
   let bare = loaded("<</Subtype/Type3/Widths[500]/FirstChar 65>>")
   bare.wide(65, 0.5)
   bare.lacksParts({fpProgram, fpEncoding, fpWidths})
+  # Its names are its own, so that the metrics of another font say nothing about them.
+  let unmeasured = loaded("<</Subtype/Type3/Encoding<</Differences[65/A]>>>>")
+  unmeasured.wide(65, 0)
   for matrix in ["[]", "[.01]", "[/x 0 0 0 0 0]", "7"]:
     let damaged = loaded(
       "<</Subtype/Type3/CharProcs<<>>/Encoding<<>>/FirstChar 65/Widths[500]/FontMatrix " &
@@ -554,15 +532,10 @@ block damagedToUnicode:
 block damagedWidths:
   let file = streamOf(program([(3, 1, run(0x41, 9, 10))]))
   for (entries, first, second) in [
-    ("/FirstChar 65/LastChar 67/Widths[500 600]", 0.5, 0.6),
-    ("/FirstChar 65/LastChar 66/Widths[/x 600]", 0.25, 0.6),
     ("/FirstChar 65/LastChar 66/Widths[500 9 0 R]", 0.5, 0.25),
-    ("/LastChar 66/Widths[500 600]", 0.25, 0.25),
     ("/FirstChar(A)/LastChar 66/Widths[500 600]", 0.25, 0.25),
     ("/FirstChar -9223372036854775808/Widths[500 600]", 0.25, 0.25),
     ("/FirstChar 9223372036854775807/Widths[500 600]", 0.25, 0.25),
-    ("/FirstChar 65/LastChar 66/Widths 500", 0.25, 0.25),
-    ("", 0.25, 0.25),
   ]:
     let font = loaded(trueType(Letters & entries), [file])
     font.wide(65, first)
@@ -594,9 +567,6 @@ block widthsByReference:
 block damagedEncoding:
   let file = streamOf(program([(3, 1, run(0x41, 9, 10, 11))]))
   for (encoding, text) in {
-    "/NoSuchEncoding": "A",
-    "7": "A",
-    "<</BaseEncoding/Odd>>": "A",
     "<</Differences 7>>": "A",
     "<</Differences[/B 65/C]>>": "C",
     "<</Differences[256/B 65/C]>>": "C",
@@ -607,7 +577,7 @@ block damagedEncoding:
     "<</Differences[1.5/B 65/C]>>": "C",
   }:
     let font = loaded(trueType(Widths & "/Encoding" & " " & encoding), [file])
-    font.says(65, text, tsEncoding)
+    font.says(65, text, if text == "A": tsGuessed else: tsEncoding)
     font.draws(65, if text == "A": 9 else: 11)
     font.says(0, "", tsNone)
     font.wide(65, 0.5)
@@ -923,30 +893,249 @@ block columns:
   doAssert simple.verticalMetrics(byteCode(65)) == VerticalMetrics()
 
 block glyphMaps:
-  let face = streamOf(program(Face))
-  let map = streamOf("\0\0\0\2\0\1\0\x63\0")
-  let font = loaded(composite("/CIDToGIDMap 3 0 R"), [face, map])
-  font.draws(pair(1), 2)
-  font.says(pair(1), "B", tsGuessed)
-  font.draws(pair(2), 1)
-  font.lacks(pair(3), gsNoGlyph) # glyph 99 of 47
-  font.lacks(pair(4), gsNoGlyph) # the map ends inside its number
-  font.lacks(pair(5), gsNoGlyph) # and before this one: a CID is no glyph number
-  font.lacksParts({})
-  loaded(composite("/CIDToGIDMap/Identity"), [face]).lacksParts({})
-  let odd = loaded(composite("/CIDToGIDMap/Identity-H"), [face])
-  odd.lacks(pair(1), gsDamaged)
-  odd.says(pair(1), "", tsNone)
-  odd.lacksParts({fpProgram})
-  for damaged in ["7", "9 0 R", "3 0 R"]:
-    let other = loaded(
-      composite("/W[1[500]]/CIDToGIDMap " & damaged),
-      [face, streamOf("\0\0\0\2", "/Filter/LZWDecode")],
-    )
-    other.lacks(pair(1), gsDamaged)
-    other.wide(pair(1), 0.5)
-    other.says(pair(1), "", tsNone)
-    other.lacksParts({fpProgram})
+  # A glyph that the font does not have, and widths beside a damaged map.
+  let far = loaded(
+    composite("/CIDToGIDMap 3 0 R"), [streamOf(program(Face)), streamOf("\0\0\0\x63")]
+  )
+  far.lacks(pair(1), gsNoGlyph) # glyph 99 of 47
+  far.lacks(pair(47), gsNoGlyph) # past the map, and past the font
+  far.lacksParts({})
+  let odd = loaded(composite("/W[1[500]]/CIDToGIDMap 7"), [streamOf(program(Face))])
+  odd.wide(pair(1), 0.5)
+
+# What a font leaves out
+
+type
+  Base = Option[SimpleEncoding]
+  Wrong = seq[string] ## The cells of a table that a font answers differently.
+
+const
+  Flags = ["/Flags 4", "/Flags 32", ""]
+
+  # What /Encoding holds, the base it names, and whether it is damaged.
+  NoBase = {
+    "": false,
+    "/Encoding null": false,
+    "/Encoding 9 0 R": false,
+    "/Encoding<<>>": false,
+    "/Encoding<</Differences[66/eacute]>>": false,
+    "/Encoding<</BaseEncoding/Foo/Differences[66/eacute]>>": true,
+    "/Encoding/Foo": true,
+    "/Encoding 7": true,
+    "/Encoding(WinAnsiEncoding)": true,
+    "/Encoding[66/eacute]": true,
+  }
+  Named = {
+    "/Encoding/WinAnsiEncoding": WinAnsiEncoding,
+    "/Encoding/MacRomanEncoding": MacRomanEncoding,
+    "/Encoding/StandardEncoding": StandardEncoding,
+    "/Encoding<</BaseEncoding/MacRomanEncoding/Differences[66/eacute]>>":
+      MacRomanEncoding,
+  }
+  Probes = [0x27, 0x60, 0xE9, 0x80, 0xA4] ## Where the common encodings differ.
+
+  # /Subtype and /BaseFont, the program, the base when /Encoding names none, and its source.
+  Bases = [
+    ("/TrueType/BaseFont/Map", "/FontFile2 2 0 R", some(WinAnsiEncoding), tsGuessed),
+    ("/TrueType/BaseFont/Map", "", some(WinAnsiEncoding), tsGuessed),
+    ("/TrueType/BaseFont/Arial", "/FontFile2 2 0 R", some(WinAnsiEncoding), tsGuessed),
+    ("/TrueType/BaseFont/Arial", "", some(StandardEncoding), tsEncoding),
+    ("/TrueType/BaseFont/Symbol", "", some(SimpleEncoding.Symbol), tsEncoding),
+    ("/Type1/BaseFont/Map", "/FontFile 2 0 R", some(StandardEncoding), tsGuessed),
+    ("/Type1/BaseFont/Map", "", some(StandardEncoding), tsGuessed),
+    ("/Type1/BaseFont/Helvetica", "/FontFile 2 0 R", some(StandardEncoding), tsGuessed),
+    ("/Type1/BaseFont/Helvetica", "", some(StandardEncoding), tsEncoding),
+    ("/Type1/BaseFont/Symbol", "", some(SimpleEncoding.Symbol), tsEncoding),
+    ("/Type1/BaseFont/ZapfDingbats", "", some(SimpleEncoding.ZapfDingbats), tsEncoding),
+    ("/MMType1/BaseFont/Map", "/FontFile 2 0 R", some(StandardEncoding), tsGuessed),
+    ("/Type3/BaseFont/Helvetica", "", none(SimpleEncoding), tsNone),
+  ]
+
+  # A program without a Unicode table is asked by the code, unless a base is named. Its
+  # glyph 2 stands at the code E9 and is the section sign. Glyph 1 is eacute, by name.
+  Codes = "/Encoding<</Differences[233/eacute]>>"
+  Glyphs = [
+    ("codes", "", ["2\u00A7", "2\u00A7", "2\u00A7"], tsEncoding),
+    ("codes", Codes, ["2é", "2é", "2é"], tsEncoding),
+    ("codes", "/Encoding/WinAnsiEncoding", ["2é", "1é", "1é"], tsEncoding),
+    ("nameless", "", ["2é", "2é", "2é"], tsGuessed),
+    ("unicode", "", ["2é", "1é", "1é"], tsGuessed),
+    ("unicode", Codes, ["2é", "1é", "1é"], tsEncoding),
+    ("unicode", "/Encoding/WinAnsiEncoding", ["2é", "1é", "1é"], tsEncoding),
+  ]
+
+  # A /Widths that is a list: the widths of A, B and D, -1 for /MissingWidth, and whether
+  # the list is damaged.
+  Lists = [
+    ("/FirstChar 65/LastChar 68/Widths[300 400 500 600]", [300, 400, 600], false),
+    ("/FirstChar 65/LastChar 65/Widths[300]", [300, -1, -1], false),
+    ("/FirstChar 65/LastChar 68/Widths[300]", [300, -1, -1], true),
+    ("/FirstChar 65/LastChar 68/Widths[300/x 500 600]", [300, -1, 600], true),
+    ("/FirstChar 65/LastChar 66/Widths[/x/x]", [-1, -1, -1], true),
+    ("/FirstChar 65/LastChar 68/Widths[]", [-1, -1, -1], true),
+    ("/LastChar 68/Widths[300 400]", [-1, -1, -1], true),
+  ]
+  NoList = [
+    "", "/FirstChar 65/LastChar 68/Widths null", "/FirstChar 65/Widths 9 0 R",
+    "/FirstChar 65/Widths 7", "/Widths/Foo", "/Widths<<>>",
+  ]
+  # Whose metrics stand in for a missing list, and whether that is the font itself.
+  Metrics = [
+    ("/Type1/BaseFont/Helvetica", "", Helvetica, true),
+    ("/Type1/BaseFont/Courier-Bold", "", CourierBold, true),
+    ("/Type1/BaseFont/Helvetica", "/FontFile 2 0 R", Helvetica, false),
+    ("/TrueType/BaseFont/Arial,Bold", "", HelveticaBold, false),
+    ("/TrueType/BaseFont/Map", "", Helvetica, false),
+    ("/TrueType/BaseFont/Map", "/FontFile2 2 0 R", Helvetica, false),
+    ("/Type1/BaseFont/Map", "/FontFile 2 0 R", Helvetica, false),
+  ]
+
+  # What /CIDToGIDMap holds, the glyphs of the CIDs 1 and 2, and whether it is damaged.
+  Maps = [
+    ("", [1, 2], false),
+    ("null", [1, 2], false),
+    ("9 0 R", [1, 2], false),
+    ("/Identity", [1, 2], false),
+    ("/Identity-H", [1, 2], true),
+    ("/Foo", [1, 2], true),
+    ("7", [1, 2], true),
+    ("[]", [1, 2], true),
+    ("<<>>", [1, 2], true),
+    ("(Identity)", [1, 2], true),
+    ("true", [1, 2], true),
+    ("3 0 R", [2, 1], false),
+    ("4 0 R", [2, 2], false), # ends before the CID 2
+    ("5 0 R", [2, 2], false), # ends inside its number
+    ("6 0 R", [1, 2], true), # empty
+    ("7 0 R", [1, 2], true), # cannot be unpacked
+  ]
+
+func font(head, flags, file, entries: string): string =
+  "<</Subtype" & head & entries & "/FontDescriptor<<" & flags & file & ">>>>"
+
+func expected(base: Base, code: int, entries: string, origin: TextSource): CodeText =
+  ## The text of a code in the encoding `base` with the /Differences of `entries`.
+  if code == 66 and "Differences" in entries:
+    result = CodeText(text: "é", source: tsEncoding)
+  elif base.isSome:
+    let name = base.get.glyphName(byte(code)).get("")
+    let text = glyphText(name, base.get == SimpleEncoding.ZapfDingbats).text
+    if text.len > 0:
+      result = CodeText(text: text, source: origin)
+
+proc check(wrong: var Wrong, cell: string, answer, expected: auto) =
+  if answer != expected:
+    wrong.add cell & ": " & $answer & ", not " & $expected
+
+template allRight(wrong: Wrong) =
+  doAssert wrong.len == 0, $wrong.len & " wrong:\n" & wrong.join("\n")
+
+block cells:
+  # What common viewers read when a font leaves something out or holds nonsense there.
+  # On the code before these tables, 752 answers here were wrong, and 21, 240 and 46 in
+  # the three blocks below.
+  var wrong: Wrong = @[]
+  let unicode = program([(3, 1, run(0x41, 9))])
+  for (head, file, usual, origin) in Bases:
+    for flags in Flags:
+      template checkBase(entries: string, base: Base, source: TextSource, noted: bool) =
+        let cell = head & file & flags & entries
+        let loaded = loaded(font(head, flags, file, entries), [streamOf(unicode)])
+        for code in @Probes & 66:
+          wrong.check cell & " " & code.toHex(2),
+            loaded.text(byteCode(code)), expected(base, code, entries, source)
+        wrong.check cell, fpEncoding in loaded.missing, noted
+
+      for (entries, damaged) in NoBase:
+        # Without a program to go by, a guess is noted when no name was given at all.
+        let bare =
+          file.len == 0 and origin != tsEncoding and "Differences" notin entries
+        checkBase(entries, usual, origin, damaged or bare)
+      for (entries, base) in Named:
+        checkBase(entries, some(base), tsEncoding, false)
+  allRight(wrong)
+
+block cellsByCode:
+  var wrong: Wrong = @[]
+  let names = ownNames(".notdef", "eacute", "section")
+  let mac = run(0x8E, @[1] & newSeq[int](0xE9 - 0x8F) & @[2])
+  let symbols = @[(3, 0, run(0xF0E9, 2)), (1, 0, mac)]
+  for (tables, entries, answers, origin) in Glyphs:
+    let both = symbols & (if tables == "unicode": @[(3, 1, run(0xE9, 1))]
+    else: @[])
+    for subtables in [both, both[1 ..^ 1]]:
+      if tables != "unicode" or subtables.len == both.len:
+        let file = program(subtables, names = if tables == "nameless": "" else: names)
+        for i, flags in Flags:
+          let cell = tables & $subtables.len & flags & entries
+          let loaded = loaded(
+            font("/TrueType/BaseFont/Map", flags, "/FontFile2 2 0 R", entries),
+            [streamOf(file)],
+          )
+          let text = loaded.text(byteCode(0xE9))
+          wrong.check cell, $loaded.glyph(byteCode(0xE9)).number & text.text, answers[i]
+          wrong.check cell, text.source, origin
+  allRight(wrong)
+
+block cellsOfWidths:
+  var wrong: Wrong = @[]
+  let file = streamOf(program([(3, 1, run(0x41, 9))]))
+  for (head, program, standard, itself) in Metrics:
+    for missing in [0, 100]:
+      let descriptor =
+        "/Flags 32" & (if missing > 0: "/MissingWidth " & $missing else: "")
+      template checkWidths(entries: string, widths: array[3, int], noted: bool) =
+        let cell = head & program & descriptor & entries
+        let named = entries & "/Encoding/WinAnsiEncoding"
+        let loaded = loaded(font(head, descriptor, program, named), [file])
+        for i, code in [65, 66, 68]:
+          let width =
+            if widths[i] < 0:
+              missing
+            else:
+              widths[i]
+          wrong.check cell & " " & $code,
+            loaded.width(byteCode(code)), float64(width) / 1000
+        wrong.check cell & " 7", loaded.width(byteCode(7)), float64(missing) / 1000
+        wrong.check cell, fpWidths in loaded.missing, noted
+
+      for (entries, widths, damaged) in Lists:
+        checkWidths(entries, widths, damaged)
+      for entries in NoList:
+        let widths = [
+          standard.glyphWidth("A").get,
+          standard.glyphWidth("B").get,
+          standard.glyphWidth("D").get,
+        ]
+        checkWidths(entries, widths, not itself)
+  allRight(wrong)
+
+block cellsOfGlyphMaps:
+  var wrong: Wrong = @[]
+  let others = [
+    streamOf(program(Face)),
+    streamOf("\0\0\0\2\0\1"),
+    streamOf("\0\0\0\2"),
+    streamOf("\0\0\0\2\0"),
+    streamOf(""),
+    streamOf("\0\0\0\2\0\1", "/Filter/LZWDecode"),
+  ]
+  for (value, glyphs, damaged) in Maps:
+    let entries =
+      if value.len > 0:
+        "/CIDToGIDMap " & value
+      else:
+        ""
+    let font = loaded(composite(entries), others)
+    for cid in 1 .. 2:
+      let cell = value & " " & $cid
+      let number = glyphs[cid - 1]
+      wrong.check cell,
+        font.glyph(pair(cid)), CodeGlyph(number: number, status: gsFound)
+      wrong.check cell,
+        font.text(pair(cid)), CodeText(text: ["A", "B"][number - 1], source: tsGuessed)
+    wrong.check value, font.missing, (if damaged: {fpProgram} else: {})
+  allRight(wrong)
 
 block embeddedCmap:
   # One byte up to 7F, else two. Code 41 is CID 1, and 8141 on are CIDs 2 and 3.

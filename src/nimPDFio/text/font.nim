@@ -165,8 +165,8 @@ func text*(font: PdfFont, code: CmapCode): CodeText =
 
 func width*(font: PdfFont, code: CmapCode): float64 =
   ## How far a code moves along a horizontal line, as a part of the font size: 0.5 is half
-  ## an em. From /Widths, or /MissingWidth when a code is outside it; the standard metrics
-  ## only when /Widths is absent. Never from the font program.
+  ## an em. From /Widths, or /MissingWidth when a code is outside it; standard metrics
+  ## when /Widths is no array. Never from the font program.
   if font.composite:
     result = font.parts.width(code)
   elif code.isByte:
