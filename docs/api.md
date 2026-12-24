@@ -422,7 +422,7 @@ proc catalog(r: var PdfReader): PdfCatalog
 
 Returns the catalog that the trailer's `/Root` leads to. One without `/Type /Catalog` is taken when it has pages, with a note. When `/Root` leads to no catalog, every object is searched for one by its `/Type`, at each call, and the one found is noted. If the search meets a wrong entry, which has the file scanned, `/Root` is followed again, as the object it names may have been hidden. Raises `PdfSyntaxError` when the file has no catalog, and `PdfLimitError` when the one `/Root` names exceeds a limit.
 
-Raises: PdfError, PdfLimitError, PdfSyntaxError.
+Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError.
 
 ## nimPDFio/doc/info
 
@@ -602,7 +602,7 @@ proc layers(r: var PdfReader; pages: PdfPages; look: openArray[int]): PdfLayers
 
 Lists the layers of a file, each once: those of `/OCProperties` in its order, then the unlisted ones that the pages numbered in `look`, from 0, use. These are found in the resources of the pages and of the form XObjects drawn there. They are on, not locked and not in the panel, and there is one note for all of them. No content is read. With an empty `look` nothing is searched. States, locks, panel and radio groups are those of the default configuration. `/AS` and `/Usage` are not read: states that a viewer sets by itself for zoom, print or export are not applied. What cannot be used is left out with a note. `pages` must come from the same reader. Raises `PdfSyntaxError` when the file has no catalog, `PdfError` when there is no such page, and `PdfLimitError` beyond `maxLayers`, `maxLayerDepth` levels of `/Order`, `maxLayerTextBytes`, or a limit in the lists of `/OCProperties`.
 
-Raises: PdfError, PdfLimitError, PdfSyntaxError.
+Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError.
 
 ### `layers`
 
@@ -612,7 +612,7 @@ proc layers(r: var PdfReader): PdfLayers
 
 Lists the layers of a file and searches all its pages for unlisted ones. Raises like `readPages` too.
 
-Raises: PdfError, PdfLimitError, PdfSyntaxError.
+Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError.
 
 ### `layerRule`
 
@@ -623,7 +623,7 @@ proc layerRule(r: var PdfReader; layers: PdfLayers; oc: PdfObject;
 
 Reads the value of an `/OC` entry, or of the entry of `/Properties` that marked content names: a layer, or a membership dictionary with `/VE` or with `/P` and `/OCGs`. Pass it as written, since only the reference tells which layer it is. `layers` must come from the same reader. Notes on a value that is written in place have the number `holder`, that of the object it stands in. `/VE` wins over `/P`, unless nothing in it can be used. What cannot be used, and a layer that `layers` lacks, is left out with a note. When nothing is left, and for a null, the rule always shows. Raises `PdfLimitError` for an expression of more than `maxLayerDepth` levels.
 
-Raises: PdfError.
+Raises: PdfError, PdfUnsupportedError.
 
 ### `visible`
 
@@ -657,7 +657,7 @@ A map in `/LGIDict` has `/Neatline` as its frame, or the page's crop box when th
 
 Raises `PdfLimitError` when an object the maps need exceeds a limit, and when all of them together exceed `maxMapBytes`.
 
-Raises: PdfError, PdfLimitError.
+Raises: PdfError, PdfLimitError, PdfUnsupportedError.
 
 ## nimPDFio/doc/pages
 
@@ -705,7 +705,7 @@ proc readPages(r: var PdfReader): PdfPages
 
 Walks the page tree once and returns its pages in order. Reads each page's dictionary, but neither its resources nor its contents. `/Count` is not relied on. A dictionary with `/Type /Page` is a page unless it has kids and no contents. Kids of that page, and the `/Contents` of a node, are left out with a note. Whatever is no page or node, and a node met a second time, is left out with a note, so a file without a usable tree has no pages. A page or node written inside the tree is noted under the nearest numbered node above it, or else under the catalog, or under 0 when the catalog has no number either. One note then stands for all faults of that kind there. Raises `PdfSyntaxError` when the file has no catalog, and `PdfLimitError` beyond `maxPages` pages, `maxPageTreeDepth` levels of nodes or another limit.
 
-Raises: PdfError, PdfLimitError, PdfSyntaxError.
+Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError.
 
 ### `pageCount`
 
@@ -735,7 +735,7 @@ proc page(r: var PdfReader; pages: PdfPages; i: int): PdfPage
 
 Returns page `i`, counted from 0. `pages` must come from the same reader. Resources, media box, crop box and rotation come from the page or the nearest node above it that has them. A value that cannot be used is noted and counts as absent. Without a media box the page is Letter, with a note. The crop box defaults to the media box, and the bleed, trim and art box to the crop box. Raises `PdfError` when there is no page `i`, and `PdfLimitError` when an object the page needs exceeds a limit.
 
-Raises: PdfError, PdfLimitError.
+Raises: PdfError, PdfLimitError, PdfUnsupportedError.
 
 ## nimPDFio/doc/targets
 
@@ -851,7 +851,7 @@ proc target(r: var PdfReader; pages: PdfPages; names: var PdfNames;
 
 Tells where a bookmark or a link leads, from its dictionary. `/Dest` counts before `/A`. `pages` and `names` must belong to the same reader. What is wrong is told by `faults`, and the usable rest is there all the same: a page without a usable view is shown as it is, and one that is gone never becomes another page. A fault in the lists of named places is noted once, in the reader's `notes`. Of an action only what stands in it is told: its `/Next` is not followed. An object beyond a limit counts as null, with a note. Raises `PdfLimitError` when all that was looked up for `names` exceeds `maxTargetBytes`, `PdfSyntaxError` when the file has no catalog, and `PdfUnsupportedError` like `lookUp`.
 
-Raises: PdfError, PdfLimitError, PdfSyntaxError.
+Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError.
 
 ## nimPDFio/document
 
@@ -1305,7 +1305,7 @@ Undoes the filters of the stream `at` refers to, up to an image filter at the en
 
 Of data that is cut or damaged, each filter gives what could be read, and `notes` then says so with the number of the stream object. A reference to a reference is followed, and the note names the stream.
 
-A `Crypt` filter named `Identity`, or with no name, changes nothing and is passed over. Any other name raises `PdfUnsupportedError`, whose `feature` is that name.
+A `Crypt` filter named `Identity`, or with no name, changes nothing and is passed over. Any other name raises `PdfUnsupportedError`, whose `feature` is that name. In a protected file every such filter is passed over, as `load` has decrypted the data.
 
 Raises `PdfUnsupportedError`, whose `feature` names it, for `LZWDecode`, an unknown filter or predictor, an image filter before another filter, and `/F`, data in another file. Raises `PdfLimitError` when there are more than `maxFilters` filters, when any one of them gives more than `maxDecodedStreamBytes`, and when a predictor's row takes more than `maxPredictorRowBytes`. Raises `PdfValueError` when `at` is no stream, and like `load` when the object cannot be read.
 
@@ -1880,10 +1880,16 @@ What `lookUp` found.
 ### `openPdf`
 
 ```text
-proc openPdf(data: sink string; limits = PdfLimits()): PdfReader
+proc openPdf(data: sink string; limits = PdfLimits(); password = ""): PdfReader
 ```
 
-Opens a file from its bytes and takes ownership of them. Reads the header, the cross-reference tables and the trailers, but no object. If these cannot be read or exceed a limit, the whole file is scanned for its objects and its trailer, and `notes` says so. The last object of a number counts, and an object that an update freed is there again. Up to 1,024 bytes may precede the header. Offsets in the file count from the header, while the `offset` of a `PdfSyntaxError` counts from the start of `data`. Raises the first error, a `PdfSyntaxError` or `PdfLimitError`, when the scan finds no object, and `PdfLimitError` for an object number above `maxObjects`. Raises `PdfUnsupportedError` for a trailer `/Encrypt` entry, and for a damaged file with cross-reference streams or object streams.
+Opens a file from its bytes and takes ownership of them. Reads the header, the cross-reference tables and the trailers, but no object, except those that the `/Encrypt` and `/ID` of a protected file refer to.
+
+A protected file opens with its user's or its owner's `password`, in UTF-8, and everything loaded from it is clear. The empty password is tried as well; when only that one fits, `notes` says so. What the owner allows is not enforced.
+
+If these cannot be read or exceed a limit, the whole file is scanned for its objects and its trailer, and `notes` says so. The last object of a number counts, and an object that an update freed is there again. Up to 1,024 bytes may precede the header. Offsets in the file count from the header, while the `offset` of a `PdfSyntaxError` counts from the start of `data`. Raises the first error, a `PdfSyntaxError` or `PdfLimitError`, when the scan finds no object, and `PdfLimitError` for an object number above `maxObjects`. Raises `PdfUnsupportedError` for a damaged file that is protected or has cross-reference streams or object streams.
+
+For a protected file, raises `PdfPasswordError` when neither password fits, `PdfUnsupportedError` for a protection that is not known, whose `feature` names it, and for an `/Encrypt` that only an older trailer has, `PdfSyntaxError` for one that is too damaged to try a password, and `PdfLimitError` for more than `maxFilters` crypt filters.
 
 Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError.
 
@@ -1943,15 +1949,25 @@ Tells what an update behind this file has to go on from. A wrong entry is found 
 
 Raises nothing.
 
+### `lookUp`
+
+```text
+proc lookUp(r: var PdfReader; value: sink PdfObject): PdfFound
+```
+
+Follows `value` while it is a reference, and leaves the data of a stream in the file. A damaged object, or a circle of references, counts as null and is noted. Raises `PdfLimitError` when an object exceeds a limit, and after `maxReferenceHops` references that form no circle. Raises `PdfUnsupportedError` for an object whose object stream has a filter that `decoded` refuses.
+
+Raises: PdfError, PdfLimitError, PdfUnsupportedError.
+
 ### `load`
 
 ```text
 proc load(r: var PdfReader; at: PdfRef): PdfObject
 ```
 
-Returns the object that `at` refers to, or null when the object is free or absent or has another generation. An empty object returns null and adds a note. An object that is itself a reference comes back as one, which `resolve` follows. A stream comes back with its data as stored, still encoded, and without its `/Length`: the length of `streamData` says it, even where the file's was wrong. A `/Length` that leads to `endstream` is believed. Otherwise the end of the data is searched for up to the next object or cross-reference table. Notes record any repaired length, start or missing closing marker. Parsed objects and their cache slots are kept up to about `maxCachedBytes`, which they share with unpacked object streams and the colour spaces of `keepSpace`. A cached stream holds the position of its data. The first entry that leads to no object, or to another one, has the whole file scanned for its objects, once. The entries that are wrong then lead to the last object of their number, and `notes` says so. An object that was null because its table starts at a wrong number can be loaded from then on. Raises `PdfSyntaxError` when the scan does not find the object either, or would refuse the file, or when the object is damaged, and `PdfLimitError` when it exceeds a limit. An object that lies in an object stream is null instead, and noted, when it cannot be read there. The object stream is unpacked at the first call for one of its objects and kept up to `maxCachedBytes`, ahead of the parsed objects and of colour spaces kept by reference. Raises `PdfLimitError` when it takes more than `maxDecodedStreamBytes` or lists more than `maxObjectStreamObjects` objects, and `PdfUnsupportedError`, whose `feature` names it, for a filter that `decoded` refuses.
+Returns the object that `at` refers to, or null when the object is free or absent or has another generation. An empty object returns null and adds a note. An object that is itself a reference comes back as one, which `resolve` follows. A stream comes back with its data as stored, still encoded, and without its `/Length`: the length of `streamData` says it, even where the file's was wrong. In a protected file, strings and data are decrypted, and a note names an object where they are cut or damaged. The `/Encrypt` dictionary, `/ID`, cross-reference streams and the `/Contents` of a dictionary with a `/ByteRange`, a signature, come as they stand. A `/Length` that leads to `endstream` is believed. Otherwise the end of the data is searched for up to the next object or cross-reference table. Notes record any repaired length, start or missing closing marker. Parsed objects and their cache slots are kept up to about `maxCachedBytes`, which they share with unpacked object streams and the colour spaces of `keepSpace`. A cached stream holds the position of its data. The first entry that leads to no object, or to another one, has the whole file scanned for its objects, once. The entries that are wrong then lead to the last object of their number, and `notes` says so. An object that was null because its table starts at a wrong number can be loaded from then on. Raises `PdfSyntaxError` when the scan does not find the object either, or would refuse the file, or when the object is damaged, and `PdfLimitError` when it exceeds a limit. An object that lies in an object stream is null instead, and noted, when it cannot be read there. The object stream is unpacked at the first call for one of its objects and kept up to `maxCachedBytes`, ahead of the parsed objects and of colour spaces kept by reference. Raises `PdfLimitError` when it takes more than `maxDecodedStreamBytes` or lists more than `maxObjectStreamObjects` objects, and `PdfUnsupportedError`, whose `feature` names it, for a filter that `decoded` refuses. Raises that also when the crypt filter of a stream has an unknown method.
 
-Raises: PdfError, PdfLimitError, PdfSyntaxError.
+Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError.
 
 ### `streamPlace`
 
@@ -1959,9 +1975,9 @@ Raises: PdfError, PdfLimitError, PdfSyntaxError.
 proc streamPlace(r: var PdfReader; at: PdfRef): Slice[int]
 ```
 
-Returns where the data of the stream `at` lies in `bytes`, still encoded: the same bytes that `load` gives as `streamData`. The slice is empty for a stream without data, for an object of another kind, and for one that is free or absent. An object that is itself a reference is not followed. Adds the notes and raises the errors of `load`, but copies no data.
+Returns where the data of the stream `at` lies in `bytes`, still encoded: the same bytes that `load` gives as `streamData`, but in a protected file still encrypted. The slice is empty for a stream without data, for an object of another kind, and for one that is free or absent. An object that is itself a reference is not followed. Adds the notes and raises the errors of `load`, but copies no data.
 
-Raises: PdfError, PdfLimitError, PdfSyntaxError.
+Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError.
 
 ### `resolve`
 
@@ -1971,17 +1987,7 @@ proc resolve(r: var PdfReader; value: sink PdfObject): PdfObject
 
 Follows `value` while it is a reference and returns the first object that is none. Any other value comes back as it is. Raises like `load`, and `PdfLimitError` after `maxReferenceHops` references, which also ends a circle of them.
 
-Raises: PdfError, PdfLimitError, PdfSyntaxError.
-
-### `lookUp`
-
-```text
-proc lookUp(r: var PdfReader; value: sink PdfObject): PdfFound
-```
-
-Follows `value` while it is a reference, and leaves the data of a stream in the file. A damaged object, or a circle of references, counts as null and is noted. Raises `PdfLimitError` when an object exceeds a limit, and after `maxReferenceHops` references that form no circle. Raises `PdfUnsupportedError` for an object whose object stream has a filter that `decoded` refuses.
-
-Raises: PdfError, PdfLimitError.
+Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError.
 
 ## nimPDFio/serialize
 
@@ -2262,7 +2268,9 @@ PdfNoteKind = enum
   nkTableIndex = "the /Index of a cross-reference stream ends in half a pair", nkTableRows = "a cross-reference stream holds more entries than its /Index or /Size says", nkTableRow = "a cross-reference stream has entries of unknown kinds, whose objects count as null", nkRebuiltUnreadable = "the file\'s table of objects cannot be read, so it was rebuilt from the objects", nkRebuiltTooLarge = "the file\'s table of objects exceeds a limit, so it was rebuilt from the objects", nkRebuiltMisplaced = "the file\'s table gives a wrong place for an object, so it was rebuilt from the objects", nkDecodeParms = "/DecodeParms does not give each filter a dictionary or null",
   nkPredictorZero = "/Predictor 0 is no predictor and is read as none", nkFlateFrame = "the zlib header or checksum of the stream\'s data is missing or wrong",
   nkDataCut = "the stream\'s packed data is incomplete",
-  nkDataDamaged = "the stream\'s packed data is damaged", nkPackedCount = "the object stream\'s /N is not the number of objects it lists", nkPackedIndex = "the file\'s table gives a wrong index for the object in its object stream", nkPackedHeader = "a header stands before the object in its object stream, and its number was read",
+  nkDataDamaged = "the stream\'s packed data is damaged", nkCryptEntry = "an entry that says how the file is encrypted is missing or wrong",
+  nkCryptCut = "an encrypted string or stream does not end with a whole block",
+  nkCryptDamaged = "an encrypted string or stream is damaged at its end", nkPasswordUnneeded = "the file opens without a password, and the one given does not fit", nkPackedCount = "the object stream\'s /N is not the number of objects it lists", nkPackedIndex = "the file\'s table gives a wrong index for the object in its object stream", nkPackedHeader = "a header stands before the object in its object stream, and its number was read",
   nkObjectUnreadable = "the object cannot be read and counts as null", nkRootWrong = "/Root leads to no catalog, so this one was taken by its /Type",
   nkCatalogType = "the catalog has a missing or wrong /Type", nkPageNode = "the page tree holds something that is neither a page nor a node",
   nkPageType = "the page or page tree node has a missing or wrong /Type",

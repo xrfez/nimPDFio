@@ -227,7 +227,8 @@ block unsupportedFeatures:
   let body = oneObject()
   let table = "1 1\n" & body.entry("1 0 obj")
   let encrypted = closed(body, table, "<</Encrypt 2 0 R>>")
-  unsupported(encrypted, "encryption")
+  # The newest trailer has it: the reader decrypts. When only an older one has, it is refused.
+  doAssert readXref(encrypted).entryOf(1).inUse
   unsupported(update(encrypted, "", "0 0\n"), "encryption")
   doAssert readXref(closed(body, table, "<</Encrypt null/XRefStm null>>"))
     .entryOf(1).inUse

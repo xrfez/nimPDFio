@@ -48,11 +48,10 @@
 ## pdftoppm.
 ## qpdf names the version of each file: it caught a header that always says 1.7. It
 ## prints the trailer: it caught an /ID that was left out.
+## qpdf protects files too: reading them caught strings and streams left encrypted, and
+## what lies in an object stream decrypted a second time.
 import
-  std/[
-    algorithm, assertions, base64, options, os, osproc, strutils, tables, tempfiles,
-    times,
-  ]
+  std/[algorithm, assertions, base64, options, os, osproc, sets, strutils, tables, tempfiles, times]
 from std/unicode import Rune, runes, `$`, `==`
 import nimPDFio
 import nimPDFio/crypto/[chain, cms, x509]
@@ -1059,6 +1058,75 @@ proc checkTrust(openssl, dir: string) =
   compare("signer2048", "mid", "root", Strong)
   compare("signerBy1024", "mid1024", "root", Strong)
 
+proc checkSame(
+    plain, protected: var PdfReader, a, b: PdfObject, seen: var HashSet[PdfRef]
+) =
+  ## Compares two values and every object that they lead to. The numbers can differ.
+  if a.kind == pkRef and b.kind == pkRef:
+    if not seen.containsOrIncl(a.refVal):
+      plain.checkSame(protected, plain.load(a.refVal), protected.load(b.refVal), seen)
+  else:
+    doAssert a.kind == b.kind, $a.kind & " and " & $b.kind
+    case a.kind
+    of pkArray:
+      doAssert a.arrayVal.len == b.arrayVal.len
+      for i, item in a.arrayVal:
+        plain.checkSame(protected, item, b.arrayVal[i], seen)
+    of pkDict, pkStream:
+      var (one, other) =
+        if a.kind == pkDict:
+          (a.dictVal, b.dictVal)
+        else:
+          doAssert a.streamData == b.streamData
+          (a.streamDict, b.streamDict)
+      # qpdf writes there which later edition of PDF 1.7 brought AES-256.
+      other.del "Extensions"
+      doAssert one.len == other.len, $other
+      for key, value in one:
+        plain.checkSame(protected, value, other[key], seen)
+    else:
+      doAssert a == b
+
+proc checkProtected(qpdf, dir: string) =
+  ## Files that qpdf protects read like the same file without protection.
+  const Ways = [
+    @["40"],
+    @["128", "--use-aes=n"],
+    @["128", "--use-aes=y"],
+    @["256", "--force-R5"],
+    @["256"],
+  ]
+  let
+    source = dir / "clear.pdf"
+    font = triangleFont([(ord('-'), 1), (ord('2'), 2), (ord('3'), 3), (ord('5'), 5)])
+  var
+    doc = initPdfDocument(title = "Größe")
+    c: Content
+  c.text(10, 20, font, 28, "5-32")
+  c.text(100, 20, sfCourier, 28, "Courier")
+  doc.addPage(Banner, c)
+  doc.finish()
+  writeFile(source, doc.take())
+  for i, way in Ways:
+    for packing in ["disable", "generate"]:
+      let pdf = dir / "protected" & $i & packing & ".pdf"
+      run(
+        qpdf,
+        @["--allow-weak-crypto", "--object-streams=" & packing, "--encrypt"] &
+          @["user", "owner"] & way & @["--", source, pdf],
+      )
+      doAssertRaises PdfPasswordError:
+        discard openPdf(readFile(pdf), password = "nobody")
+      for password in ["user", "owner"]:
+        var
+          plain = openPdf(readFile(source))
+          protected = openPdf(readFile(pdf), password = password)
+          seen = initHashSet[PdfRef]()
+        for key in ["Root", "Info"]:
+          plain.checkSame(protected, plain.trailer[key], protected.trailer[key], seen)
+        doAssert seen.len == plain.refs.len, "objects were left out"
+        doAssert protected.notes.len == 0, $protected.notes
+
 proc checkDocuments() =
   let dir = createTempDir("pdf-", "")
   defer:
@@ -1079,6 +1147,7 @@ proc checkDocuments() =
     checkVersions(programs["qpdf"], dir)
     checkIdentity(programs["qpdf"], dir)
   checkTurn(dir, programs)
+    checkProtected(programs["qpdf"], dir)
   for name in ["qpdf", "pdfinfo", "pdftotext", "pdftoppm", "mutool"]:
     let tool = programs[name]
     if tool.len > 0:

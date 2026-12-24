@@ -52,6 +52,42 @@ resource dictionary. The data of a stream is copied from the file at each `load`
 like `resolve`, but returns the last reference too, leaves a stream's data in the file,
 and takes a damaged object for null with the note `nkObjectUnreadable`.
 
+### Files with a password
+
+A protected file opens with the password of its user or of its owner. Everything loaded
+from it is clear, strings and data alike:
+
+```nim fragment
+import nimPDFio
+
+try:
+  var r = openPdf(readFile("report.pdf"), password = "secret")
+  echo r.refs.len
+except PdfPasswordError as error:
+  echo error.msg
+```
+
+Give the password in UTF-8. Many files open with the empty one, which is tried after the
+password given. When only the empty one fits, `notes` has `nkPasswordUnneeded`. A file that
+neither opens raises `PdfPasswordError`. What the owner allows is not enforced.
+
+RC4 with keys of 40 to 128 bits and AES with 128 and 256 bits are read, that is `/V` 1, 2, 4
+and 5. A file protected in another way, as for certificates, raises `PdfUnsupportedError`,
+and `feature` names what is not known. So does loading one stream whose own crypt filter has
+an unknown method. An `/Encrypt` that leads to no dictionary, or is too damaged to try a
+password, raises `PdfSyntaxError`. A file that lists more than `maxFilters` crypt filters
+raises `PdfLimitError`.
+
+These come as they stand in the file, as they are never encrypted: the `/Encrypt`
+dictionary and `/ID` with the objects they refer to, cross-reference streams, the
+`/Contents` of a dictionary with a `/ByteRange`, which is a signature, and whatever the file
+says is clear, such as its metadata or a stream with the `Crypt` filter `Identity`.
+
+`bytes` and `streamPlace` give the file as it stands, so the data there is still encrypted.
+The newest trailer decides whether a file is protected. If it names no `/Encrypt` and an
+older one does, the file raises `PdfUnsupportedError`. A protected file whose tables cannot
+be read is refused as well, as told under "Damaged files".
+
 ### Updates and tables
 
 A table is either classic, with the keyword `xref`, or a stream. The `/Prev` chain is
@@ -142,7 +178,8 @@ When the tables can be read, their trailers alone decide: a file whose trailers 
 `/Encrypt` opens with its strings as stored, also when such a dictionary stands in it, as
 in a file saved without its encryption. If an entry of such a file is wrong and the scan
 would raise one of these errors, nothing is corrected and nothing is raised for the file:
-loading that object raises `PdfSyntaxError`. A file encrypted for certificates that lost
+loading that object raises `PdfSyntaxError`. The same holds for a wrong entry in a file that
+opened with its password. A file encrypted for certificates that lost
 its trailer is not recognised, and its strings come back as stored.
 
 ### Faults that are worked around
@@ -150,6 +187,7 @@ its trailer is not recognised, and its strings come back as stored.
 `notes` lists each of these once, with the object's number or 0 for the file. Notes
 about objects appear when the object is loaded, and the last five kinds when the data of
 a stream is unpacked, which for an object stream is when one of its objects is loaded.
+The four before these belong to protected files.
 
 | Note | What the reader does |
 |---|---|
@@ -172,6 +210,10 @@ a stream is unpacked, which for an object stream is when one of its objects is l
 | `nkPackedCount` | Uses all objects that the object stream lists, although `/N` gives another number of them or none. The number is that of the object stream. |
 | `nkPackedIndex` | Takes the first object of the number in the object stream, as the index in the file's table leads to another number. |
 | `nkPackedHeader` | Reads `5 0 obj` inside an object stream as the number 5, as a header has no place there. |
+| `nkPasswordUnneeded` | Opens the file with the empty password, as the one given does not fit. |
+| `nkCryptEntry` | Uses the usual value, or the one that opens the file, for a missing or wrong entry of the `/Encrypt` dictionary, whose number the note has. With the number of a stream, its own crypt filter is not usable, and the usual method was used. |
+| `nkCryptCut` | Decrypts the whole blocks of a string or of a stream's data, which does not end with one. The number is that of the object. |
+| `nkCryptDamaged` | Gives all that was decrypted of a string or of a stream's data, as it does not end with padding. |
 | `nkDataCut`, `nkDataDamaged` | Unpacks what comes before the cut or the damage, and runs the filters that follow on it. |
 | `nkFlateFrame` | Uses Flate data whole, although its zlib header or checksum is missing or wrong. For a table, only the checksum may be. |
 | `nkPredictorZero` | Reads `/Predictor 0` as no prediction. |
@@ -214,8 +256,8 @@ entry changes no other object and adds no note, wherever it leads, except that a
 in a stream without a length can take in the next object while that one's entry is still
 wrong.
 
-An encrypted file raises `PdfUnsupportedError`. So does an object whose object stream is
-packed with a filter that `decoded` refuses, as told below.
+An object whose object stream is packed with a filter that `decoded` refuses, as told below,
+raises `PdfUnsupportedError`. "Files with a password" tells the errors of protected files.
 
 ## What a file says about itself
 
@@ -299,7 +341,7 @@ and the literals of a program are strings: to compare them, view the string with
 | `ASCII85Decode`, `ASCIIHexDecode`, `RunLengthDecode` | `A85`, `AHx`, `RL` | |
 | `DCTDecode`, `JPXDecode`, `CCITTFaxDecode`, `JBIG2Decode` | `DCT`, `CCF` | Left to an image decoder. |
 | `LZWDecode` | `LZW` | Raises `PdfUnsupportedError`. |
-| `Crypt` | | Named `Identity`, or with no name, changes nothing and is passed over. Any other name raises `PdfUnsupportedError`, and `feature` is that name. |
+| `Crypt` | | Named `Identity`, or with no name, changes nothing and is passed over. Any other name raises `PdfUnsupportedError`, and `feature` is that name. In a protected file it is passed over whatever its name, as `load` has decrypted the data. |
 
 `/Filter` can be a name or an array, and `/DecodeParms`, or `/DP` in its place, a
 dictionary, an array matched by position, or null. References are followed.

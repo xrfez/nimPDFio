@@ -48,6 +48,11 @@ type
       "the zlib header or checksum of the stream's data is missing or wrong"
     nkDataCut = "the stream's packed data is incomplete"
     nkDataDamaged = "the stream's packed data is damaged"
+    nkCryptEntry = "an entry that says how the file is encrypted is missing or wrong"
+    nkCryptCut = "an encrypted string or stream does not end with a whole block"
+    nkCryptDamaged = "an encrypted string or stream is damaged at its end"
+    nkPasswordUnneeded =
+      "the file opens without a password, and the one given does not fit"
     nkPackedCount = "the object stream's /N is not the number of objects it lists"
     nkPackedIndex =
       "the file's table gives a wrong index for the object in its object stream"
@@ -273,9 +278,16 @@ func hasType*(dict: PdfDict, name: string): bool =
   let kind = dict.getOrDefault("Type")
   kind.kind == pkName and string(kind.nameVal) == name
 
-proc refuseEncrypted(trailer: PdfDict) =
+func isProtected(trailer: PdfDict): bool =
   # A key whose value is null counts as absent.
-  if trailer.getOrDefault("Encrypt").kind != pkNull:
+  trailer.getOrDefault("Encrypt").kind != pkNull
+
+proc meetTrailer(table: var XrefTable, trailer: PdfDict, section: int32) =
+  ## Keeps the newest trailer, which is met first. Refuses a file when it does not name the
+  ## `/Encrypt` that an older one names: nothing tells yet which objects that one covers.
+  if section == 0:
+    table.trailer = trailer
+  elif trailer.isProtected and not table.trailer.isProtected:
     refuse("encryption")
 
 proc findRows(
@@ -343,7 +355,7 @@ proc readStreamTable(
       not data.continuesWith(StreamMark, mark):
     raise syntaxError(header.start, "expected a cross-reference table")
   result = value.dictVal
-  refuseEncrypted(result)
+  table.meetTrailer(result, section)
   let num =
     if header.num <= high(int32):
       int32(header.num)
@@ -412,7 +424,7 @@ proc readSection(
   elif token.isKeyword("xref"):
     let first = table.entries.len
     result = table.readTable(data, pos, section, limits)
-    refuseEncrypted(result)
+    table.meetTrailer(result, section)
     let stream = result.getOrDefault("XRefStm")
     if stream.kind != pkNull:
       table.readHybridStream(data, stream, first, section + 1, limits)
@@ -446,9 +458,9 @@ proc readXref*(data: string, limits = PdfLimits()): XrefTable =
   ## The newest entry of an object wins, and the first one within a table. `/Size` is
   ## only consulted for a stream without `/Index`. No table is searched for: one that is
   ## not at its place raises `PdfSyntaxError`, as does a stream with fewer entries than
-  ## it says. Also raises `PdfUnsupportedError`, and `PdfLimitError`, for which the
-  ## entries of all streams together count against `maxObjects`, and their unpacked bytes
-  ## against `maxDecodedStreamBytes`.
+  ## it says. Also raises `PdfUnsupportedError`, as for an `/Encrypt` that only an older
+  ## trailer has, and `PdfLimitError`, for which the entries of all streams together count
+  ## against `maxObjects`, and their unpacked bytes against `maxDecodedStreamBytes`.
   result = XrefTable(base: findHeader(data))
   var next = filePosition(data, result.base, result.readStart(data, limits))
   result.start = next
@@ -457,8 +469,6 @@ proc readXref*(data: string, limits = PdfLimits()): XrefTable =
   while hasNext:
     # Two numbers for each table, as a classic one can come with a stream.
     let trailer = result.readSection(data, next, int32(2 * visited.len), limits)
-    if visited.len == 0:
-      result.trailer = trailer
     visited.add next
     let prev = trailer.getOrDefault("Prev")
     hasNext = prev.kind != pkNull

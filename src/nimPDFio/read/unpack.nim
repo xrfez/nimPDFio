@@ -2,7 +2,7 @@
 ##
 ## `reader` needs this to open object streams and so cannot be imported here. The procs
 ## that look something up in the file are generic for that reason: `R` is `PdfReader`,
-## with its `resolve` and `limits`.
+## with its `resolve`, `limits` and `isProtected`.
 
 import std/[math, options]
 import nimDeflate/inflate
@@ -142,7 +142,8 @@ proc refusedCrypt[R](r: var R, parms: PdfDict): string =
 
 proc chainOf[R](r: var R, dict: PdfDict, faults: var Faults): seq[FilterStep] =
   ## Reads the filters of a stream and refuses, before any is undone, those that cannot be.
-  ## A Crypt filter named Identity, or with no name, is left out: it changes nothing.
+  ## A Crypt filter named Identity, or with no name, is left out: it changes nothing. In a
+  ## protected file each is left out, as the reader has done what it says.
   let kinds = r.filtersOf(dict)
   let parms = r.parmsOf(dict, kinds.len, faults)
   result = newSeqOfCap[FilterStep](kinds.len)
@@ -150,9 +151,10 @@ proc chainOf[R](r: var R, dict: PdfDict, faults: var Faults): seq[FilterStep] =
     if kind == fkLzw:
       refuse($kind, "as a filter")
     elif kind == fkCrypt:
-      let name = r.refusedCrypt(parms[i])
-      if name.len > 0:
-        refuse(name, "as a filter")
+      if not r.isProtected:
+        let name = r.refusedCrypt(parms[i])
+        if name.len > 0:
+          refuse(name, "as a filter")
     else:
       result.add FilterStep(kind: kind, parms: parms[i])
   for i, step in result:
@@ -301,7 +303,7 @@ proc unpackStream*[R](
   ## Undoes the filters of `stream`. An image filter at the end is left for the caller, or
   ## refused before any work when `keepImage` is false. A stream with no bytes gives no
   ## bytes and no fault, whatever its filters.
-  mixin resolve, limits
+  mixin resolve, limits, isProtected
   result = StreamData()
   r.externalData(stream.streamDict)
   if stream.streamData.len > 0:

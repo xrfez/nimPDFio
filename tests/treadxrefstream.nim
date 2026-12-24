@@ -347,7 +347,8 @@ block hugeNumber:
 
 block encrypted:
   let dict = "/Type/XRef/Size 4" & W121
-  refused("encryption", openPdf(file(dict & "/Encrypt 1 0 R")))
+  # The newest table names the protection, and the reader opens it.
+  refused("/Filter /Foo", openPdf(file(dict & "/Encrypt<</Filter/Foo>>")))
   used(file(dict & "/Encrypt null"))
 
 func classicOne(): string =

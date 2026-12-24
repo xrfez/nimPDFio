@@ -193,6 +193,11 @@ iterator pairs*(d: PdfDict): (string, lent PdfObject) =
   for entry in d.entries:
     yield (entry.key, entry.value)
 
+iterator mpairs*(d: var PdfDict): (string, var PdfObject) =
+  ## Iterates over raw keys and their values, which can be changed in place.
+  for entry in d.entries.mitems:
+    yield (entry.key, entry.value)
+
 func `==`*(a, b: PdfObject): bool
 
 func `==`*(a, b: PdfObject): bool =

@@ -2,7 +2,7 @@
 
 import std/[algorithm, hashes, options, sets, strutils, tables]
 import ./[fileend, lexer, limits, objects, parser, repair, streamdata, xref]
-import ./read/[objectstream, unpack]
+import ./read/[objectstream, protection, unpack]
 import ./paint/spacecache
 
 export fileend, PdfNote, PdfNoteKind
@@ -11,6 +11,7 @@ type
   ParsedObject = object
     value: PdfObject ## A stream is here without its data.
     data: Slice[int] ## Where the data of a stream lies in the file.
+    isClear: bool ## A protected file never encrypts it.
 
   Container = ref object ## An object stream that was opened.
     objects: ObjectStream ## Holds no object when the stream cannot be read.
@@ -33,7 +34,9 @@ type
     containers: Table[int32, Container]
     containerBytes: int
       ## Counts against `maxCachedBytes` together with `keptBytes` and `spaces`.
-    isOpening: bool ## An object stream is being opened. See `entryOf`.
+    isOpening: bool
+      ## An object stream, or the protection of the file, is being opened. See `entryOf`.
+    protection: Option[Protection] ## None in a file without /Encrypt.
     spaces: SpaceCache
       ## Colour spaces a reference leads to. Shares `maxCachedBytes` with the rest.
     noted: OrderedSet[PdfNote] ## A set, as an object can be parsed more than once.
@@ -57,9 +60,17 @@ proc rebuildTable(
   r.scanned = true
   r.rebuilt = true
 
-proc openPdf*(data: sink string, limits = PdfLimits()): PdfReader =
+proc unlock(r: var PdfReader, password: string) {.raises: [PdfError].}
+
+proc openPdf*(data: sink string, limits = PdfLimits(), password = ""): PdfReader =
   ## Opens a file from its bytes and takes ownership of them. Reads the header, the
-  ## cross-reference tables and the trailers, but no object.
+  ## cross-reference tables and the trailers, but no object, except those that the
+  ## `/Encrypt` and `/ID` of a protected file refer to.
+  ##
+  ## A protected file opens with its user's or its owner's `password`, in UTF-8, and
+  ## everything loaded from it is clear. The empty password is tried as well; when only
+  ## that one fits, `notes` says so. What the owner allows is not enforced.
+  ##
   ## If these cannot be read or exceed a limit, the whole file is scanned for its objects
   ## and its trailer, and `notes` says so. The last object of a number counts, and an
   ## object that an update freed is there again.
@@ -67,8 +78,13 @@ proc openPdf*(data: sink string, limits = PdfLimits()): PdfReader =
   ## header, while the `offset` of a `PdfSyntaxError` counts from the start of `data`.
   ## Raises the first error, a `PdfSyntaxError` or `PdfLimitError`, when the scan finds
   ## no object, and `PdfLimitError` for an object number above `maxObjects`. Raises
-  ## `PdfUnsupportedError` for a trailer `/Encrypt` entry, and for a damaged file with
-  ## cross-reference streams or object streams.
+  ## `PdfUnsupportedError` for a damaged file that is protected or has cross-reference
+  ## streams or object streams.
+  ##
+  ## For a protected file, raises `PdfPasswordError` when neither password fits,
+  ## `PdfUnsupportedError` for a protection that is not known, whose `feature` names it, and
+  ## for an `/Encrypt` that only an older trailer has, `PdfSyntaxError` for one that is too
+  ## damaged to try a password, and `PdfLimitError` for more than `maxFilters` crypt filters.
   result = PdfReader(limits: limits, spaces: initSpaceCache())
   # The scan comes after the `except` branches: Nim 2.4.2 never frees the error that a
   # branch handles when a routine called there raises.
@@ -86,6 +102,7 @@ proc openPdf*(data: sink string, limits = PdfLimits()): PdfReader =
   result.data = data
   for note in result.table.notes:
     result.noted.incl note
+  result.unlock(password)
 
 func trailer*(r: PdfReader): lent PdfDict =
   ## Borrows the newest trailer. Its `/Root` refers to the document catalog. For a table
@@ -94,7 +111,8 @@ func trailer*(r: PdfReader): lent PdfDict =
   r.table.trailer
 
 func bytes*(r: PdfReader): lent string =
-  ## Borrows the whole file as it was given to `openPdf`.
+  ## Borrows the whole file as it was given to `openPdf`. The strings and streams of a
+  ## protected file are encrypted there.
   r.data
 
 func limits*(r: PdfReader): PdfLimits =
@@ -107,6 +125,10 @@ func notes*(r: PdfReader): seq[PdfNote] =
   result = newSeqOfCap[PdfNote](r.noted.len)
   for note in r.noted:
     result.add note
+
+func isProtected*(r: PdfReader): bool =
+  ## Whether the file is encrypted, so that `load` decrypts what it returns.
+  r.protection.isSome
 
 proc addNote*(r: var PdfReader, what: PdfNoteKind, num = 0'i32) =
   ## Adds a fault worked around by a module that builds on the reader. A note that is
@@ -154,7 +176,8 @@ func entryOf(r: PdfReader, at: PdfRef): XrefEntry =
   ## Returns a free entry when the reference names no object.
   # Opening an object stream can ask for its /Length, /N or /Filter. These cannot lie in an
   # object stream themselves, whichever it is: a circle of them would never end, and what
-  # an object gives would depend on where the circle was entered.
+  # an object gives would depend on where the circle was entered. Nor can what /Encrypt
+  # refers to, as it takes the key to read an object stream.
   result = XrefEntry()
   if at.num > 0:
     let entry = r.table.entryOf(at.num)
@@ -360,8 +383,31 @@ proc findData(r: var PdfReader, num: int32, dict: PdfDict, afterMark: int): Slic
   else:
     result = r.searchData(num, afterMark, length)
 
+func isTable(r: PdfReader, num: int32, stream: PdfDict): bool =
+  ## Whether object `num` is a cross-reference stream, also one whose /Type is wrong.
+  result = stream.hasType("XRef")
+  if not result and "W" in stream:
+    let start =
+      objectAt(r.data, r.table.base, r.table.entryOf(num).offset, r.limits).start
+    for place in r.table.tables:
+      if afterTrivia(r.data, place, r.data.len) == start:
+        result = true
+
+proc decryptStrings(r: var PdfReader, at: PdfRef, parsed: var ParsedObject) =
+  ## Makes the strings of an object clear that lies in a protected file by itself. Those of
+  ## an object in an object stream are clear once that stream is.
+  parsed.isClear =
+    r.protection.get.isClear(at.num) or
+    (parsed.value.kind == pkStream and r.isTable(at.num, parsed.value.streamDict))
+  if not parsed.isClear:
+    var faults: CryptFaults = {}
+    r.protection.get.decryptStrings(at, parsed.value, faults)
+    for what in faults:
+      r.addNote(what, at.num)
+
 proc parseWhole(r: var PdfReader, at: PdfRef): ParsedObject =
-  ## Reads an object up to its `endobj` and finds the data of a stream.
+  ## Reads an object up to its `endobj` and finds the data of a stream. Its strings are
+  ## clear, its data is not.
   var pos = 0
   result = ParsedObject(value: r.parseValue(at, pos))
   let token = nextToken(r.data.bytes, pos, r.limits)
@@ -373,6 +419,8 @@ proc parseWhole(r: var PdfReader, at: PdfRef): ParsedObject =
     result.value = toPdf(dict, "")
   elif not token.isKeyword(ObjectEnd):
     r.noted.incl PdfNote(what: nkEndobjMissing, num: at.num)
+  if r.isProtected:
+    r.decryptStrings(at, result)
 
 func memoryBytes*(o: PdfObject): int {.raises: [].}
 
@@ -450,16 +498,6 @@ proc keepSpace*(r: var PdfReader, id: PdfRef, kept: sink KeptSpace) =
       r.spaces.dropOldest(room - bytes)
     r.spaces.add(id, kept)
 
-proc withData(r: var PdfReader, parsed: sink ParsedObject): PdfObject =
-  ## Gives a stream its data, which stays in the file until a caller asks for it.
-  # Stored data leaves the file here and nowhere else, so decryption belongs here. A
-  # cross-reference stream is never encrypted: `readXref` reads it on its own, and one
-  # that is loaded by its number has to come back as it is.
-  let span = parsed.data
-  result = parsed.value
-  if result.kind == pkStream:
-    result.streamData = r.data.substr(span.a, span.b)
-
 proc fetch(r: var PdfReader, at: PdfRef): ParsedObject =
   ## Returns an object without the data of a stream, or null when it is not in use.
   ## Every object asked for by its reference is read here, so that a wrong entry has the
@@ -478,57 +516,6 @@ proc fetch(r: var PdfReader, at: PdfRef): ParsedObject =
     else:
       result = r.parseWhole(at)
     r.keep(at.num, result)
-
-proc load*(r: var PdfReader, at: PdfRef): PdfObject =
-  ## Returns the object that `at` refers to, or null when the object is free or absent
-  ## or has another generation. An empty object returns null and adds a note.
-  ## An object that is itself a reference comes back as one, which `resolve` follows.
-  ## A stream comes back with its data as stored, still encoded, and without its
-  ## `/Length`: the length of `streamData` says it, even where the file's was wrong.
-  ## A `/Length` that leads to `endstream` is believed. Otherwise the end of the data is
-  ## searched for up to the next object or cross-reference table. Notes record any
-  ## repaired length, start or missing closing marker.
-  ## Parsed objects and their cache slots are kept up to about `maxCachedBytes`, which
-  ## they share with unpacked object streams and the colour spaces of `keepSpace`.
-  ## A cached stream holds the position of its data.
-  ## The first entry that leads to no object, or to another one, has the whole file
-  ## scanned for its objects, once. The entries that are wrong then lead to the last
-  ## object of their number, and `notes` says so. An object that was null because its
-  ## table starts at a wrong number can be loaded from then on.
-  ## Raises `PdfSyntaxError` when the scan does not find the object either, or would
-  ## refuse the file, or when the object is damaged, and `PdfLimitError` when it exceeds
-  ## a limit.
-  ## An object that lies in an object stream is null instead, and noted, when it cannot be
-  ## read there. The object stream is unpacked at the first call for one of its objects and
-  ## kept up to `maxCachedBytes`, ahead of the parsed objects and of colour spaces kept by
-  ## reference. Raises `PdfLimitError`
-  ## when it takes more than `maxDecodedStreamBytes` or lists more than
-  ## `maxObjectStreamObjects` objects, and `PdfUnsupportedError`, whose `feature` names it,
-  ## for a filter that `decoded` refuses.
-  r.withData(r.fetch(at))
-
-proc streamPlace*(r: var PdfReader, at: PdfRef): Slice[int] =
-  ## Returns where the data of the stream `at` lies in `bytes`, still encoded: the same
-  ## bytes that `load` gives as `streamData`. The slice is empty for a stream without
-  ## data, for an object of another kind, and for one that is free or absent. An object
-  ## that is itself a reference is not followed.
-  ## Adds the notes and raises the errors of `load`, but copies no data.
-  let parsed = r.fetch(at)
-  result = 0 .. -1
-  if parsed.value.kind == pkStream:
-    result = parsed.data
-
-proc resolve*(r: var PdfReader, value: sink PdfObject): PdfObject =
-  ## Follows `value` while it is a reference and returns the first object that is none.
-  ## Any other value comes back as it is. Raises like `load`, and `PdfLimitError` after
-  ## `maxReferenceHops` references, which also ends a circle of them.
-  result = value
-  var hops = 0
-  while result.kind == pkRef:
-    if hops >= r.limits.maxReferenceHops:
-      raise limitError("maxReferenceHops")
-    inc hops
-    result = r.load(result.refVal)
 
 proc lookUp*(r: var PdfReader, value: sink PdfObject): PdfFound =
   ## Follows `value` while it is a reference, and leaves the data of a stream in the
@@ -553,6 +540,88 @@ proc lookUp*(r: var PdfReader, value: sink PdfObject): PdfFound =
         r.addNote(nkObjectUnreadable, result.id.num)
         result.value = toPdf()
 
+proc withData(r: var PdfReader, at: PdfRef, parsed: sink ParsedObject): PdfObject =
+  ## Gives the stream `at` its data, which stays in the file until a caller asks for it.
+  # Stored data leaves the file here and nowhere else, so it is decrypted here.
+  let
+    span = parsed.data
+    isEncrypted = r.isProtected and not parsed.isClear
+  result = parsed.value
+  if result.kind == pkStream:
+    result.streamData = r.data.substr(span.a, span.b)
+    if isEncrypted:
+      let entries = r.cryptEntries(result.streamDict)
+      var faults: CryptFaults = {}
+      result.streamData =
+        r.protection.get.decryptData(at, entries, move(result.streamData), faults)
+      for what in faults:
+        r.addNote(what, at.num)
+
+proc load*(r: var PdfReader, at: PdfRef): PdfObject =
+  ## Returns the object that `at` refers to, or null when the object is free or absent
+  ## or has another generation. An empty object returns null and adds a note.
+  ## An object that is itself a reference comes back as one, which `resolve` follows.
+  ## A stream comes back with its data as stored, still encoded, and without its
+  ## `/Length`: the length of `streamData` says it, even where the file's was wrong.
+  ## In a protected file, strings and data are decrypted, and a note names an object where
+  ## they are cut or damaged. The `/Encrypt` dictionary, `/ID`, cross-reference streams and
+  ## the `/Contents` of a dictionary with a `/ByteRange`, a signature, come as they stand.
+  ## A `/Length` that leads to `endstream` is believed. Otherwise the end of the data is
+  ## searched for up to the next object or cross-reference table. Notes record any
+  ## repaired length, start or missing closing marker.
+  ## Parsed objects and their cache slots are kept up to about `maxCachedBytes`, which
+  ## they share with unpacked object streams and the colour spaces of `keepSpace`.
+  ## A cached stream holds the position of its data.
+  ## The first entry that leads to no object, or to another one, has the whole file
+  ## scanned for its objects, once. The entries that are wrong then lead to the last
+  ## object of their number, and `notes` says so. An object that was null because its
+  ## table starts at a wrong number can be loaded from then on.
+  ## Raises `PdfSyntaxError` when the scan does not find the object either, or would
+  ## refuse the file, or when the object is damaged, and `PdfLimitError` when it exceeds
+  ## a limit.
+  ## An object that lies in an object stream is null instead, and noted, when it cannot be
+  ## read there. The object stream is unpacked at the first call for one of its objects and
+  ## kept up to `maxCachedBytes`, ahead of the parsed objects and of colour spaces kept by
+  ## reference. Raises `PdfLimitError`
+  ## when it takes more than `maxDecodedStreamBytes` or lists more than
+  ## `maxObjectStreamObjects` objects, and `PdfUnsupportedError`, whose `feature` names it,
+  ## for a filter that `decoded` refuses. Raises that also when the crypt filter of a stream
+  ## has an unknown method.
+  r.withData(at, r.fetch(at))
+
+proc streamPlace*(r: var PdfReader, at: PdfRef): Slice[int] =
+  ## Returns where the data of the stream `at` lies in `bytes`, still encoded: the same
+  ## bytes that `load` gives as `streamData`, but in a protected file still encrypted. The
+  ## slice is empty for a stream without data, for an object of another kind, and for one
+  ## that is free or absent. An object that is itself a reference is not followed.
+  ## Adds the notes and raises the errors of `load`, but copies no data.
+  let parsed = r.fetch(at)
+  result = 0 .. -1
+  if parsed.value.kind == pkStream:
+    result = parsed.data
+
+proc resolve*(r: var PdfReader, value: sink PdfObject): PdfObject =
+  ## Follows `value` while it is a reference and returns the first object that is none.
+  ## Any other value comes back as it is. Raises like `load`, and `PdfLimitError` after
+  ## `maxReferenceHops` references, which also ends a circle of them.
+  result = value
+  var hops = 0
+  while result.kind == pkRef:
+    if hops >= r.limits.maxReferenceHops:
+      raise limitError("maxReferenceHops")
+    inc hops
+    result = r.load(result.refVal)
+
+proc unlock(r: var PdfReader, password: string) =
+  ## Opens the protection of a file whose newest trailer has /Encrypt. A null counts as none.
+  let encrypt = r.table.trailer.getOrDefault("Encrypt")
+  if encrypt.kind != pkNull:
+    # Nothing is kept of what is read before the key is known.
+    r.isOpening = true
+    r.protection =
+      some(r.openProtection(encrypt, r.table.trailer.getOrDefault("ID"), password))
+    r.isOpening = false
+
 proc fill(r: var PdfReader, container: Container, num: int32) =
   ## Unpacks the object stream `num` into `container`, which stays empty when the stream
   ## cannot be read. What was worked around, or that, is noted.
@@ -560,7 +629,8 @@ proc fill(r: var PdfReader, container: Container, num: int32) =
   var isOpen = false
   if entry.isPlaced and entry.gen <= int64(high(uint16)):
     try:
-      let stream = r.withData(r.parseWhole(PdfRef(num: num, gen: uint16(entry.gen))))
+      let at = PdfRef(num: num, gen: uint16(entry.gen))
+      let stream = r.withData(at, r.parseWhole(at))
       if stream.kind == pkStream:
         var faults: Faults = {}
         var data = r.unpackStream(stream, keepImage = false, faults).data
