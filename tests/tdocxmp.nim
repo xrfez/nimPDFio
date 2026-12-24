@@ -291,6 +291,59 @@ block languages:
     XmpFields(title: "b", subject: "b"),
   )
 
+block inheritedLanguages:
+  doAssert titleOf("<rdf:Alt xml:lang=\"x-default\"><rdf:li>Plan</rdf:li></rdf:Alt>") ==
+    "Plan"
+  doAssert titleOf(
+    "<rdf:Alt xml:lang=\"de\"><rdf:li>Karte</rdf:li>" & "<rdf:li>Map</rdf:li></rdf:Alt>"
+  ) == "Karte"
+  doAssert parseXmp(
+    elements(
+      "<dc:title xml:lang=\"x-default\"><rdf:Alt><rdf:li>Plan</rdf:li>" &
+        "</rdf:Alt></dc:title>"
+    )
+  ).title == "Plan"
+  doAssert parseXmp(
+    elements(
+      "<dc:title xml:lang=\"de\"><rdf:Alt><rdf:li>Karte</rdf:li>" &
+        "<rdf:li>Map</rdf:li></rdf:Alt></dc:title>"
+    )
+  ).title == "Karte"
+  doAssert parseXmp(
+    rdf(
+      "<rdf:Description xml:lang=\"x-default\"><dc:title><rdf:Alt>" &
+        "<rdf:li>Plan</rdf:li></rdf:Alt></dc:title></rdf:Description>"
+    )
+  ).title == "Plan"
+  doAssert parseXmp(
+    rdf(
+      "<rdf:Description xml:lang=\"de\"><dc:title><rdf:Alt>" &
+        "<rdf:li>Karte</rdf:li><rdf:li>Map</rdf:li>" &
+        "</rdf:Alt></dc:title></rdf:Description>"
+    )
+  ).title == "Karte"
+  doAssert titleOf(
+    "<rdf:value xml:lang=\"x-default\"><rdf:Alt><rdf:li>Plan</rdf:li>" &
+      "</rdf:Alt></rdf:value>"
+  ) == "Plan"
+  doAssert titleOf(
+    "<rdf:value xml:lang=\"de\"><rdf:Alt><rdf:li>Karte</rdf:li>" &
+      "<rdf:li>Map</rdf:li></rdf:Alt></rdf:value>"
+  ) == "Karte"
+  doAssert titleOf(
+    "<rdf:Description xml:lang=\"x-default\"><rdf:value>Plan</rdf:value>" &
+      "</rdf:Description>"
+  ) == "Plan"
+  doAssert titleOf(
+    "<rdf:Description xml:lang=\"de\"><rdf:value>Karte</rdf:value>" &
+      "<xmp:Role>x</xmp:Role></rdf:Description>"
+  ) == "Karte"
+  doAssert titleOf(
+    "<rdf:Description xml:lang=\"x-default\"><rdf:value xml:lang=\"de\">" &
+      "<rdf:Alt><rdf:li>Karte</rdf:li><rdf:li>Map</rdf:li></rdf:Alt>" &
+      "</rdf:value></rdf:Description>"
+  ) == "Karte"
+
 block repeated:
   check(
     elements(
@@ -594,33 +647,81 @@ block ghostscript:
 block large:
   # Millions of bytes of one kind. Work that grew with the square would take minutes.
   const Size = 10_000_000
-  const Fewer = 2_000_000
+  const Fewer = Size div 5
   let title = "<dc:title>A</dc:title>"
-  var declared = ""
-  while declared.len < Fewer:
-    declared.add " xmlns:p" & $declared.len & "=\"http://ns.adobe.com/pdf/1.3/\""
-  func filled(piece: string, size = Fewer): string =
+  func filled(piece: string, size: int): string =
     repeat(piece, size div piece.len)
+  func declarations(size: int): string =
+    result = ""
+    while result.len < size:
+      result.add " xmlns:p" & $result.len & "=\"http://ns.adobe.com/pdf/1.3/\""
 
-  for (name, packet) in {
-    "declarations":
-      rdf("<rdf:Description" & declared & ">" & title & "</rdf:Description>"),
-    "attributes": rdf(
-      "<rdf:Description" & filled(" a:b=\"\"", Size) & ">" & title & "</rdf:Description>"
+  let cases = [
+    (
+      "declarations",
+      rdf("<rdf:Description" & declarations(Size) & ">" & title & "</rdf:Description>"),
+      rdf("<rdf:Description" & declarations(Fewer) & ">" & title & "</rdf:Description>"),
     ),
-    "elements": elements(filled("<xmp:A/>", Size) & title),
-    "declaring elements":
-      elements(filled("<b:A xmlns:b=\"http://ns.adobe.com/pdf/1.3/\"></b:A>") & title),
-    "comments": elements(filled("<!---->") & title),
-    "ampersands": elements("<xmp:A a=\"" & filled("&") & "\"/>" & title),
-    "blanks": elements(title) & filled(" ", Size),
-  }:
+    (
+      "attributes",
+      rdf(
+        "<rdf:Description" & filled(" a:b=\"\"", Size) & ">" & title &
+          "</rdf:Description>"
+      ),
+      rdf(
+        "<rdf:Description" & filled(" a:b=\"\"", Fewer) & ">" & title &
+          "</rdf:Description>"
+      ),
+    ),
+    (
+      "elements",
+      elements(filled("<xmp:A/>", Size) & title),
+      elements(filled("<xmp:A/>", Fewer) & title),
+    ),
+    (
+      "declaring elements",
+      elements(
+        filled("<b:A xmlns:b=\"http://ns.adobe.com/pdf/1.3/\"></b:A>", Size) & title
+      ),
+      elements(
+        filled("<b:A xmlns:b=\"http://ns.adobe.com/pdf/1.3/\"></b:A>", Fewer) & title
+      ),
+    ),
+    (
+      "comments",
+      elements(filled("<!---->", Size) & title),
+      elements(filled("<!---->", Fewer) & title),
+    ),
+    (
+      "ampersands",
+      elements("<xmp:A a=\"" & filled("&", Size) & "\"/>" & title),
+      elements("<xmp:A a=\"" & filled("&", Fewer) & "\"/>" & title),
+    ),
+    (
+      "blanks",
+      elements(title) & filled(" ", Size),
+      elements(title) & filled(" ", Fewer),
+    ),
+  ]
+  for (name, packet, smallerPacket) in cases:
     let started = cpuTime()
     check(packet, XmpFields(title: "A"))
-    doAssert cpuTime() - started < 20, name
+    let fullTime = cpuTime() - started
+    let smallerStarted = cpuTime()
+    check(smallerPacket, XmpFields(title: "A"))
+    let smallerTime = cpuTime() - smallerStarted
+    doAssert fullTime < 8 * smallerTime, name
+  let authors = filled("<rdf:li>x</rdf:li>", Size)
+  let fewerAuthors = filled("<rdf:li>x</rdf:li>", Fewer)
   let started = cpuTime()
-  let authors = filled("<rdf:li>x</rdf:li>")
   let fields =
     parseXmp(elements("<dc:creator><rdf:Seq>" & authors & "</rdf:Seq></dc:creator>"))
-  doAssert fields.authors.len == Fewer div "<rdf:li>x</rdf:li>".len
-  doAssert cpuTime() - started < 20, "authors"
+  let fullTime = cpuTime() - started
+  doAssert fields.authors.len == Size div "<rdf:li>x</rdf:li>".len
+  let smallerStarted = cpuTime()
+  let smallerFields = parseXmp(
+    elements("<dc:creator><rdf:Seq>" & fewerAuthors & "</rdf:Seq></dc:creator>")
+  )
+  let smallerTime = cpuTime() - smallerStarted
+  doAssert smallerFields.authors.len == Fewer div "<rdf:li>x</rdf:li>".len
+  doAssert fullTime < 8 * smallerTime, "authors"

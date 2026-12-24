@@ -351,22 +351,23 @@ proc setValue(x: var Packet, index: int, text: sink string) =
   if not x.open[holder].hasValue:
     x.open[holder].hasElements = true
     x.open[holder].hasValue = true
+    x.open[holder].language = x.open[index].language
     x.open[holder].text = text
 
 proc readAttributes(x: var Packet, attribute: Attribute) =
   ## Takes what an attribute of the innermost open element says: a property of the
   ## file, a value, or the language of an entry.
   let role = x.open[^1].role
-  if role in ValueRoles + {rlDescription, rlQualified}:
-    let name = x.resolve(attribute.tag, isAttribute = true)
+  let name = x.resolve(attribute.tag, isAttribute = true)
+  if name.space == spXml and name.local == "lang":
+    x.open[^1].language = x.valueOf(attribute)
+  elif role in ValueRoles + {rlDescription, rlQualified}:
     if role == rlDescription:
       let property = propertyOf(name)
       if property != ppNone and x.start(property):
         x.deliver(x.valueOf(attribute))
     elif name.isRdf("value", "resource"):
       x.setValue(x.open.high, x.valueOf(attribute))
-    elif name.space == spXml and name.local == "lang":
-      x.open[^1].language = x.valueOf(attribute)
 
 # Elements
 
@@ -418,7 +419,12 @@ proc enter(x: var Packet, tag: Slice[int], rebound: int) =
       x.open[^1].hasValue = true
   x.hasRoot = true
   x.hasRdf = x.hasRdf or role == rlRdf
-  x.open.add Element(tag: tag, role: role, rebound: rebound)
+  let language =
+    if x.open.len > 0:
+      x.open[^1].language
+    else:
+      ""
+  x.open.add Element(tag: tag, role: role, rebound: rebound, language: language)
 
 proc leave(x: var Packet) =
   ## Closes the innermost open element and takes its value.
