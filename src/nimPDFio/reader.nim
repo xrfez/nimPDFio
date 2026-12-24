@@ -47,8 +47,8 @@ proc openPdf*(data: sink string, limits = PdfLimits()): PdfReader =
   ## header, while the `offset` of a `PdfSyntaxError` counts from the start of `data`.
   ## Raises the first error, a `PdfSyntaxError` or `PdfLimitError`, when the scan finds
   ## no object, and `PdfLimitError` for an object number above `maxObjects`. Raises
-  ## `PdfUnsupportedError` for an encrypted file, a cross-reference stream, a hybrid file
-  ## with `/XRefStm`, and a damaged file with object streams.
+  ## `PdfUnsupportedError` for a trailer `/Encrypt` entry, a cross-reference stream, a
+  ## hybrid file with `/XRefStm`, and a damaged file with object streams.
   result = PdfReader(limits: limits)
   try:
     result.table = readXref(data, limits)
@@ -350,8 +350,9 @@ proc load*(r: var PdfReader, at: PdfRef): PdfObject =
   ## scanned for its objects, once. The entries that are wrong then lead to the last
   ## object of their number, and `notes` says so. An object that was null because its
   ## table starts at a wrong number can be loaded from then on.
-  ## Raises `PdfSyntaxError` when the scan does not find the object either, or when the
-  ## object is damaged, and `PdfLimitError` when it exceeds a limit.
+  ## Raises `PdfSyntaxError` when the scan does not find the object either, or would
+  ## refuse the file, or when the object is damaged, and `PdfLimitError` when it exceeds
+  ## a limit.
   if not r.entryOf(at).inUse:
     result = toPdf()
   elif at.num in r.kept:

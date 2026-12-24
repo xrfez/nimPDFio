@@ -16,6 +16,10 @@
 ## field 'nameVal' is not accessible
 ## removed isEncryptionDict (repair.nim:216): unsupportedFiles failed with
 ## rebuilt, expected: encryption
+## removed PdfUnsupportedError (repair.nim:433): trailersThatWereReadDecide failed with
+## instead raised 'PdfUnsupportedError'
+## removed isEncryptionDict (repair.nim:216): trailersThatWereReadDecide failed with
+## nothing was raised
 ## removed isClosed (repair.nim:126): stringsThatAreNotClosed failed with @[(1, 9)]
 ## removed takenFromNextHeader (repair.nim:229): numberTakenFromTheNextHeader failed with
 ## @[(1, 9), (2, 127), (67, 135)] instead of @[(1, 9), (2, 127), (3, 62), (4, 85), (67, 135)]
@@ -538,6 +542,38 @@ block correctionLeavesTheOthers:
         discard r.load(PdfRef(num: num))
   doAssert r.load(PdfRef(num: 4, gen: 1)).kind == pkNull
   doAssert r.notes == @[Misplaced]
+
+block trailersThatWereReadDecide:
+  # A tool that saves a file without its encryption can leave the dictionary behind.
+  const Handler = "<</Filter/Standard/V 1/R 2/O(o)/U(u)/P -4>>"
+  let body =
+    Head & obj(1, "<</Type/Catalog>>") & obj(2, "(two)") & obj(3, Handler) &
+    obj(4, "(four)")
+  let at = [Head.len, body.find("2 0 obj"), body.find("3 0 obj"), body.find("4 0 obj")]
+  # The table is sound and its trailer names no /Encrypt: the file opens as it is.
+  var sound = openPdf(closed(body, {"1": at[0], "2": at[1], "3": at[2], "4": at[3]}))
+  doAssert sound.load(PdfRef(num: 2)) == toPdf("two")
+  doAssert sound.notes.len == 0
+  # One wrong entry: the scan would refuse the file, so it corrects nothing and raises
+  # nothing. The other objects load, and the wrong entry keeps its own error.
+  var wrong = openPdf(closed(body, {"1": at[0], "2": at[1], "3": at[2], "4": 3}))
+  doAssert wrong.load(PdfRef(num: 2)) == toPdf("two")
+  doAssertRaises PdfSyntaxError:
+    discard wrong.load(PdfRef(num: 4))
+  doAssert wrong.load(PdfRef(num: 2)) == toPdf("two")
+  doAssert wrong.notes.len == 0, $wrong.notes
+  # Without tables the dictionary speaks: the scan cannot know it met every trailer.
+  doAssertRaises PdfUnsupportedError:
+    discard openPdf(body & "trailer\n<</Root 1 0 R>>\n")
+  # A trailer of the chain that names /Encrypt refuses, also an older one.
+  let old = closed(body, {"1": at[0], "2": at[1]}, "/Encrypt 3 0 R")
+  let update = old & obj(5, "(five)")
+  let newest =
+    update & "xref\n5 1\n" & align($old.len, 10, '0') & " 00000 n \n" &
+    "trailer\n<</Size 9/Root 1 0 R/Prev " & $body.len & ">>\nstartxref\n" & $update.len &
+    "\n%%EOF\n"
+  doAssertRaises PdfUnsupportedError:
+    discard openPdf(newest)
 
 block nothingToCorrect:
   # A scan that finds nothing better, or refuses the file, leaves the first error.

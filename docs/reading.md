@@ -89,13 +89,18 @@ What the scan takes from the file:
   If none does, `/Root` is set to the last catalog in the file. In a file without a
   catalog the last trailer stays as it is, or is empty.
 
-An object number above `maxObjects` raises `PdfLimitError` in the scan as in a table.
-Damaged files with cross-reference streams or object streams are not rebuilt, because the
-scan does not look for the objects inside. They raise `PdfUnsupportedError`, and so does
-an encrypted file: a trailer `/Encrypt` entry, or a dictionary with `/Filter /Standard`,
-`/O` and `/U` anywhere in the file, whether a trailer names it or not. A file encrypted
-for certificates that lost its trailer is not recognised, and its strings come back as
-stored.
+These errors belong to a file whose tables cannot be read: `PdfLimitError` for an object
+number above `maxObjects`, `PdfUnsupportedError` for cross-reference streams and object
+streams, because the scan does not look for the objects inside, and for encryption: a
+trailer `/Encrypt` entry, or a dictionary with `/Filter /Standard`, `/O` and `/U`
+anywhere in the file, whether a trailer names it or not, because the scan cannot know
+that it met every trailer (the last trailer of a linearized file never has the entry).
+When the tables can be read, their trailers alone decide: a file whose trailers name no
+`/Encrypt` opens with its strings as stored, also when such a dictionary stands in it, as
+in a file saved without its encryption. If an entry of such a file is wrong and the scan
+would raise one of these errors, nothing is corrected and nothing is raised for the file:
+loading that object raises `PdfSyntaxError`. A file encrypted for certificates that lost
+its trailer is not recognised, and its strings come back as stored.
 
 ### Faults that are worked around
 
