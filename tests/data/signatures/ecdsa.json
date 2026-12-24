@@ -1,9 +1,9 @@
 {
  "algorithm": "ECDSA",
- "numberOfTests": 141,
+ "numberOfTests": 22,
  "testGroups": [
   {
-   "keyDer": "3059301306072a8648ce3d020106082a8648ce3d030107034200047925af711a7050af4580cfa3d2b48cf377df228d0cc9fd4f525f45757883b1ac319b4afe0ba400cbdb8d180cb170367565c157c11a4d98eac8749d751e753e31",
+   "publicKeyDer": "3059301306072a8648ce3d020106082a8648ce3d030107034200047925af711a7050af4580cfa3d2b48cf377df228d0cc9fd4f525f45757883b1ac319b4afe0ba400cbdb8d180cb170367565c157c11a4d98eac8749d751e753e31",
    "curve": "P-256",
    "sha": "SHA-1",
    "tests": [
@@ -16,14 +16,6 @@
      "result": "valid"
     },
     {
-     "tcId": 2,
-     "comment": "empty message",
-     "flags": [],
-     "msg": "",
-     "sig": "3045022100a97136c0099cf1ea934cdb647d1b43049a4fc74ebd000306caf71bdca46a7d120220767baa91f9085fb4416099f6f9afe64c407bc1e23588bf7c0260a6ce55a253d7",
-     "result": "valid"
-    },
-    {
      "tcId": 3,
      "comment": "another message",
      "flags": [
@@ -32,120 +24,14 @@
      "msg": "6e696d504446694f",
      "sig": "3045022100aec40c19b3e7373d5449f587c16edaad7630e4f6da372b21c8eccaeb37d137a50220702a86e450efe089df9c0a4c9a5eb834f6fb842463db0b8850320f2882a00ae1",
      "result": "invalid"
-    },
-    {
-     "tcId": 4,
-     "comment": "s negated",
-     "flags": [
-      "OtherSolution"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3046022100aec40c19b3e7373d5449f587c16edaad7630e4f6da372b21c8eccaeb37d137a50221008fd5791aaf101f772063f5b365a147cac5eb7689433c92fca387bb9a79c31a70",
-     "result": "valid"
     }
    ]
   },
   {
-   "keyDer": "3059301306072a8648ce3d020106082a8648ce3d030107034200047925af711a7050af4580cfa3d2b48cf377df228d0cc9fd4f525f45757883b1ac319b4afe0ba400cbdb8d180cb170367565c157c11a4d98eac8749d751e753e31",
+   "publicKeyDer": "3059301306072a8648ce3d020106082a8648ce3d030107034200047925af711a7050af4580cfa3d2b48cf377df228d0cc9fd4f525f45757883b1ac319b4afe0ba400cbdb8d180cb170367565c157c11a4d98eac8749d751e753e31",
    "curve": "P-256",
    "sha": "SHA-256",
    "tests": [
-    {
-     "tcId": 5,
-     "comment": "signed by openssl",
-     "flags": [],
-     "msg": "6e696d504446696f",
-     "sig": "3046022100e79ed3e66550308355a4a548833e9e724fb05ba937b7cdb04e24b09b170c531f0221009740b296cb1e93f9e215be198b5ff5e0bb30375bab0bd47d2d75489f6bc1c5ac",
-     "result": "valid"
-    },
-    {
-     "tcId": 6,
-     "comment": "empty message",
-     "flags": [],
-     "msg": "",
-     "sig": "304502210089244435ff79c87202fb53b45b1bb43a5efe3a3f784fd62d34b0d45db5da36fe022029bbd34916b4dce18e73a03a16903ec5cecb464ef214e9297dfeb5e0ec5e17fc",
-     "result": "valid"
-    },
-    {
-     "tcId": 7,
-     "comment": "another message",
-     "flags": [
-      "OtherMessage"
-     ],
-     "msg": "6e696d504446694f",
-     "sig": "3046022100e79ed3e66550308355a4a548833e9e724fb05ba937b7cdb04e24b09b170c531f0221009740b296cb1e93f9e215be198b5ff5e0bb30375bab0bd47d2d75489f6bc1c5ac",
-     "result": "invalid"
-    },
-    {
-     "tcId": 8,
-     "comment": "s negated",
-     "flags": [
-      "OtherSolution"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3045022100e79ed3e66550308355a4a548833e9e724fb05ba937b7cdb04e24b09b170c531f022068bf4d6834e16c071dea41e674a00a1f01b6c351fc0bca07c644822390a15fa5",
-     "result": "valid"
-    },
-    {
-     "tcId": 9,
-     "comment": "needless length byte",
-     "flags": [
-      "LooseEncoding"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "308146022100e79ed3e66550308355a4a548833e9e724fb05ba937b7cdb04e24b09b170c531f0221009740b296cb1e93f9e215be198b5ff5e0bb30375bab0bd47d2d75489f6bc1c5ac",
-     "result": "invalid"
-    },
-    {
-     "tcId": 10,
-     "comment": "length in two bytes",
-     "flags": [
-      "LooseEncoding"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "30820046022100e79ed3e66550308355a4a548833e9e724fb05ba937b7cdb04e24b09b170c531f0221009740b296cb1e93f9e215be198b5ff5e0bb30375bab0bd47d2d75489f6bc1c5ac",
-     "result": "invalid"
-    },
-    {
-     "tcId": 11,
-     "comment": "unknown length",
-     "flags": [
-      "LooseEncoding"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3080022100e79ed3e66550308355a4a548833e9e724fb05ba937b7cdb04e24b09b170c531f0221009740b296cb1e93f9e215be198b5ff5e0bb30375bab0bd47d2d75489f6bc1c5ac0000",
-     "result": "invalid"
-    },
-    {
-     "tcId": 12,
-     "comment": "zero before r",
-     "flags": [
-      "LooseEncoding"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "304702220000e79ed3e66550308355a4a548833e9e724fb05ba937b7cdb04e24b09b170c531f0221009740b296cb1e93f9e215be198b5ff5e0bb30375bab0bd47d2d75489f6bc1c5ac",
-     "result": "invalid"
-    },
-    {
-     "tcId": 13,
-     "comment": "zero before s",
-     "flags": [
-      "LooseEncoding"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3047022100e79ed3e66550308355a4a548833e9e724fb05ba937b7cdb04e24b09b170c531f022200009740b296cb1e93f9e215be198b5ff5e0bb30375bab0bd47d2d75489f6bc1c5ac",
-     "result": "invalid"
-    },
-    {
-     "tcId": 14,
-     "comment": "zeros before both",
-     "flags": [
-      "LooseEncoding"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "304a0223000000e79ed3e66550308355a4a548833e9e724fb05ba937b7cdb04e24b09b170c531f02230000009740b296cb1e93f9e215be198b5ff5e0bb30375bab0bd47d2d75489f6bc1c5ac",
-     "result": "invalid"
-    },
     {
      "tcId": 15,
      "comment": "r negative, its zero missing",
@@ -154,126 +40,6 @@
      ],
      "msg": "6e696d504446696f",
      "sig": "30450220e79ed3e66550308355a4a548833e9e724fb05ba937b7cdb04e24b09b170c531f0221009740b296cb1e93f9e215be198b5ff5e0bb30375bab0bd47d2d75489f6bc1c5ac",
-     "result": "invalid"
-    },
-    {
-     "tcId": 16,
-     "comment": "s negative, its zero missing",
-     "flags": [
-      "MissingZero"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3045022100e79ed3e66550308355a4a548833e9e724fb05ba937b7cdb04e24b09b170c531f02209740b296cb1e93f9e215be198b5ff5e0bb30375bab0bd47d2d75489f6bc1c5ac",
-     "result": "invalid"
-    },
-    {
-     "tcId": 17,
-     "comment": "length byte of r needless",
-     "flags": [
-      "LooseEncoding"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "304702812100e79ed3e66550308355a4a548833e9e724fb05ba937b7cdb04e24b09b170c531f0221009740b296cb1e93f9e215be198b5ff5e0bb30375bab0bd47d2d75489f6bc1c5ac",
-     "result": "invalid"
-    },
-    {
-     "tcId": 18,
-     "comment": "byte behind the signature",
-     "flags": [
-      "TrailingBytes"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3046022100e79ed3e66550308355a4a548833e9e724fb05ba937b7cdb04e24b09b170c531f0221009740b296cb1e93f9e215be198b5ff5e0bb30375bab0bd47d2d75489f6bc1c5ac00",
-     "result": "invalid"
-    },
-    {
-     "tcId": 19,
-     "comment": "byte inside behind s",
-     "flags": [
-      "TrailingBytes"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3047022100e79ed3e66550308355a4a548833e9e724fb05ba937b7cdb04e24b09b170c531f0221009740b296cb1e93f9e215be198b5ff5e0bb30375bab0bd47d2d75489f6bc1c5ac00",
-     "result": "invalid"
-    },
-    {
-     "tcId": 20,
-     "comment": "third number",
-     "flags": [
-      "TrailingBytes"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3049022100e79ed3e66550308355a4a548833e9e724fb05ba937b7cdb04e24b09b170c531f0221009740b296cb1e93f9e215be198b5ff5e0bb30375bab0bd47d2d75489f6bc1c5ac020101",
-     "result": "invalid"
-    },
-    {
-     "tcId": 21,
-     "comment": "NULL behind s",
-     "flags": [
-      "TrailingBytes"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3048022100e79ed3e66550308355a4a548833e9e724fb05ba937b7cdb04e24b09b170c531f0221009740b296cb1e93f9e215be198b5ff5e0bb30375bab0bd47d2d75489f6bc1c5ac0500",
-     "result": "invalid"
-    },
-    {
-     "tcId": 22,
-     "comment": "a SET",
-     "flags": [
-      "WrongTag"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3146022100e79ed3e66550308355a4a548833e9e724fb05ba937b7cdb04e24b09b170c531f0221009740b296cb1e93f9e215be198b5ff5e0bb30375bab0bd47d2d75489f6bc1c5ac",
-     "result": "invalid"
-    },
-    {
-     "tcId": 23,
-     "comment": "s is an OCTET STRING",
-     "flags": [
-      "WrongTag"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3046022100e79ed3e66550308355a4a548833e9e724fb05ba937b7cdb04e24b09b170c531f0421009740b296cb1e93f9e215be198b5ff5e0bb30375bab0bd47d2d75489f6bc1c5ac",
-     "result": "invalid"
-    },
-    {
-     "tcId": 24,
-     "comment": "one number",
-     "flags": [
-      "Truncated"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3023022100e79ed3e66550308355a4a548833e9e724fb05ba937b7cdb04e24b09b170c531f",
-     "result": "invalid"
-    },
-    {
-     "tcId": 25,
-     "comment": "no number",
-     "flags": [
-      "Truncated"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3000",
-     "result": "invalid"
-    },
-    {
-     "tcId": 26,
-     "comment": "empty",
-     "flags": [
-      "Truncated"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "",
-     "result": "invalid"
-    },
-    {
-     "tcId": 27,
-     "comment": "last byte missing",
-     "flags": [
-      "Truncated"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3046022100e79ed3e66550308355a4a548833e9e724fb05ba937b7cdb04e24b09b170c531f0221009740b296cb1e93f9e215be198b5ff5e0bb30375bab0bd47d2d75489f6bc1c5",
      "result": "invalid"
     },
     {
@@ -287,96 +53,6 @@
      "result": "invalid"
     },
     {
-     "tcId": 29,
-     "comment": "empty INTEGER",
-     "flags": [
-      "Truncated"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "302502000221009740b296cb1e93f9e215be198b5ff5e0bb30375bab0bd47d2d75489f6bc1c5ac",
-     "result": "invalid"
-    },
-    {
-     "tcId": 30,
-     "comment": "r is 0",
-     "flags": [
-      "SpecialNumber"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "30260201000221009740b296cb1e93f9e215be198b5ff5e0bb30375bab0bd47d2d75489f6bc1c5ac",
-     "result": "invalid"
-    },
-    {
-     "tcId": 31,
-     "comment": "s is 0",
-     "flags": [
-      "SpecialNumber"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3026022100e79ed3e66550308355a4a548833e9e724fb05ba937b7cdb04e24b09b170c531f020100",
-     "result": "invalid"
-    },
-    {
-     "tcId": 32,
-     "comment": "both are 0",
-     "flags": [
-      "SpecialNumber"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3006020100020100",
-     "result": "invalid"
-    },
-    {
-     "tcId": 33,
-     "comment": "both are 1",
-     "flags": [
-      "SpecialNumber"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3006020101020101",
-     "result": "invalid"
-    },
-    {
-     "tcId": 34,
-     "comment": "order added to r",
-     "flags": [
-      "SpecialNumber"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3046022101e79ed3e56550308455a4a548833e9e720c975656decf6c3541de7b5e136f78700221009740b296cb1e93f9e215be198b5ff5e0bb30375bab0bd47d2d75489f6bc1c5ac",
-     "result": "invalid"
-    },
-    {
-     "tcId": 35,
-     "comment": "order added to s",
-     "flags": [
-      "SpecialNumber"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3046022100e79ed3e66550308355a4a548833e9e724fb05ba937b7cdb04e24b09b170c531f0221019740b295cb1e93fae215be198b5ff5e07817320952237302212f13626824eafd",
-     "result": "invalid"
-    },
-    {
-     "tcId": 36,
-     "comment": "r and s are the order",
-     "flags": [
-      "SpecialNumber"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3046022100ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551022100ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
-     "result": "invalid"
-    },
-    {
-     "tcId": 37,
-     "comment": "r is the order - 1",
-     "flags": [
-      "SpecialNumber"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3046022100ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc6325500221009740b296cb1e93f9e215be198b5ff5e0bb30375bab0bd47d2d75489f6bc1c5ac",
-     "result": "invalid"
-    },
-    {
      "tcId": 38,
      "comment": "r and s exchanged",
      "flags": [
@@ -384,16 +60,6 @@
      ],
      "msg": "6e696d504446696f",
      "sig": "30460221009740b296cb1e93f9e215be198b5ff5e0bb30375bab0bd47d2d75489f6bc1c5ac022100e79ed3e66550308355a4a548833e9e724fb05ba937b7cdb04e24b09b170c531f",
-     "result": "invalid"
-    },
-    {
-     "tcId": 39,
-     "comment": "a very large r",
-     "flags": [
-      "SpecialNumber"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "30818a026501000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000221009740b296cb1e93f9e215be198b5ff5e0bb30375bab0bd47d2d75489f6bc1c5ac",
      "result": "invalid"
     },
     {
@@ -409,7 +75,7 @@
    ]
   },
   {
-   "keyDer": "3059301306072a8648ce3d020106082a8648ce3d030107034200047925af711a7050af4580cfa3d2b48cf377df228d0cc9fd4f525f45757883b1ac319b4afe0ba400cbdb8d180cb170367565c157c11a4d98eac8749d751e753e31",
+   "publicKeyDer": "3059301306072a8648ce3d020106082a8648ce3d030107034200047925af711a7050af4580cfa3d2b48cf377df228d0cc9fd4f525f45757883b1ac319b4afe0ba400cbdb8d180cb170367565c157c11a4d98eac8749d751e753e31",
    "curve": "P-256",
    "sha": "SHA-384",
    "tests": [
@@ -422,14 +88,6 @@
      "result": "valid"
     },
     {
-     "tcId": 42,
-     "comment": "empty message",
-     "flags": [],
-     "msg": "",
-     "sig": "304402200462565e760fd1404756de4379aa31991c08222b5c092f11e2a52e17080ce4df022041194695b2d544438ba57bef0a79ee6eae4445aa1dbbf791aab49e0d87b7883f",
-     "result": "valid"
-    },
-    {
      "tcId": 43,
      "comment": "another message",
      "flags": [
@@ -438,21 +96,11 @@
      "msg": "6e696d504446694f",
      "sig": "304502206d73cfcf66530ac017db51b2e237758cc3b17eb071ab9ff092952b5e4f95fc22022100e770c4a31f856249401aa179c38af2d3992e7b8702320f534e96bc545208aef3",
      "result": "invalid"
-    },
-    {
-     "tcId": 44,
-     "comment": "s negated",
-     "flags": [
-      "OtherSolution"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "304402206d73cfcf66530ac017db51b2e237758cc3b17eb071ab9ff092952b5e4f95fc220220188f3b5be07a9db7bfe55e863c750d2c23b87f26a4e58f31a5230e6eaa5a765e",
-     "result": "valid"
     }
    ]
   },
   {
-   "keyDer": "3059301306072a8648ce3d020106082a8648ce3d030107034200047925af711a7050af4580cfa3d2b48cf377df228d0cc9fd4f525f45757883b1ac319b4afe0ba400cbdb8d180cb170367565c157c11a4d98eac8749d751e753e31",
+   "publicKeyDer": "3059301306072a8648ce3d020106082a8648ce3d030107034200047925af711a7050af4580cfa3d2b48cf377df228d0cc9fd4f525f45757883b1ac319b4afe0ba400cbdb8d180cb170367565c157c11a4d98eac8749d751e753e31",
    "curve": "P-256",
    "sha": "SHA-512",
    "tests": [
@@ -465,14 +113,6 @@
      "result": "valid"
     },
     {
-     "tcId": 46,
-     "comment": "empty message",
-     "flags": [],
-     "msg": "",
-     "sig": "304402206426afd014a2d7de8c8e2859df5ee5cb65ae8229d73e6878cdf857147b4be48502203e0a3afa819ee2ac38dd196be7c77de3279da126fc2a247275247684369cb618",
-     "result": "valid"
-    },
-    {
      "tcId": 47,
      "comment": "another message",
      "flags": [
@@ -481,21 +121,11 @@
      "msg": "6e696d504446694f",
      "sig": "3045022100a4c3b549fb427f33f513d0b4b61cf3fd2d911c5cf30945216fd91b0f455f65a702207e254c78a3cc9ac2502469a8bd4ea6b6acb37b063b5945145298c724b8a3da15",
      "result": "invalid"
-    },
-    {
-     "tcId": 48,
-     "comment": "s negated",
-     "flags": [
-      "OtherSolution"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3046022100a4c3b549fb427f33f513d0b4b61cf3fd2d911c5cf30945216fd91b0f455f65a702210081dab3865c33653eafdb965742b1594910337fa76bbe5970a121039e43bf4b3c",
-     "result": "valid"
     }
    ]
   },
   {
-   "keyDer": "3076301006072a8648ce3d020106052b8104002203620004afacbbcc60afe017109b249599b989b657f60e4e795680617d7f0065e68c318c45941a8b8ae894f7b30f9d9d5192d1d96d53a636302f1242e8074b838cbbc36a4944e267fca42d7f40765df57b077dd491dd329e1e98016f12dc0e793c09ae2b",
+   "publicKeyDer": "3076301006072a8648ce3d020106052b8104002203620004afacbbcc60afe017109b249599b989b657f60e4e795680617d7f0065e68c318c45941a8b8ae894f7b30f9d9d5192d1d96d53a636302f1242e8074b838cbbc36a4944e267fca42d7f40765df57b077dd491dd329e1e98016f12dc0e793c09ae2b",
    "curve": "P-384",
    "sha": "SHA-1",
    "tests": [
@@ -508,14 +138,6 @@
      "result": "valid"
     },
     {
-     "tcId": 50,
-     "comment": "empty message",
-     "flags": [],
-     "msg": "",
-     "sig": "30640230279fa69d9393d4194c4a0731d0875337f81bf2ab4aee703193d82520e61ffd943a34b04322aa1b57fdba06e38f169b82023010a1239bc9509695566301a9ede78d83675d328bd8d1c8b63c5b03a08f00e63127203f732ad720f92606b0b8b2c7f8e4",
-     "result": "valid"
-    },
-    {
      "tcId": 51,
      "comment": "another message",
      "flags": [
@@ -524,21 +146,11 @@
      "msg": "6e696d504446694f",
      "sig": "30650231008c0bd9d2322d5d3e4c81a37394c7e4675b36d8702e47b539ff5ae717214f5da3dbbae4cc5e2db4e8c1eb27eca18202f202306e2a89fbaa8c60028104710bd0e93e0cd99aaab13ecc4d8083c16b9986c4e10d3705031974e054c2f5d3786d1066832e",
      "result": "invalid"
-    },
-    {
-     "tcId": 52,
-     "comment": "s negated",
-     "flags": [
-      "OtherSolution"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "30660231008c0bd9d2322d5d3e4c81a37394c7e4675b36d8702e47b539ff5ae717214f5da3dbbae4cc5e2db4e8c1eb27eca18202f202310091d5760455739ffd7efb8ef42f16c1f32665554ec133b27f43a1e1e86d724cd221150a98d3d052b7f718a0fdbc5ea645",
-     "result": "valid"
     }
    ]
   },
   {
-   "keyDer": "3076301006072a8648ce3d020106052b8104002203620004afacbbcc60afe017109b249599b989b657f60e4e795680617d7f0065e68c318c45941a8b8ae894f7b30f9d9d5192d1d96d53a636302f1242e8074b838cbbc36a4944e267fca42d7f40765df57b077dd491dd329e1e98016f12dc0e793c09ae2b",
+   "publicKeyDer": "3076301006072a8648ce3d020106052b8104002203620004afacbbcc60afe017109b249599b989b657f60e4e795680617d7f0065e68c318c45941a8b8ae894f7b30f9d9d5192d1d96d53a636302f1242e8074b838cbbc36a4944e267fca42d7f40765df57b077dd491dd329e1e98016f12dc0e793c09ae2b",
    "curve": "P-384",
    "sha": "SHA-256",
    "tests": [
@@ -551,14 +163,6 @@
      "result": "valid"
     },
     {
-     "tcId": 54,
-     "comment": "empty message",
-     "flags": [],
-     "msg": "",
-     "sig": "306502306f868ff8865da7ed37a3e6e6b2e0e3d0c11da7f5c5feba19ae50481545bdc0df4efadd3b16e2c30ea0fbcbaf54e298eb023100d625a2438b9520ca8e3f5fd6f88b7e5f6d91e338cf183c369c95caab0c4b5dd6e182170ffa0eb5ad7026a76ae99c3677",
-     "result": "valid"
-    },
-    {
      "tcId": 55,
      "comment": "another message",
      "flags": [
@@ -567,384 +171,11 @@
      "msg": "6e696d504446694f",
      "sig": "3066023100d69645dd08bcf22d249db092acca858b1daf82bdcfc1bb16ea37a9dfe0ba00bfcccfacf1b0d0fd28aca6aba6adb69cd7023100a3672df5463ea1e3b9fba47a52f6a0b3811c8389dca0858cd793fa3f102ca10cb379e24b785ff7afd62c00aa314901d7",
      "result": "invalid"
-    },
-    {
-     "tcId": 56,
-     "comment": "s negated",
-     "flags": [
-      "OtherSolution"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3065023100d69645dd08bcf22d249db092acca858b1daf82bdcfc1bb16ea37a9dfe0ba00bfcccfacf1b0d0fd28aca6aba6adb69cd702305c98d20ab9c15e1c46045b85ad095f4c7ee37c76235f7a72efcf5342e40a8cd2a4a02b66d050afcb16c018c09b7c279c",
-     "result": "valid"
-    },
-    {
-     "tcId": 57,
-     "comment": "needless length byte",
-     "flags": [
-      "LooseEncoding"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "308166023100d69645dd08bcf22d249db092acca858b1daf82bdcfc1bb16ea37a9dfe0ba00bfcccfacf1b0d0fd28aca6aba6adb69cd7023100a3672df5463ea1e3b9fba47a52f6a0b3811c8389dca0858cd793fa3f102ca10cb379e24b785ff7afd62c00aa314901d7",
-     "result": "invalid"
-    },
-    {
-     "tcId": 58,
-     "comment": "length in two bytes",
-     "flags": [
-      "LooseEncoding"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "30820066023100d69645dd08bcf22d249db092acca858b1daf82bdcfc1bb16ea37a9dfe0ba00bfcccfacf1b0d0fd28aca6aba6adb69cd7023100a3672df5463ea1e3b9fba47a52f6a0b3811c8389dca0858cd793fa3f102ca10cb379e24b785ff7afd62c00aa314901d7",
-     "result": "invalid"
-    },
-    {
-     "tcId": 59,
-     "comment": "unknown length",
-     "flags": [
-      "LooseEncoding"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3080023100d69645dd08bcf22d249db092acca858b1daf82bdcfc1bb16ea37a9dfe0ba00bfcccfacf1b0d0fd28aca6aba6adb69cd7023100a3672df5463ea1e3b9fba47a52f6a0b3811c8389dca0858cd793fa3f102ca10cb379e24b785ff7afd62c00aa314901d70000",
-     "result": "invalid"
-    },
-    {
-     "tcId": 60,
-     "comment": "zero before r",
-     "flags": [
-      "LooseEncoding"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "306702320000d69645dd08bcf22d249db092acca858b1daf82bdcfc1bb16ea37a9dfe0ba00bfcccfacf1b0d0fd28aca6aba6adb69cd7023100a3672df5463ea1e3b9fba47a52f6a0b3811c8389dca0858cd793fa3f102ca10cb379e24b785ff7afd62c00aa314901d7",
-     "result": "invalid"
-    },
-    {
-     "tcId": 61,
-     "comment": "zero before s",
-     "flags": [
-      "LooseEncoding"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3067023100d69645dd08bcf22d249db092acca858b1daf82bdcfc1bb16ea37a9dfe0ba00bfcccfacf1b0d0fd28aca6aba6adb69cd702320000a3672df5463ea1e3b9fba47a52f6a0b3811c8389dca0858cd793fa3f102ca10cb379e24b785ff7afd62c00aa314901d7",
-     "result": "invalid"
-    },
-    {
-     "tcId": 62,
-     "comment": "zeros before both",
-     "flags": [
-      "LooseEncoding"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "306a0233000000d69645dd08bcf22d249db092acca858b1daf82bdcfc1bb16ea37a9dfe0ba00bfcccfacf1b0d0fd28aca6aba6adb69cd70233000000a3672df5463ea1e3b9fba47a52f6a0b3811c8389dca0858cd793fa3f102ca10cb379e24b785ff7afd62c00aa314901d7",
-     "result": "invalid"
-    },
-    {
-     "tcId": 63,
-     "comment": "r negative, its zero missing",
-     "flags": [
-      "MissingZero"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "30650230d69645dd08bcf22d249db092acca858b1daf82bdcfc1bb16ea37a9dfe0ba00bfcccfacf1b0d0fd28aca6aba6adb69cd7023100a3672df5463ea1e3b9fba47a52f6a0b3811c8389dca0858cd793fa3f102ca10cb379e24b785ff7afd62c00aa314901d7",
-     "result": "invalid"
-    },
-    {
-     "tcId": 64,
-     "comment": "s negative, its zero missing",
-     "flags": [
-      "MissingZero"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3065023100d69645dd08bcf22d249db092acca858b1daf82bdcfc1bb16ea37a9dfe0ba00bfcccfacf1b0d0fd28aca6aba6adb69cd70230a3672df5463ea1e3b9fba47a52f6a0b3811c8389dca0858cd793fa3f102ca10cb379e24b785ff7afd62c00aa314901d7",
-     "result": "invalid"
-    },
-    {
-     "tcId": 65,
-     "comment": "length byte of r needless",
-     "flags": [
-      "LooseEncoding"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "306702813100d69645dd08bcf22d249db092acca858b1daf82bdcfc1bb16ea37a9dfe0ba00bfcccfacf1b0d0fd28aca6aba6adb69cd7023100a3672df5463ea1e3b9fba47a52f6a0b3811c8389dca0858cd793fa3f102ca10cb379e24b785ff7afd62c00aa314901d7",
-     "result": "invalid"
-    },
-    {
-     "tcId": 66,
-     "comment": "byte behind the signature",
-     "flags": [
-      "TrailingBytes"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3066023100d69645dd08bcf22d249db092acca858b1daf82bdcfc1bb16ea37a9dfe0ba00bfcccfacf1b0d0fd28aca6aba6adb69cd7023100a3672df5463ea1e3b9fba47a52f6a0b3811c8389dca0858cd793fa3f102ca10cb379e24b785ff7afd62c00aa314901d700",
-     "result": "invalid"
-    },
-    {
-     "tcId": 67,
-     "comment": "byte inside behind s",
-     "flags": [
-      "TrailingBytes"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3067023100d69645dd08bcf22d249db092acca858b1daf82bdcfc1bb16ea37a9dfe0ba00bfcccfacf1b0d0fd28aca6aba6adb69cd7023100a3672df5463ea1e3b9fba47a52f6a0b3811c8389dca0858cd793fa3f102ca10cb379e24b785ff7afd62c00aa314901d700",
-     "result": "invalid"
-    },
-    {
-     "tcId": 68,
-     "comment": "third number",
-     "flags": [
-      "TrailingBytes"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3069023100d69645dd08bcf22d249db092acca858b1daf82bdcfc1bb16ea37a9dfe0ba00bfcccfacf1b0d0fd28aca6aba6adb69cd7023100a3672df5463ea1e3b9fba47a52f6a0b3811c8389dca0858cd793fa3f102ca10cb379e24b785ff7afd62c00aa314901d7020101",
-     "result": "invalid"
-    },
-    {
-     "tcId": 69,
-     "comment": "NULL behind s",
-     "flags": [
-      "TrailingBytes"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3068023100d69645dd08bcf22d249db092acca858b1daf82bdcfc1bb16ea37a9dfe0ba00bfcccfacf1b0d0fd28aca6aba6adb69cd7023100a3672df5463ea1e3b9fba47a52f6a0b3811c8389dca0858cd793fa3f102ca10cb379e24b785ff7afd62c00aa314901d70500",
-     "result": "invalid"
-    },
-    {
-     "tcId": 70,
-     "comment": "a SET",
-     "flags": [
-      "WrongTag"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3166023100d69645dd08bcf22d249db092acca858b1daf82bdcfc1bb16ea37a9dfe0ba00bfcccfacf1b0d0fd28aca6aba6adb69cd7023100a3672df5463ea1e3b9fba47a52f6a0b3811c8389dca0858cd793fa3f102ca10cb379e24b785ff7afd62c00aa314901d7",
-     "result": "invalid"
-    },
-    {
-     "tcId": 71,
-     "comment": "s is an OCTET STRING",
-     "flags": [
-      "WrongTag"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3066023100d69645dd08bcf22d249db092acca858b1daf82bdcfc1bb16ea37a9dfe0ba00bfcccfacf1b0d0fd28aca6aba6adb69cd7043100a3672df5463ea1e3b9fba47a52f6a0b3811c8389dca0858cd793fa3f102ca10cb379e24b785ff7afd62c00aa314901d7",
-     "result": "invalid"
-    },
-    {
-     "tcId": 72,
-     "comment": "one number",
-     "flags": [
-      "Truncated"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3033023100d69645dd08bcf22d249db092acca858b1daf82bdcfc1bb16ea37a9dfe0ba00bfcccfacf1b0d0fd28aca6aba6adb69cd7",
-     "result": "invalid"
-    },
-    {
-     "tcId": 73,
-     "comment": "no number",
-     "flags": [
-      "Truncated"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3000",
-     "result": "invalid"
-    },
-    {
-     "tcId": 74,
-     "comment": "empty",
-     "flags": [
-      "Truncated"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "",
-     "result": "invalid"
-    },
-    {
-     "tcId": 75,
-     "comment": "last byte missing",
-     "flags": [
-      "Truncated"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3066023100d69645dd08bcf22d249db092acca858b1daf82bdcfc1bb16ea37a9dfe0ba00bfcccfacf1b0d0fd28aca6aba6adb69cd7023100a3672df5463ea1e3b9fba47a52f6a0b3811c8389dca0858cd793fa3f102ca10cb379e24b785ff7afd62c00aa314901",
-     "result": "invalid"
-    },
-    {
-     "tcId": 76,
-     "comment": "raw numbers",
-     "flags": [
-      "WrongTag"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "d69645dd08bcf22d249db092acca858b1daf82bdcfc1bb16ea37a9dfe0ba00bfcccfacf1b0d0fd28aca6aba6adb69cd7a3672df5463ea1e3b9fba47a52f6a0b3811c8389dca0858cd793fa3f102ca10cb379e24b785ff7afd62c00aa314901d7",
-     "result": "invalid"
-    },
-    {
-     "tcId": 77,
-     "comment": "empty INTEGER",
-     "flags": [
-      "Truncated"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "30350200023100a3672df5463ea1e3b9fba47a52f6a0b3811c8389dca0858cd793fa3f102ca10cb379e24b785ff7afd62c00aa314901d7",
-     "result": "invalid"
-    },
-    {
-     "tcId": 78,
-     "comment": "r is 0",
-     "flags": [
-      "SpecialNumber"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3036020100023100a3672df5463ea1e3b9fba47a52f6a0b3811c8389dca0858cd793fa3f102ca10cb379e24b785ff7afd62c00aa314901d7",
-     "result": "invalid"
-    },
-    {
-     "tcId": 79,
-     "comment": "s is 0",
-     "flags": [
-      "SpecialNumber"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3036023100d69645dd08bcf22d249db092acca858b1daf82bdcfc1bb16ea37a9dfe0ba00bfcccfacf1b0d0fd28aca6aba6adb69cd7020100",
-     "result": "invalid"
-    },
-    {
-     "tcId": 80,
-     "comment": "both are 0",
-     "flags": [
-      "SpecialNumber"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3006020100020100",
-     "result": "invalid"
-    },
-    {
-     "tcId": 81,
-     "comment": "both are 1",
-     "flags": [
-      "SpecialNumber"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3006020101020101",
-     "result": "invalid"
-    },
-    {
-     "tcId": 82,
-     "comment": "order added to r",
-     "flags": [
-      "SpecialNumber"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3066023101d69645dd08bcf22d249db092acca858b1daf82bdcfc1bb16b19af761d4f12e9f24e9baa3f981a4a39992c5117a7bc64a023100a3672df5463ea1e3b9fba47a52f6a0b3811c8389dca0858cd793fa3f102ca10cb379e24b785ff7afd62c00aa314901d7",
-     "result": "invalid"
-    },
-    {
-     "tcId": 83,
-     "comment": "order added to s",
-     "flags": [
-      "SpecialNumber"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3066023100d69645dd08bcf22d249db092acca858b1daf82bdcfc1bb16ea37a9dfe0ba00bfcccfacf1b0d0fd28aca6aba6adb69cd7023101a3672df5463ea1e3b9fba47a52f6a0b3811c8389dca0858c9ef747c10463ceec0b93effdc1109f2ac3181a14fe0e2b4a",
-     "result": "invalid"
-    },
-    {
-     "tcId": 84,
-     "comment": "r and s are the order",
-     "flags": [
-      "SpecialNumber"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3066023100ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973023100ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973",
-     "result": "invalid"
-    },
-    {
-     "tcId": 85,
-     "comment": "r is the order - 1",
-     "flags": [
-      "SpecialNumber"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3066023100ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52972023100a3672df5463ea1e3b9fba47a52f6a0b3811c8389dca0858cd793fa3f102ca10cb379e24b785ff7afd62c00aa314901d7",
-     "result": "invalid"
-    },
-    {
-     "tcId": 86,
-     "comment": "r and s exchanged",
-     "flags": [
-      "SpecialNumber"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3066023100a3672df5463ea1e3b9fba47a52f6a0b3811c8389dca0858cd793fa3f102ca10cb379e24b785ff7afd62c00aa314901d7023100d69645dd08bcf22d249db092acca858b1daf82bdcfc1bb16ea37a9dfe0ba00bfcccfacf1b0d0fd28aca6aba6adb69cd7",
-     "result": "invalid"
-    },
-    {
-     "tcId": 87,
-     "comment": "a very large r",
-     "flags": [
-      "SpecialNumber"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "30819a02650100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000023100a3672df5463ea1e3b9fba47a52f6a0b3811c8389dca0858cd793fa3f102ca10cb379e24b785ff7afd62c00aa314901d7",
-     "result": "invalid"
-    },
-    {
-     "tcId": 88,
-     "comment": "signed with another key",
-     "flags": [
-      "OtherKey"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "30650230530eefcaaed8c1176212d3f7be5d1f6949dffd4d8298b740d7c450e11ab6adf2b54cee939664f5d70c8a17f4e0a3233f023100edbb1be6f980dd457ccf47e688af460f80ed941319eae51c9a6a0e7e49d8cd3b1e4604c86cedd50137bd6b6bd7fb4dff",
-     "result": "invalid"
     }
    ]
   },
   {
-   "keyDer": "3076301006072a8648ce3d020106052b8104002203620004afacbbcc60afe017109b249599b989b657f60e4e795680617d7f0065e68c318c45941a8b8ae894f7b30f9d9d5192d1d96d53a636302f1242e8074b838cbbc36a4944e267fca42d7f40765df57b077dd491dd329e1e98016f12dc0e793c09ae2b",
-   "curve": "P-384",
-   "sha": "SHA-384",
-   "tests": [
-    {
-     "tcId": 89,
-     "comment": "signed by openssl",
-     "flags": [],
-     "msg": "6e696d504446696f",
-     "sig": "306402302691e10bd7ba05b8efa477e854fe8ba4e70c00b1234faafb9b7c14155441c3e1e4614c5724178fb9edc6cd68a55db06d02301c02172ea0eef6c9385d923ef6b04422a61a65504b3b56c6fd534bcebdb24655bbccc41fc214db01becac4028532e084",
-     "result": "valid"
-    },
-    {
-     "tcId": 90,
-     "comment": "empty message",
-     "flags": [],
-     "msg": "",
-     "sig": "306402300dff33667344ea3c84c6c2f653e8dfa0aa66ca19d669b6952a880c95bb4641e7cc218f06c1dbbc0232ce26d12dd063cb02306d4044c4ecdc29c5ed86a8b4e6ef272602c32ef99ed843249f8ddd0d1ab55fac62c0a0dfb078cafa3e94b028ceba3bbf",
-     "result": "valid"
-    },
-    {
-     "tcId": 91,
-     "comment": "another message",
-     "flags": [
-      "OtherMessage"
-     ],
-     "msg": "6e696d504446694f",
-     "sig": "306402302691e10bd7ba05b8efa477e854fe8ba4e70c00b1234faafb9b7c14155441c3e1e4614c5724178fb9edc6cd68a55db06d02301c02172ea0eef6c9385d923ef6b04422a61a65504b3b56c6fd534bcebdb24655bbccc41fc214db01becac4028532e084",
-     "result": "invalid"
-    },
-    {
-     "tcId": 92,
-     "comment": "s negated",
-     "flags": [
-      "OtherSolution"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "306502302691e10bd7ba05b8efa477e854fe8ba4e70c00b1234faafb9b7c14155441c3e1e4614c5724178fb9edc6cd68a55db06d023100e3fde8d15f110936c7a26dc1094fbbdd59e59aafb4c4a938ca1001b33684e7899c4d4992869bcc792e215568479248ef",
-     "result": "valid"
-    }
-   ]
-  },
-  {
-   "keyDer": "3076301006072a8648ce3d020106052b8104002203620004afacbbcc60afe017109b249599b989b657f60e4e795680617d7f0065e68c318c45941a8b8ae894f7b30f9d9d5192d1d96d53a636302f1242e8074b838cbbc36a4944e267fca42d7f40765df57b077dd491dd329e1e98016f12dc0e793c09ae2b",
+   "publicKeyDer": "3076301006072a8648ce3d020106052b8104002203620004afacbbcc60afe017109b249599b989b657f60e4e795680617d7f0065e68c318c45941a8b8ae894f7b30f9d9d5192d1d96d53a636302f1242e8074b838cbbc36a4944e267fca42d7f40765df57b077dd491dd329e1e98016f12dc0e793c09ae2b",
    "curve": "P-384",
    "sha": "SHA-512",
    "tests": [
@@ -957,14 +188,6 @@
      "result": "valid"
     },
     {
-     "tcId": 94,
-     "comment": "empty message",
-     "flags": [],
-     "msg": "",
-     "sig": "306602310088759c5535cbb675d3020d907d3df449bc70e25bc382436cd0dcaf99f6016c5dde4da865199a9bde2a5508211a57077a023100c5e6839d7a43162af77988b65c6e5730a273fe09164881e5f302c24f72ce329c9caaa3a2a5ec1772592df3084d0d88d7",
-     "result": "valid"
-    },
-    {
      "tcId": 95,
      "comment": "another message",
      "flags": [
@@ -973,21 +196,11 @@
      "msg": "6e696d504446694f",
      "sig": "3066023100aa4a14e89035c24f86e121243df16201f2bf5a21e1dd8dd6188a9e5e54bbeaa23076ab8e3f9c7393f58faeeda2801dfd023100c9fa1d5d28d0563c51c4e3ec3e53c0670785b1ccbfe7ff21d8aa4fa0f9d2333b5d2b63ffdd93aae3d68f521be2a3d4f3",
      "result": "invalid"
-    },
-    {
-     "tcId": 96,
-     "comment": "s negated",
-     "flags": [
-      "OtherSolution"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3065023100aa4a14e89035c24f86e121243df16201f2bf5a21e1dd8dd6188a9e5e54bbeaa23076ab8e3f9c7393f58faeeda2801dfd02303605e2a2d72fa9c3ae3b1c13c1ac3f98f87a4e33401800ddeeb8fde0fa64faa3faeea9b26b1cfc97165cc74eea215480",
-     "result": "valid"
     }
    ]
   },
   {
-   "keyDer": "30819b301006072a8648ce3d020106052b810400230381860004005876074626fa917db9e018f436cfb0c9152b13f9520c5de6c9fbdac26cc21e3017b364ac283853aabcae5146c9b988d117a442b20cac4cb5652b84167043b602f6007a98c5bda52b5facb0499a51520231074904a673ffb1681d8688fc1e8e94643dd6f299ea359cf7bc20ed88f20cb9e1bf3c8911bcce7f2e60bec28b1b6c469b0811",
+   "publicKeyDer": "30819b301006072a8648ce3d020106052b810400230381860004005876074626fa917db9e018f436cfb0c9152b13f9520c5de6c9fbdac26cc21e3017b364ac283853aabcae5146c9b988d117a442b20cac4cb5652b84167043b602f6007a98c5bda52b5facb0499a51520231074904a673ffb1681d8688fc1e8e94643dd6f299ea359cf7bc20ed88f20cb9e1bf3c8911bcce7f2e60bec28b1b6c469b0811",
    "curve": "P-521",
    "sha": "SHA-1",
    "tests": [
@@ -1000,14 +213,6 @@
      "result": "valid"
     },
     {
-     "tcId": 98,
-     "comment": "empty message",
-     "flags": [],
-     "msg": "",
-     "sig": "30818702420162eb029bc3829397615dfbe2d92f82b46d5947e746d4be9c028368fcfb2ce924e68ec7bc3d22785013891a3d6768f7c5fcecaa64be5cddd9fc93d761f9eebf86db024112658198e69dad60d03181a4e1f3c2bd3b8e141c98fe74899afc2fada6513cf009b8f27fabda22489eb0ad62935567fa6ef427e708680914804c97be13eaf810ed",
-     "result": "valid"
-    },
-    {
      "tcId": 99,
      "comment": "another message",
      "flags": [
@@ -1016,21 +221,11 @@
      "msg": "6e696d504446694f",
      "sig": "308188024201a5234e063e8c2db2b13a1594166d6fb41ddc767174665621ed0a4a24c36990b0a1e25a652ec24eda4aa67f6cfeb9af7cc1643604de43541af3374b7f8dcb49185702420118077d71190aeb42e343b09855b319d0bbd7dc600edd856420436625a7fca5f91796f4ce845ea3a430a679ac6f87e6493e4a966922fa1fd87de3be044329ec933e",
      "result": "invalid"
-    },
-    {
-     "tcId": 100,
-     "comment": "s negated",
-     "flags": [
-      "OtherSolution"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "308188024201a5234e063e8c2db2b13a1594166d6fb41ddc767174665621ed0a4a24c36990b0a1e25a652ec24eda4aa67f6cfeb9af7cc1643604de43541af3374b7f8dcb491857024200e7f8828ee6f514bd1cbc4f67aa4ce62f4428239ff1227a9bdfbc99da58035a06e2ba91b8ff608bf23ad95254d96f235c91f11f60958f7c6f30d7b1b2db674bd0cb",
-     "result": "valid"
     }
    ]
   },
   {
-   "keyDer": "30819b301006072a8648ce3d020106052b810400230381860004005876074626fa917db9e018f436cfb0c9152b13f9520c5de6c9fbdac26cc21e3017b364ac283853aabcae5146c9b988d117a442b20cac4cb5652b84167043b602f6007a98c5bda52b5facb0499a51520231074904a673ffb1681d8688fc1e8e94643dd6f299ea359cf7bc20ed88f20cb9e1bf3c8911bcce7f2e60bec28b1b6c469b0811",
+   "publicKeyDer": "30819b301006072a8648ce3d020106052b810400230381860004005876074626fa917db9e018f436cfb0c9152b13f9520c5de6c9fbdac26cc21e3017b364ac283853aabcae5146c9b988d117a442b20cac4cb5652b84167043b602f6007a98c5bda52b5facb0499a51520231074904a673ffb1681d8688fc1e8e94643dd6f299ea359cf7bc20ed88f20cb9e1bf3c8911bcce7f2e60bec28b1b6c469b0811",
    "curve": "P-521",
    "sha": "SHA-256",
    "tests": [
@@ -1043,14 +238,6 @@
      "result": "valid"
     },
     {
-     "tcId": 102,
-     "comment": "empty message",
-     "flags": [],
-     "msg": "",
-     "sig": "308186024110ce623a7e6884f7cccaf2e76153d424b5f20614d87e0d43edc52d004cfaa946faeee4a09709f16e889ea1179f9e1cbc8b4ee90f241363d103e08bf362186e40c402411a08d1a104c399d54895297f1c6718fddf7342f459459efa05d63a9afd988f3b551b780ed94a5b5bff6ef0b7d1d043b85f50f9f9f72d0f69130e7ff8d5c66cc509",
-     "result": "valid"
-    },
-    {
      "tcId": 103,
      "comment": "another message",
      "flags": [
@@ -1059,311 +246,11 @@
      "msg": "6e696d504446694f",
      "sig": "3081880242017e3b2171569ab957c080d60e64cfd2d05c902e737ea92dc905fa054aa0b9ed2dea0e2843168c814978d9d013be4fa3b1431f6b37d0df354797ecb9f36def134bdb024201b77ecb551bd451be5aaf1a3d921da556976f1a1bba0150a976a06ea41e92cfeec2b3c77c2492fcee17b6b9de9678304aac4cfcb50c589c0a5e38d90443b3459a3f",
      "result": "invalid"
-    },
-    {
-     "tcId": 104,
-     "comment": "s negated",
-     "flags": [
-      "OtherSolution"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3081870242017e3b2171569ab957c080d60e64cfd2d05c902e737ea92dc905fa054aa0b9ed2dea0e2843168c814978d9d013be4fa3b1431f6b37d0df354797ecb9f36def134bdb0241488134aae42bae41a550e5c26de25aa96890e5e445feaf56895f915be16d3011379dbf0b5f2c32a853c91222b27ed95b23eeb914ac31003d508296b2daddf2c9ca",
-     "result": "valid"
-    },
-    {
-     "tcId": 105,
-     "comment": "length in two bytes",
-     "flags": [
-      "LooseEncoding"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "308200880242017e3b2171569ab957c080d60e64cfd2d05c902e737ea92dc905fa054aa0b9ed2dea0e2843168c814978d9d013be4fa3b1431f6b37d0df354797ecb9f36def134bdb024201b77ecb551bd451be5aaf1a3d921da556976f1a1bba0150a976a06ea41e92cfeec2b3c77c2492fcee17b6b9de9678304aac4cfcb50c589c0a5e38d90443b3459a3f",
-     "result": "invalid"
-    },
-    {
-     "tcId": 106,
-     "comment": "unknown length",
-     "flags": [
-      "LooseEncoding"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "30800242017e3b2171569ab957c080d60e64cfd2d05c902e737ea92dc905fa054aa0b9ed2dea0e2843168c814978d9d013be4fa3b1431f6b37d0df354797ecb9f36def134bdb024201b77ecb551bd451be5aaf1a3d921da556976f1a1bba0150a976a06ea41e92cfeec2b3c77c2492fcee17b6b9de9678304aac4cfcb50c589c0a5e38d90443b3459a3f0000",
-     "result": "invalid"
-    },
-    {
-     "tcId": 107,
-     "comment": "zero before r",
-     "flags": [
-      "LooseEncoding"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "308189024300017e3b2171569ab957c080d60e64cfd2d05c902e737ea92dc905fa054aa0b9ed2dea0e2843168c814978d9d013be4fa3b1431f6b37d0df354797ecb9f36def134bdb024201b77ecb551bd451be5aaf1a3d921da556976f1a1bba0150a976a06ea41e92cfeec2b3c77c2492fcee17b6b9de9678304aac4cfcb50c589c0a5e38d90443b3459a3f",
-     "result": "invalid"
-    },
-    {
-     "tcId": 108,
-     "comment": "zero before s",
-     "flags": [
-      "LooseEncoding"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3081890242017e3b2171569ab957c080d60e64cfd2d05c902e737ea92dc905fa054aa0b9ed2dea0e2843168c814978d9d013be4fa3b1431f6b37d0df354797ecb9f36def134bdb02430001b77ecb551bd451be5aaf1a3d921da556976f1a1bba0150a976a06ea41e92cfeec2b3c77c2492fcee17b6b9de9678304aac4cfcb50c589c0a5e38d90443b3459a3f",
-     "result": "invalid"
-    },
-    {
-     "tcId": 109,
-     "comment": "zeros before both",
-     "flags": [
-      "LooseEncoding"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "30818c02440000017e3b2171569ab957c080d60e64cfd2d05c902e737ea92dc905fa054aa0b9ed2dea0e2843168c814978d9d013be4fa3b1431f6b37d0df354797ecb9f36def134bdb0244000001b77ecb551bd451be5aaf1a3d921da556976f1a1bba0150a976a06ea41e92cfeec2b3c77c2492fcee17b6b9de9678304aac4cfcb50c589c0a5e38d90443b3459a3f",
-     "result": "invalid"
-    },
-    {
-     "tcId": 110,
-     "comment": "length byte of r needless",
-     "flags": [
-      "LooseEncoding"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "308189028142017e3b2171569ab957c080d60e64cfd2d05c902e737ea92dc905fa054aa0b9ed2dea0e2843168c814978d9d013be4fa3b1431f6b37d0df354797ecb9f36def134bdb024201b77ecb551bd451be5aaf1a3d921da556976f1a1bba0150a976a06ea41e92cfeec2b3c77c2492fcee17b6b9de9678304aac4cfcb50c589c0a5e38d90443b3459a3f",
-     "result": "invalid"
-    },
-    {
-     "tcId": 111,
-     "comment": "byte behind the signature",
-     "flags": [
-      "TrailingBytes"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3081880242017e3b2171569ab957c080d60e64cfd2d05c902e737ea92dc905fa054aa0b9ed2dea0e2843168c814978d9d013be4fa3b1431f6b37d0df354797ecb9f36def134bdb024201b77ecb551bd451be5aaf1a3d921da556976f1a1bba0150a976a06ea41e92cfeec2b3c77c2492fcee17b6b9de9678304aac4cfcb50c589c0a5e38d90443b3459a3f00",
-     "result": "invalid"
-    },
-    {
-     "tcId": 112,
-     "comment": "byte inside behind s",
-     "flags": [
-      "TrailingBytes"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3081890242017e3b2171569ab957c080d60e64cfd2d05c902e737ea92dc905fa054aa0b9ed2dea0e2843168c814978d9d013be4fa3b1431f6b37d0df354797ecb9f36def134bdb024201b77ecb551bd451be5aaf1a3d921da556976f1a1bba0150a976a06ea41e92cfeec2b3c77c2492fcee17b6b9de9678304aac4cfcb50c589c0a5e38d90443b3459a3f00",
-     "result": "invalid"
-    },
-    {
-     "tcId": 113,
-     "comment": "third number",
-     "flags": [
-      "TrailingBytes"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "30818b0242017e3b2171569ab957c080d60e64cfd2d05c902e737ea92dc905fa054aa0b9ed2dea0e2843168c814978d9d013be4fa3b1431f6b37d0df354797ecb9f36def134bdb024201b77ecb551bd451be5aaf1a3d921da556976f1a1bba0150a976a06ea41e92cfeec2b3c77c2492fcee17b6b9de9678304aac4cfcb50c589c0a5e38d90443b3459a3f020101",
-     "result": "invalid"
-    },
-    {
-     "tcId": 114,
-     "comment": "NULL behind s",
-     "flags": [
-      "TrailingBytes"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "30818a0242017e3b2171569ab957c080d60e64cfd2d05c902e737ea92dc905fa054aa0b9ed2dea0e2843168c814978d9d013be4fa3b1431f6b37d0df354797ecb9f36def134bdb024201b77ecb551bd451be5aaf1a3d921da556976f1a1bba0150a976a06ea41e92cfeec2b3c77c2492fcee17b6b9de9678304aac4cfcb50c589c0a5e38d90443b3459a3f0500",
-     "result": "invalid"
-    },
-    {
-     "tcId": 115,
-     "comment": "a SET",
-     "flags": [
-      "WrongTag"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3181880242017e3b2171569ab957c080d60e64cfd2d05c902e737ea92dc905fa054aa0b9ed2dea0e2843168c814978d9d013be4fa3b1431f6b37d0df354797ecb9f36def134bdb024201b77ecb551bd451be5aaf1a3d921da556976f1a1bba0150a976a06ea41e92cfeec2b3c77c2492fcee17b6b9de9678304aac4cfcb50c589c0a5e38d90443b3459a3f",
-     "result": "invalid"
-    },
-    {
-     "tcId": 116,
-     "comment": "s is an OCTET STRING",
-     "flags": [
-      "WrongTag"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3081880242017e3b2171569ab957c080d60e64cfd2d05c902e737ea92dc905fa054aa0b9ed2dea0e2843168c814978d9d013be4fa3b1431f6b37d0df354797ecb9f36def134bdb044201b77ecb551bd451be5aaf1a3d921da556976f1a1bba0150a976a06ea41e92cfeec2b3c77c2492fcee17b6b9de9678304aac4cfcb50c589c0a5e38d90443b3459a3f",
-     "result": "invalid"
-    },
-    {
-     "tcId": 117,
-     "comment": "one number",
-     "flags": [
-      "Truncated"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "30440242017e3b2171569ab957c080d60e64cfd2d05c902e737ea92dc905fa054aa0b9ed2dea0e2843168c814978d9d013be4fa3b1431f6b37d0df354797ecb9f36def134bdb",
-     "result": "invalid"
-    },
-    {
-     "tcId": 118,
-     "comment": "no number",
-     "flags": [
-      "Truncated"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3000",
-     "result": "invalid"
-    },
-    {
-     "tcId": 119,
-     "comment": "empty",
-     "flags": [
-      "Truncated"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "",
-     "result": "invalid"
-    },
-    {
-     "tcId": 120,
-     "comment": "last byte missing",
-     "flags": [
-      "Truncated"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3081880242017e3b2171569ab957c080d60e64cfd2d05c902e737ea92dc905fa054aa0b9ed2dea0e2843168c814978d9d013be4fa3b1431f6b37d0df354797ecb9f36def134bdb024201b77ecb551bd451be5aaf1a3d921da556976f1a1bba0150a976a06ea41e92cfeec2b3c77c2492fcee17b6b9de9678304aac4cfcb50c589c0a5e38d90443b3459a",
-     "result": "invalid"
-    },
-    {
-     "tcId": 121,
-     "comment": "raw numbers",
-     "flags": [
-      "WrongTag"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "017e3b2171569ab957c080d60e64cfd2d05c902e737ea92dc905fa054aa0b9ed2dea0e2843168c814978d9d013be4fa3b1431f6b37d0df354797ecb9f36def134bdb01b77ecb551bd451be5aaf1a3d921da556976f1a1bba0150a976a06ea41e92cfeec2b3c77c2492fcee17b6b9de9678304aac4cfcb50c589c0a5e38d90443b3459a3f",
-     "result": "invalid"
-    },
-    {
-     "tcId": 122,
-     "comment": "empty INTEGER",
-     "flags": [
-      "Truncated"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "30460200024201b77ecb551bd451be5aaf1a3d921da556976f1a1bba0150a976a06ea41e92cfeec2b3c77c2492fcee17b6b9de9678304aac4cfcb50c589c0a5e38d90443b3459a3f",
-     "result": "invalid"
-    },
-    {
-     "tcId": 123,
-     "comment": "r is 0",
-     "flags": [
-      "SpecialNumber"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3047020100024201b77ecb551bd451be5aaf1a3d921da556976f1a1bba0150a976a06ea41e92cfeec2b3c77c2492fcee17b6b9de9678304aac4cfcb50c589c0a5e38d90443b3459a3f",
-     "result": "invalid"
-    },
-    {
-     "tcId": 124,
-     "comment": "s is 0",
-     "flags": [
-      "SpecialNumber"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "30470242017e3b2171569ab957c080d60e64cfd2d05c902e737ea92dc905fa054aa0b9ed2dea0e2843168c814978d9d013be4fa3b1431f6b37d0df354797ecb9f36def134bdb020100",
-     "result": "invalid"
-    },
-    {
-     "tcId": 125,
-     "comment": "both are 0",
-     "flags": [
-      "SpecialNumber"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3006020100020100",
-     "result": "invalid"
-    },
-    {
-     "tcId": 126,
-     "comment": "both are 1",
-     "flags": [
-      "SpecialNumber"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3006020101020101",
-     "result": "invalid"
-    },
-    {
-     "tcId": 127,
-     "comment": "order added to r",
-     "flags": [
-      "SpecialNumber"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3081880242037e3b2171569ab957c080d60e64cfd2d05c902e737ea92dc905fa054aa0b9ed2de45faeca9a4bb0dfe4599c150746ad57135b21018968d18f46a829aa8c804bafe4024201b77ecb551bd451be5aaf1a3d921da556976f1a1bba0150a976a06ea41e92cfeec2b3c77c2492fcee17b6b9de9678304aac4cfcb50c589c0a5e38d90443b3459a3f",
-     "result": "invalid"
-    },
-    {
-     "tcId": 128,
-     "comment": "order added to s",
-     "flags": [
-      "SpecialNumber"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3081880242017e3b2171569ab957c080d60e64cfd2d05c902e737ea92dc905fa054aa0b9ed2dea0e2843168c814978d9d013be4fa3b1431f6b37d0df354797ecb9f36def134bdb024203b77ecb551bd451be5aaf1a3d921da556976f1a1bba0150a976a06ea41e92cfeebd054e03a8522c84833685dfdf6f39f07c88b27ec4e238520cf448bb62447dfe48",
-     "result": "invalid"
-    },
-    {
-     "tcId": 129,
-     "comment": "r and s are the order",
-     "flags": [
-      "SpecialNumber"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "308188024201fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409024201fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409",
-     "result": "invalid"
-    },
-    {
-     "tcId": 130,
-     "comment": "r is the order - 1",
-     "flags": [
-      "SpecialNumber"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "308188024201fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386408024201b77ecb551bd451be5aaf1a3d921da556976f1a1bba0150a976a06ea41e92cfeec2b3c77c2492fcee17b6b9de9678304aac4cfcb50c589c0a5e38d90443b3459a3f",
-     "result": "invalid"
-    },
-    {
-     "tcId": 131,
-     "comment": "r and s exchanged",
-     "flags": [
-      "SpecialNumber"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "308188024201b77ecb551bd451be5aaf1a3d921da556976f1a1bba0150a976a06ea41e92cfeec2b3c77c2492fcee17b6b9de9678304aac4cfcb50c589c0a5e38d90443b3459a3f0242017e3b2171569ab957c080d60e64cfd2d05c902e737ea92dc905fa054aa0b9ed2dea0e2843168c814978d9d013be4fa3b1431f6b37d0df354797ecb9f36def134bdb",
-     "result": "invalid"
-    },
-    {
-     "tcId": 132,
-     "comment": "a very large r",
-     "flags": [
-      "SpecialNumber"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "3081ab02650100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000024201b77ecb551bd451be5aaf1a3d921da556976f1a1bba0150a976a06ea41e92cfeec2b3c77c2492fcee17b6b9de9678304aac4cfcb50c589c0a5e38d90443b3459a3f",
-     "result": "invalid"
-    },
-    {
-     "tcId": 133,
-     "comment": "signed with another key",
-     "flags": [
-      "OtherKey"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "308188024201f96ed35d2873e47f29a2a863c3f1ea6974730c8eedf6445a5a9f01d7da52929fc8b887d01ee8edff0dc167f7a9f5ad3fb876eb02b2c96942620c7574c7ae694522024201ac6487308f4076c2c72fe4e87056ef54ca74dde5f3b4cbe32b2cb947a2567a120c3393e469ada26a97c14b8f630bcd3699f0712f9a9d0962a02c310debdc2b8b4d",
-     "result": "invalid"
     }
    ]
   },
   {
-   "keyDer": "30819b301006072a8648ce3d020106052b810400230381860004005876074626fa917db9e018f436cfb0c9152b13f9520c5de6c9fbdac26cc21e3017b364ac283853aabcae5146c9b988d117a442b20cac4cb5652b84167043b602f6007a98c5bda52b5facb0499a51520231074904a673ffb1681d8688fc1e8e94643dd6f299ea359cf7bc20ed88f20cb9e1bf3c8911bcce7f2e60bec28b1b6c469b0811",
+   "publicKeyDer": "30819b301006072a8648ce3d020106052b810400230381860004005876074626fa917db9e018f436cfb0c9152b13f9520c5de6c9fbdac26cc21e3017b364ac283853aabcae5146c9b988d117a442b20cac4cb5652b84167043b602f6007a98c5bda52b5facb0499a51520231074904a673ffb1681d8688fc1e8e94643dd6f299ea359cf7bc20ed88f20cb9e1bf3c8911bcce7f2e60bec28b1b6c469b0811",
    "curve": "P-521",
    "sha": "SHA-384",
    "tests": [
@@ -1376,14 +263,6 @@
      "result": "valid"
     },
     {
-     "tcId": 135,
-     "comment": "empty message",
-     "flags": [],
-     "msg": "",
-     "sig": "30818602420127a929a9ec6b71c9643b03f54b8fd67fbc440ed51849b1f1b449dd2b89f96f2063859e1c3db2a7e6cb687b5d84fb1d34fd881110717ec44c1c472045d0d4fe682102404ab2d8945a3187eab63daafafedce5b8f015d8a6a4b636ce95027ed68c8fb48faf9743465adfb79711d5031d22bde704d641f81d651bd2aa55a59106cad7cd07",
-     "result": "valid"
-    },
-    {
      "tcId": 136,
      "comment": "another message",
      "flags": [
@@ -1392,59 +271,6 @@
      "msg": "6e696d504446694f",
      "sig": "308188024201a065df10919cf97bb70fda3ac3a72606b502d242ec34b64c4357e773767e45636d5d8a43e473546ed6bddf6ef8f4abfdf6db55e3626f1644ec28effb4121bdcbb902420161ab8ce72085f59f0309afe6fc174dbabc80ec82ca4343380ebb6107f1db8fbd799f8673902b25c2c61f62ce5a29a768efdbd1e41eebab71ec9751c1c69919a517",
      "result": "invalid"
-    },
-    {
-     "tcId": 137,
-     "comment": "s negated",
-     "flags": [
-      "OtherSolution"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "308188024201a065df10919cf97bb70fda3ac3a72606b502d242ec34b64c4357e773767e45636d5d8a43e473546ed6bddf6ef8f4abfdf6db55e3626f1644ec28effb4121bdcbb90242009e547318df7a0a60fcf6501903e8b245437f137d35bcbcc7f1449ef80e24704280b20013f39409d3a5606932eecd623ce05fe3e5999df0d5c2241df557f81ebef2",
-     "result": "valid"
-    }
-   ]
-  },
-  {
-   "keyDer": "30819b301006072a8648ce3d020106052b810400230381860004005876074626fa917db9e018f436cfb0c9152b13f9520c5de6c9fbdac26cc21e3017b364ac283853aabcae5146c9b988d117a442b20cac4cb5652b84167043b602f6007a98c5bda52b5facb0499a51520231074904a673ffb1681d8688fc1e8e94643dd6f299ea359cf7bc20ed88f20cb9e1bf3c8911bcce7f2e60bec28b1b6c469b0811",
-   "curve": "P-521",
-   "sha": "SHA-512",
-   "tests": [
-    {
-     "tcId": 138,
-     "comment": "signed by openssl",
-     "flags": [],
-     "msg": "6e696d504446696f",
-     "sig": "30818802420096c9ad659dda4fb3619ec9acc1adcaa835778c9ae67cf951e618865871533f90796a8034ee9871e74600533475db8853c676cde6ddabfd9b5f0deabd2ca04d053d02420129d6dc4ad2b20ff3b14798cf662858641d9fb6620a075181ccaff19829be7504a4d694072a3d7db2ae3fa022d8324bc931cf959f49c12bc3510eb91cca8445c975",
-     "result": "valid"
-    },
-    {
-     "tcId": 139,
-     "comment": "empty message",
-     "flags": [],
-     "msg": "",
-     "sig": "30818802420142411370169ddfdbab2c37d612db6e0eb1b36ab03fd8e6197b5368ed7f148b4de882968ac68bc190698b5aa1b11f640ab8cb29d206ad91bfe4e86a2f194b4082f4024200fc3a1f26935074c0811484c472ebc6665c572701bbb252d22d5956ccb70b2e31d9495e8d23f884b1728e5448535d2d65c3f196f6cd6d5787be4067b50c68962b01",
-     "result": "valid"
-    },
-    {
-     "tcId": 140,
-     "comment": "another message",
-     "flags": [
-      "OtherMessage"
-     ],
-     "msg": "6e696d504446694f",
-     "sig": "30818802420096c9ad659dda4fb3619ec9acc1adcaa835778c9ae67cf951e618865871533f90796a8034ee9871e74600533475db8853c676cde6ddabfd9b5f0deabd2ca04d053d02420129d6dc4ad2b20ff3b14798cf662858641d9fb6620a075181ccaff19829be7504a4d694072a3d7db2ae3fa022d8324bc931cf959f49c12bc3510eb91cca8445c975",
-     "result": "invalid"
-    },
-    {
-     "tcId": 141,
-     "comment": "s negated",
-     "flags": [
-      "OtherSolution"
-     ],
-     "msg": "6e696d504446696f",
-     "sig": "30818802420096c9ad659dda4fb3619ec9acc1adcaa835778c9ae67cf951e618865871533f90796a8034ee9871e74600533475db8853c676cde6ddabfd9b5f0deabd2ca04d053d024200d62923b52d4df00c4eb8673099d7a79be260499df5f8ae7e33500e67d6418afb557af2805981b1e3bd402bde70c4bddc9e6c202a6ec870845dacb69a540cf29a94",
-     "result": "valid"
     }
    ]
   }

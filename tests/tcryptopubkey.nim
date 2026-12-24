@@ -1,5 +1,6 @@
-## Checks answers about signatures against the vectors in tests/data/signatures, made with
-## openssl or by hand, and odd keys and arguments against what `pubkey` says of them.
+## Checks answers about signatures against Wycheproof's vectors in tests/data/wycheproof and, for
+## what those lack, against the ones in tests/data/signatures, made with openssl or by hand; and
+## odd keys and arguments against what `pubkey` says of them.
 ##
 ## Each of these was removed alone, and the block named failed:
 ## the limit of 4,096 bits, an unknown algorithm or curve, a curve without a name, a compressed
@@ -7,9 +8,10 @@
 ## numbers, an exponent of 1 or longer than the modulus: `damagedKeys`; the length and the first
 ## byte of a point: `damagedPoints`; comparing the digest that PKCS #1 gives, strict DER and
 ## refusing negative numbers in an ECDSA signature: `vectors`; the length of an RSA signature:
-## `vectors`; that a key is RSA or on a curve at all: `otherKindOfKey`; the length of a digest:
-## `digestLengths`; refusing a number 0: `zeroDigest`. `noCWithoutTheModule` failed when the root
-## imported the module. Lengths of salt that cannot be are refused by BearSSL, not here.
+## `vectors`, at the empty one; that a key is RSA or on a curve at all: `otherKindOfKey`; the length
+## of a digest: `digestLengths`; refusing a number 0: `zeroDigest`. `noCWithoutTheModule` failed when
+## the root imported the module. BearSSL itself refuses lengths of salt that cannot be, and RSA
+## signatures of another wrong length.
 
 import std/[assertions, json, os, osproc, strutils, tables, tempfiles]
 import checksums/[sha1, sha2]
@@ -19,8 +21,23 @@ import ./fuzz/[fpubkey, fsignder]
 
 const
   Root = currentSourcePath().parentDir.parentDir
-  Data = Root / "tests/data/signatures"
-  Files = {"rsa_pkcs1.json": scPkcs1, "rsa_pss.json": scPss, "ecdsa.json": scEcdsa}
+  Data = Root / "tests/data"
+  Files = {
+    "signatures/rsa_pkcs1.json": scPkcs1,
+    "signatures/rsa_pss.json": scPss,
+    "signatures/ecdsa.json": scEcdsa,
+    "wycheproof/rsa_signature_2048_sha256_test.json": scPkcs1,
+    "wycheproof/rsa_signature_3072_sha384_test.json": scPkcs1,
+    "wycheproof/rsa_signature_4096_sha512_test.json": scPkcs1,
+    "wycheproof/rsa_pss_2048_sha1_mgf1_20_test.json": scPss,
+    "wycheproof/rsa_pss_2048_sha256_mgf1_32_test.json": scPss,
+    "wycheproof/rsa_pss_3072_sha256_mgf1_32_test.json": scPss,
+    "wycheproof/rsa_pss_4096_sha512_mgf1_32_test.json": scPss,
+    "wycheproof/rsa_pss_misc_test.json": scPss,
+    "wycheproof/ecdsa_secp256r1_sha256_test.json": scEcdsa,
+    "wycheproof/ecdsa_secp384r1_sha384_test.json": scEcdsa,
+    "wycheproof/ecdsa_secp521r1_sha512_test.json": scEcdsa,
+  }
 
 type Vector = object ## One signature of a file, with what the file says of it.
   file, comment, expected: string
@@ -51,7 +68,7 @@ proc readVectors(file: string, scheme: Scheme): seq[Vector] =
   for group in parseFile(Data / file)["testGroups"]:
     let kind = parseEnum[DigestKind](group["sha"].getStr)
     var call =
-      Case(scheme: scheme, kind: kind, key: parseHexStr(group["keyDer"].getStr))
+      Case(scheme: scheme, kind: kind, key: parseHexStr(group["publicKeyDer"].getStr))
     if scheme == scPss:
       call.maskKind = parseEnum[DigestKind](group["mgfSha"].getStr)
       call.saltLen = group["sLen"].getInt
@@ -118,14 +135,14 @@ block vectors:
     of "invalid":
       doAssert not right, "accepted: " & name
     else:
-      # Only the hash function named without a NULL: BearSSL takes it, openssl does not.
-      doAssert v.comment == "no NULL behind the hash function", "not known: " & name
+      # Only the hash function named without a NULL: right here, refused by openssl.
+      doAssert v.comment == "Missing NULL in the ASN encoding", "not known: " & name
       doAssert right, "refused: " & name
-  doAssert count["valid"] > 50 and count["invalid"] > 150 and count["acceptable"] == 2,
+  doAssert count["valid"] == 108 and count["invalid"] == 277 and count["acceptable"] == 3,
     "vectors are missing: " & $count
 
 block unsupportedKeys:
-  let keys = parseFile(Data / "refused_keys.json")
+  let keys = parseFile(Data / "signatures/refused_keys.json")
   for (name, words) in {
     "rsa4097": "RSA with more than 4096 bits",
     "secp256k1": "the elliptic curve 1.3.132.0.10",
@@ -248,4 +265,4 @@ when defined(fuzzSeeds):
   import std/syncio
   createDir(paramStr(1))
   for v in allVectors():
-    writeFile(paramStr(1) / v.file.changeFileExt("") & "-" & $v.id, v.call.toInput)
+    writeFile(paramStr(1) / v.file.splitFile.name & "-" & $v.id, v.call.toInput)

@@ -160,8 +160,8 @@ func verifyPkcs1*(
     key: PublicKey, kind: DigestKind, digest, signature: openArray[byte]
 ): bool =
   ## Whether `signature` is the RSA signature (PKCS #1 v1.5) of `digest`. False for a key that is
-  ## not RSA. A signature that names the hash function without the NULL behind it is right too:
-  ## BearSSL takes both forms, openssl only the one with the NULL.
+  ## not RSA. A signature that names the hash function without the NULL behind it is right too, as
+  ## RFC 4055 asks of a reader. openssl refuses it.
   ##
   ## Raises `PdfValueError` when `digest` does not have the length of its kind.
   checkDigest(kind, digest)
