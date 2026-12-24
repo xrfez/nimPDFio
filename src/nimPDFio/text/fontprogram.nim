@@ -1,16 +1,18 @@
-## Reads the font program that a file holds for a font, and finds the glyphs of one-byte
-## codes in it.
+## Reads the font program that a file holds for a font, finds the glyphs of one-byte codes
+## in it, and gives their shapes.
 
 import std/[options, tables]
 from std/unicode import Rune, runeAt, runeLen
 import ../[limits, objects, reader]
-import ../fonts/[encodings, glyphnames, sfnt]
+import ../fonts/[encodings, glyf, glyphnames, sfnt]
 import ./fontparts
+
+export GlyphOutline
 
 type
   FontProgram* = object
     status*: GlyphStatus ## `gsFound` when `font` was read, else why it was not.
-    font*: SfntFont
+    font*: SfntFont ## Holds the bytes of the font file. Empty unless `gsFound`.
 
   CodeNames* = array[byte, string] ## A glyph name for each code, "" where it has none.
 
@@ -58,9 +60,12 @@ proc parsed(data: seq[byte], maxGlyphs: int): FontProgram =
   if data.len > 0:
     copyMem(addr file[0], addr data[0], data.len)
   try:
-    result = FontProgram(status: gsFound, font: parseSfnt(file, maxGlyphs))
-    if result.font.hasCffShapes:
-      result.status = gsUnsupported
+    let font = parseSfnt(file, maxGlyphs)
+    result =
+      if font.hasCffShapes:
+        FontProgram(status: gsUnsupported)
+      else:
+        FontProgram(status: gsFound, font: font)
   except PdfUnsupportedError:
     result = FontProgram(status: gsUnsupported)
   except PdfSyntaxError:
@@ -88,6 +93,14 @@ proc loadProgram*(r: var PdfReader, descriptor: PdfDict): FontProgram =
           result = FontProgram(status: gsUnsupported)
       elif file.value.kind != pkNull:
         result = FontProgram(status: gsDamaged)
+
+# Asking for a shape
+
+func outline*(program: FontProgram, glyph: int): Option[GlyphOutline] =
+  ## The shape of a glyph by its number, none past the end of the program. One that was not
+  ## read has no glyphs.
+  if glyph in 0 ..< program.font.glyphCount:
+    result = some(program.font.outline(glyph))
 
 # Asking its character tables
 

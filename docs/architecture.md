@@ -107,7 +107,7 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5 and SHA-2 from checks
 - `src/nimPDFio/draw/scan.nim` cuts a page's content into operators and operands.
 - `src/nimPDFio/draw/textstate.nim` works out where each glyph of a page's text goes.
 - `src/nimPDFio/draw/visibility.nim` tells which layers each part of a page belongs to.
-- `src/nimPDFio/text/font.nim` tells the text, width and glyph of each code of a shown text.
+- `src/nimPDFio/text/font.nim` tells the text, width, glyph and shape of each code of a shown text.
 - `src/nimPDFio/text/simplefont.nim` loads fonts whose codes are single bytes.
 - `src/nimPDFio/text/compositefont.nim` loads fonts whose codes lead through a character map.
 - `src/nimPDFio/text/fontprogram.nim` finds glyphs in the font program that a file holds.

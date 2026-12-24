@@ -1,16 +1,18 @@
-## What the bytes of a shown text mean: the text, the width and the glyph of each code.
+## What the bytes of a shown text mean: the text, the width, the glyph and the shape of
+## each code.
 ##
 ## `loadFont` reads a font dictionary once. Cut a string into codes with `nextCode`, then
-## ask `text`, `width` and `glyph` about each. A damaged part of a font leaves the others
-## in use, and `missing` names it.
+## ask `text`, `width`, `glyph` and `outline` about each. A damaged part of a font leaves
+## the others in use, and `missing` names it.
 
+import std/options
 import ../[limits, objects, reader]
 import ../fonts/cmap
-import ./[compositefont, fontparts, simplefont]
+import ./[compositefont, fontparts, fontprogram, simplefont]
 
 export
-  CmapCode, CodeGlyph, CodeText, FontKind, FontPart, GlyphStatus, TextSource,
-  VerticalMetrics
+  CmapCode, CodeGlyph, CodeText, FontKind, FontPart, GlyphOutline, GlyphStatus,
+  TextSource, VerticalMetrics
 
 type PdfFont* {.acyclic.} = ref object ## A font. It does not change once loaded.
   kind: FontKind
@@ -18,7 +20,9 @@ type PdfFont* {.acyclic.} = ref object ## A font. It does not change once loaded
   embedded: bool
   missing: set[FontPart]
   case composite: bool
-  of false: codes: SimpleCodes
+  of false:
+    codes: SimpleCodes
+    program: FontProgram
   of true: parts: CompositeFont
 
 func kind*(font: PdfFont): FontKind {.inline.} =
@@ -98,9 +102,10 @@ proc simpleFont(r: var PdfReader, state: var Loading, dict: PdfDict): PdfFont =
   result = PdfFont(
     kind: kind,
     name: name,
-    embedded: simple.embedded,
+    embedded: simple.program.status != gsNotEmbedded,
     composite: false,
     codes: simple.codes,
+    program: simple.program,
   )
 
 proc compositeFont(r: var PdfReader, state: var Loading, dict: PdfDict): PdfFont =
@@ -123,7 +128,8 @@ proc compositeFont(r: var PdfReader, state: var Loading, dict: PdfDict): PdfFont
 
 proc loadFont*(r: var PdfReader, value: sink PdfObject): PdfFont =
   ## Loads the font that `value` is or refers to, as found under /Font in a page's
-  ## resources. Load a font once and keep it: this reads its whole font program.
+  ## resources. Load a font once and keep it: this reads its whole font program, and the
+  ## font holds the bytes of a TrueType program from then on.
   ##
   ## Raises `PdfValueError` when there is no dictionary, and `PdfLimitError` when a part
   ## exceeds a limit. A composite font whose codes cannot be told apart raises too:
@@ -185,3 +191,19 @@ func glyph*(font: PdfFont, code: CmapCode): CodeGlyph =
     result = font.parts.glyph(code)
   elif code.isByte:
     result = font.codes[byte(code.value)].glyph
+
+func outline*(font: PdfFont, code: CmapCode): Option[GlyphOutline] =
+  ## The shape that a viewer draws for a code, in em, from the embedded TrueType program.
+  ## It is worked out anew by each call: keep what is drawn more than once.
+  ##
+  ## A code without a glyph shows glyph 0, the font's sign for a missing letter, often a
+  ## box; `glyph` tells the two apart. A space has a shape too, with an empty path. A
+  ## damaged glyph gives what could be read, marked `incomplete`.
+  ##
+  ## None when the file holds no program, or one that is damaged or of a kind not read here:
+  ## the status of `glyph` says which. None too when a composite font asks for a glyph past
+  ## the end of its program, and for a code that is no single byte in a simple font.
+  if font.composite:
+    result = font.parts.outline(code)
+  elif code.isByte:
+    result = font.program.outline(font.codes[byte(code.value)].glyph.number)
