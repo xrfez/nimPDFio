@@ -1,4 +1,7 @@
 ## Page geometry shared by the reader and writer.
+
+include ./buildmode
+
 import std/[fenv, options]
 from ./objects import PdfValueError
 
