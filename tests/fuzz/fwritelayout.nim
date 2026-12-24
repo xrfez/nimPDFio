@@ -22,7 +22,7 @@ const
   Space = Rune(0x20)
   ZeroWidth = Rune(0x200B)
   Alphabet = [
-    "a", "b", "c", " ", "a", "b", "-", "/", " ", "\u2013", "\u00AD", "\u200B", "\u00A0",
+    "a", "b", "c", " ", "1", "b", "-", "/", " ", "\u2013", "\u00AD", "\u200B", "\u00A0",
     "\t", "\r", "\n", "\u2028", "\u2029", "ab", "\u2014",
   ]
 
@@ -38,11 +38,12 @@ type
 func isInk(r: Rune): bool =
   r notin [Space, Soft, ZeroWidth]
 
-func isSign(r: Rune): bool =
-  r.toUTF8 in ["-", "/", "\u2010", "\u2012", "\u2013", "\u2014"]
+func isHyphen(r: Rune): bool =
+  r.toUTF8 in ["-", "\u2010", "\u2013", "\u2014"]
 
 proc layoutFace*(): FontFace {.raises: [PdfError].} =
-  ## A font with the characters a, b, c, blank, no-break space, hyphen, slash and two dashes.
+  ## A font with the characters a, b, c, 1, blank, no-break space, hyphen, slash and two
+  ## dashes.
   newFontFace(
     fontFile(
       triangleTables(
@@ -50,6 +51,7 @@ proc layoutFace*(): FontFace {.raises: [PdfError].} =
           (0x20, 4),
           (0x2D, 2),
           (0x2F, 3),
+          (0x31, 9),
           (0x61, 5),
           (0x62, 1),
           (0x63, 7),
@@ -92,27 +94,23 @@ func paragraphs(runs: openArray[TextRun]): seq[seq[Letter]] =
         result[^1].add Letter(r: r, run: number)
       before = r
 
-func endsAfterSign(p: seq[Letter], stop: int): bool =
-  ## Whether a line may end at `stop` because a hyphen, dash or slash stands before it.
+func endsAfterHyphen(p: seq[Letter], stop: int): bool =
+  ## Whether a line may end at `stop` because a hyphen or dash stands before it: one between
+  ## two letters, or one that a soft hyphen follows.
   result = false
-  if p[stop - 1].r.isSign and (p[stop].r == Soft or p[stop].r.isInk) and
-      not p[stop].r.isSign and p[stop].r != Rune(0x00A0) and
-      (stop - 1 == 0 or p[stop - 2].r != Rune(0x00A0)):
-    for i in countdown(stop - 1, 0):
-      if p[i].r in [Space, ZeroWidth, Rune(0x00A0)]:
-        return false
-      if p[i].r.isInk and not p[i].r.isSign:
-        return true
+  if p[stop - 1].r.isHyphen:
+    result =
+      p[stop].r == Soft or (stop >= 2 and p[stop - 2].r.isAlpha and p[stop].r.isAlpha)
 
 func endsAtSoft(p: seq[Letter], first, stop: int): bool =
   ## Whether a line may end at `stop` because of a soft hyphen, which needs a word before it.
   result = false
   if p[stop - 1].r == Soft and stop - 1 > first:
-    result = p[stop - 2].r.isInk and not p.endsAfterSign(stop - 1)
+    result = p[stop - 2].r.isInk and not p.endsAfterHyphen(stop - 1)
 
 func mayEnd(p: seq[Letter], first, stop: int): bool =
   p[stop - 1].r in [Space, ZeroWidth] or p.endsAtSoft(first, stop) or
-    p.endsAfterSign(stop)
+    p.endsAfterHyphen(stop)
 
 func lineLetters(p: seq[Letter], first, stop: int): seq[Letter] =
   ## What a line from `first` to `stop` shows.

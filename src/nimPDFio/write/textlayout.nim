@@ -1,12 +1,13 @@
 ## Wraps runs of text in several fonts into lines of a given width, and draws the lines on a
 ## page.
 ##
-## Lines break at blanks, after a hyphen, dash or slash inside a word, and at the signs that
-## Unicode has for it: a soft hyphen and a zero-width space. Chinese and Japanese have no
-## blanks: put a zero-width space where a line may end. No letter is ever shrunk or cut.
+## Lines break at blanks, after a hyphen or dash between two letters, and at the signs that
+## Unicode has for it: a soft hyphen and a zero-width space. Nothing else parts a word, so a
+## price, a date and a range of numbers stay whole. Chinese and Japanese have no blanks: put
+## a zero-width space where a line may end. No letter is ever shrunk or cut.
 
 import std/[options, strutils]
-from std/unicode import Rune, `==`, fastRuneAt, runeOffset
+from std/unicode import Rune, `==`, fastRuneAt, isAlpha, runeOffset
 import ../[content, objects, stdfonts]
 import ./fontface
 
@@ -56,10 +57,7 @@ type
 
   Splitter = object # What is known of the text so far, also from the runs before.
     atoms: seq[Atom]
-    inWord: bool ## The word has a character other than a hyphen, dash or slash.
-    afterSign: bool ## The last character is such a sign, and not at the word's start.
-    afterReturn: bool
-      ## The last character is a CR, so an LF after it ends no second line.
+    before, last: Rune ## The two characters read last, 0 at the start of the text.
 
 const
   Hair = 0.001 ## Points that text may pass the width by, since sums are rounded.
@@ -158,10 +156,10 @@ func kindOf(r: Rune): AtomKind =
   of 0x200B: akBreak
   else: akInk
 
-func isSign(r: Rune): bool =
-  ## Whether a line may break after the character: hyphen, dash or slash. U+2011 is the
-  ## hyphen that never breaks.
-  int(r) in [ord('-'), ord('/'), 0x2010, 0x2012, 0x2013, 0x2014]
+func isHyphen(r: Rune): bool =
+  ## Whether the character is a hyphen or dash that may end a line. U+2011 is the hyphen
+  ## that never does, and the figure dash (U+2012) stands between digits.
+  int(r) in [ord('-'), 0x2010, 0x2013, 0x2014]
 
 func addInk(s: var Splitter, run: TextRun, number, first, stop: int) =
   if stop > first:
@@ -173,28 +171,17 @@ func addInk(s: var Splitter, run: TextRun, number, first, stop: int) =
       width: run.textWidth(run.text.substr(first, stop - 1)),
     )
 
-func endsPart(s: var Splitter, r: Rune, kind: AtomKind): bool =
-  ## Notes a character and tells whether a line may break before it because of a sign. Of
-  ## several signs in a row only the last allows a break, as in `http://`, and none does at
-  ## the start of a word, as in `-5`.
-  result = false
-  case kind
-  of akInk:
-    if r == Rune(0x00A0):
-      s.afterSign = false
-      s.inWord = false
-    elif r.isSign:
-      s.afterSign = s.inWord
-    else:
-      result = s.afterSign
-      s.afterSign = false
-      s.inWord = true
-  of akHyphen:
-    result = s.afterSign
-    s.afterSign = false
-  of akBlanks, akBreak, akLineEnd:
-    s.afterSign = false
-    s.inWord = false
+func breaksBefore(s: Splitter, r: Rune, kind: AtomKind): bool =
+  ## Whether a line may break before the character because a hyphen or dash stands before
+  ## it: only between two letters, as in `well-known`. So `19,-`, `10–12`, `2024-12-24` and
+  ## `-5` stay whole, and so does a word with a character that no rule here names, such as
+  ## a no-break space. A soft hyphen behind a hyphen breaks there and shows no second one.
+  if not s.last.isHyphen:
+    result = false
+  elif kind == akHyphen:
+    result = true
+  else:
+    result = kind == akInk and s.before.isAlpha and r.isAlpha
 
 func split(s: var Splitter, run: TextRun, number: int) =
   ## Adds the atoms of a run. A word that runs on into the next run has no break between.
@@ -207,9 +194,7 @@ func split(s: var Splitter, run: TextRun, number: int) =
     var r: Rune
     fastRuneAt(run.text, i, r)
     let kind = kindOf(r)
-    let afterReturn = s.afterReturn
-    s.afterReturn = r == Rune('\r')
-    if s.endsPart(r, kind):
+    if s.breaksBefore(r, kind):
       s.addInk(run, number, inkStart, start)
       s.atoms.add Atom(kind: akBreak, run: number)
       inkStart = start
@@ -231,8 +216,10 @@ func split(s: var Splitter, run: TextRun, number: int) =
     of akBreak:
       s.atoms.add Atom(kind: akBreak, run: number)
     of akLineEnd:
-      if not (afterReturn and r == Rune('\n')):
+      if not (s.last == Rune('\r') and r == Rune('\n')): # CR LF ends one line.
         s.atoms.add Atom(kind: akLineEnd, run: number)
+    s.before = s.last
+    s.last = r
   s.addInk(run, number, inkStart, run.text.len)
 
 func makeRoom(line: var TextLine, run: TextRun) =
@@ -321,9 +308,14 @@ proc wrapped*(runs: openArray[TextRun], width: float64): seq[TextLine] =
   ## - Blanks stay inside a line and are gone where it breaks, at the end and at the start of
   ##   the next. Blanks at the start of the text and behind a line end indent, unless the
   ##   first word then has no room. A tab is four blanks.
-  ## - A line may break after a hyphen, dash or slash inside a word, at a zero-width space
-  ##   (U+200B) and at a soft hyphen (U+00AD), which shows a hyphen only there. It never
-  ##   breaks at a no-break space (U+00A0) or a no-break hyphen (U+2011).
+  ## - Inside a word a line breaks in three places only: after a hyphen or dash (`-`, U+2010,
+  ##   U+2013, U+2014) between two letters, as in `well-known`; at a zero-width space
+  ##   (U+200B); and at a soft hyphen (U+00AD), which shows a hyphen only there.
+  ## - So `19,-`, `10–12`, `2024-12-24` and `km/h` stay whole, and a web address breaks at
+  ##   no slash or dot. Put a zero-width space where such a word may break: wider than the
+  ##   line, it is refused.
+  ## - A no-break space (U+00A0, U+202F, U+2007) is no blank, and a no-break hyphen (U+2011)
+  ##   no hyphen: no line breaks at them, in a font that has them.
   ## - CR LF, CR, LF, U+2028 and U+2029 end a line. One at the end of the text is followed by
   ##   an empty line. An empty line is as high as the font of the run in which it ends.
   ## - No runs give no lines, runs without text one empty line.

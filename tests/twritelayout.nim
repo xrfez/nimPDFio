@@ -1,12 +1,12 @@
 ## Runs alone: it compares the times that short and long texts take.
 ## Without the module it did not compile.
 ##
-## Removed one at a time from textlayout.nim: no-break-space sign handling broke
-## breaksWithoutBlanks; the check of the width broke the block nothing; the size
-## and the font of a run without text, the check of its bytes and that of its colour,
-## refusedText; CR LF as one line end, lineEnds; the signs at the start of a word, several in
-## a row and one before a soft hyphen, signs; the thousandth of a point, exactFit; the rise and
-## the depth of a font file, heights; size, colour or font in joining pieces, onePiecePerFont
+## Removed one at a time from textlayout.nim: the letter before a hyphen broke signs, the
+## letter behind it wholeWords, the hyphen before a soft hyphen signs; the check of the
+## width broke the block nothing; the size and the font of a run without text, the check of
+## its bytes and that of its colour, refusedText; CR LF as one line end, lineEnds; the
+## thousandth of a point, exactFit; the rise and the depth of a font file, heights; size,
+## colour or font in joining pieces, onePiecePerFont
 ## and paragraphAcrossRuns; the drop of blanks, blanks; the hyphen shown, and that it must
 ## fit, breaksWithoutBlanks; the refusal of a wide word, its hyphen and its cut, tooWide; the
 ## step back to the start of a line, secondWay; the checks of width, place and lines in `draw`
@@ -162,17 +162,64 @@ block breaksWithoutBlanks:
   doAssert wrappedTexts("aaa\u200Bbbb", measure("aaa-")) == @["aaa", "bbb"]
 
 block signs:
-  for sign in ["-", "\u2013", "\u2014", "/"]:
+  # A hyphen or dash between two letters may end a line, also at the edge of a run.
+  for sign in ["-", "\u2013", "\u2014"]:
     let first = "aaa" & sign
     doAssert wrappedTexts(first & "bbb", Wide) == @[first & "bbb"]
     doAssert wrappedTexts(first & "bbb", measure(first)) == @[first, "bbb"], sign
     doAssert wrapped([plain(first), bold("bbb")], measure(first)).texts ==
       @[first, "bbb"]
-  doAssert wrappedTexts("http://aa", measure("http://")) == @["http://", "aa"]
+    doAssert wrapped([plain("aaa"), plain(sign), plain("bbb")], measure(first)).texts ==
+      @[first, "bbb"]
+  doAssert wrappedTexts("Maß-Änderung", measure("Änderung")) ==
+    @["Maß-", "Änderung"]
+  # A soft hyphen behind a hyphen breaks there and shows no second one.
   doAssert wrappedTexts("aaa-\u00ADbbb", measure("aaa--")) == @["aaa-", "bbb"]
+  doAssert wrappedTexts("19,-\u00AD€", measure("19,--")) == @["19,-", "€"]
   # A minus or an option keeps its sign.
   doAssert wrappedTexts("aa -5", measure("aa -")) == @["aa", "-5"]
   doAssert wrappedTexts("a --b", measure("a --")) == @["a", "--b"]
+
+block wholeWords:
+  # What has no hyphen or dash between two letters has no place to break: a line that is a
+  # hundredth of a point too narrow refuses it, also when it stands in two runs.
+  for word in [
+    "19,-€", "€19,-", "10–12", "2024-12-24", "24-Dec-2024", "+49-30-12",
+    "COVID-19", "A4-B", "3/4", "km/h", "and/or", "http://aa", "a--b", "\"a\"—b",
+    "a-(b)",
+  ]:
+    let width = measure(word)
+    doAssert wrappedTexts(word, width) == @[word]
+    for cut in 0 ..< word.runeLen:
+      let at = word.runeOffset(cut)
+      let second = textRun(word.substr(at), Plain, Size, grey(0.5))
+      let runs = [plain(word.substr(0, at - 1)), second]
+      doAssert wrapped(runs, width).len == 1, word
+      doAssertRaises PdfValueError:
+        discard wrapped(runs, width - 0.01)
+
+block noBreakSigns:
+  # A word with a no-break space of any width, a no-break hyphen or a word joiner stays
+  # whole, whatever stands beside the sign.
+  let font = triangleFont(
+    [
+      (0x2D, 2),
+      (0x61, 5),
+      (0x62, 1),
+      (0xA0, 4),
+      (0x2007, 3),
+      (0x2011, 6),
+      (0x202F, 7),
+      (0x2060, 8),
+      (0xFEFF, 9),
+    ]
+  )
+  for sign in ["\u00A0", "\u2007", "\u2011", "\u202F", "\u2060", "\uFEFF"]:
+    for word in ["a-" & sign & "b", "a" & sign & "-b", "a" & sign & "b"]:
+      let width = font.textWidth(Size, word)
+      doAssert wrapped([textRun(word, font, Size)], width).len == 1
+      doAssertRaises PdfValueError:
+        discard wrapped([textRun(word, font, Size)], width - 0.01)
 
 template sameRefusal(font: untyped, given: string) =
   ## `wrapped` must raise what `Content.text` raises, and the page stay as it was.
@@ -324,7 +371,7 @@ block refusedPlaces:
 block textOfThePage:
   # The words that a page shows are the words given.
   let words =
-    "Größe 10–12 (Maß) costs 5 Euro \\ and \"more\"—see page 3/4 of the price list"
+    "Größe 10–12 (Maß) costs 5 Euro \\ and more—see page 3/4 of the well-known price list"
   for width in [60.0, 90.0, 200.0, Wide]:
     let lines = wrapped([plain(words)], width)
     checkDrawn(lines, width)
@@ -332,8 +379,7 @@ block textOfThePage:
     c.draw(lines, 30, 700, width)
     var text = ""
     for i, shown in c.bytes.shownOn:
-      if i > 0 and not text.endsWith("–") and not text.endsWith("—") and
-          not text.endsWith("/"):
+      if i > 0 and not text.endsWith("—") and not text.endsWith("-"):
         text.add ' '
       text.add shown.text
     doAssert text == words, text
