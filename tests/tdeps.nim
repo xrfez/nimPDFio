@@ -18,8 +18,23 @@
 ## user's commit left, their file overwritten); without either .gitmodules test (a git call
 ## more, which fails outside a repository); without the `-`, the `+` or the exit code in
 ## submoduleProblems (check passes, or does not name the link).
+## Removing the upper bound of an xrfez dependency makes the next-minor check fail.
 
-import std/[json, os, osproc, sequtils, strutils]
+import std/[json, os, osproc, sequtils, strscans, strutils]
+
+block siblingVersionBounds:
+  const nimble = staticRead("../nimPDFio.nimble")
+  const prefix = "requires \"https://github.com/xrfez/"
+  var count = 0
+  for line in nimble.splitLines:
+    let requirement = line.strip
+    if requirement.startsWith(prefix):
+      let (matched, _, minor, patch, upper) =
+        requirement.scanTuple(prefix & "$+ >= 0.$i.$i & < 0.$i.0\"$.")
+      doAssert matched and upper == minor + 1 and patch >= 0,
+        "xrfez dependency needs a next-minor upper bound: " & requirement
+      inc count
+  doAssert count >= 2, "expected xrfez requirements for nimJPEGio and nimDeflate"
 
 type Dep = tuple[key, url, nimble: string]
   ## nimble: the package's own nimble text ("" = none)
