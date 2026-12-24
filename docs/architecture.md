@@ -127,6 +127,7 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5 and SHA-2 from checks
 - `src/nimPDFio/paint/functions.nim` evaluates the functions stored in PDF files.
 - `src/nimPDFio/paint/calculator.nim` runs the calculator programs of type 4 functions.
 - `src/nimPDFio/paint/color.nim` holds the colour spaces and turns their colours into RGB.
+- `src/nimPDFio/paint/spacecache.nim` keeps the colour spaces a reference leads to.
 - `src/nimPDFio/paint/cie.nim` turns colours measured by the CIE into the sRGB of screens.
 - `src/nimPDFio/paint/cmyk.nim` turns amounts of the four printing inks into RGB.
 - `src/nimPDFio/paint/images.nim` turns the samples of an image into pixels that can be drawn.

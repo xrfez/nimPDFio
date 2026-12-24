@@ -2,10 +2,12 @@
 
 import std/options
 import ../[limits, objects, reader]
+import ../paint/spacecache
 from ../xref import refuse
 from ../paint/color import
   ColorSpace, DeviceCmyk, DeviceGray, DeviceRgb, initCalGray, initCalRgb, initLab, mends
-from ./resources import Resources, entry, follow, number, rkColourSpace
+from ./resources import
+  Resources, entry, follow, keepOwn, lookUps, number, ownSpace, rkColourSpace
 
 const
   DeviceNames = ["DeviceGray", "DeviceRGB", "DeviceCMYK"]
@@ -14,14 +16,20 @@ const
 type
   Space* = object
     ## A colour space of the file, ready to convert with. Only `readSpace` makes one: the
-    ## default value holds no space.
+    ## default value holds no space. It is kept too, with the reader or these resources, so
+    ## that both stay in one thread.
     model: ref ColorSpace # Shared, as a palette can be large.
     adjusted*: bool ## Something was repaired or approximated.
+
+  NameWalk = object ## The way from one name of a resource to the next.
+    passed: seq[string]
+    adjusted: bool
+    shared: bool ## It ended at a space that is the same for all resources of the file.
 
   Definition = object ## What a file says of a colour space, its references followed.
     family: string ## The name of its kind, never abbreviated.
     parts: seq[PdfObject] ## The whole array. Empty for a space that is just a name.
-    adjusted: bool
+    adjusted: bool ## The name of its kind was abbreviated.
 
 func value*(s: Space): lent ColorSpace {.inline.} =
   ## The colour space itself.
@@ -47,37 +55,40 @@ func unabbreviated(name: string): string =
   of "CMYK": "DeviceCMYK"
   else: name
 
-proc followNames(
-    res: var Resources, r: var PdfReader, spec: PdfObject, adjusted: var bool
-): PdfObject =
-  ## Follows references and names of resources until neither is left: to an array, to the
-  ## name of a built-in space, or to something that is no colour space.
-  result = res.follow(r, spec)
-  var passed: seq[string] = @[]
-  while result.kind == pkName and not isBuiltIn(string(result.nameVal)):
-    let name = string(result.nameVal)
-    let entry = res.entry(r, rkColourSpace, name)
-    if entry.kind == pkNull:
-      let full = unabbreviated(name)
-      if not isBuiltIn(full):
-        raise spaceError("PDF has no colour space /" & name)
-      adjusted = true
-      result = toPdf(PdfName(full))
-    elif name in passed:
-      raise spaceError("PDF colour space /" & name & " refers back to itself")
-    elif passed.len > r.limits.maxReferenceHops:
-      # The first name is the page's own and no hop.
-      raise limitError("maxReferenceHops")
-    else:
-      # A resource that names another one is against the standard, but clear.
-      adjusted = adjusted or passed.len > 0
-      passed.add name
-      result = res.follow(r, entry)
+func isResourceName(value: PdfObject): bool =
+  value.kind == pkName and not isBuiltIn(string(value.nameVal))
 
-proc define(res: var Resources, r: var PdfReader, spec: PdfObject): Definition =
-  ## Raises `PdfSyntaxError` when `spec` leads to neither a name nor an array with one.
+proc next(
+    walk: var NameWalk, res: var Resources, r: var PdfReader, name: string
+): PdfObject =
+  ## What the resources, or an abbreviation, say the name stands for. References are not
+  ## followed.
+  result = res.entry(r, rkColourSpace, name)
+  if result.kind == pkNull:
+    let full = unabbreviated(name)
+    if not isBuiltIn(full):
+      raise spaceError("PDF has no colour space /" & name)
+    walk.adjusted = true
+    result = toPdf(PdfName(full))
+  elif name in walk.passed:
+    raise spaceError("PDF colour space /" & name & " refers back to itself")
+  elif walk.passed.len > r.limits.maxReferenceHops:
+    # The first name is the page's own and no hop.
+    raise limitError("maxReferenceHops")
+  else:
+    # A resource that names another one is against the standard, but clear.
+    walk.adjusted = walk.adjusted or walk.passed.len > 0
+    walk.passed.add name
+
+proc define(
+    res: var Resources, r: var PdfReader, spec: PdfObject, walk: var NameWalk
+): Definition =
+  ## Follows references and names of resources until neither is left. Raises
+  ## `PdfSyntaxError` when `spec` leads to neither a built-in name nor an array with one.
   result = Definition()
-  var value = res.followNames(r, spec, result.adjusted)
+  var value = res.follow(r, spec)
+  while value.isResourceName:
+    value = res.follow(r, walk.next(res, r, string(value.nameVal)))
   case value.kind
   of pkName:
     result.family = string(value.nameVal)
@@ -91,7 +102,7 @@ proc define(res: var Resources, r: var PdfReader, spec: PdfObject): Definition =
     if first.kind != pkName:
       raise spaceError("PDF colour space is an array that starts with no name")
     result.family = unabbreviated(string(first.nameVal))
-    result.adjusted = result.adjusted or result.family != string(first.nameVal)
+    result.adjusted = result.family != string(first.nameVal)
   else:
     raise spaceError("PDF colour space is neither a name nor an array")
 
@@ -183,7 +194,8 @@ proc standIn(res: var Resources, r: var PdfReader, profile: PdfDict): ColorSpace
   elif count == 4:
     result = DeviceCmyk
   else:
-    let alternate = res.define(r, profile.getOrDefault("Alternate"))
+    var walk = NameWalk()
+    let alternate = res.define(r, profile.getOrDefault("Alternate"), walk)
     case alternate.family
     of DeviceNames:
       result = deviceSpace(alternate.family)
@@ -200,6 +212,86 @@ proc readProfiled(res: var Resources, r: var PdfReader, definition: Definition):
     raise spaceError("PDF colour space /ICCBased has no stream")
   result = initSpace(res.standIn(r, profile.streamDict), adjusted = true)
 
+proc build(res: var Resources, r: var PdfReader, definition: Definition): Space =
+  case definition.family
+  of DeviceNames:
+    result = initSpace(deviceSpace(definition.family), definition.adjusted)
+  of "ICCBased":
+    result = res.readProfiled(r, definition)
+  of CalibratedNames:
+    result = res.readCalibrated(r, definition)
+  of "Pattern", "Indexed", "Separation", "DeviceN":
+    refuse(definition.family)
+  else:
+    raise spaceError("PDF has no colour space of the kind /" & definition.family)
+
+template outcome(body: Space): KeptSpace =
+  ## What `body` gives, or the error it raises. `maxResourceValues` says how much one page
+  ## has read and nothing about the space, so that it goes through.
+  try:
+    let space = body
+    KeptSpace(model: space.model, adjusted: space.adjusted)
+  except PdfSyntaxError as error:
+    refused(error)
+  except PdfUnsupportedError as error:
+    refused(error)
+  except PdfLimitError as error:
+    if error.limit == "maxResourceValues":
+      raise
+    refused(error)
+
+proc told(kept: KeptSpace): Space =
+  if kept.model == nil:
+    raiseRefusal(kept)
+  result = Space(model: kept.model, adjusted: kept.adjusted)
+
+proc readBehind(
+    res: var Resources, r: var PdfReader, reference: PdfObject, walk: var NameWalk
+): KeptSpace =
+  ## The space that a reference leads to. It is kept for the whole file, unless finding it
+  ## took a name, which other resources can use for something else.
+  let
+    id = reference.refVal
+    found = r.spaces.find(id)
+  if found.isSome:
+    walk.shared = true
+    result = found.get
+  else:
+    let
+      lookUps = res.lookUps
+      state = r.spaces.state
+    result = outcome(res.build(r, res.define(r, reference, walk)))
+    walk.shared = res.lookUps == lookUps
+    # Across a correction of the table, a part of it can be out of date.
+    if walk.shared and r.spaces.state == state:
+      r.keepSpace(id, result)
+
+proc choose(res: var Resources, r: var PdfReader, spec: PdfObject): KeptSpace =
+  ## The space of a reference or of a name of the resources, read unless it is kept.
+  var own = SpacePlace()
+  if spec.kind == pkRef:
+    own.id = spec.refVal
+  else:
+    own.name = string(spec.nameVal)
+  let found = res.ownSpace(r, own)
+  if found.isSome:
+    result = found.get
+  else:
+    let state = r.spaces.state
+    var
+      walk = NameWalk()
+      value = spec
+    result = outcome:
+      while value.isResourceName:
+        value = walk.next(res, r, string(value.nameVal))
+      if value.kind == pkRef:
+        told(res.readBehind(r, value, walk))
+      else:
+        res.build(r, res.define(r, value, walk))
+    result.adjusted = result.adjusted or walk.adjusted
+    if not walk.shared and r.spaces.state == state:
+      res.keepOwn(r, own, result)
+
 proc readSpace*(res: var Resources, r: var PdfReader, spec: PdfObject): Space =
   ## Reads the colour space that `spec` stands for: a name, which is looked up in `res`
   ## unless it is a device space or Pattern, an array, or a reference to either.
@@ -212,19 +304,23 @@ proc readSpace*(res: var Resources, r: var PdfReader, spec: PdfObject): Space =
   ## missing or of no use and became that of sRGB, or was scaled to a Y of 1, and when an
   ## array holds more numbers than are used. `/BlackPoint` is not looked at.
   ##
+  ## A space that a reference leads to, errors included, is kept in the reader within
+  ## `maxCachedBytes`, for the whole file. One that stands in `res`, or uses its names, is
+  ## kept with `res` and its copies, and goes when they do. Chosen again, nothing is read,
+  ## and nothing counts towards `maxResourceValues`. An array given as `spec` is always
+  ## read. Keeping starts over when the reader corrects its table, or when `res` is used
+  ## with another reader.
+  ##
   ## Raises `PdfUnsupportedError` for a kind that is not read yet: its `feature` is the
   ## name of the kind, "Pattern" for a pattern. Raises `PdfSyntaxError` when `spec` leads to
   ## no colour space, and `PdfLimitError` past `maxReferenceHops` or `maxResourceValues`. A
   ## resource that names another resource counts as a reference.
-  let definition = res.define(r, spec)
-  case definition.family
-  of DeviceNames:
-    result = initSpace(deviceSpace(definition.family), definition.adjusted)
-  of "ICCBased":
-    result = res.readProfiled(r, definition)
-  of CalibratedNames:
-    result = res.readCalibrated(r, definition)
-  of "Pattern", "Indexed", "Separation", "DeviceN":
-    refuse(definition.family)
+  if spec.kind == pkRef or spec.isResourceName:
+    result = told(res.choose(r, spec))
   else:
-    raise spaceError("PDF has no colour space of the kind /" & definition.family)
+    var walk = NameWalk()
+    result = res.build(r, res.define(r, spec, walk))
+  # What a page puts in place of a device space, such as /DefaultRGB, belongs here, where
+  # the outcome is kept already: under a reference it serves every page. A substitute that
+  # goes deeper, as for the base of a palette, has to be looked up with `entry`, since that
+  # keeps the outcome with these resources.

@@ -34,7 +34,8 @@ type
     maxStateDepth*: int = 4096 ## Graphics states that a page's content saves at a time.
     maxResourceValues*: int = 10_000_000
       ## Values read to look up the names in a page's content, and for its forms and
-      ## layer rules. An object counts each time it is read, with all it holds.
+      ## layer rules. An object counts each time it is read, with all it holds. A colour
+      ## space that was kept counts once, when it is read, not when it is found.
     maxPoolLen*: int = 20_000_000
       ## Entries in each list of a page's drawing: its items, points, styles and so on.
     maxLayers*: int = 100_000
@@ -59,9 +60,10 @@ type
     maxAttributes*: int = 1000
       ## Attributes of all signers in the data of one signature together, signed or not.
     maxCachedBytes*: int = 64 * 1024 * 1024
-      ## Approximate memory for parsed objects and unpacked object streams that a reader
-      ## keeps. Exceeding it raises no error: the reader parses the objects and unpacks the
-      ## streams again. 0 keeps none.
+      ## Approximate memory for parsed objects, unpacked object streams and colour spaces
+      ## that a reference leads to, which a reader keeps together. A colour space written
+      ## in place is kept with the resources it stands in, not here. Exceeding it raises
+      ## no error: they are read again. 0 keeps none.
 
   PdfSyntaxError* = object of PdfError ## Invalid PDF syntax or input offset.
     offset*: int ## Zero-based byte offset into the input.

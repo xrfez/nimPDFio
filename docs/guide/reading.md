@@ -42,7 +42,11 @@ writer adds the entry again. "The data of a stream" below tells how to unpack it
 The reader budgets parsed objects and their allocated cache slots against
 `maxCachedBytes`, which defaults to 64 MiB. It empties the cache when the next
 object would exceed that budget. Unpacked object streams count against it as well and
-take precedence over objects. The data of a stream is copied from the file at each `load`.
+take precedence over objects and over colour spaces kept by reference. Those colour
+spaces count in the same budget, and the oldest of them go when the objects are gone
+and there is still no room. A colour space written in place is kept with the resources
+it stands in, not in the reader. The data of a stream is copied from the file at each
+`load`.
 
 `refs` lists the objects in use without loading them. `lookUp(value)` follows a value
 like `resolve`, but returns the last reference too, leaves a stream's data in the file,
@@ -81,8 +85,8 @@ whose tables cannot be read so is a damaged file.
 
 An object can lie inside an object stream, packed together with others. It is in `refs`
 and loads like any other. The stream is unpacked for the first of its objects and kept for
-the others, as far as `maxCachedBytes` allows: one that takes more than that is unpacked
-again for each object. Its data may take up to `maxDecodedStreamBytes` and list up to
+the others, as far as `maxCachedBytes` allows, ahead of parsed objects and of colour
+spaces kept by reference: one that takes more than that is unpacked again for each object. Its data may take up to `maxDecodedStreamBytes` and list up to
 `maxObjectStreamObjects` objects.
 
 An object is found by its number in the list at the start of the data. The list is read as

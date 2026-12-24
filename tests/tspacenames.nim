@@ -185,19 +185,20 @@ block hops:
   )
 
 block valuesRead:
-  # One budget for the page: each array read again counts again.
+  # One budget for the page: each array read counts, and one that is kept does not again.
+  let long = "[/DeviceRGB" & " 0".repeat(100) & "]"
   let file = pageFile(
     [""],
-    resources = "<</ColorSpace<</S0 8 0 R>>>>",
-    more = ["[/DeviceRGB" & " 0".repeat(100) & "]"],
+    resources = "<</ColorSpace<</S0 8 0 R/S1 9 0 R/S2 10 0 R>>>>",
+    more = [long, long, long],
   )
   var r = openPdf(file, PdfLimits(maxResourceValues: 250))
   let page = r.page(r.readPages, 0)
   var res = initResources(page.resources)
-  for i in 1 .. 2:
-    doAssert res.readSpace(r, parsed("/S0")).value.kind == csRgb
+  for name in ["/S0", "/S0", "/S0", "/S1"]:
+    doAssert res.readSpace(r, parsed(name)).value.kind == csRgb
   limited("maxResourceValues"):
-    discard res.readSpace(r, parsed("/S0"))
+    discard res.readSpace(r, parsed("/S2"))
 
 func profile(entries: string, data = "rubbish"): string =
   "<<" & entries & "/Length " & $data.len & ">>stream\n" & data & "\nendstream"

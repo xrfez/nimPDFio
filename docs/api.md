@@ -957,7 +957,8 @@ PdfLimits = object
   maxFormDepth*: int = 64    ## Nesting of the form XObjects that a page draws.
   maxStateDepth*: int = 4096 ## Graphics states that a page's content saves at a time.
   maxResourceValues*: int = 10000000 ## Values read to look up the names in a page's content, and for its forms and
-                                     ## layer rules. An object counts each time it is read, with all it holds.
+                                     ## layer rules. An object counts each time it is read, with all it holds. A colour
+                                     ## space that was kept counts once, when it is read, not when it is found.
   maxPoolLen*: int = 20000000 ## Entries in each list of a page's drawing: its items, points, styles and so on.
   maxLayers*: int = 100000
   maxLayerDepth*: int = 64 ## Nesting of the layer panel, of visibility expressions and of form XObjects
@@ -973,9 +974,10 @@ PdfLimits = object
   maxSigners*: int = 100     ## Signers in the data of one signature.
   maxCertificates*: int = 100 ## Certificates in the data of one signature.
   maxAttributes*: int = 1000 ## Attributes of all signers in the data of one signature together, signed or not.
-  maxCachedBytes*: int = 67108864 ## Approximate memory for parsed objects and unpacked object streams that a reader
-                                  ## keeps. Exceeding it raises no error: the reader parses the objects and unpacks the
-                                  ## streams again. 0 keeps none.
+  maxCachedBytes*: int = 67108864 ## Approximate memory for parsed objects, unpacked object streams and colour spaces
+                                  ## that a reference leads to, which a reader keeps together. A colour space written
+                                  ## in place is kept with the resources it stands in, not here. Exceeding it raises
+                                  ## no error: they are read again. 0 keeps none.
 ```
 
 Bounds for reading PDF data. Sizes are in bytes.
@@ -1495,7 +1497,7 @@ Raises nothing.
 proc load(r: var PdfReader; at: PdfRef): PdfObject
 ```
 
-Returns the object that `at` refers to, or null when the object is free or absent or has another generation. An empty object returns null and adds a note. An object that is itself a reference comes back as one, which `resolve` follows. A stream comes back with its data as stored, still encoded, and without its `/Length`: the length of `streamData` says it, even where the file's was wrong. A `/Length` that leads to `endstream` is believed. Otherwise the end of the data is searched for up to the next object or cross-reference table. Notes record any repaired length, start or missing closing marker. Parsed objects and their cache slots are kept up to about `maxCachedBytes`. A cached stream holds the position of its data. The first entry that leads to no object, or to another one, has the whole file scanned for its objects, once. The entries that are wrong then lead to the last object of their number, and `notes` says so. An object that was null because its table starts at a wrong number can be loaded from then on. Raises `PdfSyntaxError` when the scan does not find the object either, or would refuse the file, or when the object is damaged, and `PdfLimitError` when it exceeds a limit. An object that lies in an object stream is null instead, and noted, when it cannot be read there. The object stream is unpacked at the first call for one of its objects and kept up to `maxCachedBytes`, together with the parsed objects. Raises `PdfLimitError` when it takes more than `maxDecodedStreamBytes` or lists more than `maxObjectStreamObjects` objects, and `PdfUnsupportedError`, whose `feature` names it, for a filter that `decoded` refuses.
+Returns the object that `at` refers to, or null when the object is free or absent or has another generation. An empty object returns null and adds a note. An object that is itself a reference comes back as one, which `resolve` follows. A stream comes back with its data as stored, still encoded, and without its `/Length`: the length of `streamData` says it, even where the file's was wrong. A `/Length` that leads to `endstream` is believed. Otherwise the end of the data is searched for up to the next object or cross-reference table. Notes record any repaired length, start or missing closing marker. Parsed objects and their cache slots are kept up to about `maxCachedBytes`, which they share with unpacked object streams and the colour spaces of `keepSpace`. A cached stream holds the position of its data. The first entry that leads to no object, or to another one, has the whole file scanned for its objects, once. The entries that are wrong then lead to the last object of their number, and `notes` says so. An object that was null because its table starts at a wrong number can be loaded from then on. Raises `PdfSyntaxError` when the scan does not find the object either, or would refuse the file, or when the object is damaged, and `PdfLimitError` when it exceeds a limit. An object that lies in an object stream is null instead, and noted, when it cannot be read there. The object stream is unpacked at the first call for one of its objects and kept up to `maxCachedBytes`, ahead of the parsed objects and of colour spaces kept by reference. Raises `PdfLimitError` when it takes more than `maxDecodedStreamBytes` or lists more than `maxObjectStreamObjects` objects, and `PdfUnsupportedError`, whose `feature` names it, for a filter that `decoded` refuses.
 
 Raises: PdfError, PdfLimitError, PdfSyntaxError.
 
