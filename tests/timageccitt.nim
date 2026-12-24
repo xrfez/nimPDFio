@@ -201,7 +201,7 @@ proc decode(bits: string, p: CcittParams, room = NoLimit): RawImage =
   ccittDecode(bits.toBytes, p, room)
 
 proc check(
-    image: RawImage, rows: Rows, status = rsWhole, decoded = -1, blackIs1 = false
+    image: RawImage, rows: Rows, status = dsWhole, decoded = -1, blackIs1 = false
 ) =
   ## `decoded` is the number of rows that were read, when it is not all of them.
   doAssert image.height == rows.len, "height is " & $image.height
@@ -296,14 +296,14 @@ block rowsAndEndOfBlock:
     few.endOfBlock = false
     many.endOfBlock = false
     bits.decode(few).check(faxRows[0 ..< 4])
-    bits.decode(many).check(faxRows & whites(2), rsCut, 10)
+    bits.decode(many).check(faxRows & whites(2), dsCut, 10)
     # No pattern: it is missed, unless it was not promised or no row is missing.
     let bare = faxRows.encode(open)
     bare.decode(open).check(faxRows)
-    bare.decode(whole).check(faxRows, rsCut)
+    bare.decode(whole).check(faxRows, dsCut)
     # Fill is not a part of the pattern.
-    (bare & repeat('0', 40)).decode(whole).check(faxRows, rsCut)
-    bare.decode(many).check(faxRows & whites(2), rsCut, 10)
+    (bare & repeat('0', 40)).decode(whole).check(faxRows, dsCut)
+    bare.decode(many).check(faxRows & whites(2), dsCut, 10)
     var exact = whole
     exact.rows = 10
     bare.decode(exact).check(faxRows)
@@ -317,9 +317,9 @@ block noRows:
     for data in ["", "0000000000000000", blockEnd(k)]:
       for endOfBlock in [false, true]:
         var p = CcittParams(k: k, columns: 24, endOfBlock: endOfBlock)
-        data.decode(p).check(@[], rsCut)
+        data.decode(p).check(@[], dsCut)
         p.rows = 2
-        data.decode(p).check(@[white, white], rsCut, 0)
+        data.decode(p).check(@[white, white], dsCut, 0)
 
 block otherEndsOfBlock:
   # Six codes without the bit that K above 0 puts after each, and patterns cut short.
@@ -360,7 +360,7 @@ block byteAlign:
   let bits = some.encode(p, mkFilled)[16 ..^ 1]
   bits.decode(p).check(some)
   p.endOfLine = false
-  doAssert bits.decode(p).status == rsDamaged
+  doAssert bits.decode(p).status == dsDamaged
   # Without any codes `endOfLine` does no harm.
   p.endOfLine = true
   faxRows.encode(p).decode(p).check(faxRows)
@@ -394,27 +394,27 @@ block damagedLines:
     parts[1] = Mark & fault
     var expected = good
     expected[1] = good[0]
-    parts.join.decode(p).check(expected, rsDamaged)
+    parts.join.decode(p).check(expected, dsDamaged)
     parts[2] = Mark & fault
     expected[2] = white
-    parts.join.decode(p).check(expected, rsDamaged)
+    parts.join.decode(p).check(expected, dsDamaged)
     # A first row has nothing above it.
     parts = good.lines(p)
     parts[0] = Mark & fault
     expected = good
     expected[0] = white
-    parts.join.decode(p).check(expected, rsDamaged)
+    parts.join.decode(p).check(expected, dsDamaged)
   # A damaged last row that no code ends is not there.
   var parts = good.lines(p)
   parts[4] = Mark & "0000000011"
-  parts.join.decode(p).check(good[0 .. 3], rsDamaged)
+  parts.join.decode(p).check(good[0 .. 3], dsDamaged)
   # How many damaged rows a file allows changes nothing.
   parts = good.lines(p)
   parts[1] = Mark & "0000000011"
   for allowed in [0, 1, 5]:
     var q = p
     q.damagedRowsBeforeError = allowed
-    parts.join.decode(q).check(@[good[0], good[0]] & good[2 .. 4], rsDamaged)
+    parts.join.decode(q).check(@[good[0], good[0]] & good[2 .. 4], dsDamaged)
 
 block damageAndRows:
   let good = @[@[2, 4], @[6, 8], @[10, 12]].mapIt(it.toRow(24))
@@ -424,32 +424,32 @@ block damageAndRows:
   (parts.join & Mark & "0000000011" & Mark & good[0].alone).decode(p).check(good)
   # With an unknown number of rows it is, and a row without its code is not taken.
   p.rows = 0
-  (parts.join & good[0].alone).decode(p).check(good, rsDamaged)
+  (parts.join & good[0].alone).decode(p).check(good, dsDamaged)
   p.rows = 3
   # Only the last good row counts as decoded.
   parts[2] = Mark & "0000000011" & Mark
-  parts.join.decode(p).check(@[good[0], good[1], good[1]], rsDamaged, 2)
+  parts.join.decode(p).check(@[good[0], good[1], good[1]], dsDamaged, 2)
   p.rows = 5
-  parts.join.decode(p).check(@[good[0], good[1], good[1], white, white], rsDamaged, 2)
+  parts.join.decode(p).check(@[good[0], good[1], good[1], white, white], dsDamaged, 2)
 
 block damageWithoutCodes:
   # `endOfLine` says that there are codes when the first row has none before it.
   let good = @[@[2, 4], @[6, 8], @[10, 12]].mapIt(it.toRow(24))
   var p = CcittParams(columns: 24, endOfBlock: false, endOfLine: true)
   let rest = good.lines(p)[1 ..^ 1].join
-  ("0000000011" & rest).decode(p).check(@[white, good[1], good[2]], rsDamaged)
+  ("0000000011" & rest).decode(p).check(@[white, good[1], good[2]], dsDamaged)
   p.endOfLine = false
-  ("0000000011" & rest).decode(p).check(@[], rsDamaged)
+  ("0000000011" & rest).decode(p).check(@[], dsDamaged)
   # The zeros that end the first row are not a part of the next code.
   p.endOfLine = true
   let zeros = @[2, 21].toRow(24)
   doAssert zeros.alone.endsWith("1000")
   (zeros.alone & "0000000011" & rest).decode(p).check(
-    @[zeros, zeros, good[1], good[2]], rsDamaged
+    @[zeros, zeros, good[1], good[2]], dsDamaged
   )
   p.endOfLine = false
   # No codes at all: the picture ends at the damage.
-  (good[0].alone & "0000000011" & good[1].alone).decode(p).check(@[good[0]], rsDamaged)
+  (good[0].alone & "0000000011" & good[1].alone).decode(p).check(@[good[0]], dsDamaged)
 
 block damageInMixedCoding:
   # Rows 0, 3 and 6 are coded alone; those after a damaged row need the next such row.
@@ -461,13 +461,13 @@ block damageInMixedCoding:
   expected[3] = good[2]
   expected[4] = white
   expected[5] = white
-  parts.join.decode(p).check(expected, rsDamaged)
+  parts.join.decode(p).check(expected, dsDamaged)
   parts = good.lines(p)
   parts[1] = Mark & "0" & "0000001111" # uncompressed mode
   expected = good
   expected[1] = good[0]
   expected[2] = white
-  parts.join.decode(p).check(expected, rsDamaged)
+  parts.join.decode(p).check(expected, dsDamaged)
 
 block damageInGroup4:
   let above = @[8, 16].toRow(24)
@@ -491,7 +491,7 @@ block damageInGroup4:
         components: 1,
         bitsPerComponent: 1,
         samples: @[above, white, white].toSamples,
-        status: rsDamaged,
+        status: dsDamaged,
         decodedRows: 1,
       ), what
 
@@ -563,12 +563,12 @@ block group4EndOfLine:
   let head =
     rows[0 .. 2].encode(CcittParams(k: -1, columns: 24, endOfBlock: false), mkBefore)
   (head & blockEnd(-1) & rows.encode(p)).decode(p).check(rows[0 .. 2])
-  (head & Mark).decode(p).check(rows[0 .. 2], rsCut)
+  (head & Mark).decode(p).check(rows[0 .. 2], dsCut)
   # A damaged row is not passed, even when a code stands after it and a good row follows.
   var q = p
   q.rows = 3
   let junk = rows[0].against(white) & "0000001111" & Mark & rows[1].against(rows[0])
-  (Mark & junk & blockEnd(-1)).decode(q).check(@[rows[0], white, white], rsDamaged, 1)
+  (Mark & junk & blockEnd(-1)).decode(q).check(@[rows[0], white, white], dsDamaged, 1)
   # `endOfLine` without any code changes nothing.
   rows.encode(p).decode(CcittParams(k: -1, columns: 24, endOfLine: true)).check(rows)
 
@@ -596,11 +596,11 @@ proc checkCuts(data: seq[byte], p: CcittParams) =
   var last = 0
   for stop in 0 ..< data.len:
     let image = ccittDecode(data.toOpenArray(0, stop - 1), p, NoLimit)
-    doAssert image.status == rsCut, $image.status & " at " & $stop
+    doAssert image.status == dsCut, $image.status & " at " & $stop
     let read = image.decodedRows
     doAssert read in last .. 9
     last = read
-    image.check(faxRows[0 ..< read] & whites(max(p.rows - read, 0)), rsCut, read)
+    image.check(faxRows[0 ..< read] & whites(max(p.rows - read, 0)), dsCut, read)
   doAssert last >= 8
 
 block cutAnywhere:
@@ -629,7 +629,7 @@ block cutInACode:
   let above = @[8, 16].toRow(24)
   let bits = above.against(white) & "001" & runCode(2, '0') & runCode(5, '1') & "000001"
   doAssert bits.len == 32
-  bits.decode(CcittParams(k: -1, columns: 24)).check(@[above], rsCut)
+  bits.decode(CcittParams(k: -1, columns: 24)).check(@[above], dsCut)
 
 template limitAt(bits: string, p: CcittParams, room: int) =
   block:
@@ -647,7 +647,7 @@ block limits:
     bits.limitAt(p, 239)
     # The rows that are claimed count, before any is read.
     p.rows = 10
-    "".decode(p, 240).check(whites(10), rsCut, 0)
+    "".decode(p, 240).check(whites(10), dsCut, 0)
     "".limitAt(p, 239)
     p.rows = high(int)
     "".limitAt(p, high(int))
@@ -656,12 +656,12 @@ block limits:
     "".limitAt(p, 23)
     # A width costs nothing until a row of it was read.
     p.columns = high(int)
-    "".decode(p, high(int)).check(@[], rsCut)
+    "".decode(p, high(int)).check(@[], dsCut)
     "".limitAt(p, high(int) - 1)
     # Rows that stand in for damaged ones count as well.
   let damaged = (Mark & "0000000011").repeat(3) & Mark
   let p = CcittParams(columns: 24)
-  damaged.decode(p, 72).check(whites(3), rsDamaged, 0)
+  damaged.decode(p, 72).check(whites(3), dsDamaged, 0)
   damaged.limitAt(p, 71)
 
 block hugeRows:
@@ -669,7 +669,7 @@ block hugeRows:
   let p = CcittParams(k: -1, columns: high(int))
   for bits in ["011", "010" & "001" & runCode(2, '1') & runCode(0, '0')]:
     let image = (bits & "11111111").decode(p, high(int))
-    doAssert image.height == 0 and image.status == rsDamaged, $image.status
+    doAssert image.height == 0 and image.status == dsDamaged, $image.status
 
 block impossibleParameters:
   for columns in [0, -1, low(int)]:
