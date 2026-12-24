@@ -12,7 +12,7 @@ import ../limits
 import ./der
 
 type
-  CmsHash* = enum
+  CmsHash* = enum ## A hash this reader knows by its number.
     chUnknown = "unknown"
     chSha1 = "SHA-1"
     chSha224 = "SHA-224"
@@ -31,7 +31,7 @@ type
     csRsaPss = "RSA-PSS"
     csEcdsa = "ECDSA"
 
-  CmsSignatureAlgorithm* = object
+  CmsSignatureAlgorithm* = object ## A signature algorithm and the hash it names.
     scheme*: CmsScheme
     oid*: string ## Its number, also when `scheme` is unknown.
     digest*: CmsDigest
@@ -46,7 +46,7 @@ type
     ciIssuerSerial
     ciKeyId
 
-  CmsSignerId* = object
+  CmsSignerId* = object ## The certificate a signer names.
     case kind*: CmsSignerIdKind
     of ciUnknown:
       discard
@@ -77,9 +77,11 @@ type
     cfTime ## The signing time cannot be, such as one in month 99.
     cfOtherContentType ## The signed content type is not the one of the content.
     cfAttributesNotDer
-      ## The signed attributes or the values in one are not in DER's order, or a header of theirs
-      ## is not the shortest. Programs that sort or rewrite them before they hash get another
-      ## hash than that of `signedAttributes`.
+      ## The signed attributes are not in DER's order, or a header anywhere inside them is not
+      ## DER's: longer than need be, of unknown length, or of a string in parts. What a value
+      ## says, such as a time with +0000, is not looked at. Programs then differ in the bytes
+      ## they hash: OpenSSL writes every header anew but those of and inside a value that is a
+      ## SEQUENCE.
 
   CmsSigner* = object
     ## One signer. The fields from `contentType` to `signingCertificateV2` come from the signed
@@ -92,6 +94,7 @@ type
     signedAttributes*: string
       ## The exact bytes that the signature is over: the signed attributes as they are written,
       ## under the header of a SET. Empty when there are none: then it is over the content.
+      ## With `cfAttributesNotDer` other programs hash other bytes.
     contentType*: string ## An OID like "1.2.840.113549.1.7.1".
     messageDigest*: Option[string] ## The hash of the content, as the signer states it.
     signingTime*: Option[Time] ## The signer's own word.
@@ -136,7 +139,8 @@ type
 
   Attributes = object
     list: seq[Attribute]
-    isDer: bool ## In order, with the shortest headers.
+    isDer: bool
+      ## In DER's order, and every header inside is DER's. What a value says is not looked at.
 
 const
   SignedDataOid = "1.2.840.113549.1.7.2"
@@ -336,20 +340,12 @@ func asSet(attributes: DerValue, data: openArray[byte]): string =
   for i in 0 ..< attributes.content.len:
     result[start + i] = char(data[attributes.content.a + i])
 
-func hasShortHeader(value: DerValue): bool =
-  ## Whether the length is known, and written as short as it can be. For values with a tag of
-  ## one byte.
-  value.whole.b == value.content.b and
-    value.content.a - value.whole.a == setHeader(value.content.len).len
-
 func readAttribute(whole: DerValue, data: openArray[byte], isDer: var bool): Attribute =
-  ## Reads one attribute, and clears `isDer` when it is not written as DER wants it.
+  ## Reads one attribute, and clears `isDer` when its values are not in DER's order.
   var parts = whole.enter(DerSequence)
   let kind = parts.expect(data, DerOid)
   let values = parts.expect(data, DerSet)
   parts.expectEnd()
-  for part in [whole, kind, values]:
-    isDer = isDer and part.hasShortHeader
 
   result = Attribute()
   try:
@@ -506,7 +502,8 @@ proc readSigner(
     result.setAlgorithm(rest.next(data).readAlgorithm(data), data)
     result.signature = rest.expect(data, DerOctetString).readBytes(data)
     if signed.isSome:
-      let attributes = signed.get.readAttributes(data, attributesLeft)
+      var attributes = signed.get.readAttributes(data, attributesLeft)
+      attributes.isDer = attributes.isDer and signed.get.holdsDerHeaders(data)
       result.setSigned(attributes, data, contentType)
     let unsigned = rest.optional(data, contextTag(1))
     if unsigned.isSome:

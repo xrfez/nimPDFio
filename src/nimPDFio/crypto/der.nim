@@ -6,7 +6,8 @@
 ## `read` calls asks for it.
 ##
 ## BER's freedom in lengths is read, unknown lengths and strings in parts included. A wrong
-## content raises only when it is read. `isStrictDer` tells whether a value is DER all through.
+## content raises only when it is read. `isStrictDer` tells whether a value is DER all through,
+## and `holdsDerHeaders` whether every header inside one is.
 ##
 ## Damage raises `PdfSyntaxError` with the byte it was found at, and values nested deeper than
 ## `PdfLimits.maxDepth` raise `PdfLimitError`. A cursor stays where it was when a call raises.
@@ -668,16 +669,38 @@ func isStrictPlain(value: DerValue, data: openArray[byte], kind: DerTag): bool =
   else:
     result = true
 
+func hasDerHeader(value: DerValue, kind: DerTag): bool =
+  ## Whether the header is the one DER allows for this kind.
+  value.strictHeader and
+    (kind.class != dcUniversal or value.constructed == (kind in Holders))
+
 func isStrictAlone(value: DerValue, data: openArray[byte], kind: DerTag): bool =
   ## Whether a value is DER as far as it does not depend on the values that it holds.
-  if not value.strictHeader:
+  value.hasDerHeader(kind) and
+    (value.constructed or kind.class != dcUniversal or value.isStrictPlain(data, kind))
+
+func holdsDerHeaders*(value: DerValue, data: openArray[byte]): bool =
+  ## Whether every header inside this value is the one DER allows for its kind: the shortest
+  ## length, known, and constructed only for a kind that holds values. The value's own header
+  ## is not looked at. What a value says, and the order in a SET, are not either. False when
+  ## anything inside is damaged.
+  ##
+  ## Raises `PdfLimitError` when the values are nested too deeply.
+  result = true
+  var open: seq[DerCursor] = @[]
+  if value.constructed:
+    open.add value.enter
+  try:
+    while result and open.len > 0:
+      if open[^1].hasMore:
+        let inner = open[^1].next(data)
+        result = inner.hasDerHeader(inner.tag)
+        if inner.constructed:
+          open.add inner.enter
+      else:
+        discard open.pop()
+  except PdfSyntaxError:
     result = false
-  elif kind.class != dcUniversal:
-    result = true
-  elif value.constructed:
-    result = kind in Holders
-  else:
-    result = kind notin Holders and value.isStrictPlain(data, kind)
 
 func comesFirst*(data: openArray[byte], a, b: Slice[int]): bool =
   ## Whether the bytes of `a` sort before those of `b`, or are the same: the order of the values

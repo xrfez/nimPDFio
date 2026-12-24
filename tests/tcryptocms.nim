@@ -9,7 +9,10 @@
 ## serial number, and keeping damage inside its signer: `damagedSigners`; the list of digests:
 ## `digestList`; the content type that differs: `contentTypes`; the bound of a short length:
 ## `bytesToHash`; the order of attributes and of values, a known length, the shortest length, on
-## all three headers: `orderOfAttributes`; each missing attribute, one there twice, with two
+## all three headers: `orderOfAttributes`; a header anywhere inside the signed attributes that is
+## not DER's (longer than need be, of unknown length, or a string in parts), bytes that are no
+## values, and nesting past the limit, and not looking at the unsigned ones: `headersInside`;
+## each missing attribute, one there twice, with two
 ## values or none, of another kind or damaged, and a number too large to read: `oddAttributes`;
 ## a damaged time: `signingTimes`; damage and an unknown hash in a certificate's hash:
 ## `signingCertificates`; the number of a timestamp: `timestamps`; PSS without parameters, the
@@ -672,6 +675,86 @@ proc compareAll(tool: string) =
       doAssert signer.faults == {} and signer.signedAttributes == ""
       schemes.incl signer.algorithm.scheme
     doAssert schemes == {csRsaPkcs1, csEcdsa}
+
+block headersInside:
+  # The header of a value, and of any value inside one, written longer than it need be, with an
+  # unknown length or in parts. Each has a twin of the same size in DER, so the order is not it.
+  # Broke the walk of those headers: every fault row below named nothing, and the rows that must
+  # stay without the fault already passed.
+  let attributes = goodAttributes()
+  let (kind, time) = (attributes[0], attributes[1])
+  proc faultsWith(last: string): set[CmsFault] =
+    withSigned(kind, time, last).faults
+
+  let long = 'd'.repeat(33)
+  let own = ownCertificate(algorithm(Sha384Oid), 'h'.repeat(48))
+  doAssert faultsWith(attribute(MessageDigestOid, tlv(0x04, long))) == {}
+  # A signing time whose length is `81 0D` for `0D`, as openssl writes it. The twin takes the
+  # same room in DER, so the order is not the cause; its extra byte is not a time.
+  let zulu = "261224101112Z"
+  let timeLong = hex"17 81 0D" & zulu
+  let timeTwin = tlv(0x17, zulu & "0")
+  doAssert timeLong.len == timeTwin.len
+  doAssert cfAttributesNotDer notin
+    withSigned(kind, attribute(SigningTimeOid, timeTwin), attributes[2]).faults
+  let stated = withSigned(kind, attribute(SigningTimeOid, timeLong), attributes[2])
+  doAssert stated.faults == {cfAttributesNotDer}
+  doAssert stated.signingTime.isSome
+  for odd in [
+    hex"04 81 20" & Digest,
+    tlv(0x24, tlv(0x04, Digest.substr(0, 15)), tlv(0x04, Digest.substr(16))),
+    endless(0x24, tlv(0x04, Digest)),
+  ]:
+    let signer = withSigned(kind, time, attribute(MessageDigestOid, odd))
+    doAssert signer.faults == {cfAttributesNotDer}, odd.toHex
+    doAssert signer.messageDigest == some(Digest)
+  doAssert faultsWith(attribute(SigningCertificateV2Oid, own)) == {cfAttributeMissing}
+  for odd in [
+    hex"30 81" & own.substr(1),
+    endless(0x30, own.substr(2)),
+    tlv(
+      0x30, tlv(0x30, tlv(0x30, algorithm(Sha384Oid), hex"04 81 30" & 'h'.repeat(48)))
+    ),
+  ]:
+    doAssert odd != own
+    doAssert faultsWith(attribute(SigningCertificateV2Oid, odd)) ==
+      {cfAttributeMissing, cfAttributesNotDer}, odd.toHex
+  # In an attribute that nobody looks for, too.
+  doAssert faultsWith(attribute("1.2.3", tlv(0x30, tlv(0x0c, long & "xx")))) ==
+    {cfAttributeMissing}
+  doAssert faultsWith(attribute("1.2.3", tlv(0x30, hex"0c 81 23" & long & "xx"))) ==
+    {cfAttributeMissing, cfAttributesNotDer}
+  # What a value says is not a header: a time with "+0000", a truth of 1, a SET backwards.
+  doAssert withSigned(
+    kind, attribute(SigningTimeOid, tlv(0x17, "261224101112+0000")), attributes[2]
+  ).faults == {}
+  doAssert faultsWith(
+    attribute(
+      "1.2.3",
+      tlv(
+        0x30,
+        hex"01 01 01",
+        tlv(0x31, hex"02 01 02", hex"02 01 01"),
+        tlv(0x04, 'p'.repeat(40)),
+      ),
+    )
+  ) == {cfAttributeMissing}
+  # Bytes inside a value that are no values: not DER either.
+  doAssert faultsWith(attribute("1.2.3", tlv(0x30, 'p'.repeat(60)))) ==
+    {cfAttributeMissing, cfAttributesNotDer}
+  # Unsigned attributes are not hashed, and are not looked at.
+  var parts = initSignerParts()
+  parts.unsigned = tlv(0xa1, attribute("1.2.3", hex"04 81 01" & "x"))
+  doAssert parts.only.faults == {}
+  # Nested deeper than the limit: refused, as everywhere. Not in the unsigned ones.
+  var deep = hex"05 00"
+  for _ in 1 .. 70:
+    deep = tlv(0x30, deep)
+  limited("maxDepth"):
+    faultsWith(attribute("1.2.3", deep))
+  parts = initSignerParts()
+  parts.unsigned = tlv(0xa1, attribute("1.2.3", deep))
+  doAssert parts.only.faults == {}
 
 block besideOpenssl:
   let tool = findExe("openssl")
