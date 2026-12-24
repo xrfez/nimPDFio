@@ -1,13 +1,9 @@
 ## Builds a PDF in chunks with a classic cross-reference table.
 
 import std/options
-from std/strutils import align, toHex
-import ./[objects, serialize]
-
-const
-  Reserved = -1'i64
-  MaxOffset = 9_999_999_999'i64
-  StreamMargin = 1024 # For a stream's dictionary and the small objects after it.
+from std/strutils import toHex
+import ./objects
+import ./write/filelines
 
 type
   NewFileVersion* = enum
@@ -55,33 +51,16 @@ proc reserve*(w: var PdfWriter): PdfRef =
   w.offsets.add Reserved
   result = PdfRef(num: int32(w.offsets.len))
 
-proc makeRoom(dst: var string, extra: int) =
-  # Moves the bytes in `dst` at most once for `extra` more. A string that is too
-  # short grows by half at least, as `add` does, so that many large streams kept
-  # in one string do not each move all that came before.
-  let needed = dst.len + extra
-  if needed > dst.capacity:
-    var roomy = newStringOfCap(max(needed, dst.len + dst.len div 2))
-    roomy.add dst
-    dst = move(roomy)
-
-template writeAt(w: var PdfWriter, at: PdfRef, room: int, body: untyped) =
-  # Wraps what `body` appends to the pending bytes as the object reserved as `at`. When
-  # `body` raises PdfValueError, those bytes are as before and the reservation stays open.
+template writeAt(w: var PdfWriter, at: PdfRef, body: untyped) =
+  # Notes where the object reserved as `at` starts, which `body` appends to the pending
+  # bytes. When `body` raises PdfValueError, the reservation stays open.
   # Keep the writer-state diagnostics even if the reservation is invalid.
   w.requireOpen()
   doAssert w.allocated(at), "unreserved PDF object"
   let index = at.num - 1
   doAssert w.offsets[index] == Reserved, "PDF object already written"
   let start = w.pending.len
-  w.pending.makeRoom(room)
-  w.pending.add $at.num & " 0 obj\n"
-  try:
-    body
-  except PdfValueError:
-    w.pending.setLen(start)
-    raise
-  w.pending.add "\nendobj\n"
+  body
   w.offsets[index] = w.taken + start
 
 template addReserved(w: var PdfWriter, r: PdfRef, body: untyped) =
@@ -103,20 +82,16 @@ proc put*(w: var PdfWriter, at: PdfRef, dict: PdfDict, data: openArray[char]) =
   ## Room for the data and 1,024 bytes is set aside first, so writing needs memory for
   ## one copy of the data while all the other bytes of the object fit in that margin.
   ## Pending bytes grow by half.
-  w.writeAt(at, data.len + StreamMargin):
-    # addPdf validates a stream's header before appending its data to pending.
-    w.pending.addPdf(dict, data)
+  w.writeAt(at):
+    w.pending.addIndirect(at, dict, data)
 
 proc put*(w: var PdfWriter, at: PdfRef, o: PdfObject) =
   ## Writes a reserved object. An invalid or reused reservation or writing
   ## after `finish` is a programming error. A `PdfValueError` from serialization
   ## leaves the reservation open. A stream is written as by the `put` that
   ## borrows its data.
-  if o.kind == pkStream:
-    w.put(at, o.streamDict, o.streamData)
-  else:
-    w.writeAt(at, 0):
-      w.pending.addPdf(o)
+  w.writeAt(at):
+    w.pending.addIndirect(at, o)
 
 proc add*(w: var PdfWriter, o: PdfObject): PdfRef =
   ## Reserves and writes an object. On `PdfValueError` the number remains
@@ -157,11 +132,7 @@ proc finish*(w: var PdfWriter, root: PdfRef, info = PdfRef(), id = none(PdfFileI
   ## empty half. Only `take` may follow success.
   w.requireOpen()
   for i, offset in w.offsets:
-    if offset == Reserved:
-      raise newException(PdfValueError, "unwritten PDF object " & $(i + 1))
-    if offset > MaxOffset:
-      raise
-        newException(PdfValueError, "PDF object offset exceeds ten digits: " & $offset)
+    requireRow(i + 1, offset)
   if not w.allocated(root) or (info.num != 0 and not w.allocated(info)):
     raise newException(PdfValueError, "unknown PDF trailer reference")
   if id.isSome:
@@ -172,10 +143,10 @@ proc finish*(w: var PdfWriter, root: PdfRef, info = PdfRef(), id = none(PdfFileI
   let
     size = w.offsets.len + 1
     start = w.taken + w.pending.len
-  w.pending.add "xref\n0 " & $size & "\n0000000000 65535 f \n"
+  w.pending.addTableStart()
+  w.pending.addSubsection(0, size)
+  w.pending.addRow(0, 65535, 'f')
   for offset in w.offsets:
-    w.pending.add align($offset, 10, '0')
-    w.pending.add " 00000 n \n"
-  w.pending.add "trailer\n" & trailerDict(size, root, info, id)
-  w.pending.add "\nstartxref\n" & $start & "\n%%EOF\n"
+    w.pending.addRow(offset)
+  w.pending.addTableEnd(trailerDict(size, root, info, id), start)
   w.finished = true

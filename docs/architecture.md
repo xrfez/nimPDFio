@@ -14,6 +14,7 @@ modules; a module it does not name is shared.
 - Writers can use shared modules and other writers. Readers can use shared modules and other readers.
 - Only the root module and modules in `edit/` may import both sides. The root only re-exports APIs.
   Only the root and tests may import `edit/`. The root does not yet.
+  Only the root and tests may import `edit/`.
 - Optional modules may use shared modules and at most one side. The root never imports them.
 
 ## Modules
@@ -85,6 +86,7 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5 and SHA-2 from checks
 ### Writing
 
 - `src/nimPDFio/serialize.nim` turns a PDF object into file bytes.
+- `src/nimPDFio/write/filelines.nim` frames objects and forms the lines of a cross-reference table, for a new file and an update.
 - `src/nimPDFio/filewriter.nim` writes indirect objects and the cross-reference table.
 - `src/nimPDFio/write/fontface.nim` reads TrueType font files and measures text in them.
 - `src/nimPDFio/write/fontobjects.nim` describes the letters used of a font file as PDF font objects.
@@ -151,3 +153,4 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5 and SHA-2 from checks
 - `tools/bench.nim`: Linux benchmark for `nim bench [job substring]`: each job beside the call of qpdf or MuPDF that does the same work, and its Callgrind instructions, when they are installed.
 - `tools/benchfiles.nim`: deterministic report, map and small-object PDF fixtures for the benchmark.
 - `tools/benchlist.js`: MuPDF's side of the drawing jobs, for `mutool run`.
+- `src/nimPDFio/edit/update.nim` writes new and changed objects behind the bytes of a file.
