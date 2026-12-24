@@ -2,10 +2,7 @@
 ## the cap, a status that agrees with the input, and a decoded result that survives being
 ## encoded again.
 ##
-## Build with Clang, --noMain:on, --panics:on, -d:noSignalHandler, -d:useMalloc,
-## and -fsanitize=fuzzer,address,undefined in both --passC and --passL.
-## For seed generation, use a normal Nim C build with -d:fuzzSeeds.
-## Run the seed generator with a corpus directory.
+## Build and run it with `nim fuzz fcodec`.
 
 import std/[assertions, sequtils, strutils]
 import nimPDFio/limits

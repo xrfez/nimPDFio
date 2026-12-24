@@ -1,10 +1,7 @@
 ## Reads the maps of a page whose entries and objects the fuzzer writes.
 ##
-## Build with Clang, -d:release, --noMain:on, --panics:on, -d:noSignalHandler, -d:useMalloc,
-## and -fsanitize=fuzzer,address,undefined in both --passC and --passL.
-## For seed generation, use a normal Nim C build with -d:fuzzSeeds.
-## Run the seed generator with a corpus directory.
-## Run with -max_len=4096 -timeout=5.
+## Build and run it with `nim fuzz fdocmap`.
+## Fuzz settings: release, max_len=4096, timeout=5
 
 import std/[math, options, sequtils, strutils]
 import nimPDFio/[limits, mapposition, objects, reader]

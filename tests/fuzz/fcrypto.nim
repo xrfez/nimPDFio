@@ -1,10 +1,8 @@
 ## Checks the arithmetic of protected files on arbitrary bytes: only the errors it documents, a
 ## status that agrees with the input, and data that survives being encrypted and decrypted.
 ##
-## Build with Clang, --noMain:on, --panics:on, -d:noSignalHandler, -d:useMalloc,
-## and -fsanitize=fuzzer,address,undefined in both --passC and --passL.
-## The seeds are the files of tests/tcryptostandard.nim: build that with -d:fuzzSeeds and run it
-## with a corpus directory.
+## Build and run it with `nim fuzz fcrypto`.
+## The seeds are made from the samples of tests/tcryptostandard.nim.
 
 import std/[assertions, hashes, importutils, options]
 import nimPDFio/[limits, objects]

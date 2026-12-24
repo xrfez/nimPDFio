@@ -1,9 +1,6 @@
 ## Checks object parsing and the stability of the writer's representation.
 ##
-## Build with Clang, --noMain:on, --panics:on, -d:noSignalHandler, -d:useMalloc,
-## and -fsanitize=fuzzer,address,undefined in both --passC and --passL.
-## For seed generation, use a normal Nim C build with -d:fuzzSeeds.
-## Run the seed generator with a corpus directory.
+## Build and run it with `nim fuzz fobject`.
 
 import std/assertions
 import nimPDFio/[objects, parser, serialize]

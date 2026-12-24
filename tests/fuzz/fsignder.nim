@@ -2,10 +2,7 @@
 ## parents, and that a value called strict DER, written again from what was read, gives the same
 ## bytes.
 ##
-## Build with Clang, --noMain:on, --panics:on, -d:noSignalHandler, -d:useMalloc,
-## and -fsanitize=fuzzer,address,undefined in both --passC and --passL.
-## For seed generation, use a normal Nim C build with -d:fuzzSeeds.
-## Run the seed generator with a corpus directory.
+## Build and run it with `nim fuzz fsignder`.
 
 import std/[assertions, options, strutils, times, unicode]
 import nimPDFio/crypto/der

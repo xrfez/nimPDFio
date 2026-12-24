@@ -1,10 +1,7 @@
 ## Checks the fax decoder on arbitrary bytes: only the errors it documents, a picture that
 ## fits its own numbers, and the same rows whichever way they are asked for.
 ##
-## Build with Clang, --noMain:on, --panics:on, -d:noSignalHandler, -d:useMalloc,
-## and -fsanitize=fuzzer,address,undefined in both --passC and --passL.
-## For seed generation, use a normal Nim C build with -d:fuzzSeeds.
-## Run the seed generator with a corpus directory.
+## Build and run it with `nim fuzz fccitt`.
 
 import std/[assertions, strutils]
 import nimPDFio/[limits, objects]

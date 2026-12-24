@@ -1,7 +1,8 @@
 ## Checks font subsets: the file must be well formed, and must draw the glyphs as the whole
 ## font does.
 ##
-## Build and seed it as `ffontsfnt.nim` says.
+## Build and run it with `nim fuzz ffontsubset`.
+## Its seeds are fonts built as `ffontsfnt.nim` builds its own.
 
 import std/assertions
 import nimPDFio/[geometry, limits, objects]

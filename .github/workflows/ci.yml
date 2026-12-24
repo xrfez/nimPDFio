@@ -54,6 +54,20 @@ jobs:
       - name: Docs build
         run: nim docs
 
+  fuzz:                               # every target still builds, and runs briefly
+    if: ${{ !github.event.repository.private }}   # free on public repositories only
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jiro4989/setup-nim-action@v2
+        with: { nim-version: '2.4.2' }
+      # Safe here: CI has no bind-mounted sibling repositories.
+      - name: Fetch dependencies
+        run: if [ "$(jq '.items | length' atlas.lock)" -gt 0 ]; then atlas rep atlas.lock; fi
+      - run: nim depsCheck
+      - run: nim fuzzAll 10
+
   windows-tests:
     if: ${{ !github.event.repository.private }}   # free on public repositories only
     runs-on: windows-latest

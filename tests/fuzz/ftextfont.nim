@@ -1,10 +1,7 @@
 ## Loads the font in a file whose objects the fuzzer writes, and asks it about every code.
 ##
-## Build with Clang, -d:release, --noMain:on, --panics:on, -d:noSignalHandler, -d:useMalloc,
-## and -fsanitize=fuzzer,address,undefined in both --passC and --passL.
-## For seed generation, use a normal Nim C build with -d:fuzzSeeds.
-## Run the seed generator with a corpus directory.
-## Run with -max_len=4096 -timeout=5.
+## Build and run it with `nim fuzz ftextfont`.
+## Fuzz settings: release, max_len=4096, timeout=5
 
 import std/[assertions, math, options, strutils, unicode]
 import nimPDFio/[limits, objects, reader]
