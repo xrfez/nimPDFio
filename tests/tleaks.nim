@@ -1,4 +1,5 @@
-## Nothing stays in memory when an error ends the reading of a value and the caller goes on.
+## Nothing stays in memory when the reading of a value ends early, by an error or because
+## another value takes its place, and the caller goes on.
 ##
 ## Nim 2.4.2 loses what a call had put into its result when the call stands in the condition
 ## of a `while` and raises. `readTable` in xref.nim held such a call: with `nextToken` back in
@@ -8,18 +9,31 @@
 ## raises. With `rebuildTable` called in the branches of `openPdf`, scanRefused fails, and with
 ## `readHeader` called again in the branch of `findBody`, entryThatStaysWrong does.
 ##
+## Nor does it free what `result` holds already when `return value` gives another value, or the
+## copied key of `table[key] = value` when the call for the value raises. Each was put back
+## alone: with `return found` in `findByType` of doc/catalog.nim, catalogAfterAnother fails;
+## with `return @[]` in `initColorKey` of paint/images.nim, keyThatHidesNothing; with the call
+## in the assignment of `stateChange`, `colourSpace`, `placed` or `font` of draw/resources.nim,
+## resourceBeyondALimit, which names the kind of resource.
+##
 ## The other blocks passed before these were mended, and guard the other places where a value
 ## breaks off.
+##
+## With `-d:useMalloc`, as under AddressSanitizer, `getOccupiedMem` is always 0: there the
+## numbers here prove nothing, and only the sanitizer's own search for leaks does.
 
 import std/[assertions, strutils]
 import nimPDFio/[lexer, limits, objects, parser, reader, textstring, xref]
 import nimPDFio/codecs/[ascii, lzw, predictor, runlength]
 import nimPDFio/crypto/der
+import nimPDFio/doc/catalog
+import nimPDFio/draw/resources
 import nimPDFio/fonts/[cff, cmap, sfnt, type1]
-import nimPDFio/images/png
-import nimPDFio/paint/calculator
+import nimPDFio/images/[png, raw]
+import nimPDFio/paint/[calculator, color, images]
 import nimPDFio/read/xrefstream
 import ./fuzz/fopen
+from ./fuzz/fdocpages import fileOf
 
 const
   Rounds = 200
@@ -39,6 +53,10 @@ proc grownBy(action: proc()): int =
   GC_fullCollect()
   result = getOccupiedMem() - before
 
+proc leavesNothing(name: string, action: proc()) =
+  let grown = grownBy(action)
+  doAssert grown < Rounds, name & " left " & $grown & " bytes"
+
 template keepsNothing(name: string, body: untyped) =
   ## `body` must raise a PDF error each time, and leave less than a byte a time.
   block:
@@ -50,8 +68,11 @@ template keepsNothing(name: string, body: untyped) =
         isRefused = true
       doAssert isRefused, name & " was not refused"
 
-    let grown = grownBy(refused)
-    doAssert grown < Rounds, name & " left " & $grown & " bytes"
+    leavesNothing(name, refused)
+
+proc parsed(text: string): PdfObject =
+  var pos = 0
+  result = parseObject(text.toOpenArrayByte(0, text.high), pos)
 
 func tableWith(rows: string): string =
   ## A file with one object, whose table holds `rows`.
@@ -61,6 +82,11 @@ func tableWith(rows: string): string =
 const
   Row = "0 1\n0000000000 65535 f \n"
   BrokenTokens = ["(" & Long, "<" & Long & "x", "/" & Long.repeat(4), "/a#", "1" & Long]
+
+when not defined(useMalloc):
+  block memoryIsCounted:
+    let held = newString(Rounds)
+    doAssert getOccupiedMem() > held.high, "this build does not count its memory"
 
 block tokensOfTheTable:
   for token in BrokenTokens:
@@ -73,12 +99,9 @@ block openedAllTheSame:
   # The scan finds the object. The error of the table stops in the reader.
   for token in BrokenTokens:
     let file = tableWith(Row & token)
-    let grown = grownBy(
-      proc() =
-        var r = openPdf(file)
-        doAssert r.load(PdfRef(num: 1)) == toPdf("one")
-    )
-    doAssert grown < Rounds, token.substr(0, 9) & " left " & $grown & " bytes"
+    leavesNothing(token.substr(0, 9)) do():
+      var r = openPdf(file)
+      doAssert r.load(PdfRef(num: 1)) == toPdf("one")
 
 block scanRefused:
   # The table cannot be read, and the scan raises an error of its own, or finds nothing.
@@ -113,16 +136,104 @@ block entryThatStaysWrong:
     discard r.load(PdfRef(num: 1))
 
 block seedsCutShort:
-  # Every way that a small file can break off, opened and all its objects loaded.
+  # Each small file cut at up to ten lengths, evenly spread, opened and all its objects
+  # loaded.
   for seed in openSeeds():
-    let grown = grownBy(
-      proc() =
-        var size = 0
-        while size < seed.len:
-          checkOpen(seed.substr(0, size))
-          size += seed.len div 10 + 1
+    leavesNothing("a cut file") do():
+      var size = 0
+      while size < seed.len:
+        checkOpen(seed.substr(0, size))
+        size += seed.len div 10 + 1
+
+block signAfterAnObject:
+  # The object is read whole, and then the token after it breaks off or is a stray one.
+  const Id = PdfRef(num: 1)
+  for tail in ["(" & Long, "<" & Long & "x", "/a#", ")", "2 0 R]"]:
+    let
+      whole = "<</A(" & Long & ")>>" & tail
+      file = fileOf([whole, "<</Length 1 0 R>>stream\nabc\nendstream"])
+    for limits in [PdfLimits(), PdfLimits(maxCachedBytes: 0)]:
+      proc read(what: string, action: proc(r: var PdfReader)) =
+        leavesNothing(what & " before " & tail.substr(0, 9)) do():
+          var r = openPdf(file, limits)
+          try:
+            r.action()
+          except PdfSyntaxError:
+            discard
+
+      read("load") do(r: var PdfReader):
+        discard r.load(Id)
+      read("lookUp") do(r: var PdfReader):
+        discard r.lookUp(toPdf(Id))
+      read("resolve") do(r: var PdfReader):
+        discard r.resolve(toPdf(Id))
+      read("streamPlace") do(r: var PdfReader):
+        discard r.streamPlace(Id)
+      read("the length of a stream") do(r: var PdfReader):
+        discard r.load(PdfRef(num: 2))
+      read("the search for the catalog") do(r: var PdfReader):
+        discard r.catalog
+
+block catalogAfterAnother:
+  # The trailer leads to no catalog. The search goes from the last object to the first, and
+  # one whose pages are found takes the place of one without.
+  const File = fileOf(
+    [
+      "null", "<</Kids[]/Count 0>>", "<</Type/Catalog/Pages 2 0 R>>",
+      "<</Type/Catalog/Pages 9 0 R>>",
+    ]
+  )
+  leavesNothing("the search for the catalog") do():
+    var r = openPdf(File)
+    doAssert r.catalog.id.num == 3
+
+block resourceBeyondALimit:
+  # The name is new, and what it stands for leads to more values than a page may have.
+  const
+    Limits = PdfLimits(maxResourceValues: 20)
+    Bodies =
+      ["[" & repeat("0 ", 40) & "]", "<</Subtype 1 0 R/Length 0>>stream\n\nendstream"]
+  let
+    file = fileOf(Bodies)
+    name = repeat("ab", Rounds) # Made at run time, as a constant is never copied.
+  proc entry(kind, value: string): PdfDict =
+    var names = PdfDict()
+    names[name] = parsed(value)
+    result = PdfDict()
+    result[kind] = toPdf(names)
+
+  template refuses(kind, value: string, body: untyped) =
+    let dict = entry(kind, value)
+    keepsNothing(kind):
+      var
+        r {.inject.} = openPdf(file, Limits)
+        res {.inject.} = initResources(dict)
+      body
+
+  refuses("ExtGState", "<</LW 1 0 R>>"):
+    discard res.stateChange(r, name)
+  refuses("ColorSpace", "1 0 R"):
+    discard res.colourSpace(r, name)
+  refuses("XObject", "2 0 R"):
+    discard res.placed(r, name)
+  refuses("Font", "1 0 R"):
+    var fonts = initPageFonts(Limits)
+    discard res.font(r, fonts, name)
+
+block keyThatHidesNothing:
+  # The ranges gathered so far are given up for an empty answer, without an error.
+  leavesNothing("a colour key") do():
+    # The lowest green is above the highest, so that no pixel is left out.
+    let raw = RawImage(
+      width: 1,
+      height: 1,
+      components: 3,
+      bitsPerComponent: 8,
+      samples: "abc",
+      decodedRows: 1,
     )
-    doAssert grown < Rounds, "a cut file left " & $grown & " bytes"
+    doAssert raw.decodeImage(DeviceRgb, [], [0.0, 255.0, 9.0, 1.0, 0.0, 255.0], 9).alpha.len ==
+      0
 
 block tokensAndObjects:
   for text in [

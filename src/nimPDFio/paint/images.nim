@@ -225,7 +225,10 @@ func initColorKey(
       let low = clamp(numbers[i * 2].trunc, 0.0, float64(highest) + 1)
       let high = clamp(numbers[i * 2 + 1].trunc, -1.0, float64(highest))
       if low > high:
-        return @[] # No sample of this component is left out, so no pixel is.
+        # No sample of this component is left out, so no pixel is. Nim 2.4.2 would never
+        # free the ranges so far if `return` gave this value.
+        result = @[]
+        break
       result.add int(low) .. int(high)
   elif numbers.len > 0:
     mends.incl imColorKey

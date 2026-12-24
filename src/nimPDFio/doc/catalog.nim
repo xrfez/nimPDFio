@@ -42,7 +42,9 @@ proc findByType(r: var PdfReader, refs: openArray[PdfRef]): PdfFound =
     let found = PdfFound(id: refs[i], value: r.lookUpAny(toPdf(refs[i])))
     if found.value.kind == pkDict and r.hasType(found.value.dictVal, "Catalog"):
       if r.hasPages(found.value.dictVal):
-        return found
+        # Not `return found`: Nim 2.4.2 would never free the catalog that `result` holds.
+        result = found
+        break
       elif result.value.kind == pkNull:
         result = found
 

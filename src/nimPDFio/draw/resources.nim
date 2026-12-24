@@ -301,11 +301,14 @@ proc stateChange*(res: var Resources, r: var PdfReader, name: string): var State
   ## What the operator `gs` sets with this name. Reads a dictionary once.
   if name notin res.states:
     let value = res.find(r, rkState, name).value
-    res.states[name] =
+    # Read before it is stored, here and below: Nim 2.4.2 never frees the copied name when
+    # the call for the value raises.
+    let change =
       if value.kind == pkDict:
         res.readState(r, value.dictVal)
       else:
         StateChange(faulty: true)
+    res.states[name] = change
   result = res.states.mgetOrPut(name)
 
 func spaceNamed(name: PdfName): ColourSpace =
@@ -333,7 +336,8 @@ proc colourSpace*(res: var Resources, r: var PdfReader, name: string): ColourSpa
   if result == csUnknown:
     res.startOver(r)
     if name notin res.spaces:
-      res.spaces[name] = res.readSpace(r, res.find(r, rkColourSpace, name).value)
+      let space = res.readSpace(r, res.find(r, rkColourSpace, name).value)
+      res.spaces[name] = space
     result = res.spaces.getOrDefault(name)
 
 proc readObjectKind(
@@ -355,8 +359,8 @@ proc placed*(res: var Resources, r: var PdfReader, name: string): PlacedObject =
   ## What the operator `Do` places with this name.
   if name notin res.objects:
     let found = res.find(r, rkObject, name)
-    res.objects[name] =
-      PlacedObject(kind: res.readObjectKind(r, found.value), id: found.id)
+    let kind = res.readObjectKind(r, found.value)
+    res.objects[name] = PlacedObject(kind: kind, id: found.id)
   result = res.objects.getOrDefault(name)
 
 proc mark*(res: var Resources, r: var PdfReader, name: string): var LayerMark =
@@ -417,5 +421,6 @@ proc font*(
   ## name leads to is looked up once and a font is loaded once, also one that cannot be
   ## loaded.
   if name notin res.fonts:
-    res.fonts[name] = res.findFont(r, fonts, name)
+    let index = res.findFont(r, fonts, name)
+    res.fonts[name] = index
   result = res.fonts.getOrDefault(name)
