@@ -17,7 +17,7 @@
 ##   not hide what follows it.
 ## The programs themselves are not run or checked either.
 
-import std/[algorithm, options, tables]
+import std/[algorithm, options, strutils, tables]
 import ../[geometry, limits]
 import ./[cffdata, encodings, type1scan]
 
@@ -150,30 +150,18 @@ proc joinDigits(text: var string, start: int) =
 
 proc findEncrypted(s: var Scanner): Slice[int] =
   ## Returns where the words `currentfile eexec` stand, and moves behind them. A pair inside
-  ## a string or a procedure is not the font's. A group that does not end before the last pair
-  ## does not hide it: cipher text can hold a `)` or `}` that is not the group's end.
-  let start = s.pos
-  var bound = -1
+  ## a string or a procedure is not the font's. A group that does not end before the last
+  ## "eexec" does not hide it: cipher text can hold a `)` or `}` that is not the group's end.
+  # Looked for in the bytes, not in the tokens: those behind a `%` in a string are no comment.
+  let bound = s.text.rfind("eexec")
+  result = NoBytes
   var before = s.next
-  while before.kind != tkEnd:
+  while before.kind != tkEnd and result.len == 0:
+    s.skipGroup(before, bound)
     let token = s.next
     if s.isWord(before, "currentfile") and s.isWord(token, "eexec"):
-      bound = before.start
+      result = before.start .. token.bytes.b
     before = token
-  s.moveTo(start, s.stop)
-  result = NoBytes
-  if bound >= 0:
-    before = s.next
-    while before.kind != tkEnd and result.len == 0:
-      if before.start < bound:
-        if s.isMark(before, '('):
-          s.skipGroup(before, bound)
-        elif s.isMark(before, '{'):
-          s.skipGroup(before, bound)
-      let token = s.next
-      if s.isWord(before, "currentfile") and s.isWord(token, "eexec"):
-        result = before.start .. token.bytes.b
-      before = token
   if result.len == 0:
     raise syntaxError(s.pos, "Type 1 font without eexec")
 
@@ -282,6 +270,13 @@ func expertNames(): CodeNames =
 proc setName(names: var CodeNames, code: int, name: string) =
   names[code] = if name == Notdef: "" else: name
 
+proc passGroup(s: var Scanner, token: Token): bool =
+  ## Moves past the string or the procedure that begins with `token`. Returns false when it
+  ## begins none, or one that does not end.
+  let start = s.pos
+  s.skipGroup token
+  result = s.pos > start
+
 proc readCode(s: var Scanner, names: var CodeNames, count: int): bool =
   ## Reads the rest of `dup 65 /A put`. Returns whether it is sound.
   let codeToken = s.next
@@ -321,24 +316,20 @@ proc readCodes(s: var Scanner, names: var CodeNames, count: int): bool =
     of tkName:
       result = false
     of tkMark:
-      result = result and s.isMark(token, '{')
-      s.skipGroup token
+      if not s.passGroup(token) or not s.isMark(token, '{'):
+        result = false
 
 proc readNameList(s: var Scanner, names: var CodeNames): bool =
   ## Reads the rest of `[/.notdef /A]`. Returns whether it is sound. A name inside a string
-  ## or a procedure is not a code.
+  ## or a procedure is not a code. One that never ends is damage, and hides no name.
   result = true
   var code = 0
   var token = s.next
   while token.kind != tkEnd and not s.isMark(token, ']') and not s.isWord(token, "def"):
-    if s.isMark(token, '('):
-      s.skipGroup token
-    elif s.isMark(token, '{'):
-      s.skipGroup token
-    elif token.kind == tkName and code < names.len:
+    if token.kind == tkName and code < names.len:
       names.setName(code, s[token])
       inc code
-    else:
+    elif not s.passGroup(token):
       result = false
     token = s.next
   result = result and s.isMark(token, ']')
