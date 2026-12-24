@@ -2,6 +2,8 @@
 ## numeric conversion, delimiter, string termination, or byte validation checks breaks these cases.
 ## So does counting the vertical tab as white space, raising for an integer outside int64, or
 ## leaving its token unmarked. A name with `#00` was refused, and its token must be marked.
+## stringBytes: `readStringBytes` did not exist. Without its check of the first bytes, its
+## emptied buffer or its own cursor the block fails.
 
 import std/[assertions, strutils]
 import nimPDFio/[lexer, limits, objects]
@@ -144,3 +146,29 @@ block referenceLookahead:
     pos = 0
     doAssert referenceTail(text.toOpenArrayByte(0, text.high), pos).kind == tkEof
     doAssert pos == 0
+
+block stringBytes:
+  var bytes = @[1'u8]
+  for data in ["(a\\(b(\\101\\\r\n)\r)c", "<41 4>41", "()A", "<>A"]:
+    var pos, tokenPos = 0
+    let expected = nextToken(data.toOpenArrayByte(0, data.high), tokenPos).text
+    doAssert readStringBytes(data.toOpenArrayByte(0, data.high), pos, bytes), data
+    doAssert bytes == @(expected.toOpenArrayByte(0, expected.high)), data
+    doAssert pos == tokenPos, data
+  for data in ["<</A 1>>", "[(A)]", " (A)", "/A", "1", ""]:
+    var pos = 0
+    bytes = @[1'u8]
+    doAssert not readStringBytes(data.toOpenArrayByte(0, data.high), pos, bytes), data
+    doAssert pos == 0 and bytes.len == 0, data
+  for data in ["(A", "(A\\", "<41", "<4G>"]:
+    var pos = 0
+    doAssertRaises(PdfSyntaxError):
+      discard readStringBytes(data.toOpenArrayByte(0, data.high), pos, bytes)
+    doAssert pos == 0, data
+  for data in ["(abc)", "<616263>", "<61626>"]:
+    var pos = 0
+    doAssertRaises(PdfLimitError):
+      discard readStringBytes(
+        data.toOpenArrayByte(0, data.high), pos, bytes, PdfLimits(maxStringBytes: 2)
+      )
+    doAssert pos == 0, data

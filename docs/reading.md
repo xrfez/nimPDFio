@@ -255,6 +255,7 @@ Use `nimPDFio/lexer` to read PDF tokens from a byte array. `nextToken` skips
 white space and comments, returns the token's starting byte offset, and
 advances the cursor past the token. At the end it returns `tkEof`.
 Keywords keep their spelling. Names and strings contain decoded bytes.
+`readStringBytes` reads one string into a buffer of the caller's, which it uses again.
 An integer outside the range of `int64` becomes a `tkReal` token with
 `beyondInt64` set. The vertical tab is not white space in PDF, so it is part of
 the name or keyword it stands in.
