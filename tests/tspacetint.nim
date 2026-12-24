@@ -196,12 +196,11 @@ block otherSpots:
   doAssert res.readSpace(r, parsed("8 0 R")).screen == Shown
 
 block notReadYet:
-  # By their names, wherever they stand.
-  for kind in ["Indexed", "DeviceN"]:
-    let value = "[/" & kind & " 5]"
-    doAssert told(spot(value, Legend)) == "unsupported " & kind
-    doAssert told(spot("1 0 R", Legend), [value]) == "unsupported " & kind
-    doAssert told(spot(spot(value, Legend), Legend)) == "unsupported " & kind
+  # By its name, wherever it stands.
+  const Palette = "[/Indexed 5]"
+  doAssert told(spot(Palette, Legend)) == "unsupported Indexed"
+  doAssert told(spot("1 0 R", Legend), [Palette]) == "unsupported Indexed"
+  doAssert told(spot(spot(Palette, Legend), Legend)) == "unsupported Indexed"
 
 block alternateOfNoUse:
   # A pattern is not "unsupported Pattern", which says that the space itself is one.

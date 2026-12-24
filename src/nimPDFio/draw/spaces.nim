@@ -1,13 +1,13 @@
 ## Turns a colour space as a file writes it, by name or as an array, into a `ColorSpace`.
 
-import std/options
+import std/[options, sequtils]
 import ../[limits, objects, reader]
 import ../paint/spacecache
 from ../xref import refuse
 from ../paint/color import
-  ColorSpace, DeviceCmyk, DeviceGray, DeviceRgb, MaxTintDepth, colorantUse, cuNone,
-  initCalGray, initCalRgb, initLab, initTintSpace, mends
-from ../paint/functions import isApproximated
+  ColorSpace, DeviceCmyk, DeviceGray, DeviceRgb, MaxColorants, MaxTintDepth,
+  colorantUse, cuNone, initCalGray, initCalRgb, initLab, initTintSpace, mends
+from ../paint/functions import isApproximated, parseFunction
 from ./functionreader import readFunction
 from ./resources import
   Resources, budget, entry, follow, keepOwn, lookUps, number, ownSpace, rkColourSpace,
@@ -40,7 +40,7 @@ func value*(s: Space): lent ColorSpace {.inline.} =
   s.model[]
 
 func paints*(s: Space): bool {.inline.} =
-  ## Whether a mark in a colour of this space shows. False for the ink called None alone.
+  ## Whether a mark in a colour of this space shows. False when all its inks are called None.
   s.value.colorantUse != cuNone
 
 func initSpace(value: sink ColorSpace, adjusted: bool): Space =
@@ -230,7 +230,7 @@ proc build(
 proc readAlternate(
     res: var Resources, r: var PdfReader, spec: sink PdfObject, way: seq[PdfObject]
 ): Space =
-  ## Reads the alternate space of a spot colour. `way` holds the alternate spaces passed
+  ## Reads the alternate space of a tint space. `way` holds the alternate spaces passed
   ## before it, with null for an array in place, which cannot lead back to itself.
   let place =
     if spec.kind in {pkName, pkRef}:
@@ -242,44 +242,72 @@ proc readAlternate(
   var walk = NameWalk()
   let definition = res.define(r, spec, walk)
   if definition.family == "Pattern":
-    # `refuse` would tell the caller that the spot colour is itself a pattern.
+    # `refuse` would tell the caller that the tint space is itself a pattern.
     raise spaceError("PDF colour space has a pattern as its alternate space")
   result = res.build(r, definition, way & place)
   result.adjusted = result.adjusted or walk.adjusted
 
-proc unpaintedInk(res: Resources, r: var PdfReader): ColorSpace =
-  ## Stands for the ink None, whose colour nobody sees.
-  var tint = PdfDict()
-  tint["FunctionType"] = toPdf(2)
-  tint["Domain"] = toPdf(@[toPdf(0), toPdf(1)])
-  tint["N"] = toPdf(1)
-  result = initTintSpace(@["None"], DeviceGray, r.readFunction(res.budget, toPdf(tint)))
+proc unpaintedInks(names: sink seq[string]): ColorSpace =
+  ## Stands for inks that are all called None, whose colour nobody sees.
+  proc noObject(target: PdfRef): PdfObject {.gcsafe, raises: [PdfError].} =
+    toPdf()
 
-proc readSpot(
+  let unit = @[toPdf(0), toPdf(1)]
+  var tint = PdfDict()
+  # Only a calculator takes any number of inputs. This one gives the last of them.
+  tint["FunctionType"] = toPdf(4)
+  tint["Domain"] = toPdf(cycle(unit, names.len))
+  tint["Range"] = toPdf(unit)
+  result = initTintSpace(names, DeviceGray, parseFunction(toPdf(tint, "{}"), noObject))
+
+proc inkNames(
+    res: Resources, r: var PdfReader, family: string, entry: sink PdfObject
+): seq[string] =
+  ## The inks of a tint space: a single name for Separation, a list for DeviceN.
+  var
+    value = res.follow(r, entry)
+    names: seq[PdfObject] = @[]
+  if family == "DeviceN" and value.kind == pkArray:
+    names = move(value.arrayVal)
+  elif family == "Separation" and value.kind == pkName:
+    names = @[move(value)]
+  if names.len == 0:
+    raise spaceError("PDF colour space /" & family & " names no ink")
+  # `initTintSpace` checks this, too, but only after everything has been read.
+  if names.len > MaxColorants:
+    raise limitError("maxColorants")
+  result = @[]
+  for element in names:
+    let name = res.follow(r, element)
+    if name.kind != pkName:
+      raise spaceError("PDF colour space /" & family & " has an ink without a name")
+    result.add string(name.nameVal)
+
+proc readTint(
     res: var Resources,
     r: var PdfReader,
     definition: sink Definition,
     way: seq[PdfObject],
 ): Space =
-  ## Reads `[/Separation name alternate function]`. `way` holds the alternate spaces that
-  ## led here and is empty for a space that is chosen itself.
+  ## Reads `[/Separation name alternate function]` or `[/DeviceN names alternate function
+  ## attributes]`, whose attributes are not needed and not looked at. `way` holds the
+  ## alternate spaces that led here and is empty for a space that is chosen itself.
   if way.len >= MaxTintDepth:
     raise limitError("maxTintDepth")
   if definition.parts.len < 4:
-    raise spaceError("PDF colour space /Separation has fewer than four entries")
-  let name = res.part(r, definition, 1)
-  if name.kind != pkName:
-    raise spaceError("PDF colour space /Separation names no ink")
-  let ink = string(name.nameVal)
-  if ink == "None" and way.len == 0:
-    result = initSpace(res.unpaintedInk(r), adjusted = false)
+    raise spaceError(
+      "PDF colour space /" & definition.family & " has fewer than four entries"
+    )
+  # Each part can be large, so that it is moved.
+  let inks = res.inkNames(r, definition.family, move(definition.parts[1]))
+  if way.len == 0 and inks.allIt(it == "None"):
+    result = initSpace(unpaintedInks(inks), adjusted = false)
   else:
-    # Both can be large, so that they are moved.
     var alternate = res.readAlternate(r, move(definition.parts[2]), way)
     let
       tint = r.readFunction(res.budget, move(definition.parts[3]))
       isApproximated = tint.isApproximated
-    var space = initTintSpace(@[ink], move(alternate.model[]), tint)
+    var space = initTintSpace(inks, move(alternate.model[]), tint)
     let adjusted = alternate.adjusted or isApproximated or space.mends != {}
     result = initSpace(move(space), adjusted)
 
@@ -289,7 +317,7 @@ proc build(
     definition: sink Definition,
     way: seq[PdfObject] = @[],
 ): Space =
-  ## Makes the space. `way` is that of `readSpot`.
+  ## Makes the space. `way` is that of `readTint`.
   case definition.family
   of DeviceNames:
     result = initSpace(deviceSpace(definition.family), definition.adjusted)
@@ -297,9 +325,9 @@ proc build(
     result = res.readProfiled(r, definition)
   of CalibratedNames:
     result = res.readCalibrated(r, definition)
-  of "Separation":
-    result = res.readSpot(r, definition, way)
-  of "Pattern", "Indexed", "DeviceN":
+  of "Separation", "DeviceN":
+    result = res.readTint(r, definition, way)
+  of "Pattern", "Indexed":
     refuse(definition.family)
   else:
     raise spaceError("PDF has no colour space of the kind /" & definition.family)
@@ -392,12 +420,14 @@ proc readSpace*(res: var Resources, r: var PdfReader, spec: PdfObject): Space =
   ## missing or of no use and became that of sRGB, or was scaled to a Y of 1, and when an
   ## array holds more numbers than are used. `/BlackPoint` is not looked at.
   ##
-  ## A spot colour (Separation) is converted by its function to its alternate space, which
-  ## can be any space read here, another spot colour up to `MaxTintDepth` of them in a row
-  ## included. It is `adjusted` when the alternate is, when the function takes or gives
-  ## another count of numbers than it should, and when the function is approximated. The ink
-  ## All is one like any other. That called None does not paint, see `paints`: its alternate
-  ## and its function are not looked at, unless it is the alternate of another one.
+  ## A spot colour (Separation) or a mix of up to `MaxColorants` inks (DeviceN) is converted
+  ## by its function to its alternate space, which can be any space read here, up to
+  ## `MaxTintDepth` spot colours and mixes in a row included. It is `adjusted` when the
+  ## alternate is, when the function takes or gives another count of numbers than it should,
+  ## and when the function is approximated. The attributes of DeviceN are not looked at.
+  ## The ink All is one like any other, and so is None among others. A space whose inks are
+  ## all called None does not paint, see `paints`: its alternate and its function are not
+  ## looked at, unless it is itself the alternate of another one.
   ##
   ## A space that a reference leads to, errors included, is kept in the reader within
   ## `maxCachedBytes`, for the whole file. One that stands in `res`, or uses its names, is
@@ -410,11 +440,12 @@ proc readSpace*(res: var Resources, r: var PdfReader, spec: PdfObject): Space =
   ##
   ## Raises `PdfUnsupportedError` for a kind that is not read yet: its `feature` is the
   ## name of the kind, "Pattern" for a pattern. Raises `PdfSyntaxError` when `spec` leads to
-  ## no colour space, and for a spot colour without a name, or whose alternate space is a
-  ## pattern or leads back to itself. For any other fault of an alternate space it raises
-  ## as for a space that is chosen, and for one of a function like `readFunction`. Raises
-  ## `PdfLimitError` past `maxReferenceHops`, `maxResourceValues`, `maxColourBytes` or
-  ## `MaxTintDepth`. A resource that names another resource counts as a reference.
+  ## no colour space, and for a spot colour or a mix of inks that lacks a name, or whose
+  ## alternate space is a pattern or leads back to itself. For any other fault of an
+  ## alternate space it raises as for a space that is chosen, and for one of a function like
+  ## `readFunction`. Raises `PdfLimitError` past `maxReferenceHops`, `maxResourceValues`,
+  ## `maxColourBytes`, `MaxColorants` or `MaxTintDepth`. A resource that names another
+  ## resource counts as a reference.
   if spec.kind == pkRef or spec.isResourceName:
     result = told(res.choose(r, spec))
   else:

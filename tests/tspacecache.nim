@@ -167,7 +167,7 @@ block aliases:
 
 block refusals:
   const Entries =
-    "/Lost 9 0 R/Number 1 0 R/Kind 2 0 R/Here[/DeviceN]/Pattern1 3 0 R/Far 4 0 R" &
+    "/Lost 9 0 R/Number 1 0 R/Kind 2 0 R/Here[/Indexed]/Pattern1 3 0 R/Far 4 0 R" &
     "/Self/Self/Round 8 0 R/A/B/B/C/C/A"
   var
     r = openPdf(
@@ -181,7 +181,7 @@ block refusals:
     "/Lost": NoSpace,
     "/Number": NoSpace,
     "/Kind": "unsupported Indexed",
-    "/Here": "unsupported DeviceN",
+    "/Here": "unsupported Indexed",
     "/Pattern1": "unsupported Pattern",
     "/Far": "limit maxReferenceHops",
     "/Self": "syntax: PDF colour space /Self refers back to itself",
