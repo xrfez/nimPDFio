@@ -2,15 +2,58 @@
 
 ## Not released yet
 
+### Changed
+
+With `import nimPDFio`:
+
+- Without Nimble, the import also needs the `src` folders of nimJPEGio and checksums on the
+  path. The dependency minimums are nimDeflate 0.5.0 and nimJPEGio 0.3.0, and Nimble also
+  installs checksums, nimcrypto and nim-bearssl.
+- `addPdf` writes a real with every digit that reads back as the same number: `0.1 + 0.2`
+  is `0.30000000000000004`, where 0.1.0 wrote `0.3`. It also writes a real above `1e12`,
+  and a NUL in a name as `#00`; 0.1.0 raised `PdfValueError` for both. Round or check the
+  value yourself where you relied on that.
+- `initPdfWriter` has a new parameter `version` and `PdfWriter.finish` a new parameter `id`.
+  Calls work as before. A proc type that names either signature needs the parameter.
+- A loop over `StandardFont` meets twelve more fonts beside Courier and Courier-Bold, and
+  only in the Courier fonts is every character 0.6 of the size wide.
+
+With a module imported by its own name:
+
+- `nimPDFio/stdfonts.winAnsiBytes` is now `encodedBytes`.
+- `PdfLimits.maxNumberBytes` defaults to 512, not 64. Set it to 64 for the old limit.
+- `nextToken` and `parseObject` keep `#00` in a name, for which 0.1.0 raised
+  `PdfSyntaxError`. `PdfToken.nulInName`, and the `parseObject` overload with a `nulInName`
+  output, tell such a name.
+- `parsePdfDate` raises `PdfSyntaxError` for the year 0, which 0.1.0 read.
+- In `nimPDFio/draw/list`, `DrawList.glyphInfo[glyph.info].outline` takes the place of
+  `Glyph.outline`; `-1` means that there is no outline. `DrawBuilder.addGlyphRun` takes a
+  `GlyphRun` in place of the transform array. Register the font and the glyph information
+  first with `addFont` and `addGlyphInfo`.
+- `initDrawBuilder`'s default `maxClipDepth` is 1024, not 64. Pass 64 for the old limit.
+- `RawImage.status` is a `DecodeStatus` in place of a `RawStatus`: write `dsWhole`, `dsCut`
+  and `dsDamaged` for `rsWhole`, `rsCut` and `rsDamaged`. For a picture over `maxPixels`,
+  `jpegDecode` raises `PdfLimitError`, where 0.1.0 raised plain `PdfError`.
+
+### Fixed
+
+- `parsePdfDate` reads ISO 8601 dates such as `2000-01-02T03:04:05Z`, white space before
+  the date, and a year written as 19 and the years since 1900, as in `19100` for 2000, when
+  all fields through seconds follow. 0.1.0 raised `PdfSyntaxError` for each.
+- `parseCalculator` takes a vertical tab for white space in a PDF calculator function, for
+  which 0.1.0 raised `PdfSyntaxError`.
+
 ### Reading
 
 - Open PDF 1.x and 2.0 from bytes with `openPdf`. Read classic, stream and hybrid
   cross-reference tables, incremental revisions and compressed objects. The reader can
-  rebuild some damaged tables and records repairs in `notes`.
+  rebuild some damaged tables and records repairs in `notes`. `openPdf` refuses encrypted
+  PDFs and some damaged files with compressed objects or cross-reference streams.
 - Inspect page boxes and rotation, catalog and document metadata, named destinations, layer
   trees and visibility rules, and map positions in ISO and TerraGo/OGC form.
 - Unpack Flate streams with predictors, ASCII85, ASCIIHex and RunLength streams. Use
-  `decodedForImage` to get the packed bytes and parameters of a final image filter.
+  `decodedForImage` to get the packed bytes and parameters of a final image filter. Stream
+  reading refuses LZW and external `/F` data.
 - Low-level modules can read standard password encryption dictionaries and decrypt individual
   objects, parse CMS signature data and X.509 certificates, and verify RSA or ECDSA signatures
   with a supplied public key. `openPdf` gives no signature verdict.
@@ -23,69 +66,23 @@
 ### Writing
 
 - Write text with all 14 standard fonts or embed the used glyphs of a TrueType font for
-  searchable and copyable text. `finish` writes the font subsets.
+  searchable and copyable text. `finish` writes the font subsets. TrueType text writing
+  refuses scripts that require right-to-left or contextual shaping, and font embedding
+  refuses CFF outlines.
 - Register pictures with `addJpeg`, `addPng` or `addImage`, then place them with `Content.image`.
   `addImage` accepts grayscale or RGB pixels and a separate alpha plane.
 - Use named paper sizes, `mm`, `inch`, `millimetres`, `inches`, `landscape` and `Content.rotate`.
+- State another version than 1.7 in the header with `initPdfWriter(version = pdf20)`, and
+  give the trailer its `/ID` with the `id` of `PdfWriter.finish`. `addPdf`, `PdfWriter.put`
+  and `PdfWriter.add` take a `PdfDict` with stream bytes that are encoded already.
 - Use `nimPDFio/edit/edit` to change a PDF's objects in memory and `nimPDFio/edit/update` to save
-  changes behind the original bytes of an eligible PDF.
+  changes behind the original bytes of an eligible PDF. Incremental writing refuses protected
+  PDFs, rebuilt tables and files whose newest table is a stream.
 - Give layers with `addLayer(name, visible, locked, parent)` and draw on each inside a
   `Content.layer(handle)` block. A viewer that lists layers lets its user switch each one. The
   list keeps the order of adding, with children below their parent, and may have 64 levels.
 
-### Changed
-
-- The dependency minimums are nimDeflate 0.5.0 and nimJPEGio 0.3.0. Nimble also installs
-  checksums, nimcrypto and nim-bearssl. Without Nimble, `import nimPDFio` also needs the `src`
-  folders of nimJPEGio and checksums on the path.
-- `initPdfWriter()` gains `version: NewFileVersion` with the same `pdf17` default.
-  `PdfWriter.finish` gains an optional `id: Option[PdfFileId]` for the trailer `/ID` and rejects
-  an ID with an empty half. Existing calls work. Update proc types that name the old signatures.
-- `addPdf`, `PdfWriter.put` and `PdfWriter.add` have overloads for a `PdfDict` and borrowed
-  encoded stream bytes. `addPdf` now serializes finite reals with round-trip precision, including
-  magnitudes above `1e12`. A NUL in a name is written as `#00`. Validate or round explicitly if
-  you rely on the old checks or six-decimal rounding.
-- `StandardFont` now includes Helvetica, Times, Symbol and Zapf Dingbats. `Content.text`,
-  `textWidth` and `firstUnencodable` use the selected font's encoding. Use `textWidth` for
-  non-Courier advances. `PdfEncodingError` also covers missing glyphs in a `FontFace`.
-  Direct users of `nimPDFio/stdfonts.winAnsiBytes` should call `encodedBytes` instead.
-- `Content` now tracks images and font files. `fonts` reports standard fonts and `faces`
-  reports font files. `addPage` raises `PdfValueError` for pictures outside its document.
-  `initPdfDocument` applies `compressionLevel` to font files and applicable image data,
-  as well as page content.
-- `PdfLimits.maxNumberBytes` defaults to 512. Set it to 64 to retain the old token limit.
-  `nextToken` and `parseObject` keep `#00` in names. Check `PdfToken.nulInName` or use the
-  `parseObject` overload with a `nulInName` output to detect it.
-- `LayerId`, its `==` and `NoLayer` live in `nimPDFio/layerid` and remain available through
-  `nimPDFio/draw/list`.
-  Use `DrawList.glyphInfo[glyph.info].outline` in place of `Glyph.outline`. Outline `-1`
-  means unavailable. `DrawBuilder.addGlyphRun` takes a `GlyphRun` in place of the transform
-  array. Register the font and glyph information first with `addFont` and `addGlyphInfo`.
-  `Part` and `partItems` also hold Type 3 glyph drawings.
-- `RawImage.status` uses `DecodeStatus` in place of `RawStatus`. Import it from
-  `nimPDFio/images/raw` and replace `rsWhole`, `rsCut` and `rsDamaged` with `dsWhole`,
-  `dsCut` and `dsDamaged`. `jpegDecode` raises `PdfLimitError` when it exceeds `maxPixels`.
-- `initDrawBuilder`'s default `maxClipDepth` is 1024, not 64. Pass 64 to keep the old limit.
-- `parsePdfDate` now raises `PdfSyntaxError` for year zero, which 0.1.0 accepted.
-- The fonts of a page count together against `maxResourceValues`: each takes 1,024 first, then
-  one for each entry of its lists, and gives back what it does not use. A font loaded alone
-  gets the whole limit.
-
-### Refused
-
-- `openPdf` refuses encrypted PDFs and some damaged files with compressed objects
-  or cross-reference streams. Stream reading refuses LZW and external `/F` data. Incremental
-  writing refuses protected PDFs, rebuilt tables and files whose newest table is a stream.
-- TrueType text writing refuses scripts that require right-to-left or contextual shaping,
-  and font embedding refuses CFF outlines. See [limits and errors](docs/limits.md).
-
-### Fixed
-
-- `parseCalculator` accepts vertical tabs between PDF calculator function operators and
-  operands. An invalid computed stack count is reported when the function runs.
-- `parsePdfDate` reads common ISO-style dates, leading padding and older year encodings
-  such as `19100` for 2000.
-- `parsePdfDate` no longer raises `IndexDefect` for a date that ends early in its year.
+All that is refused, by its message: [limits and errors](docs/limits.md).
 
 ## 0.1.0
 
