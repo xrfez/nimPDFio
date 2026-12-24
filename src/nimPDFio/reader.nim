@@ -70,12 +70,19 @@ proc openPdf*(data: sink string, limits = PdfLimits()): PdfReader =
   ## `PdfUnsupportedError` for a trailer `/Encrypt` entry, and for a damaged file with
   ## cross-reference streams or object streams.
   result = PdfReader(limits: limits, spaces: initSpaceCache())
+  # The scan comes after the `except` branches: Nim 2.4.2 never frees the error that a
+  # branch handles when a routine called there raises.
+  var failure: ref PdfError = nil
+  var why = nkRebuiltUnreadable
   try:
     result.table = readXref(data, limits)
   except PdfSyntaxError as error:
-    result.rebuildTable(data, error, nkRebuiltUnreadable)
+    failure = error
   except PdfLimitError as error:
-    result.rebuildTable(data, error, nkRebuiltTooLarge)
+    failure = error
+    why = nkRebuiltTooLarge
+  if not failure.isNil:
+    result.rebuildTable(data, failure, why)
   result.data = data
   for note in result.table.notes:
     result.noted.incl note
@@ -191,9 +198,13 @@ proc readHeader(r: PdfReader, at: PdfRef, entry: XrefEntry): int =
 proc findBody(r: var PdfReader, at: PdfRef): int =
   ## Returns the position after the header of an object in use. If its entry leads
   ## elsewhere, the scan has to say where the object is.
+  var isMisplaced = false
   try:
     result = r.readHeader(at, r.entryOf(at))
   except PdfSyntaxError, PdfLimitError:
+    isMisplaced = true
+  if isMisplaced:
+    # Not in the branch above, where a second error would keep the first in memory.
     r.correctTable()
     # An entry that the scan could not correct raises its error again.
     result = r.readHeader(at, r.entryOf(at))
