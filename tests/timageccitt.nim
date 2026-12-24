@@ -6,7 +6,10 @@
 ## are not its own; both patterns, whole, in part and without the bits between; the row count
 ## without `endOfBlock`; the fill of `encodedByteAlign`; `endOfLine`; the row that stands in
 ## for a damaged one; damage in Group 4 or behind the last row; and every line that chooses
-## the status. Swapping two codes of a run or changing a shift failed on libtiff's pictures.
+## the status. Treating one Group 4 end-of-line code as junk left the 8 by 1 picture with
+## height 0; requiring a code before every later row, or realigning past one that ends on a
+## byte boundary, failed the same block. Swapping two codes of a run or changing a shift
+## failed on libtiff's pictures.
 ##
 ## Fax pictures (`nimPDFio/images/ccitt`) in every kind of coding and with each parameter:
 ## whole, cut, damaged and at the limits. The encoder here is plain and writes bits as text.
@@ -267,8 +270,7 @@ block roundTrips:
             endOfBlock: (flags and 2) != 0,
             blackIs1: (flags and 4) != 0,
           )
-          if k >= 0 or marking == mkNone:
-            rows.encode(p, marking).decode(p).check(rows, blackIs1 = p.blackIs1)
+          rows.encode(p, marking).decode(p).check(rows, blackIs1 = p.blackIs1)
 
 block defaults:
   let p = CcittParams()
@@ -471,12 +473,11 @@ block damageInMixedCoding:
 block damageInGroup4:
   let above = @[8, 16].toRow(24)
   let start = above.against(white)
-  # Group 4 has no code for the end of a line, whatever `endOfLine` says.
+  # Damage still ends a Group 4 picture. An end-of-line code does not: it is passed over.
   let p = CcittParams(k: -1, columns: 24, rows: 3, endOfLine: true)
   for (what, fault) in {
     "uncompressed mode": "0000001111",
     "no such code": "0000000111",
-    "one end-of-line code": Mark & "1111",
     "a change left of the last one":
       "001" & runCode(3, '0') & runCode(4, '1') & "0000010",
     "a change right of the row": "11" & "011",
@@ -494,9 +495,83 @@ block damageInGroup4:
         status: rsDamaged,
         decodedRows: 1,
       ), what
-  # A code between two good rows is as wrong.
-  let bits = start & Mark & "111" & blockEnd(-1)
-  bits.decode(p).check(@[above, white, white], rsDamaged, 1)
+
+func withMarks(
+    rows: Rows, which: openArray[bool], p: CcittParams, filled: bool
+): string =
+  ## Group 4 bits. `which` says which rows have an end-of-line code before them.
+  result = ""
+  var above = repeat('0', p.columns)
+  for i, row in rows:
+    if filled:
+      while (result.len + Mark.len) mod 8 != 0:
+        result.add '0'
+    elif p.encodedByteAlign:
+      while result.len mod 8 != 0:
+        result.add '0'
+    if which[i]:
+      result.add Mark
+    result.add row.against(above)
+    above = row
+  if p.endOfBlock:
+    if filled:
+      while (result.len + Mark.len) mod 8 != 0:
+        result.add '0'
+    result.add blockEnd(p.k)
+
+block group4EndOfLine:
+  # 8 x 1, one end-of-line code, 3 white and 5 black, the end pattern. With the refusal
+  # of that code put back, the picture stays white (height 0).
+  let one = @[@[3].toRow(8)]
+  for endOfLine in [false, true]:
+    let p = CcittParams(k: -1, columns: 8, endOfLine: endOfLine)
+    one.encode(p, mkBefore).decode(p).check(one)
+    var asked = p
+    asked.rows = 1
+    one.encode(p, mkBefore).decode(asked).check(one)
+  # Before every row, and before the first only: later rows need no code of their own.
+  let rows = faxRows
+  for endOfLine in [false, true]:
+    var p = CcittParams(k: -1, columns: 24, endOfLine: endOfLine)
+    rows.encode(p, mkBefore).decode(p).check(rows)
+    let firstOnly = rows.withMarks(@[true] & newSeq[bool](rows.len - 1), p, false)
+    firstOnly.decode(p).check(rows)
+    # A code before some rows, not all, and not only the first.
+    var which = newSeq[bool](rows.len)
+    for i in countup(1, rows.high, 3):
+      which[i] = true
+    rows.withMarks(which, p, false).decode(p).check(rows)
+  # Fill so the code ends on a byte boundary, with and without `encodedByteAlign`.
+  # Realigning past that code reads the row from the middle of it.
+  let whites2 = @[white, white]
+  for endOfLine in [false, true]:
+    for align in [false, true]:
+      let p =
+        CcittParams(k: -1, columns: 24, endOfLine: endOfLine, encodedByteAlign: align)
+      whites2.withMarks(@[true, true], p, true).decode(p).check(whites2)
+      rows.withMarks(newSeqWith(rows.len, true), p, true).decode(p).check(rows)
+  # The fill and the zeros that begin a vertical code can look like one code. The row
+  # still starts on the byte boundary.
+  let falseRow = @[4].toRow(8)
+  let falseNext = @[7].toRow(8)
+  let falseRows = @[falseRow, falseNext]
+  let aligned = CcittParams(k: -1, columns: 8, encodedByteAlign: true)
+  doAssert falseRows.withMarks(@[false, false], aligned, false).decode(aligned).samples ==
+    falseRows.toSamples
+  # Two codes in a row end the picture. What follows them is not read. One at the end
+  # of the data is the same pattern, cut short.
+  let p = CcittParams(k: -1, columns: 24)
+  let head =
+    rows[0 .. 2].encode(CcittParams(k: -1, columns: 24, endOfBlock: false), mkBefore)
+  (head & blockEnd(-1) & rows.encode(p)).decode(p).check(rows[0 .. 2])
+  (head & Mark).decode(p).check(rows[0 .. 2])
+  # A damaged row is not passed, even when a code stands after it and a good row follows.
+  var q = p
+  q.rows = 3
+  let junk = rows[0].against(white) & "0000001111" & Mark & rows[1].against(rows[0])
+  (Mark & junk & blockEnd(-1)).decode(q).check(@[rows[0], white, white], rsDamaged, 1)
+  # `endOfLine` without any code changes nothing.
+  rows.encode(p).decode(CcittParams(k: -1, columns: 24, endOfLine: true)).check(rows)
 
 block oddButClear:
   # Runs of no pixels, a pass to the end of the row, and a shift that makes no run.
@@ -521,6 +596,7 @@ block cutAnywhere:
   # The rows that are whole stay; a cut is never taken for damage or for a whole picture.
   for k in [-1, 0, 4]:
     for marking in Marking:
+      # A Group 4 prefix can end on one end-of-line code, which is the end pattern.
       if k >= 0 or marking == mkNone:
         for rows in [0, 10]:
           var p = CcittParams(k: k, columns: 24, rows: rows)

@@ -7,7 +7,6 @@ const
   RunBits* = 13 ## Bits of the longest code of a run.
   ModeBits* = 7 ## Bits of the longest code of a mode.
 
-  # One code for each run of 0 to 63 pixels, which ends the run.
   WhiteEnds* = [
     "00110101", "000111", "0111", "1000", "1011", "1100", "1110", "1111", "10011",
     "10100", "00111", "01000", "001000", "000011", "110100", "110101", "101010",
@@ -18,7 +17,7 @@ const
     "00000100", "00000101", "00001010", "00001011", "01010010", "01010011", "01010100",
     "01010101", "00100100", "00100101", "01011000", "01011001", "01011010", "01011011",
     "01001010", "01001011", "00110010", "00110011", "00110100",
-  ]
+  ] ## White runs of 0 to 63 pixels: the code that ends the run.
   BlackEnds* = [
     "0000110111", "010", "11", "10", "011", "0011", "0010", "00011", "000101", "000100",
     "0000100", "0000101", "0000111", "00000100", "00000111", "000011000", "0000010111",
@@ -32,15 +31,14 @@ const
     "000000100100", "000000110111", "000000111000", "000000100111", "000000101000",
     "000001011000", "000001011001", "000000101011", "000000101100", "000001011010",
     "000001100110", "000001100111",
-  ]
-  # One code for each run of 64, 128 and so on to 1728 pixels, with more to follow.
+  ] ## Black runs of 0 to 63 pixels: the code that ends the run.
   WhiteParts* = [
     "11011", "10010", "010111", "0110111", "00110110", "00110111", "01100100",
     "01100101", "01101000", "01100111", "011001100", "011001101", "011010010",
     "011010011", "011010100", "011010101", "011010110", "011010111", "011011000",
     "011011001", "011011010", "011011011", "010011000", "010011001", "010011010",
     "011000", "010011011",
-  ]
+  ] ## White runs of 64 to 1728 pixels. Another code follows for the rest.
   BlackParts* = [
     "0000001111", "000011001000", "000011001001", "000001011011", "000000110011",
     "000000110100", "000000110101", "0000001101100", "0000001101101", "0000001001010",
@@ -48,16 +46,16 @@ const
     "0000001110100", "0000001110101", "0000001110110", "0000001110111", "0000001010010",
     "0000001010011", "0000001010100", "0000001010101", "0000001011010", "0000001011011",
     "0000001100100", "0000001100101",
-  ]
-  # The same for 1792 to 2560 pixels, in either colour.
+  ] ## Black runs of 64 to 1728 pixels. Another code follows for the rest.
   LongParts* = [
     "00000001000", "00000001100", "00000001101", "000000010010", "000000010011",
     "000000010100", "000000010101", "000000010110", "000000010111", "000000011100",
     "000000011101", "000000011110", "000000011111",
-  ]
+  ] ## Runs of 1792 to 2560 pixels, in either colour. Another code follows.
 
 type
   RunCode* = object
+    ## A code for a run of one colour, found from the next `RunBits` bits.
     bits*: int8 ## Length of the code; 0 when the bits begin no code.
     run*: int16 ## Pixels. From 64 on, another code follows for the rest of the run.
 
@@ -67,8 +65,8 @@ type
     mHorizontal ## the lengths of two runs follow
     mVertical ## the colour changes near a change above
 
-  ModeCode* = object
-    mode*: Mode
+  ModeCode* = object ## A code for how a row coded against the row above goes on.
+    mode*: Mode ## Which way, or `mNone` when the bits begin no such code.
     bits*: int8 ## Length of the code; 0 for `mNone`.
     shift*: int8 ## Of `mVertical`: pixels right of the change above, -3 to 3.
 
@@ -82,7 +80,7 @@ const ModeCodes* = {
   "010": ModeCode(mode: mVertical, shift: -1),
   "000010": ModeCode(mode: mVertical, shift: -2),
   "0000010": ModeCode(mode: mVertical, shift: -3),
-}
+} ## How a row coded against the row above goes on, by its code word.
 
 func enter[N, T](table: var array[N, T], word: string, code: T) =
   ## Gives every entry whose index begins with the bits of `word` the code.

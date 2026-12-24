@@ -14,9 +14,10 @@ type CcittParams* = object
     ## below 0 Group 4; 0 Group 3 with every row coded alone; above 0 Group 3 with a bit
     ## before each row that says whether it is coded against the row above
   endOfLine*: bool
-    ## a code marks the end of each line. Such codes are found without this too. It matters
-    ## when the first row has none before it: they are then looked for in the fill bits of
-    ## `encodedByteAlign`, and after damage.
+    ## a code marks the end of each line. Such codes are found without this too. In Group 4
+    ## one before a row is passed over whatever this says; two in a row end the picture. In
+    ## Group 3 it matters when the first row has none before it: they are then looked for in
+    ## the fill bits of `encodedByteAlign`, and after damage.
   encodedByteAlign*: bool ## each row starts on a whole byte
   columns*: int = 1728 ## pixels in a row
   rows*: int ## below 1: not known
@@ -251,15 +252,20 @@ func isOver(d: Decoder, src: openArray[byte]): bool =
 
 func toNextRow(d: var Decoder, src: openArray[byte]): Next =
   ## Moves to the first code of the next row, if there is one, and sets how it is coded.
+  ## Group 4 passes over one end-of-line code before a row and does not then require one.
+  ## Two in a row are the pattern that ends the picture.
   if not d.params.endOfBlock and d.hasAllRows:
     return Next.BlockEnd
+  let group4 = d.params.k < 0
   var (pos, marks) = d.skipMarks(src, d.pos)
   if d.params.encodedByteAlign and marks < (if d.expectsMarks: 1 else: 2):
     # The fill before a row and the zeros that begin its first code can look like one
-    # end-of-line code, never like two.
-    (pos, marks) = d.skipMarks(src, (d.pos + 7) and not 7'i64)
+    # end-of-line code, never like two. A Group 4 code that ends on a byte boundary is a
+    # real one: the row starts there, which is what `encodedByteAlign` asks for.
+    let rowStartsThere = group4 and marks == 1 and (pos and 7'i64) == 0
+    if not rowStartsThere:
+      (pos, marks) = d.skipMarks(src, (d.pos + 7) and not 7'i64)
   d.pos = pos
-  let group4 = d.params.k < 0
   let over = d.isOver(src)
   let blockMarks = if group4: Group4BlockMarks else: Group3BlockMarks
   # At the end of the data a part of the pattern will do: no row has only that.
@@ -267,11 +273,12 @@ func toNextRow(d: var Decoder, src: openArray[byte]): Next =
     result = Next.BlockEnd
   elif over:
     result = Next.DataEnd
-  elif group4 and marks > 0 or d.hasMarks and marks == 0:
+  elif d.hasMarks and marks == 0:
     result = Next.Junk
   else:
     result = Next.Row
-    d.hasMarks = marks > 0
+    if not group4:
+      d.hasMarks = marks > 0
     d.twoDim = group4
     if d.params.k > 0:
       d.twoDim = src.nextOne(d.pos) != d.pos
@@ -383,11 +390,13 @@ proc ccittDecode*(
   ## rows, it is `rows`, and the rest is white. With `endOfBlock` there can be more rows than
   ## `rows`, and also fewer in a picture that is `rsWhole`.
   ##
-  ## Damage ends the picture, except in Group 3 data with end-of-line codes: there reading
-  ## goes on at the next line. The row above stands in for a damaged row, or a white one when
-  ## that was damaged too. A row coded against a damaged one counts as damaged. The status is
-  ## then `rsDamaged`, and `decodedRows` counts up to the last good row. Uncompressed mode
-  ## and other extensions are not supported and count as damage.
+  ## In Group 4, one end-of-line code before a row is passed over, whatever `endOfLine`
+  ## says. Two in a row end the picture. Damage ends the picture, except in Group 3 data
+  ## with end-of-line codes: there reading goes on at the next line. The row above stands in
+  ## for a damaged row, or a white one when that was damaged too. A row coded against a
+  ## damaged one counts as damaged. The status is then `rsDamaged`, and `decodedRows` counts
+  ## up to the last good row. Uncompressed mode and other extensions are not supported and
+  ## count as damage.
   ##
   ## Data that ends between two rows is `rsCut` when `endOfBlock` promises a pattern that is
   ## not there, unless all of `rows` were read. What follows them is then ignored.
