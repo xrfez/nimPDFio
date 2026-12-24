@@ -26,6 +26,31 @@ doc.finish()
 let pdf = doc.take()
 ```
 
+## A page of your own size
+
+A page takes any size. `millimetres(width, height)` and `inches(width, height)` give a
+`PageSize`, and `mm` and `inch` turn one length into points for places on the page.
+This wide plot strip is 2000 by 900 mm, with a frame 10 mm inside its edge:
+
+```nim
+import nimPDFio
+
+var c: Content
+var frame: PdfPath
+frame.rect(mm(10), mm(10), mm(1980), mm(880))
+c.stroke(frame)
+c.text(mm(20), mm(30), sfHelvetica, inch(0.5), "Channel 1")
+var doc = initPdfDocument()
+doc.addPage(millimetres(2000, 900), c)
+doc.finish()
+let pdf = doc.take()
+```
+
+`pdfinfo` shows `Page size: 5669.29 x 2551.18 pts` for it. Acrobat stops at 200 inches
+(5,080 mm) a side; `PageSize` says more.
+
+## Starting a file
+
 Use `initPdfDocument` to start a PDF 1.7 file before adding pages.
 A title, a creation date and a compression level are optional:
 

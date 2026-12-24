@@ -536,14 +536,13 @@ proc rotate*(c: var Content, degrees: float64, x = 0.0, y = 0.0) =
   checkNumber(x, "turn x", -1e12, 1e12)
   checkNumber(y, "turn y", -1e12, 1e12)
   let (cosine, sine) = direction(degrees)
-  c.transform(
-    cosine,
-    sine,
-    -sine,
-    cosine,
-    x - (cosine * x - sine * y),
-    y - (sine * x + cosine * y),
-  )
+  let
+    shiftX = x - (cosine * x - sine * y)
+    shiftY = y - (sine * x + cosine * y)
+  # Checked here so that the message names the turn, not the matrix it becomes.
+  checkNumber(shiftX, "turn shift x", -1e12, 1e12)
+  checkNumber(shiftY, "turn shift y", -1e12, 1e12)
+  c.transform(cosine, sine, -sine, cosine, shiftX, shiftY)
 
 proc setLine*(
     c: var Content, width = 1.0, cap = capButt, join = joinMitre, mitreLimit = 10.0

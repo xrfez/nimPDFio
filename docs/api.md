@@ -840,7 +840,7 @@ PageSize = object
   width*, height*: float64
 ```
 
-Page dimensions in points (1/72 inch).
+Page dimensions in points (1/72 inch). A page of any side above 0 is written, within the 0.000001 to 1e12 points that `addPage` takes. The format's older rule and Acrobat stop at 200 inches (14,400 points, 5,080 mm) a side; other viewers show larger pages.
 
 ### `PdfDocument`
 
@@ -849,6 +849,46 @@ PdfDocument = object
 ```
 
 Owns a file writer, shared resource references and one unfinished page tree node per level. Start with `initPdfDocument` and write at least one page before `finish`. Using a document before initialization raises `AssertionDefect`.
+
+### `mm`
+
+```text
+func mm(value: float64): float64
+```
+
+`value` millimetres in points, for places and lengths on a page.
+
+Raises nothing.
+
+### `inch`
+
+```text
+func inch(value: float64): float64
+```
+
+`value` inches in points, for places and lengths on a page.
+
+Raises nothing.
+
+### `millimetres`
+
+```text
+func millimetres(width, height: float64): PageSize
+```
+
+The page size of `width` by `height` millimetres.
+
+Raises nothing.
+
+### `inches`
+
+```text
+func inches(width, height: float64): PageSize
+```
+
+The page size of `width` by `height` inches.
+
+Raises nothing.
 
 ### `PageA0`
 
