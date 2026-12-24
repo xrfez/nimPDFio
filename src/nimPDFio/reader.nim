@@ -65,12 +65,20 @@ func trailer*(r: PdfReader): lent PdfDict =
   ## when a damaged file has neither a trailer nor a catalog.
   r.table.trailer
 
+func limits*(r: PdfReader): PdfLimits =
+  ## Returns the limits the file was opened with.
+  r.limits
+
 func notes*(r: PdfReader): seq[PdfNote] =
   ## Lists the faults worked around so far, each once, in the order they were met.
-  ## Loading an object can add to the list.
+  ## Loading an object or unpacking its data can add to the list.
   result = newSeqOfCap[PdfNote](r.noted.len)
   for note in r.noted:
     result.add note
+
+proc addNote*(r: var PdfReader, note: PdfNote) =
+  ## Adds a fault that another module of the reading side worked around.
+  r.noted.incl note
 
 func entryOf(r: PdfReader, at: PdfRef): XrefEntry =
   ## Returns a free entry when the reference names no object.
@@ -328,7 +336,7 @@ proc keep(r: var PdfReader, num: int32, parsed: ParsedObject) =
     r.keptBytes += payload + (slots - r.keptSlots) * CacheSlotBytes
     r.keptSlots = slots
 
-func withData(r: PdfReader, parsed: sink ParsedObject): PdfObject =
+proc withData(r: var PdfReader, parsed: sink ParsedObject): PdfObject =
   ## Gives a stream its data, which stays in the file until a caller asks for it.
   let span = parsed.data
   result = parsed.value

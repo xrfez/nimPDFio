@@ -34,10 +34,18 @@ type
       "the file's table of objects exceeds a limit, so it was rebuilt from the objects"
     nkRebuiltMisplaced =
       "the file's table gives a wrong place for an object, so it was rebuilt from the objects"
+    nkDecodeParms = "/DecodeParms does not give each filter a dictionary or null"
+    nkPredictorZero = "/Predictor 0 is no predictor and is read as none"
+    nkFlateFrame =
+      "the zlib header or checksum of the stream's data is missing or wrong"
+    nkDataCut = "the stream's packed data is incomplete"
+    nkDataDamaged = "the stream's packed data is damaged"
 
   PdfNote* = object ## One fault that was worked around.
     what*: PdfNoteKind
-    num*: int32 ## Number of the object, or 0 when the note is about the whole file.
+    num*: int32
+      ## Number of the object, or 0 when the note is about the whole file or about a stream
+      ## that the reader did not load.
 
   XrefEntry* = object ## Where one object lies. The default value is a free entry.
     num*: int32
