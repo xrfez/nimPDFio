@@ -1,7 +1,7 @@
 ## Reads where the maps on a page lie in the world, from the page's viewports and its
 ## `/LGIDict`.
 
-import std/[math, options, sequtils]
+import std/[options, sequtils]
 import ../[mapposition, objects, reader]
 import ./[mapterrago, mapwork, pages]
 

@@ -1,5 +1,6 @@
 ## Reads tokens from PDF bytes, including keywords used in file structure.
 
+include ./buildmode
 import std/strutils
 import ./limits
 

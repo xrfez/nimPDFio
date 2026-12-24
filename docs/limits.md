@@ -2,6 +2,12 @@
 
 ## What it refuses
 
+### Build the library
+
+| Compiler message | What helps |
+|---|---|
+| `nimPDFio builds with C or C++, not JavaScript.` or `nimPDFio needs --mm:orc, --mm:arc, or --mm:atomicArc.` | Use `nim c` or `nim cpp` with `--mm:orc`, `--mm:arc`, or `--mm:atomicArc`. |
+
 ### Read a file
 
 Each of these messages starts with `unsupported PDF feature: ` and comes with a
