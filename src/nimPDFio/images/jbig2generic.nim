@@ -26,12 +26,12 @@ type
 
   GenericRegion* = object
     bitmap*: Bitmap
-    soundRows*: int
-      ## Rows from the top that are to be shown: `bitmap.height` unless the data ended
-      ## without its marker and the decoder needed more than 3 bytes that are not there.
-    certainRows*: int
-      ## Rows from the top that no missing byte had a part in: `bitmap.height` for data that
-      ## ends with its marker.
+    isWhole*: bool
+      ## The decoder stopped at the marker FF AC. Nothing else tells that the data is all
+      ## there and all the region's own.
+    shownRows*: int
+      ## Rows from the top that are to be shown: `bitmap.height` unless the region is not
+      ## whole and the decoder needed more than 3 bytes that are not there.
 
   Shape = object
     ## A context as bits of a number, with the movable pixels in their usual places. The
@@ -189,14 +189,14 @@ func decodeRows(
     shape: static int,
     isMoved: static bool,
 ) =
-  ## Decodes until the pixels or the data run out, and tells which rows to show and which
-  ## are certain. Data that ends with its marker is whole, whatever the decoder invents.
+  ## Decodes until the pixels or the data run out, and tells which rows to show and whether
+  ## the region is whole. With its marker it is, whatever the decoder invents. Without it
+  ## not even a decoder that invents nothing vouches for a row: the bytes can be foreign.
   var d = initArithDecoder(data)
   var contexts = newSeq[ArithContext](1 shl Shapes[shape].size)
   var isRepeated = false
   var y = 0
-  region.soundRows = 0
-  region.certainRows = 0
+  region.shownRows = 0
   while y < region.bitmap.height and
       (d.inventedBytes <= MostInvented or d.standsOnEndMark(data)):
     if coding.isPredicted and d.decodeBit(data, contexts, Shapes[shape].prediction) == 1:
@@ -206,13 +206,11 @@ func decodeRows(
     else:
       d.decodeRow(data, contexts, region.bitmap, y, coding, shape, isMoved)
     inc y
-    if d.inventedBytes == 0:
-      region.certainRows = y
     if d.inventedBytes <= MostInvented:
-      region.soundRows = y
-  if d.inventedBytes == 0 or d.standsOnEndMark(data):
-    region.soundRows = region.bitmap.height
-    region.certainRows = region.bitmap.height
+      region.shownRows = y
+  region.isWhole = d.standsOnEndMark(data)
+  if region.isWhole:
+    region.shownRows = region.bitmap.height
 
 func hasMoved(coding: GenericCoding): bool =
   result = false
@@ -226,13 +224,11 @@ func decodeGeneric*(
   ## Decodes a region of `width` by `height` pixels from its coded data alone. It takes
   ## memory and time for all of them, so check the size of one from a file.
   ##
-  ## Whole when the decoder stopped at the marker FF AC: every row is then certain. Without
-  ## the marker, rows are kept up to 3 bytes that are not there. `certainRows` counts those
-  ## no missing byte had a part in; `soundRows` counts those that are shown. Rows below them
-  ## stay white.
-  result = GenericRegion(
-    bitmap: initBitmap(width, height), soundRows: height, certainRows: height
-  )
+  ## `isWhole` when the decoder stopped at the marker FF AC, and only then is a row certain.
+  ## Otherwise `shownRows` counts the rows kept, up to 3 bytes that are not there, and those
+  ## below stay white. A region without pixels is whole.
+  result =
+    GenericRegion(bitmap: initBitmap(width, height), isWhole: true, shownRows: height)
   let isMoved = coding.hasMoved
   template rows(shape: static int) =
     if isMoved:

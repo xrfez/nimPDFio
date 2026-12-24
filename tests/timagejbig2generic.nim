@@ -6,9 +6,14 @@
 ## number after the end of the page and after a second page; each edge of the page and the
 ## masks of the bytes there; the sign of a place; a page that grows; the marker FF AC, including
 ## one finished only by standing on it, and the 3 bytes kept when it is missing, from both
-## sides; the rows that miss none; the height, the rows and the
-## stripes that are told; and each edge of a region that a context reaches over. A region of
-## 0 by 4,294,967,295 pixels hung.
+## sides; the height, the rows and the stripes that are told; and each edge of a region that a
+## context reaches over. A region of 0 by 4,294,967,295 pixels hung.
+## With "no byte is missing" as a second way to be whole, zeros and the next segment's bytes
+## in place of the end, a swallowed neighbour and a count below the rows coded passed as whole.
+## With `certainRows` counted down to the first missing byte, rows with wrong pixels were
+## certain. It was also wrong without each of these alone: the region that is cut, the one left
+## out, the one whose header is cut, the topmost of two, the top edge of the page, the region
+## wholly above it, and `decodedRows` as its limit.
 ##
 ## The generic regions of JBIG2 (`nimPDFio/images/jbig2generic`) and how
 ## `nimPDFio/images/jbig2` puts them on the page. The encoder here gathers each context
@@ -246,7 +251,7 @@ proc check(
     decoded = page.len,
     padding = '\xff',
     what = "",
-    certain = -1,
+    certain = decoded,
 ) =
   let image = picture.image
   doAssert image.width == page[0].len and image.height == page.len,
@@ -255,25 +260,37 @@ proc check(
   doAssert image.status == status, what & ": " & $image.status
   doAssert image.decodedRows == decoded, what & ": decodedRows " & $image.decodedRows
   doAssert picture.faults == faults, what & ": " & $picture.faults
-  let wantCertain = if certain < 0: page.len else: certain
-  doAssert picture.certainRows == wantCertain,
+  doAssert picture.certainRows == certain,
     what & ": certainRows " & $picture.certainRows
 
-proc rowsHeld(picture: Jbig2Picture, pixels: Pixels, padding = '\xff', what = "") =
-  ## Rows above `certainRows` are the picture's. From `decodedRows` on is the page colour.
+proc checkCut(
+    picture: Jbig2Picture,
+    faults = {jfRegionCut},
+    decoded = 0 .. int.high,
+    padding = '\xff',
+    what = "",
+) =
+  ## A page of one region that is not whole. From `decodedRows` on is the page colour.
   let image = picture.image
-  let rowBytes = (pixels[0].len + 7) div 8
-  let certain = picture.certainRows
-  doAssert certain in 0 .. image.decodedRows, what & ": certain " & $certain
-  doAssert image.decodedRows in 0 .. image.height, what
-  if certain > 0:
-    doAssert image.samples[0 ..< certain * rowBytes] ==
-      pixels[0 ..< certain].samples(padding), what & ": rows above certainRows differ"
+  let rowBytes = (image.width + 7) div 8
+  doAssert image.status == dsCut, what & ": " & $image.status
+  doAssert picture.faults == faults, what & ": " & $picture.faults
+  doAssert picture.certainRows == 0, what & ": certainRows " & $picture.certainRows
+  doAssert image.decodedRows in decoded, what & ": decodedRows " & $image.decodedRows
   doAssert image.samples[image.decodedRows * rowBytes .. ^1] ==
     repeat(padding, (image.height - image.decodedRows) * rowBytes),
     what & ": the page does not show below the drawn rows"
-  doAssert image.status != dsWhole, what
-  doAssert jfRegionCut in picture.faults, what
+
+func rightRows(picture: Jbig2Picture, pixels: Pixels, padding = '\xff'): int =
+  ## Rows from the top that are those of `pixels`.
+  let rowBytes = (pixels[0].len + 7) div 8
+  let expected = pixels.samples(padding)
+  result = 0
+  while result < pixels.len and
+      picture.image.samples.toOpenArray(result * rowBytes, (result + 1) * rowBytes - 1) ==
+      expected.toOpenArray(result * rowBytes, (result + 1) * rowBytes - 1)
+  :
+    inc result
 
 template errorOf(body: untyped): ref PdfError =
   block:
@@ -425,10 +442,12 @@ proc cutData() =
       let data = info(50, 40) & segment(38, header & coded[0 ..< stop]) & EndOfPage
       let picture = data.decode
       let what = "template " & $kind & ", " & $stop & " of " & $coded.len
-      doAssert picture.certainRows in rows .. 40, what & ": " & $picture.certainRows
-      rows = picture.certainRows
-      picture.rowsHeld(pixels, what = what)
-    doAssert rows >= 36, "template " & $kind & " has only " & $rows & " certain rows"
+      picture.checkCut(what = what)
+      let right = picture.rightRows(pixels)
+      doAssert right in rows .. picture.image.decodedRows, what & ": " & $right
+      rows = right
+    # Without the marker alone nothing is lost, though nobody can tell.
+    doAssert rows == 40, "template " & $kind & " has only " & $rows & " right rows"
     let whole = info(50, 40) & segment(38, header & coded) & EndOfPage
     whole.decode.check(pixels, what = "template " & $kind)
 
@@ -437,14 +456,12 @@ proc cutSegment() =
   let pixels = noise(4, 50, 40)
   let data = info(50, 40, 4) & segment(38, pixels.region(usual(0), operator = 4))
   let picture = data[0 ..< ^130].decode
-  doAssert picture.image.decodedRows in 10 .. 39, $picture.image.decodedRows
-  doAssert picture.image.status == dsCut
-  picture.rowsHeld(pixels, '\0', "file ends inside")
+  picture.checkCut(decoded = 10 .. 39, padding = '\0', what = "file ends inside")
+  doAssert picture.rightRows(pixels, '\0') >= 10
   # One byte off the end takes the marker. The length still says the region goes on.
   let short = data[0 ..< ^1].decode
-  doAssert short.image.status == dsCut
-  doAssert jfRegionCut in short.faults
-  short.rowsHeld(pixels, '\0', "marker byte missing")
+  short.checkCut(decoded = 40 .. 40, padding = '\0', what = "marker byte missing")
+  doAssert short.rightRows(pixels, '\0') == 40
   (info(50, 40) & segment(38, pixels.region(usual(0)))[0 ..< 20]).decode.check(
     blank(50, 40, 0), {jfRegionLeftOut}, dsCut, 0
   )
@@ -458,7 +475,7 @@ proc regionsLeftOut() =
   # The rest is drawn.
   let whole = segment(38, cross().region(usual(1)))
   (info(16, 8) & segment(38, header) & whole & EndOfPage).decode.check(
-    cross(), {jfRegionLeftOut}, dsCut
+    cross(), {jfRegionLeftOut}, dsCut, certain = 0
   )
   for operator in 5 .. 7:
     let data = info(16, 8) & segment(38, cross().region(usual(0), operator = operator))
@@ -495,19 +512,27 @@ proc unknownLengths() =
         marked.movable[0] = (-1, -84)
       doAssert x == 2 or "\xFF\xAC" in regionHeader(16, 8, marked)
       for (told, rows) in {8: 8, 5: 5, 0: 0, 9: 8, -1: 8}:
-        let data = cross().region(marked) & bytes(told, 4)
+        let data =
+          regionHeader(16, 8, marked) & cross()[0 ..< rows].encode(marked) &
+          bytes(told, 4)
         var page = both
         page.put(cross()[0 ..< rows], 0, 0, 0)
         (info(32, 8) & segment(38, data, len = Unknown) & next & EndOfPage).decode.check(
           page, what = $marked & ", rows " & $told
         )
+      # More rows are coded than told: the decoder stops before the marker.
+      let longer = cross().region(marked) & bytes(5, 4)
+      var page = both
+      page.put(cross()[0 ..< 5], 0, 0, 0)
+      (info(32, 8) & segment(38, longer, len = Unknown) & next & EndOfPage).decode.check(
+        page, {jfRegionCut}, dsCut, what = $marked & ", 5 of 8 rows", certain = 0
+      )
   # The number of rows, or the marker before it, is not there.
   let endless = segment(38, cross().region(usual(0)), len = Unknown)
   (info(16, 8) & endless).decode.check(cross(), status = dsCut)
   for stop in [endless.len - 1, endless.len - 2]:
     let picture = (info(16, 8) & endless[0 ..< stop]).decode
-    doAssert picture.image.status == dsCut
-    picture.rowsHeld(cross(), what = "unknown length cut at " & $stop)
+    picture.checkCut(what = "unknown length cut at " & $stop)
   (info(16, 8) & endless & "\0\0\0").decode.check(cross(), status = dsCut)
   let empty = segment(38, regionHeader(16, 8, usual(0)), len = Unknown)
   (info(16, 8) & empty).decode.check(blank(16, 8, 0), {jfRegionLeftOut}, dsCut, 0)
@@ -551,10 +576,10 @@ proc unknownHeights() =
   # Told by the header of a region that is cut, but not by one that is left out.
   let coded = pixels.region(usual(0))
   let picture = (info(20, Unknown) & segment(38, coded[0 ..< 60])).decode
-  doAssert picture.image.decodedRows in 5 .. 30, $picture.image.decodedRows
-  doAssert picture.faults == {jfRegionCut, jfHeightFromRegions}
-  doAssert picture.image.status == dsCut
-  picture.rowsHeld(pixels, what = "height from a cut region")
+  picture.checkCut(
+    {jfRegionCut, jfHeightFromRegions}, 5 .. 30, what = "height from a cut region"
+  )
+  doAssert picture.rightRows(pixels) >= 5
   let left = segment(38, regionHeader(20, 30, usual(0)))
   lacks("page of unknown height", (info(20, Unknown) & left).decode)
   let over = segment(38, pixels.region(usual(0), y = -30))
@@ -670,25 +695,98 @@ proc endMarker() =
       let coded = pixels.encode(coding)
       let what = "template " & $kind & " predicted " & $predicted
       pageOf(pixels, coding, coded).decode.check(pixels, what = what & " marked")
-      let unmarked = pageOf(pixels, coding, coded[0 ..< ^2]).decode
-      doAssert unmarked.image.decodedRows == pixels.len, what & " lost rows"
-      doAssert unmarked.image.status == dsCut, what
-      doAssert unmarked.faults == {jfRegionCut}, what
-      doAssert unmarked.certainRows < pixels.len, what
-      unmarked.rowsHeld(pixels, what = what & " unmarked")
-      let oneByte = pageOf(pixels, coding, coded[0 ..< ^1]).decode
-      doAssert oneByte.image.status == dsCut, what
-      doAssert jfRegionCut in oneByte.faults, what
-      doAssert oneByte.certainRows < pixels.len, what & ": " & $oneByte.certainRows
-      oneByte.rowsHeld(pixels, what = what & " one byte")
+      # Every row is drawn and right, but nothing says so.
+      for missing in 1 .. 2:
+        pageOf(pixels, coding, coded[0 ..< ^missing]).decode.check(
+          pixels, {jfRegionCut}, dsCut, what = what & " unmarked", certain = 0
+        )
       let planted = coded[0 ..< 4] & "\xff\x93" & coded[4 .. ^1]
-      let inside = pageOf(pixels, coding, planted).decode
-      doAssert inside.image.status != dsWhole, what
-      doAssert jfRegionCut in inside.faults, what
-      inside.rowsHeld(pixels, what = what & " FF 93")
+      pageOf(pixels, coding, planted).decode.checkCut(what = what & " FF 93")
       pageOf(pixels, coding, coded & "\x01\x02\x03").decode.check(
         pixels, what = what & " junk"
       )
+      for color in 0 .. 1:
+        for (width, height) in [(1, 1), (40, 24)]:
+          let plain = blank(width, height, color)
+          pageOf(plain, coding, plain.encode(coding)).decode.check(
+            plain, what = what & " plain " & $color
+          )
+
+proc foreignEnds() =
+  ## Other bytes stand where the end should be, as many as were lost. The decoder mostly
+  ## misses none, and some of the rows are wrong.
+  for kind in 0 .. 3:
+    for predicted in [false, true]:
+      let coding = usual(kind, predicted)
+      let pixels = noise(30 + kind, 40, 24)
+      let coded = pixels.encode(coding)
+      let next = segment(38, pixels.region(coding))
+      var wrong = 0
+      for lost in 1 .. 12:
+        for (name, other) in {
+          "zeros": repeat('\0', lost), "the next segment": next[0 ..< lost]
+        }:
+          let picture = pageOf(pixels, coding, coded[0 ..< ^lost] & other).decode
+          picture.checkCut(what = $coding & ", " & $lost & " bytes of " & name)
+          let right = picture.rightRows(pixels)
+          doAssert right >= 18, $coding & " has only " & $right & " right rows"
+          wrong += ord(right < pixels.len)
+      doAssert wrong > 0, $coding
+
+proc swallowedNeighbour() =
+  ## Two regions of unknown length. The first has lost its marker and its number of rows, so
+  ## it goes on to those of the second.
+  let pixels = noise(8, 40, 24)
+  for kind in 0 .. 3:
+    let coding = usual(kind)
+    let first = segment(38, pixels.region(coding) & bytes(24, 4), len = Unknown)
+    let second =
+      segment(38, pixels.region(coding, y = 24) & bytes(24, 4), len = Unknown)
+    let page = info(40, 48)
+    (page & first & second & EndOfPage).decode.check(pixels & pixels)
+    let picture = (page & first[0 ..< ^6] & second & EndOfPage).decode
+    picture.checkCut(decoded = 24 .. 24, what = "template " & $kind)
+
+proc certainRows() =
+  ## They end above the highest region that is not whole or was left out.
+  let pixels = noise(9, 50, 20)
+  let page = info(50, 60)
+  let coded = pixels.region(usual(0))
+  func certain(segments: string): int =
+    (page & segments & EndOfPage).decode.certainRows
+
+  func whole(y: int): string =
+    segment(38, pixels.region(usual(0), y = y))
+
+  func cut(y: int): string =
+    segment(38, pixels.region(usual(0), y = y)[0 ..< ^2])
+
+  let every = whole(0) & whole(20) & whole(40)
+  doAssert certain(every) == 60
+  doAssert certain(whole(0) & stripeEnd(19) & cut(20) & stripeEnd(39)) == 20
+  doAssert certain(whole(0) & cut(20) & whole(40)) == 20
+  doAssert certain(cut(40) & cut(20) & whole(0)) == 20
+  doAssert certain(cut(20) & cut(40) & whole(0)) == 20
+  # It begins above the page, ends there, or has no part in it.
+  doAssert certain(every & cut(-5)) == 0
+  doAssert certain(every & cut(-19)) == 0
+  doAssert certain(every & cut(-20)) == 60
+  doAssert certain(every & cut(60)) == 60
+  # Left out: without data, with an operator that does not exist.
+  let header = regionHeader(50, 20, usual(0), y = 20)
+  doAssert certain(every & segment(38, header)) == 20
+  let damaged = regionHeader(50, 20, usual(0), y = 20, operator = 5)
+  doAssert certain(every & segment(38, damaged & "data")) == 20
+  # Where a region is whose header is cut nobody knows.
+  for stop in 0 ..< header.len:
+    let picture = (page & every & segment(38, header[0 ..< stop])).decode
+    doAssert picture.image.decodedRows == 60
+    doAssert picture.certainRows == 0, $stop & " bytes"
+  # Rows that nothing has drawn are not certain: the input ends in the second header.
+  let ended = (page & whole(0) & segment(38, coded)[0 ..< 8]).decode
+  doAssert ended.image.status == dsCut
+  doAssert ended.image.decodedRows == 20
+  doAssert ended.certainRows == 20
 
 proc pinnedCounts() =
   ## 3 invented bytes keep every row. 4 do not.
@@ -697,20 +795,13 @@ proc pinnedCounts() =
   let threeCoding = usual(1, true)
   let threeCoded = threePixels.encode(threeCoding)
   let three = pageOf(threePixels, threeCoding, threeCoded[0 ..< ^2]).decode
-  doAssert three.image.decodedRows == threePixels.len
-  doAssert three.certainRows < threePixels.len
-  doAssert three.image.status == dsCut
-  doAssert three.faults == {jfRegionCut}
-  three.rowsHeld(threePixels, what = "needs 3")
+  three.checkCut(decoded = 30 .. 30, what = "needs 3")
   let fourPixels = pinned(1, 0, false)
   doAssert fourPixels[0].len == 11 and fourPixels.len == 32
   let fourCoding = usual(0)
   let fourCoded = fourPixels.encode(fourCoding)
   let four = pageOf(fourPixels, fourCoding, fourCoded[0 ..< ^4]).decode
-  doAssert four.image.decodedRows < fourPixels.len, $four.image.decodedRows
-  doAssert four.image.status == dsCut
-  doAssert jfRegionCut in four.faults
-  four.rowsHeld(fourPixels, what = "needs 4")
+  four.checkCut(decoded = 0 .. 31, what = "needs 4")
 
 when isMainModule:
   wholePage()
@@ -731,4 +822,7 @@ when isMainModule:
   pageNumbers()
   continuesOnTheMarker()
   endMarker()
+  foreignEnds()
+  swallowedNeighbour()
+  certainRows()
   pinnedCounts()
