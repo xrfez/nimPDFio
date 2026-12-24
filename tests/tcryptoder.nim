@@ -658,16 +658,18 @@ proc compareAll(tool: string) =
   let (config, message) = (dir / "openssl.cnf", dir / "message.txt")
   # openssl would show plain text as it is, line ends included.
   writeFile(message, "signed bytes\n\0".repeat(1000))
-  # Its own settings, since a machine can lack the usual file.
+  # Its own settings, since a machine can lack the usual file. The name stands here, as a
+  # Windows command line does not carry it in UTF-8.
   writeFile(
     config,
-    "[req]\ndistinguished_name=dn\nx509_extensions=ext\n[dn]\n[ext]\n" &
+    "[req]\nprompt=no\nutf8=yes\ndistinguished_name=dn\nx509_extensions=ext\n" &
+      "[dn]\nC=CH\nO=Example\nCN=Zürich\n[ext]\n" &
       "keyUsage=critical,digitalSignature\nsubjectAltName=DNS:example.org\n" &
       "basicConstraints=critical,CA:TRUE\n",
   )
   discard tool.run [
     "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30", "-utf8", "-config",
-    config, "-subj", "/C=CH/O=Example/CN=Zürich", "-keyout", key, "-out", pem,
+    config, "-keyout", key, "-out", pem,
   ]
   discard tool.run ["x509", "-in", pem, "-outform", "DER", "-out", cert]
   tool.compare(cert, isStrict = true)
