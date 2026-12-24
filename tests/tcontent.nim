@@ -15,9 +15,13 @@
 ## Characters that share a glyph were all shown with F1. Removed one at a time, each fails
 ## sharedGlyphText: the change of the font within a text, the rank in the font's name and the
 ## rank in `faceGlyphs`. Without the check of the point, refusedFontText failed for "".
+## There was no turn by an angle. Removed one at a time: the table of quarter turns failed
+## quarterTurns; the rule for tiny angles failed tinyTurns; the checks of the angle and of
+## the point failed refusedTurns.
 
 import std/[assertions, strutils, unicode]
 import nimPDFio
+import nimPDFio/geometry
 from nimPDFio/content import FaceGlyph, faceGlyphs
 from nimPDFio/limits import PdfUnsupportedError
 import ./fuzz/ffontsfnt
@@ -382,3 +386,99 @@ const savedLine = block:
   c.bytes
 
 doAssert savedLine == "q\nq 1 w 1 2 m 3 4 l S Q\nQ\n"
+
+proc turned(degrees: float64, x = 0.0, y = 0.0): string =
+  var c: Content
+  c.saved:
+    c.rotate(degrees, x, y)
+  result = c.bytes
+
+proc matrices(c: Content): seq[Matrix] =
+  result = @[]
+  for line in c.bytes.splitLines:
+    if line.endsWith(" cm"):
+      let parts = line.split(' ')
+      var m: Matrix
+      for i in 0 .. 5:
+        m[i] = parseFloat(parts[i])
+      result.add m
+
+proc lands(c: Content, x, y: float64): Point =
+  # The last matrix written is the first that a point goes through.
+  result = Point(x: x, y: y)
+  let all = c.matrices
+  for i in countdown(all.high, 0):
+    result = all[i].apply(result.x, result.y)
+
+proc near(a: Point, x, y: float64): bool =
+  abs(a.x - x) < 1e-5 and abs(a.y - y) < 1e-5
+
+block quarterTurns:
+  for (degrees, written) in [
+    (0.0, "1 0 0 1"),
+    (90.0, "0 1 -1 0"),
+    (180.0, "-1 0 0 -1"),
+    (270.0, "0 -1 1 0"),
+    (360.0, "1 0 0 1"),
+    (-90.0, "0 -1 1 0"),
+    (-0.0, "1 0 0 1"),
+    (-360.0, "1 0 0 1"),
+    (3600090.0, "0 1 -1 0"),
+  ]:
+    doAssert turned(degrees) == "q\n" & written & " 0 0 cm\nQ\n", turned(degrees)
+  doAssert turned(90, 10, 20) == "q\n0 1 -1 0 30 10 cm\nQ\n"
+  doAssert turned(180, 10, 20) == "q\n-1 0 0 -1 20 40 cm\nQ\n"
+
+block turnedPoints:
+  const
+    Cos30 = 0.8660254037844386
+    Sin30 = 0.5
+  for (degrees, cosine, sine) in [
+    (0.0, 1.0, 0.0),
+    (90.0, 0.0, 1.0),
+    (180.0, -1.0, 0.0),
+    (270.0, 0.0, -1.0),
+    (360.0, 1.0, 0.0),
+    (-90.0, 0.0, -1.0),
+    (30.0, Cos30, Sin30),
+  ]:
+    for (cx, cy) in [(0.0, 0.0), (100.0, 50.0)]:
+      var c: Content
+      c.saved:
+        c.rotate(degrees, cx, cy)
+      for (dx, dy) in [(0.0, 0.0), (10.0, 0.0), (3.0, 7.0)]:
+        let at = c.lands(cx + dx, cy + dy)
+        doAssert at.near(cx + cosine * dx - sine * dy, cy + sine * dx + cosine * dy),
+          $degrees & " around " & $(cx, cy) & " gave " & $at
+
+block turnAfterTurn:
+  # The second turns around a point of the system that the first has turned.
+  var c: Content
+  c.saved:
+    c.rotate(90)
+    c.rotate(90, 10, 0)
+  doAssert c.lands(11, 0).near(-1, 10), $c.lands(11, 0)
+
+block tinyTurns:
+  for degrees in [1e-40, -1e-40, 5e-324]:
+    doAssert turned(degrees) == "q\n1 0 0 1 0 0 cm\nQ\n", turned(degrees)
+
+block refusedTurns:
+  var c: Content
+  doAssertRaises PdfValueError:
+    c.rotate(90)
+  doAssert c.bytes == ""
+  c.saved:
+    for (degrees, x, y, named) in [
+      (NaN, 0.0, 0.0, "turn angle"),
+      (Inf, 0.0, 0.0, "turn angle"),
+      (-Inf, 0.0, 0.0, "turn angle"),
+      (30.0, NaN, 0.0, "turn x"),
+      (30.0, 0.0, Inf, "turn y"),
+    ]:
+      try:
+        c.rotate(degrees, x, y)
+        doAssert false, "accepted " & named
+      except PdfValueError as e:
+        doAssert named in e.msg, e.msg
+  doAssert c.bytes == "q\nQ\n"

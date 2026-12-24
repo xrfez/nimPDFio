@@ -29,7 +29,7 @@ for page in 1 .. 2:
   if page == 1:
     c.image(square, 72, 600, 144, 144)
   c.image(dot, 108, 636, 72, 72)
-  doc.addPage(PageSize(width: 612, height: 792), c)
+  doc.addPage(PageLetter, c)
 doc.finish()
 let pdf = doc.take()
 ```

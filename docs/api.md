@@ -291,6 +291,16 @@ Maps (x, y) to (a*x + u*y + tx, b*x + v*y + ty) in the current coordinate system
 
 Raises: PdfValueError.
 
+### `rotate`
+
+```text
+proc rotate(c: var Content; degrees: float64; x = 0.0; y = 0.0)
+```
+
+Turns what follows in the `saved` block counterclockwise by `degrees` around the point (x, y) of the current coordinate system, so on top of the transforms before it, as `transform` does. A negative angle turns clockwise. Multiples of 90 degrees are written exactly. A non-finite angle, a non-finite point, or a point or a resulting shift with a magnitude above 1e12 raises `PdfValueError`.
+
+Raises: PdfValueError.
+
 ### `setLine`
 
 ```text
@@ -759,6 +769,112 @@ PdfDocument = object
 ```
 
 Owns a file writer, shared resource references and one unfinished page tree node per level. Start with `initPdfDocument` and write at least one page before `finish`. Using a document before initialization raises `AssertionDefect`.
+
+### `PageA0`
+
+```text
+PageA0 = (width: 2383.9370078740158, height: 3370.393700787402)
+```
+
+ISO 216 A0, upright, as are all the named sizes.
+
+### `PageA1`
+
+```text
+PageA1 = (width: 1683.7795275590552, height: 2383.9370078740158)
+```
+
+ISO 216 A1.
+
+### `PageA2`
+
+```text
+PageA2 = (width: 1190.5511811023623, height: 1683.7795275590552)
+```
+
+ISO 216 A2.
+
+### `PageA3`
+
+```text
+PageA3 = (width: 841.8897637795276, height: 1190.5511811023623)
+```
+
+ISO 216 A3.
+
+### `PageA4`
+
+```text
+PageA4 = (width: 595.2755905511812, height: 841.8897637795276)
+```
+
+ISO 216 A4.
+
+### `PageA5`
+
+```text
+PageA5 = (width: 419.52755905511816, height: 595.2755905511812)
+```
+
+ISO 216 A5.
+
+### `PageA6`
+
+```text
+PageA6 = (width: 297.6377952755906, height: 419.52755905511816)
+```
+
+ISO 216 A6.
+
+### `PageB4`
+
+```text
+PageB4 = (width: 708.6614173228347, height: 1000.6299212598426)
+```
+
+ISO 216 B4, not the larger Japanese one.
+
+### `PageB5`
+
+```text
+PageB5 = (width: 498.8976377952756, height: 708.6614173228347)
+```
+
+ISO 216 B5, not the larger Japanese one.
+
+### `PageLetter`
+
+```text
+PageLetter = (width: 612.0, height: 792.0)
+```
+
+US Letter, 8.5 by 11 inches.
+
+### `PageLegal`
+
+```text
+PageLegal = (width: 612.0, height: 1008.0)
+```
+
+US Legal, 8.5 by 14 inches.
+
+### `PageTabloid`
+
+```text
+PageTabloid = (width: 792.0, height: 1224.0)
+```
+
+US Tabloid, 11 by 17 inches.
+
+### `landscape`
+
+```text
+func landscape(size: PageSize): PageSize
+```
+
+The size lying down: the longer side as the width, whichever way `size` stood.
+
+Raises nothing.
 
 ### `initPdfDocument`
 

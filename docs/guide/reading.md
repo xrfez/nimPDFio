@@ -20,7 +20,7 @@ no file:
 import nimPDFio
 
 var made = initPdfDocument(title = "Report")
-made.addPage(PageSize(width: 612, height: 792), "")
+made.addPage(PageLetter, "")
 made.finish()
 
 var r = openPdf(made.take())
@@ -226,7 +226,7 @@ import nimPDFio
 import nimPDFio/lexer
 
 var made = initPdfDocument()
-made.addPage(PageSize(width: 612, height: 792), "0 0 m 100 100 l S")
+made.addPage(PageLetter, "0 0 m 100 100 l S")
 made.finish()
 
 var r = openPdf(made.take())

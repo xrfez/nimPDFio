@@ -1,12 +1,12 @@
 ## Builds a page's drawing operators in call order. Coordinates are in points
 ## from the lower left of the page, with y increasing upwards. Numbers are
 ## finite, at most 1e12 in magnitude and rounded to six decimal places, except
-## for the scale and turn numbers of `transform`, which keep every digit.
+## for the scale and turn numbers of `transform` and `rotate`, which keep every digit.
 ## Invalid operands or drawing order raise `PdfValueError` without changing
 ## the path or content. The message names the number that was refused, and counts
 ## dashes and polyline points from 1. Use `saved` around changes to the graphics state.
 
-import std/[parseutils, strutils, tables]
+import std/[math, parseutils, strutils, tables]
 import ./[objects, stdfonts]
 import ./write/[fontface, image]
 
@@ -513,6 +513,37 @@ proc transform*(c: var Content, a, b, u, v, tx, ty: float64) =
     c.stream.addNumber(tx, "transform tx")
     c.stream.addNumber(ty, "transform ty")
     c.stream.add "cm\n"
+
+func direction(degrees: float64): tuple[cosine, sine: float64] =
+  # Quarter turns come from a table, since the cosine of pi / 2 is not zero in floating point.
+  const Quarters = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)]
+  let turn = degrees mod 360.0 # Exact, and between -360 and 360.
+  if turn mod 90.0 == 0:
+    result = Quarters[floorMod(int(turn / 90), 4)]
+  elif abs(turn) < 1e-30:
+    result = Quarters[0] # A sine this small is below what `transform` writes.
+  else:
+    result = (cos(degToRad(turn)), sin(degToRad(turn)))
+
+proc rotate*(c: var Content, degrees: float64, x = 0.0, y = 0.0) =
+  ## Turns what follows in the `saved` block counterclockwise by `degrees` around
+  ## the point (x, y) of the current coordinate system, so on top of the transforms
+  ## before it, as `transform` does. A negative angle turns clockwise. Multiples
+  ## of 90 degrees are written exactly. A non-finite angle, a non-finite point, or
+  ## a point or a resulting shift with a magnitude above 1e12 raises `PdfValueError`.
+  const Finite = 1.7976931348623157e308 # The largest float64; `float64.high` is Inf.
+  checkNumber(degrees, "turn angle", -Finite, Finite)
+  checkNumber(x, "turn x", -1e12, 1e12)
+  checkNumber(y, "turn y", -1e12, 1e12)
+  let (cosine, sine) = direction(degrees)
+  c.transform(
+    cosine,
+    sine,
+    -sine,
+    cosine,
+    x - (cosine * x - sine * y),
+    y - (sine * x + cosine * y),
+  )
 
 proc setLine*(
     c: var Content, width = 1.0, cap = capButt, join = joinMitre, mitreLimit = 10.0

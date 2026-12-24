@@ -37,6 +37,30 @@ type
     levels: seq[PageNode]
     compressionLevel: int
 
+func millimetres(width, height: float64): PageSize =
+  PageSize(width: width * 72 / 25.4, height: height * 72 / 25.4)
+
+const
+  PageA0* = millimetres(841, 1189) ## ISO 216 A0, upright, as are all the named sizes.
+  PageA1* = millimetres(594, 841) ## ISO 216 A1.
+  PageA2* = millimetres(420, 594) ## ISO 216 A2.
+  PageA3* = millimetres(297, 420) ## ISO 216 A3.
+  PageA4* = millimetres(210, 297) ## ISO 216 A4.
+  PageA5* = millimetres(148, 210) ## ISO 216 A5.
+  PageA6* = millimetres(105, 148) ## ISO 216 A6.
+  PageB4* = millimetres(250, 353) ## ISO 216 B4, not the larger Japanese one.
+  PageB5* = millimetres(176, 250) ## ISO 216 B5, not the larger Japanese one.
+  PageLetter* = PageSize(width: 612, height: 792) ## US Letter, 8.5 by 11 inches.
+  PageLegal* = PageSize(width: 612, height: 1008) ## US Legal, 8.5 by 14 inches.
+  PageTabloid* = PageSize(width: 792, height: 1224) ## US Tabloid, 11 by 17 inches.
+
+func landscape*(size: PageSize): PageSize =
+  ## The size lying down: the longer side as the width, whichever way `size` stood.
+  if size.width < size.height:
+    PageSize(width: size.height, height: size.width)
+  else:
+    size
+
 proc pdfDate(date: DateTime): PdfDate =
   if not date.isInitialized:
     raise newException(PdfValueError, "PDF creation date is not set")
