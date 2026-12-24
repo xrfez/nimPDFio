@@ -77,8 +77,9 @@ Use `Content.text` to place UTF-8 text in `sfCourier` or `sfCourierBold`.
 outside WinAnsiEncoding. Use `firstUnencodable` to find its byte index before
 drawing. All three reject malformed UTF-8 with `PdfValueError`.
 
-Use `addJpeg` or `addImage` to put a JPEG file or pixels into the document once, and
-`Content.image` to draw it on any page ([docs/write-images.md](docs/write-images.md)).
+Use `addJpeg`, `addPng` or `addImage` to put a JPEG file, a PNG file or pixels into
+the document once, and `Content.image` to draw it on any page
+([docs/write-images.md](docs/write-images.md)).
 
 Use `initPdfWriter()` to write indirect objects. Call `reserve` for forward
 references and `put` to fill them, or `add` to write an object immediately.

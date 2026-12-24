@@ -2,6 +2,7 @@
 
 import std/[options, tables, times]
 import ./[objects, filewriter, stdfonts, content, textstring]
+import ./images/png
 import ./write/image
 import nimDeflate/deflate
 
@@ -59,9 +60,9 @@ proc initPdfDocument*(title = "", compressionLevel: range[0 .. 9] = 1): PdfDocum
   ## Starts a PDF 1.7 document. Encodes a nonempty UTF-8 title as PDFDocEncoding
   ## or UTF-16BE. Malformed UTF-8 or U+001B raises `PdfValueError`.
   ## `compressionLevel` controls how hard page content and the pixels of
-  ## `addImage` are packed with Flate. Level 0 writes both as given. Level 1 is
-  ## the fastest compression and the default. Higher levels take longer and
-  ## usually give a smaller file.
+  ## `addImage`, and of the PNG files that `addPng` unpacks, are packed with Flate.
+  ## Level 0 writes them as given. Level 1 is the fastest compression and the
+  ## default. Higher levels take longer and usually give a smaller file.
   initDocument(title, "", compressionLevel)
 
 proc initPdfDocument*(
@@ -72,9 +73,9 @@ proc initPdfDocument*(
   ## Writes the instant in UTC through seconds (`D:...Z`). The zone is not kept.
   ## An unset date, a UTC year outside 0 to 9999, or invalid title text raises
   ## `PdfValueError`.
-  ## `compressionLevel` sets how hard page content and the pixels of `addImage`
-  ## are packed with Flate, from 0 (as given) through 1 (fastest, the default)
-  ## to 9 (slowest, usually smallest).
+  ## `compressionLevel` sets how hard page content and the pixels of `addImage`,
+  ## and of the PNG files that `addPng` unpacks, are packed with Flate, from 0 (as
+  ## given) through 1 (fastest, the default) to 9 (slowest, usually smallest).
   initDocument(title, formatPdfDate(pdfDate(creationDate)), compressionLevel)
 
 proc writeNode(w: var PdfWriter, node: PageNode, parent = PdfRef()) =
@@ -233,6 +234,38 @@ proc addImage*(
     dict["SMask"] = toPdf(d.writer.add(mask))
   let packed = packedStream(dict, pixels, d.compressionLevel, picture = true)
   result = d.register(d.writer.add(packed))
+
+proc addPng*(
+    d: var PdfDocument, bytes: sink string, maxPixelBytes: Natural = 256 * 1024 * 1024
+): ImageHandle =
+  ## Writes the picture of a PNG file into the document at once and returns the
+  ## handle that `Content.image` draws it by. Every colour type and depth is
+  ## accepted. Without transparency and interlacing the packed rows are written
+  ## unchanged. Otherwise they are unpacked and written as `addImage` does, with 8
+  ## bits a channel. Such a picture may take `maxPixelBytes` bytes unpacked, one for
+  ## each channel and the alpha of each pixel: a small file can hold a huge one.
+  ##
+  ## Raises `PdfValueError` before anything is written when the bytes are no PNG
+  ## file, are cut, have a header, palette or chunks that do not fit, or unpack to
+  ## too much. Rows that are written unchanged are not unpacked to look for damage.
+  ## Adding a picture after `finish` is a programming error. A last use of a local
+  ## `bytes` is moved, not copied. A variable of a module needs `move`. Read width
+  ## and height with `pngInfo` of `nimPDFio/images/png` before the bytes are given
+  ## away: the handle does not carry them.
+  d.writer.requireOpen()
+  var png = readPng(bytes)
+  if png.isPlain:
+    var palette = PdfRef()
+    if png.info.color == pcPalette:
+      # An object of its own, since the room set aside for a stream has none for it.
+      palette = d.writer.add(toPdf(PdfDict(), png.palette))
+    result = d.register(d.writer.add(pngImage(png, palette)))
+  else:
+    let info = png.info
+    var image = png.unpack(maxPixelBytes)
+    result = d.addImage(
+      info.width, info.height, image.channels, move(image.pixels), move(image.alpha)
+    )
 
 proc writePage(
     d: var PdfDocument,

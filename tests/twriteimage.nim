@@ -289,6 +289,8 @@ block closedDocument:
   doAssertRaises AssertionDefect:
     discard doc.addJpeg("")
   doAssertRaises AssertionDefect:
+    discard doc.addPng("")
+  doAssertRaises AssertionDefect:
     discard doc.addImage(0, 0, 0, "")
 
 proc album(): string =

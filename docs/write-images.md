@@ -59,7 +59,43 @@ PDF file says so. A colour profile or a
 camera's note on which way is up is stored with the rest but not used.
 
 Only the headers are read. A file cut off or damaged after them is accepted, and
-each viewer shows as much of it as it can. PNG files are not read.
+each viewer shows as much of it as it can.
+
+## PNG files
+
+`addPng` takes the bytes of a PNG file: grey, colour or palette, 1 to 16 bits,
+with or without transparency, interlaced or not. `pngInfo` of
+`nimPDFio/images/png` reads the width and the height from the first 33 bytes:
+
+```nim fragment
+import nimPDFio
+import nimPDFio/images/png
+
+var doc = initPdfDocument()
+var logo = readFile("logo.png")
+let info = pngInfo(logo.toOpenArrayByte(0, logo.high))
+let handle = doc.addPng(move(logo))
+```
+
+A file without transparency that is not interlaced goes in as it is packed. It
+loses nothing, 16 bits included, and is not unpacked. So only the length of the
+packed data and the header in front of it are checked. When the data is damaged
+further on, the file is accepted, and each viewer shows as much of it as it can.
+
+A file with transparency or interlaced rows is unpacked, and damage in it is found.
+It is written like the pixels of `addImage`: 16 bits a channel become 8, palette
+colours become red, green and blue, and transparency becomes an alpha mask.
+Unpacked, it takes one byte for each channel and the alpha of each pixel. A small
+file can hold a huge picture, so more than 256 MiB of these bytes are refused.
+`maxPixelBytes` sets another limit.
+
+The checksums of the header, the palette and the transparency are checked. These
+parts of a file are not read, and nothing says so when a file has them:
+
+- gamma, colour profiles and other notes on what the colours mean
+- the resolution: you choose the size on the page
+- texts and dates
+- the pictures of an animated file (APNG) after the one that every viewer shows
 
 ## Pixels
 
@@ -79,9 +115,10 @@ that makes the file smaller.
 
 `c.image(handle, x, y, w, h)` puts the lower left corner at (x, y) and stretches
 the picture to `w` by `h` points. To keep its shape, choose `w` and `h` in the
-ratio of its pixels. For a JPEG that ratio is `info.width` to `info.height`
-from `jpegInfo`, read before `addJpeg`. Inside `saved`, a `transform` turns or
-moves it, a `clip` cuts it, and the fill opacity of `setOpacity` fades it.
+ratio of its pixels. For a file that ratio is `info.width` to `info.height`
+from `jpegInfo` or `pngInfo`, read before the file is added. Inside `saved`, a
+`transform` turns or moves it, a `clip` cuts it, and the fill opacity of
+`setOpacity` fades it.
 
 A handle is a plain value. A page can be drawn on another thread and added to the
 document later.
@@ -93,11 +130,18 @@ of the file. A last use of a local string is moved, not copied. A variable of a
 module is not, so pass `move(pixels)`. Call `take` after each large picture so
 that the document does not hold several.
 
+A JPEG file, or a PNG file that goes in as it is packed, needs memory for its bytes
+and the copy in the document. A PNG file that is unpacked needs several times the
+memory of its pixels for a moment.
+
 ## Errors
 
 These raise `PdfValueError` before anything is written:
 
 - bytes that are no JPEG file, or a kind of JPEG that is not supported
+- bytes that are no PNG file, or one that is cut, has a header, palette or chunks
+  that do not fit, or is found damaged
+- a PNG file that unpacks to more than `maxPixelBytes`
 - a width or height below 1, or channels other than 1 and 3
 - pixels of another length than the size asks for
 - a mask with bytes of another length (an empty alpha means opaque)

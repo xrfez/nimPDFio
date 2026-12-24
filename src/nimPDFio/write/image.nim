@@ -1,14 +1,14 @@
 ## Describes pictures as PDF image objects and names them by handles. A document
-## writes the objects with `addJpeg` and `addImage`.
+## writes the objects with `addJpeg`, `addPng` and `addImage`.
 
 import std/[atomics, options]
 import ../objects
-import ../images/dct
+import ../images/[dct, png]
 
 type ImageHandle* = object
-  ## Stands for one picture of one document, from `addJpeg` or `addImage`. A
-  ## plain value to copy, compare and hand to other threads. The default value
-  ## stands for no picture.
+  ## Stands for one picture of one document, from `addJpeg`, `addPng` or
+  ## `addImage`. A plain value to copy, compare and hand to other threads. The
+  ## default value stands for no picture.
   id: uint64
 
 var lastId: Atomic[uint64]
@@ -18,20 +18,29 @@ proc nextImageHandle*(): ImageHandle =
   ## own from those of another document. Nothing of it is written to a file.
   ImageHandle(id: lastId.fetchAdd(1, moRelaxed) + 1)
 
-proc imageDict*(width, height, components: int): PdfDict =
-  ## Describes an image with 8 bits a component: 1 is grey, 3 RGB and 4 CMYK.
-  let colorSpace =
-    case components
-    of 1: "DeviceGray"
-    of 3: "DeviceRGB"
-    else: "DeviceCMYK"
+proc imageDict(
+    width, height: int, colorSpace: sink PdfObject, bitsPerComponent: int
+): PdfDict =
   result = PdfDict()
   result["Type"] = toPdf(PdfName("XObject"))
   result["Subtype"] = toPdf(PdfName("Image"))
   result["Width"] = toPdf(width)
   result["Height"] = toPdf(height)
-  result["ColorSpace"] = toPdf(PdfName(colorSpace))
-  result["BitsPerComponent"] = toPdf(8)
+  result["ColorSpace"] = colorSpace
+  result["BitsPerComponent"] = toPdf(bitsPerComponent)
+
+func deviceSpace(components: int): PdfObject =
+  ## The colour space of 1 component (grey), 3 (RGB) or 4 (CMYK).
+  let name =
+    case components
+    of 1: "DeviceGray"
+    of 3: "DeviceRGB"
+    else: "DeviceCMYK"
+  result = toPdf(PdfName(name))
+
+proc imageDict*(width, height, components: int): PdfDict =
+  ## Describes an image with 8 bits a component: 1 is grey, 3 RGB and 4 CMYK.
+  imageDict(width, height, deviceSpace(components), 8)
 
 proc readJpegInfo(bytes: string): DctInfo =
   try:
@@ -56,6 +65,28 @@ proc jpegImage*(bytes: sink string): PdfObject =
     parms["ColorTransform"] = toPdf(info.colorTransform)
     dict["DecodeParms"] = toPdf(parms)
   result = toPdf(dict, bytes)
+
+proc pngImage*(png: sink PngFile, palette: PdfRef): PdfObject =
+  ## Wraps the packed rows of a PNG file, unchanged, as an image. The file must be
+  ## plain (`isPlain`). `palette` is the object that holds its palette, if its pixels
+  ## are palette entries.
+  let
+    info = png.info
+    components = if info.color == pcRgb: 3 else: 1
+  var space = deviceSpace(components)
+  if info.color == pcPalette:
+    let last = png.palette.len div 3 - 1
+    space =
+      toPdf(@[toPdf(PdfName("Indexed")), deviceSpace(3), toPdf(last), toPdf(palette)])
+  var parms = PdfDict()
+  parms["Predictor"] = toPdf(15) # Each row names its own PNG filter.
+  parms["Colors"] = toPdf(components)
+  parms["BitsPerComponent"] = toPdf(info.bitDepth)
+  parms["Columns"] = toPdf(info.width)
+  var dict = imageDict(info.width, info.height, space, info.bitDepth)
+  dict["Filter"] = toPdf(PdfName("FlateDecode"))
+  dict["DecodeParms"] = toPdf(parms)
+  result = toPdf(dict, move(png.packed))
 
 func holds(bytes, width, height, channels: int): bool =
   # Divides, since the product of the three can be too large for an int.
