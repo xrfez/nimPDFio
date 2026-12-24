@@ -5,11 +5,13 @@ import std/math
 
 type
   Vector3* = array[3, float64]
+    ## A column of three numbers: X, Y and Z, or red, green and blue in linear light.
   Matrix3* = array[3, Vector3] ## Three rows.
 
 const
   ScreenWhite*: Vector3 = [0.95047, 1.0, 1.08883] ## XYZ of the white of sRGB (D65).
   Identity3*: Matrix3 = [[1.0, 0, 0], [0.0, 1, 0], [0.0, 0, 1]]
+    ## The matrix that changes nothing.
   ScreenFromXyz: Matrix3 = [
     [3.2404542, -1.5371385, -0.4985314],
     [-0.9692660, 1.8760108, 0.0415560],

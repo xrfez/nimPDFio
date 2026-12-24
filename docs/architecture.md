@@ -97,6 +97,7 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5 and SHA-2 from checks
 - `src/nimPDFio/draw/forms.nim` reads the forms that a page draws.
 - `src/nimPDFio/draw/painter.nim` keeps the drawing state and adds what is painted to the list.
 - `src/nimPDFio/draw/resources.nim` looks up the names that a page's content uses.
+- `src/nimPDFio/draw/spaces.nim` turns a colour space of the file into one to convert with.
 - `src/nimPDFio/draw/scan.nim` cuts a page's content into operators and operands.
 - `src/nimPDFio/draw/visibility.nim` tells which layers each part of a page belongs to.
 - `src/nimPDFio/text/font.nim` tells the text, width and glyph of each code of a shown text.
