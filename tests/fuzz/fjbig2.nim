@@ -18,7 +18,17 @@ const
   StripeEnd = "00000002 32 00 01 00000004 00000007"
   Ends = "00000003 31 00 01 00000000 00000004 33 00 00 00000000"
   LongCount = "00000101 3e e0000005 00 00010002000300040005 01 00000001 61"
-  Region = "00000005 26 00 01 00000027" & "00".repeat(39)
+  Mmr = "00000005 26 00 01 00000016 00000010 00000008 0000000000000000 00 01 00000000"
+  # The size and the place of a region, then its operator, flags, moved pixels and data.
+  Region =
+    "00000005 26 00 01 00000027 00000010 00000008 0000000000000000 00" &
+    "00 03fffdff02fefefe d249e75759f7c52dd8ec7fffac"
+  MovedRegion =
+    "00000005 27 00 01 00000021 00000010 00000008 fffffffd00000002 02" &
+    "0e f700 d249e75759f7c52dd8ec7fffac"
+  EndlessRegion =
+    "00000005 26 00 01 ffffffff 00000010 00000008 0000000000000000 04" &
+    "0c 02ff d249e75759f7c52dd8ec7fffac 00000006"
 
 func seed(globalsHex, pageHex: string): string =
   ## The length of the globals, the globals and the page.
@@ -26,7 +36,8 @@ func seed(globalsHex, pageHex: string): string =
   result = char(globals.len) & globals & parseHexStr(pageHex.replace(" ", ""))
 
 proc jbig2Seeds*(): seq[string] =
-  ## Pictures with every kind of segment that is read, and one that is refused.
+  ## Pictures with every kind of segment that is read, whole and cut, and one that is
+  ## refused.
   result = @[
     seed("", Page),
     seed("", Page & Page & Ends),
@@ -34,7 +45,12 @@ proc jbig2Seeds*(): seq[string] =
     seed("", WidePage & LongCount),
     seed(TallPage & LongCount, StripeEnd),
     seed(LongCount, FileHeader.toHex & Page),
+    seed("", Page & Mmr),
     seed("", Page & Region),
+    seed("", Page & Region & MovedRegion & Ends),
+    seed("", TallPage & EndlessRegion & MovedRegion),
+    seed(TallPage, EndlessRegion & StripeEnd & Ends),
+    seed("", Page & Region[0 ..< ^12]),
   ]
 
 proc decoded(
