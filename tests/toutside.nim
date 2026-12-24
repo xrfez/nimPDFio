@@ -36,7 +36,10 @@
 ## pdftotext, or a qpdf that only exits 99. Not asking fontconfig fails with a
 ## FONTCONFIG_FILE that has DejaVu and no URW fonts: ZapfDingbats is blank in
 ## pdftoppm.
-import std/[algorithm, assertions, os, osproc, strutils, tables, tempfiles, times]
+## qpdf names the version of each file: it caught a header that always says 1.7. It
+## prints the trailer: it caught an /ID that was left out.
+import
+  std/[algorithm, assertions, options, os, osproc, strutils, tables, tempfiles, times]
 from std/unicode import Rune, runes, `$`, `==`
 import nimPDFio
 import ./fuzz/[ffontsfnt, fpng]
@@ -661,6 +664,61 @@ proc checkNamedSigns(dir: string, programs: Table[string, string]) =
           doAssert picture.dark(x + 1, 26, x + advance - 1, 50),
             $sign.font & " " & sign.text & " is blank in " & picture.path
 
+proc smallFile(w: var PdfWriter): PdfRef =
+  ## Writes one empty page into `w` and returns the catalog.
+  let
+    tree = w.reserve()
+    content = w.add(PdfDict(), "q Q")
+    box = toPdf(@[toPdf(0), toPdf(0), toPdf(72), toPdf(72)])
+    page = w.add(
+      toPdf(
+        initPdfDict(
+          @[
+            ("Type", toPdf(PdfName("Page"))),
+            ("Parent", toPdf(tree)),
+            ("MediaBox", box),
+            ("Resources", toPdf(PdfDict())),
+            ("Contents", toPdf(content)),
+          ]
+        )
+      )
+    )
+  w.put(
+    tree,
+    toPdf(
+      initPdfDict(
+        @[
+          ("Type", toPdf(PdfName("Pages"))),
+          ("Kids", toPdf(@[toPdf(page)])),
+          ("Count", toPdf(1)),
+        ]
+      )
+    ),
+  )
+  result = w.add(
+    toPdf(initPdfDict(@[("Type", toPdf(PdfName("Catalog"))), ("Pages", toPdf(tree))]))
+  )
+
+proc checkVersions(qpdf, dir: string) =
+  for version in NewFileVersion:
+    let pdf = dir / "version" & $version & ".pdf"
+    var w = initPdfWriter(version)
+    w.finish(w.smallFile())
+    writeFile(pdf, w.take())
+    let (output, status) = execCmdEx(quoteShellCommand([qpdf, "--check", pdf]))
+    doAssert status == 0 and "PDF Version: " & $version in output, output
+
+proc checkIdentity(qpdf, dir: string) =
+  let pdf = dir / "identity.pdf"
+  var w = initPdfWriter()
+  let id = PdfFileId(original: "\1\xFE", current: "\2\xFD")
+  w.finish(w.smallFile(), id = some(id))
+  writeFile(pdf, w.take())
+  run(qpdf, "--check", pdf)
+  let (output, status) =
+    execCmdEx(quoteShellCommand([qpdf, "--show-object=trailer", pdf]))
+  doAssert status == 0 and "/ID [ <01fe> <02fd> ]" in output, output
+
 proc checkDocuments() =
   let dir = createTempDir("pdf-", "")
   defer:
@@ -673,6 +731,9 @@ proc checkDocuments() =
   let programs = findPrograms()
   checkNamedSigns(dir, programs)
   checkFonts(dir, programs)
+  if programs["qpdf"].len > 0:
+    checkVersions(programs["qpdf"], dir)
+    checkIdentity(programs["qpdf"], dir)
   for name in ["qpdf", "pdfinfo", "pdftotext", "pdftoppm", "mutool"]:
     let tool = programs[name]
     if tool.len > 0:

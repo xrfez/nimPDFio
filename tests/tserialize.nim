@@ -303,6 +303,13 @@ proc main*() =
     expectInvalid(toPdf(nested), "PDF streams cannot be nested")
     expectInvalid(toPdf(nested, ""), "PDF streams cannot be nested")
 
+    var borrowed = "existing "
+    borrowed.addPdf(d, data)
+    doAssert borrowed == "existing " & encoded(o), "borrowed data changed the stream"
+    doAssertRaises PdfValueError:
+      borrowed.addPdf(nested, data)
+    doAssert borrowed == "existing " & encoded(o), "partial output must be rolled back"
+
   block aliasedAppend:
     var o = toPdf("abc")
     o.strVal.addPdf(o)

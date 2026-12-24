@@ -784,6 +784,25 @@ The state of a file that an update has to go on from.
 
 ## nimPDFio/filewriter
 
+### `NewFileVersion`
+
+```text
+NewFileVersion = enum
+  pdf14 = "1.4", pdf15 = "1.5", pdf16 = "1.6", pdf17 = "1.7", pdf20 = "2.0"
+```
+
+The versions of the format that a new file can state, as its header spells them.
+
+### `PdfFileId`
+
+```text
+PdfFileId = object
+  original*: string          ## Stays the same in every later version of the file.
+  current*: string           ## Differs in each version. In a new file it equals `original`.
+```
+
+Two byte strings that tell a file from others, for `/ID` in its trailer.
+
 ### `PdfWriter`
 
 ```text
@@ -795,10 +814,10 @@ Owns the pending bytes and one absolute offset per indirect object. Construct wi
 ### `initPdfWriter`
 
 ```text
-func initPdfWriter(): PdfWriter
+func initPdfWriter(version = pdf17): PdfWriter
 ```
 
-Starts a PDF 1.7 file with a binary marker.
+Starts a file with a header that states `version`, and a binary marker. Whether the objects written later keep to that version is not checked.
 
 Raises nothing.
 
@@ -815,10 +834,20 @@ Raises nothing.
 ### `put`
 
 ```text
+proc put(w: var PdfWriter; at: PdfRef; dict: PdfDict; data: openArray[char])
+```
+
+Writes a reserved stream from encoded bytes that stay with the caller: the same bytes as for the object `toPdf(dict, data)`. The data is copied once, into the pending bytes. `/Length` is written from `data`, whatever `dict` says. An invalid or reused reservation or writing after `finish` is a programming error. A `PdfValueError` from serialization leaves the reservation open. Room for the data and 1,024 bytes is set aside first, so writing needs memory for one copy of the data while all the other bytes of the object fit in that margin. Pending bytes grow by half.
+
+Raises: Exception, PdfValueError.
+
+### `put`
+
+```text
 proc put(w: var PdfWriter; at: PdfRef; o: PdfObject)
 ```
 
-Writes a reserved object. An invalid or reused reservation or writing after `finish` is a programming error. A `PdfValueError` from serialization leaves the reservation open. For every stream, room for its data and 1,024 bytes is set aside first, so writing it needs memory for one copy of the stream while all the bytes of the object that are not data fit in that margin. Pending bytes grow by half.
+Writes a reserved object. An invalid or reused reservation or writing after `finish` is a programming error. A `PdfValueError` from serialization leaves the reservation open. A stream is written as by the `put` that borrows its data.
 
 Raises: Exception, PdfValueError, ValueError.
 
@@ -831,6 +860,16 @@ proc add(w: var PdfWriter; o: PdfObject): PdfRef
 Reserves and writes an object. On `PdfValueError` the number remains available. Writing after `finish` is a programming error.
 
 Raises: Exception, PdfValueError, ValueError.
+
+### `add`
+
+```text
+proc add(w: var PdfWriter; dict: PdfDict; data: openArray[char]): PdfRef
+```
+
+Reserves and writes a stream from encoded bytes that stay with the caller, as `put` does. On `PdfValueError` the number remains available. Writing after `finish` is a programming error.
+
+Raises: Exception, PdfValueError.
 
 ### `take`
 
@@ -845,12 +884,13 @@ Raises nothing.
 ### `finish`
 
 ```text
-proc finish(w: var PdfWriter; root: PdfRef; info = PdfRef())
+proc finish(w: var PdfWriter; root: PdfRef; info = PdfRef();
+            id = none(PdfFileId))
 ```
 
-Appends the cross-reference table and trailer. Supply the catalog as `root` and optionally the information dictionary as `info`. Raises `PdfValueError` for unwritten objects, unknown trailer references or object offsets exceeding ten digits. Only `take` may follow success.
+Appends the cross-reference table and trailer. Supply the catalog as `root` and optionally the information dictionary as `info`. `id` is written as `/ID`, in hexadecimal. Without it the file has none: none is made up. Raises `PdfValueError`, with nothing written, for unwritten objects, unknown trailer references, object offsets exceeding ten digits or an `id` with an empty half. Only `take` may follow success.
 
-Raises: Exception, PdfValueError, ValueError.
+Raises: PdfValueError.
 
 ## nimPDFio/filters
 
@@ -1542,6 +1582,16 @@ proc addPdf(dst: var string; o: PdfObject)
 Appends the file bytes of one PDF object. Supply any separator needed between the existing bytes in `dst` and the object. A real is written without an exponent, in the fewest digits that read back as the same float64. That takes at most 327 bytes. A whole one below 1e17 has no point, so it reads back as an integer. A zero byte in a name is written as `#00`. Raises `PdfValueError` for non-finite reals, nested streams, and non-positive reference numbers. On error, `dst` retains its original bytes. A stream's `/Length` is written from its data. Stream data is appended directly after the stream dictionary is validated. Use a separate destination string when appending a stream.
 
 Raises: Exception, PdfValueError, ValueError.
+
+### `addPdf`
+
+```text
+proc addPdf(dst: var string; dict: PdfDict; data: openArray[char])
+```
+
+Appends the file bytes of a stream whose encoded data stays with the caller: the same bytes, and the same errors, as for `toPdf(dict, data)`, without a string of the data on the way. `data` must not be part of `dst`.
+
+Raises: Exception.
 
 ## nimPDFio/stdfonts
 
