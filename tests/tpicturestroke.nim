@@ -9,10 +9,13 @@
 ## Restoring the dash budget skips a 1024-pixel line and a finely digitised path.
 ## Treating coincident points as dash segments loses the round dot.
 ## A dashed stroke fails below when a pattern too fine to see is stepped, or is
-## judged where the pen stretches it most; when a gap under square or thin round caps
-## is opened, a hairline's caps are measured in the page's units, or an open end keeps
-## the gap after its last dash; when a square dot is left out or takes the direction of
-## another line; and when a run is broken while a dash of it is in sight.
+## judged where the pen stretches it most; when a gap is closed under square or thin
+## round caps; when a corner's caps are joined across the gap; when a closed contour
+## is joined across a gap, or split though one dash covers it; when a zero dash at the
+## phase is dropped; when the smaller stretch cancels; when a hostile pattern is
+## stepped; when dashes outside the tile are walked by the widest reach; when a square
+## dot is left out or takes the direction of another line; and when a run is broken
+## while a dash of it is in sight.
 import std/[assertions, math, random]
 import nimPDFio/[geometry, draw/list, draw/build, picture/picture]
 import nimPDFio/picture/[coverage, stroke]
@@ -232,22 +235,21 @@ block dashLimit:
       "a pattern above the limit is drawn dash by dash"
 
 block closedGaps:
-  const
-    LongPage = Box(x0: 0, y0: 0, x1: 1000, y1: 100)
-    Points = [Point(y: 20), Point(x: 800, y: 20)]
-  for cap in 1'u8 .. 2:
-    for scale in [0.25, 0.5]:
-      let
-        view = PictureView(toPixels: [scale, 0, 0, scale, 0, 0], width: 420, height: 25)
-        hairline = StrokeStyle(width: 0, cap: cap)
-        solid = chain(Points, hairline, page = LongPage).render(view).alphaArea
-        dashed = chain(Points, hairline, [3'f32, 1], LongPage).render(view).alphaArea
-      doAssert abs(dashed / solid - 1) <= 0.01, "a hairline's caps close its gaps"
+  # A square hairline cap is half a device pixel. A page gap of 4 stays open.
+  let
+    hairView = PictureView(toPixels: IdentityMatrix, width: 48, height: 8)
+    hair = StrokeStyle(width: 0, cap: 2)
+    hairLine = [Point(y: 4), Point(x: 40, y: 4)]
+    solidHair = chain(hairLine, hair).render(hairView).alphaArea
+    openHair = chain(hairLine, hair, [4'f32, 4]).render(hairView).alphaArea
+  doAssert openHair < solidHair * 0.75, "a hairline's square caps leave its gaps open"
 
-  # The caps of a thin round pen reach pi/4 of its width.
-  let thin = StrokeStyle(width: 0.8, cap: 1, dashPhase: 0.6)
-  doAssert abs(chain(Line, thin, [1'f32, 0.6]).alphaArea - chain(Line, thin).alphaArea) <=
-    0.02, "thin round caps close a gap"
+  # Two thin round caps reach less than a page unit. A gap of 2 stays open.
+  let
+    thin = StrokeStyle(width: 0.8, cap: 1)
+    thinLine = [Point(x: 4, y: 4), Point(x: 12, y: 4)]
+  doAssert chain(thinLine, thin, [2'f32, 2]).alphaArea <
+    chain(thinLine, thin).alphaArea - 1, "thin round caps leave a gap open"
 
   # Those of a wide one are discs, with a notch between them.
   let wide = chain(
@@ -265,17 +267,24 @@ block closedGaps:
   let late = chain(Line, StrokeStyle(width: 2, cap: 2, dashPhase: 3), [3'f32, 1])
   doAssert abs(late.alphaArea - 14) < 0.01, "a gap never begins a line"
 
-block closedGapsAtCorners:
-  # A gap of a unit is half a pixel along the first line and three along the second.
+block openGapsAtCorners:
+  # Square width 10, [35 10], through the corner at (50, 40). Viewers stop at x = 51.
   let
-    view = PictureView(toPixels: [0.5, 0, 0, 3, 0, 0], width: 16, height: 16)
-    turn = [Point(x: 4, y: 1), Point(x: 14, y: 1), Point(x: 14, y: 1.5)]
-    butted = chain(turn[0 .. 1], StrokeStyle(width: 0, cap: 2), [9.5'f32, 9])
-    turned = chain(turn, StrokeStyle(width: 0, cap: 2), [9.5'f32, 1])
-  doAssert turned.render(view) == butted.render(view),
-    "a gap that opens after a corner is taken back to the dash before it"
+    cornerView = PictureView(toPixels: [1.0, 0, 0, 1, 0, -30], width: 96, height: 40)
+    corner = chain(
+        [Point(x: 10, y: 40), Point(x: 50, y: 40), Point(x: 10, y: 52)],
+        StrokeStyle(width: 10, cap: 2),
+        [35'f32, 10],
+      )
+      .render(cornerView)
+  var maxX = -1
+  for y in 0 ..< cornerView.height:
+    for x in 0 ..< cornerView.width:
+      if corner[(y * cornerView.width + x) * 4 + 3] > 0:
+        maxX = max(maxX, x)
+  doAssert maxX == 51, "caps across a gap do not invent a mitre"
 
-  # The last gap of a closed contour holds a corner just before the seam.
+  # Perimeter 32. One dash that covers it stays one outline; a gap at the seam does not.
   proc ring(dashes: openArray[float32]): seq[byte] =
     var b = initDrawBuilder(Page)
     b.moveTo(Point(x: 5, y: 4))
@@ -285,8 +294,60 @@ block closedGapsAtCorners:
     b.stroke(StrokeStyle(width: 2, cap: 2), dashes)
     result = b.finish().render()
 
-  doAssert ring([30.5'f32, 1.5]) == ring([]),
-    "a gap closed at the seam keeps its corner"
+  let solidRing = ring([])
+  doAssert ring([40'f32, 1]) == solidRing,
+    "one dash around a closed contour stays one outline"
+  doAssert ring([30.5'f32, 1.5]).alphaArea < solidRing.alphaArea - 0.2,
+    "a gap at the seam is not joined"
+
+block dashFindings:
+  # Phase 20 lands on the zero dash of [8 12 0 20]. Dropping it loses a 6 x 6 square.
+  let phaseView = PictureView(toPixels: [1.0, 0, 0, 1, 6, -4], width: 96, height: 16)
+  let phase = chain(
+      [Point(y: 8), Point(x: 79, y: 8)],
+      StrokeStyle(width: 6, cap: 2, dashPhase: 20),
+      [8'f32, 12, 0, 20],
+    )
+    .render(phaseView)
+  doAssert abs(phase.alphaArea - 240) < 1, "a zero dash at the phase is drawn"
+
+  # |det| / widest. Cancellation used to turn this hairline solid (area 15).
+  let hairView = PictureView(toPixels: IdentityMatrix, width: 4, height: 20)
+  let hairLine = [Point(x: 1, y: 2), Point(x: 1, y: 17)]
+  let
+    stretched =
+      chain(hairLine, StrokeStyle(width: 0, pen: [1e17'f32, 0, 0, 1]), [3'f32, 2])
+    plain = chain(hairLine, StrokeStyle(width: 0), [3'f32, 2])
+  doAssert abs(stretched.render(hairView).alphaArea - plain.render(hairView).alphaArea) <
+    0.01, "the smaller stretch comes from the determinant"
+
+  var hostile = newSeq[float32](100_000)
+  for i in 0 ..< 99_999:
+    hostile[i] = 0.000005
+  hostile[^1] = 100_000
+  let
+    short = [Point(x: 8, y: 8), Point(x: 9, y: 8)]
+    solid = chain(short, StrokeStyle(width: 1))
+  doAssert chain(short, StrokeStyle(width: 1), hostile).render == solid.render,
+    "a hostile pattern is drawn solid"
+
+  proc walked(k: float32): int =
+    var b = initDrawBuilder(Box(x0: -1e7, y0: -1e7, x1: 1e7, y1: 1e7))
+    b.moveTo(Point(x: 8, y: -1e6))
+    b.lineTo(Point(x: 8, y: 1e6))
+    b.stroke(StrokeStyle(width: 1, cap: 2, pen: [k, 0, 0, 1]), [300'f32, 300])
+    let list = b.finish()
+    var
+      c = initCoverage(64, 64, IdentityMatrix)
+      s: Stroker
+      points: seq[Vec] = @[]
+      rgba = newSeq[byte](4 * 64 * 64)
+    c.begin(list.items[0].box, Page)
+    s.stroke(c, list, list.items[0], IdentityMatrix, 64, 64, points)
+    result = s.steps
+
+  doAssert walked(1e5) == walked(1) and walked(1) < 20,
+    "dashes outside the tile are skipped by each axis, not the widest reach"
 
 block squareDots:
   let

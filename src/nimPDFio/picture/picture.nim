@@ -93,11 +93,13 @@ proc picture*(
   ## including all picked members of compositing groups, in `skipped`.
   ## Invalid pens or dash patterns are counted as skipped. Strokes under a pixel
   ## wide fade to preserve their ink, and their caps and joins keep only their area.
-  ## A dashed stroke is drawn dash by dash. Square caps, and round caps of a pen under
-  ## a pixel wide, close a gap no longer than they reach; a dash without length shows
-  ## its round or square cap. When dashes and gaps average under a quarter of a pixel
-  ## where the pen makes them shortest, the stroke is drawn solid at full opacity. This
-  ## depends on the stroke and the scale, never on the tile.
+  ## Every dash is drawn by itself, with its own two caps. Joins appear only inside a
+  ## dash that turns a corner. Where the ends of two meet inside one pixel, that spot
+  ## can be a little too dark. A dash without length shows its cap. When a stroke turns
+  ## solid, because dashes and gaps average under a quarter of a pixel where the pen
+  ## makes them shortest or the dash count passes the limit for that stroke and scale, it
+  ## is solid at the stroke's original opacity. This depends on the stroke and the
+  ## scale, never on the tile.
   ## Each item is smoothed by itself, so fills that share an edge can show a faint
   ## seam. Coverage is exact to a few bytes except where outlines cross or coincide
   ## within a pixel. A stroke that turns tighter than its pen is wide can gain up
