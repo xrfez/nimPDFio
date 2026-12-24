@@ -56,7 +56,7 @@ proc resolver(objects: seq[PdfObject]): ResolveRef =
     else:
       result = toPdf()
 
-proc checkEval(f: PdfFunction) {.raises: [].} =
+proc checkEval*(f: PdfFunction) {.raises: [].} =
   var inputs: array[MaxFunctionInputs, float64]
   var outputs: array[MaxFunctionOutputs, float64]
   for x in [0.0, 1.0, -1.0, 0.3, 7.5, 1e300, -1e300, Inf, NegInf, NaN]:

@@ -13,7 +13,7 @@ import nimPDFio/[limits, objects, reader]
 import nimPDFio/draw/functionreader
 import nimPDFio/paint/functions
 from nimPDFio/draw/resources import ValueBudget
-import ./fuzz/fdocpages
+import ./fuzz/[fdocpages, fdrawfunction]
 
 const
   Linear = "<</FunctionType 2/Domain[0 1]/N 1>>"
@@ -314,3 +314,16 @@ block sharedByThousand:
       discard page.readFunction(budget, toPdf(PdfRef(num: num)))
       inc count
   doAssert count in 10 .. 100, $count
+
+block fuzzTwin:
+  let seeds = functionFileSeeds()
+  for i, seed in seeds:
+    # The last seed is a function that contains itself.
+    doAssert checkFunctionFile(seed) == (i < seeds.high), seed
+    for stop in 0 .. seed.len:
+      checkFunctionFile(seed[0 ..< stop])
+    for at in 0 ..< seed.len:
+      for c in ['0', '9', ' ', '\xff']:
+        var damaged = seed
+        damaged[at] = c
+        checkFunctionFile(damaged)
