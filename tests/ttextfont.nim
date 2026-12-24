@@ -1,31 +1,33 @@
 ## Checks what fonts say about the codes of a text, with font dictionaries typed in here and
 ## font programs built byte by byte. Before the module existed, importing it failed.
+## A Type 3 font with no /Widths array answered 0.0 before the metrics stood in.
 ##
 ## Guards, each removed alone, under the block that failed first without it:
-## codesOfAString: position in the string (font.nim:155); metric of a known name only
+## codesOfAString: position in the string (font.nim:156); metric of a known name only
 ##   (simplefont.nim:150).
-## codesOfAnotherFont: size of a code (font.nim:147); value of a code (font.nim:147).
+## codesOfAnotherFont: size of a code (font.nim:148); value of a code (font.nim:148).
 ## standardFont: a standard font has its own encoding (simplefont.nim:59).
 ## embeddedSymbolFonts: an embedded Symbol or ZapfDingbats keeps its own, guessed
 ##   (simplefont.nim:59); not stated when embedded (simplefont.nim:65).
-## nameLikeAStandardFont: widths of a font named alike noted (simplefont.nim:183).
+## nameLikeAStandardFont: widths of a font named alike noted (simplefont.nim:189).
 ## type1OwnEncoding: OpenType only (fontprogram.nim:79); likely name is a guess
-##   (simplefont.nim:246).
+##   (simplefont.nim:248).
 ## macTableByName: Mac byte only without a name (fontprogram.nim:191); by code only
-##   without a named base (simplefont.nim:216).
+##   without a named base (simplefont.nim:218).
 ## oneCharacterForOneGlyph: whole name known (fontprogram.nim:138); one character a name
-##   (fontprogram.nim:140); part of a name is a guess (simplefont.nim:232).
+##   (fontprogram.nim:140); part of a name is a guess (simplefont.nim:234).
 ## symbolTableUnderAWrongFlag: symbol table by code only without Unicode
 ##   (fontprogram.nim:187).
-## symbolTable: the program's name before the guess (simplefont.nim:248).
+## symbolTable: the program's name before the guess (simplefont.nim:250).
 ## symbolicTextFromUnicodeTable: private characters (fontprogram.nim:214); no-break
 ##   space (fontprogram.nim:214); shared glyph (fontprogram.nim:220); symbolic flag asks
-##   by code (simplefont.nim:215).
-## symbolicWithEncoding: flags without contradiction (simplefont.nim:203).
+##   by code (simplefont.nim:217).
+## symbolicWithEncoding: flags without contradiction (simplefont.nim:205).
 ## trueTypeWithoutEncoding: a TrueType font is Windows (simplefont.nim:66); the guess
-##   before the program's name (simplefont.nim:248); names without a table for codes
+##   before the program's name (simplefont.nim:250); names without a table for codes
 ##   (fontprogram.nim:116).
-## type3: no base (simplefont.nim:57); no metrics (simplefont.nim:185); guessed encoding
+## type3: no base (simplefont.nim:58); /Widths scaled by FontMatrix
+##   (simplefont.nim:184); widths noted (simplefont.nim:189); guessed encoding
 ##   noted (simplefont.nim:116); size of FontMatrix (simplefont.nim:157); scale is a
 ##   number (simplefont.nim:159).
 ## damagedToUnicode: unreadable stream (fontparts.nim:126); damaged map caught
@@ -33,7 +35,7 @@
 ##   (charmaps.nim:71); missing map noted (charmaps.nim:71).
 ## damagedWidths: FirstChar range noted (simplefont.nim:132); FirstChar range
 ##   (simplefont.nim:135); width no number noted (simplefont.nim:140); MissingWidth no
-##   number noted (simplefont.nim:191).
+##   number noted (simplefont.nim:193).
 ## damagedEncoding: range of a whole number (fontparts.nim:102); whole numbers only
 ##   (fontparts.nim:102); name past the codes (simplefont.nim:84); number past the codes
 ##   noted (simplefont.nim:81); other element noted (simplefont.nim:90); Differences no
@@ -42,10 +44,10 @@
 ##   caught (fontprogram.nim:66); unsupported program caught (fontprogram.nim:64).
 ## unreadCharacterTable: table in an unread format (fontprogram.nim:98); damaged cmap
 ##   noted (fontprogram.nim:120); unread cmap format noted (fontprogram.nim:124);
-##   character table fault noted (simplefont.nim:219).
-## unknownKind: unknown kind noted (font.nim:64); simple kinds before DescendantFonts
-##   (font.nim:73).
-## noFont: font is a dictionary (font.nim:133).
+##   character table fault noted (simplefont.nim:221).
+## unknownKind: unknown kind noted (font.nim:65); simple kinds before DescendantFonts
+##   (font.nim:74).
+## noFont: font is a dictionary (font.nim:134).
 ## fontLimits: entry budget (fontparts.nim:56); negative glyph limit
 ##   (fontprogram.nim:84).
 ## largeObjectManyTimes: weight of a followed object (fontparts.nim:85).
@@ -69,10 +71,11 @@
 ##   (compositefont.nim:162).
 ## cells: own encoding only when not embedded (simplefont.nim:57); Encoding no name noted
 ##   (simplefont.nim:105); unusable name noted (simplefont.nim:111).
-## cellsByCode: by code when the program has only codes (simplefont.nim:214); a Unicode
+## cellsByCode: by code when the program has only codes (simplefont.nim:216); a Unicode
 ##   table is none for codes (fontprogram.nim:116).
-## cellsOfWidths: Widths is a list (simplefont.nim:176); widths of an embedded font noted
-##   (simplefont.nim:181); too few widths noted (simplefont.nim:142).
+## cellsOfWidths: Widths is a list (simplefont.nim:182); widths of an embedded font noted
+##   (simplefont.nim:189); MissingWidth outside the list (simplefont.nim:200); too few
+##   widths noted (simplefont.nim:142).
 ## cellsOfGlyphMaps: Identity not noted (compositefont.nim:84); empty map noted
 ##   (compositefont.nim:87); unusable map noted (compositefont.nim:88).
 ## embeddedCmap: damaged encoding noted (compositefont.nim:46).
@@ -81,9 +84,9 @@
 ## damagedCompositeProgram: absent program noted (compositefont.nim:104); status of the
 ##   program (compositefont.nim:157).
 ## cffPrograms: CFF shapes (fontprogram.nim:62); cut CFF table (fontprogram.nim:53).
-## damagedDescendant: list of descendants not empty (font.nim:78); descendant is a
-##   dictionary (font.nim:80); absent descendant noted (font.nim:107); composite font
-##   without its kind (font.nim:113).
+## damagedDescendant: list of descendants not empty (font.nim:79); descendant is a
+##   dictionary (font.nim:81); absent descendant noted (font.nim:108); composite font
+##   without its kind (font.nim:114).
 ## compositeLimits: cost of a list (cidvalues.nim:58); range backwards
 ##   (cidvalues.nim:76); cost of a range (cidvalues.nim:77); cost of an entry
 ##   (cidvalues.nim:111).
@@ -486,9 +489,14 @@ block type3:
   let bare = loaded("<</Subtype/Type3/Widths[500]/FirstChar 65>>")
   bare.wide(65, 0.5)
   bare.lacksParts({fpProgram, fpEncoding, fpWidths})
-  # Its names are its own, so that the metrics of another font say nothing about them.
-  let unmeasured = loaded("<</Subtype/Type3/Encoding<</Differences[65/A]>>>>")
-  unmeasured.wide(65, 0)
+  # Without /Widths the metrics stand in, in thousandths of an em whatever the matrix.
+  # Broke this first: today's code answered 0.0 for a Type 3 font with no /Widths array.
+  let unmeasured = loaded(
+    "<</Subtype/Type3/FontMatrix[.01 0 0 .01 0 0]/BaseFont/Times-Roman" &
+      "/Encoding<</Differences[65/A]>>>>"
+  )
+  unmeasured.wide(65, 0.722)
+  unmeasured.lacksParts({fpProgram, fpWidths})
   for matrix in ["[]", "[.01]", "[/x 0 0 0 0 0]", "7"]:
     let damaged = loaded(
       "<</Subtype/Type3/CharProcs<<>>/Encoding<<>>/FirstChar 65/Widths[500]/FontMatrix " &
@@ -1023,6 +1031,8 @@ const
     ("/TrueType/BaseFont/Map", "", Helvetica, false),
     ("/TrueType/BaseFont/Map", "/FontFile2 2 0 R", Helvetica, false),
     ("/Type1/BaseFont/Map", "/FontFile 2 0 R", Helvetica, false),
+    ("/Type3/FontMatrix[.001 0 0 .001 0 0]/BaseFont/Helvetica", "", Helvetica, false),
+    ("/Type3/FontMatrix[.001 0 0 .001 0 0]", "", Helvetica, false),
   ]
 
   # What /CIDToGIDMap holds, the glyphs of the CIDs 1 and 2, and whether it is damaged.

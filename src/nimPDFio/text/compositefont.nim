@@ -78,8 +78,8 @@ proc loadGlyphMap(
     r: var PdfReader, state: var Loading, font: var CompositeFont, dict: PdfDict
 ) =
   ## Reads /CIDToGIDMap. Only a stream changes anything: a CID it covers has the glyph it
-  ## says, every other CID is its own glyph number, as viewers draw it. A value that is
-  ## neither /Identity nor a stream with data is noted.
+  ## says, every other CID is its own glyph number, as viewers draw it. Noted unless
+  ## absent, null, /Identity or a non-empty stream.
   let map = r.lookUp(dict.getOrDefault("CIDToGIDMap"))
   var usable = map.value.kind == pkNull or map.value.name == "Identity"
   if map.value.kind == pkStream:

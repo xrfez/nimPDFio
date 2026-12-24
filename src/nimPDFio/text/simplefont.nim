@@ -174,28 +174,30 @@ proc fillWidths(
 ) =
   ## A code takes its number in /Widths, else /MissingWidth, else 0. A /Widths that is no
   ## array gives way to the metrics of the standard font the name stands for, Helvetica's
-  ## for any other name, which is noted. A Type 3 font has neither to fall back on.
+  ## for any other name, which is noted. Only the numbers of /Widths are in the units of a
+  ## Type 3 font: /MissingWidth and the metrics are thousandths of an em in every font.
   let list = r.entry(source.dict, "Widths")
   var widths: array[byte, Option[float64]]
+  var unit = 1 / Em # of the numbers in `widths`, in em
   if list.kind == pkArray:
     widths = r.readWidths(state, source.dict, list.arrayVal)
+    if source.kind == ftType3:
+      unit = r.type3Scale(state, source.dict)
   else:
     # Only the standard fonts themselves may leave out their widths, not fonts named alike.
     let itself = source.standard.isSome and $source.standard.get == source.baseFont
-    if source.embedded or not itself:
+    if source.embedded or not itself or source.kind == ftType3:
       state.missing.incl fpWidths
-    if source.kind != ftType3:
-      widths = source.standard.get(Helvetica).standardWidths(names)
-  if source.kind == ftType3:
-    let scale = r.type3Scale(state, source.dict)
-    for code, facts in codes.mpairs:
-      facts.width = widths[code].get(0) * scale
-  else:
-    let missing = r.entry(source.descriptor, "MissingWidth")
-    if missing.kind != pkNull and missing.number.isNone:
-      state.missing.incl fpWidths
-    for code, facts in codes.mpairs:
-      facts.width = widths[code].get(missing.number.get(0)) / Em
+    widths = source.standard.get(Helvetica).standardWidths(names)
+  let missing = r.entry(source.descriptor, "MissingWidth")
+  if missing.kind != pkNull and missing.number.isNone:
+    state.missing.incl fpWidths
+  for code, facts in codes.mpairs:
+    facts.width =
+      if widths[code].isSome:
+        widths[code].get * unit
+      else:
+        missing.number.get(0) / Em
 
 # The glyphs and the text
 
@@ -294,7 +296,6 @@ proc loadSimple*(
     standard: findStd14Font(baseFont),
   )
   if kind == ftType3:
-    source.standard = none(Std14Font)
     let drawings = r.entry(dict, "CharProcs").kind == pkDict
     source.program.status = if drawings: gsUnsupported else: gsNotEmbedded
   else:

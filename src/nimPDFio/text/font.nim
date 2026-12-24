@@ -26,8 +26,9 @@ func kind*(font: PdfFont): FontKind {.inline.} =
   font.kind
 
 func name*(font: PdfFont): lent string {.inline.} =
-  ## The /BaseFont as written, with the mark of a subset such as `ABCDEF+`. Empty when the
-  ## file gives none, which is usual for a Type 3 font.
+  ## The /BaseFont as written, with the mark of a subset such as `ABCDEF+`, else the
+  ## descriptor's /FontName for a simple font. Empty when the file gives none, which is
+  ## usual for a Type 3 font.
   font.name
 
 func embedded*(font: PdfFont): bool {.inline.} =
@@ -166,7 +167,8 @@ func text*(font: PdfFont, code: CmapCode): CodeText =
 func width*(font: PdfFont, code: CmapCode): float64 =
   ## How far a code moves along a horizontal line, as a part of the font size: 0.5 is half
   ## an em. From /Widths, or /MissingWidth when a code is outside it; standard metrics
-  ## when /Widths is no array. Never from the font program.
+  ## when /Widths is no array. A Type 3 font's /Widths count in its /FontMatrix. Never
+  ## from the font program.
   if font.composite:
     result = font.parts.width(code)
   elif code.isByte:
