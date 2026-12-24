@@ -6,6 +6,8 @@
 ## A `nim fragment` block is a whole program that is compiled and never run, so it may
 ## name a file of the reader's. Full Nim blocks are compiled and run.
 ## Without the leading blank lines, the compiler reports the temporary file's line.
+## A fragment sent to `nim check` accepted `ensureMove` of a copied string. Running
+## every fragment executed `quit 1`.
 
 import
   std/[algorithm, assertions, os, osproc, sequtils, streams, strutils, tempfiles, times]
@@ -80,7 +82,10 @@ proc startExample(example: Example, dir: string): Process =
   let source = dir / "example.nim"
   # Leading blank lines make the compiler's line number the page's line.
   writeFile(source, "\n".repeat(example.line) & example.code)
+  # Every example goes through the whole compiler: `nim check` stops before the pass
+  # that refuses a copy, and accepts a program that `nim c` rejects.
   var args = @[
+    "c",
     "--hints:off",
     "--warnings:off",
     "--path:" & Root / "src",
@@ -90,10 +95,9 @@ proc startExample(example: Example, dir: string): Process =
     "--outdir:" & dir,
     "--parallelBuild:1",
   ]
-  if example.fragment:
-    args = @["check"] & args & @[source]
-  else:
-    args = @["c", "-r"] & args & @[source]
+  if not example.fragment:
+    args.add "-r"
+  args.add source
   result = startProcess(
     getCurrentCompilerExe(), workingDir = dir, args = args, options = {poStdErrToStdOut}
   )
@@ -216,6 +220,26 @@ block compiler_line:
     let code = child.waitForExit()
     doAssert code != 0 and "example.nim(13," in output,
       "compiler line was not the page line, fragment " & $fragment & ":\n" & output
+
+block fragment_compiled_not_run:
+  let scratch = createTempDir("nimPDFio-fragment-", "")
+  defer:
+    removeDir(scratch)
+  # `nim check` accepts the first program. The second fails only when it is run.
+  let failures = checkExamples(
+    @[
+      Example(
+        page: "copy.md",
+        line: 1,
+        fragment: true,
+        code: "var s = \"a\"\necho ensureMove(s)\n",
+      ),
+      Example(page: "run.md", line: 1, fragment: true, code: "quit 1\n"),
+    ],
+    scratch,
+  )
+  doAssert failures.len == 1 and "cannot move 's'" in failures[0] and
+    "copy.md:1 (exit " in failures[0], "fragments: " & failures.join("\n")
 
 block documentation:
   let started = epochTime()
