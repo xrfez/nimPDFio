@@ -361,7 +361,7 @@ block dashFindings:
       c = initCoverage(64, 64, IdentityMatrix)
       s: Stroker
       points: seq[Vec] = @[]
-    c.begin(list.items[0].box, Page)
+    c.begin(c.under(list.items[0].box, 2))
     s.stroke(c, list, list.items[0], IdentityMatrix, 64, 64, points)
     result = s.drawn
 
@@ -670,7 +670,7 @@ proc steps(list: DrawList): int =
     s: Stroker
     points: seq[Vec] = @[]
     rgba = newSeq[byte](4 * 64 * 64)
-  c.begin(list.items[0].box, Page)
+  c.begin(c.under(list.items[0].box, 2))
   s.stroke(c, list, list.items[0], IdentityMatrix, 64, 64, points)
   c.paint(false, [0'u8, 0, 0], 1, rgba)
   result = c.steps
