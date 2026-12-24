@@ -78,14 +78,15 @@ proc loadMetrics(
 proc loadGlyphMap(
     r: var PdfReader, state: var Loading, font: var CompositeFont, dict: PdfDict
 ) =
-  ## Reads /CIDToGIDMap. A damaged map leaves the font without glyphs: taking CIDs for
-  ## glyph numbers instead would draw wrong ones.
+  ## Reads /CIDToGIDMap. A name other than Identity, or a map that cannot be read, leaves
+  ## the font without glyphs: taking CIDs for glyph numbers would draw wrong ones.
   let entry = dict.getOrDefault("CIDToGIDMap")
   if entry.kind != pkNull:
     let map = r.lookUp(entry)
     if map.value.kind == pkName:
       if map.value.name != "Identity": # no other name exists
         state.missing.incl fpProgram
+        font.status = gsDamaged
     else:
       var data = none(seq[byte])
       if map.value.kind == pkStream:

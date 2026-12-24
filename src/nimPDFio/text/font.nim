@@ -22,6 +22,7 @@ type PdfFont* {.acyclic.} = ref object ## A font. It does not change once loaded
   of true: parts: CompositeFont
 
 func kind*(font: PdfFont): FontKind {.inline.} =
+  ## The /Subtype of the font, or of its descendant when the font is composite.
   font.kind
 
 func name*(font: PdfFont): lent string {.inline.} =
@@ -155,8 +156,8 @@ func nextCode*(font: PdfFont, text: openArray[byte], pos: int): CmapCode =
     result = CmapCode(value: uint32(text[pos]), size: 1, valid: true)
 
 func text*(font: PdfFont, code: CmapCode): CodeText =
-  ## The Unicode text of a code, and where it comes from: /ToUnicode, else the encoding by
-  ## glyph names, else a guess, as a rule from the font program.
+  ## The Unicode text of a code, and where it comes from: /ToUnicode, else an encoding the
+  ## file names, else a guess from the font's kind or from its program.
   if font.composite:
     result = font.parts.text(code)
   elif code.isByte:
@@ -164,7 +165,8 @@ func text*(font: PdfFont, code: CmapCode): CodeText =
 
 func width*(font: PdfFont, code: CmapCode): float64 =
   ## How far a code moves along a horizontal line, as a part of the font size: 0.5 is half
-  ## an em. From the font dictionary, never from the font program.
+  ## an em. From /Widths, or /MissingWidth when a code is outside it; the standard metrics
+  ## only when /Widths is absent. Never from the font program.
   if font.composite:
     result = font.parts.width(code)
   elif code.isByte:

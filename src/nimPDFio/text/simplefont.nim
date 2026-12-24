@@ -48,10 +48,11 @@ func namedEncoding(name: string): Option[SimpleEncoding] =
       result = some(encoding)
 
 func defaultEncoding(
-    source: Source, kindKnown: bool
+    source: Source, kindKnown, absent: bool
 ): tuple[base: Option[SimpleEncoding], stated: bool] =
   ## The encoding of a font that names none. Not `stated` when it is only likely: a
-  ## program's own encoding can differ, and flags can be wrong.
+  ## program's own encoding can differ, and flags can be wrong. A nonsymbolic TrueType
+  ## font that names none is read as Windows, which the file did not state.
   let latin = source.standard.isSome and source.standard.get notin SymbolFonts
   if source.kind == ftType3:
     result = (none(SimpleEncoding), false)
@@ -60,8 +61,11 @@ func defaultEncoding(
   elif source.standard == some(Std14Font.ZapfDingbats):
     result = (some(SimpleEncoding.ZapfDingbats), not source.embedded)
   elif not source.symbolic:
-    let known = source.kind == ftTrueType or not source.embedded
-    result = (some(StandardEncoding), known and kindKnown)
+    if source.kind == ftTrueType and absent:
+      result = (some(WinAnsiEncoding), false)
+    else:
+      let known = source.kind == ftTrueType or not source.embedded
+      result = (some(StandardEncoding), known and kindKnown)
   elif source.read:
     # Without a table for its codes, only the characters of Windows can be meant.
     if source.program.font.hasUnicode and not source.program.font.hasCodes:
@@ -113,7 +117,8 @@ proc loadNames(r: var PdfReader, state: var Loading, source: Source): Names =
   if base.isNone:
     if baseName.len > 0:
       state.missing.incl fpEncoding
-    (base, stated) = source.defaultEncoding(fpSubtype notin state.missing)
+    (base, stated) =
+      source.defaultEncoding(fpSubtype notin state.missing, encoding.kind == pkNull)
     if not stated and not source.embedded and differences.kind == pkNull:
       state.missing.incl fpEncoding
   if base.isSome:
@@ -169,7 +174,8 @@ proc fillWidths(
     names: CodeNames,
     codes: var SimpleCodes,
 ) =
-  ## /Widths first, then the metrics of the standard font, then /MissingWidth.
+  ## /Widths first. A code it does not list takes /MissingWidth, or 0. The metrics of a
+  ## standard font are used only when /Widths is absent.
   # Only the standard fonts themselves may leave out their widths, not fonts named alike.
   let optional =
     source.standard.isSome and $source.standard.get == source.baseFont and
@@ -185,7 +191,7 @@ proc fillWidths(
       state.missing.incl fpWidths
     for code, facts in codes.mpairs:
       var width = widths[code]
-      if width.isNone and source.standard.isSome:
+      if width.isNone and "Widths" notin source.dict and source.standard.isSome:
         let metric = source.standard.get.glyphWidth(names[code])
         if metric.isSome:
           width = some(float64(metric.get))
@@ -248,8 +254,13 @@ proc fillTexts(
     let text = toUnicode.textOf(CmapCode(value: uint32(code), size: 1, valid: true))
     if text.len > 0:
       facts.text = CodeText(text: text, source: tsToUnicode)
-    if facts.text.source == tsNone and code in names.stated:
+    elif code in names.stated:
       facts.text = textOfName(names.names[code], zapf)
+    elif source.kind == ftTrueType and not source.symbolic:
+      # The kind's encoding, not a name the file or the program stated.
+      facts.text = textOfName(names.names[code], zapf)
+      if facts.text.source != tsNone:
+        facts.text.source = tsGuessed
   source.guessTexts(names, codes)
 
 # The font
