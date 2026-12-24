@@ -103,12 +103,13 @@ func above*(line: TextLine): float64 {.inline.} =
   line.above
 
 func below*(line: TextLine): float64 {.inline.} =
-  ## The room below the baseline in points, with the gap to the next line: 4/11 of the
-  ## largest font size, or more for a font file that asks for more.
+  ## The room below the baseline in points. By default it is 4/11 of the largest
+  ## font size, or more for a font file that asks for more.
   line.below
 
 func height*(line: TextLine): float64 {.inline.} =
-  ## From the top of this line to the top of the next, in points: 15 for a size of 11.
+  ## From the top of this line to the top of the next, in points. With the default
+  ## gap a standard font at size 11 takes 15 points.
   line.above + line.below
 
 func `==`*(a, b: TextFont): bool =
@@ -232,10 +233,10 @@ func split(s: var Splitter, run: TextRun, number: int) =
     s.last = r
   s.addInk(run, number, inkStart, run.text.len)
 
-func makeRoom(line: var TextLine, run: TextRun) =
+func makeRoom(line: var TextLine, run: TextRun, gap: Option[float64]) =
   ## Makes the line as high as the font of the run asks.
   var above = run.size
-  var below = run.size * BelowPart
+  var below = gap.get(run.size * BelowPart)
   if run.font.fromFile:
     let face = run.font.face
     above = max(above, face.ascent(run.size))
@@ -243,7 +244,9 @@ func makeRoom(line: var TextLine, run: TextRun) =
   line.above = max(line.above, above)
   line.below = max(line.below, below)
 
-func add(line: var TextLine, run: TextRun, text: string, width: float64) =
+func add(
+    line: var TextLine, run: TextRun, text: string, width: float64, gap: Option[float64]
+) =
   ## Adds text at the end, to the last piece when that is written alike.
   var joins = false
   if line.pieces.len > 0:
@@ -255,11 +258,14 @@ func add(line: var TextLine, run: TextRun, text: string, width: float64) =
   else:
     let shown = TextRun(text: text, font: run.font, size: run.size, color: run.color)
     line.pieces.add TextPiece(run: shown, x: line.width, width: width)
-    line.makeRoom(run)
+    line.makeRoom(run, gap)
   line.width += width
 
 func lineOf(
-    runs: openArray[TextRun], atoms: openArray[Atom], first, stop: int
+    runs: openArray[TextRun],
+    atoms: openArray[Atom],
+    first, stop: int,
+    gap: Option[float64],
 ): TextLine =
   ## The line from the atom `first` up to the atom `stop`, at which it ends.
   result = TextLine()
@@ -271,16 +277,16 @@ func lineOf(
     case atom.kind
     of akInk:
       let text = runs[atom.run].text.substr(atom.first, atom.first + atom.size - 1)
-      result.add(runs[atom.run], text, atom.width)
+      result.add(runs[atom.run], text, atom.width, gap)
     of akBlanks:
-      result.add(runs[atom.run], spaces(atom.size), atom.width)
+      result.add(runs[atom.run], spaces(atom.size), atom.width, gap)
     of akBreak, akHyphen, akLineEnd:
       discard # Not taken, so nothing is shown.
   let ending = atoms[stop]
   if result.pieces.len == 0:
-    result.makeRoom(runs[ending.run])
+    result.makeRoom(runs[ending.run], gap)
   elif ending.kind == akHyphen:
-    result.add(runs[ending.run], "-", ending.width)
+    result.add(runs[ending.run], "-", ending.width, gap)
 
 func tooWide(
     runs: openArray[TextRun], atoms: openArray[Atom], first: int, width: float64
@@ -309,6 +315,60 @@ func tooWide(
     "word \"" & word & "\" needs " & shownPoints(needed) & " points, the line has " &
       shownPoints(width),
   )
+
+proc wrap(
+    runs: openArray[TextRun], width: float64, gap: Option[float64]
+): seq[TextLine] =
+  checkWidth(width)
+  result = @[]
+  var splitter = Splitter()
+  for number, run in runs:
+    run.check()
+    splitter.split(run, number)
+  if runs.len > 0:
+    splitter.atoms.add Atom(kind: akLineEnd, run: runs.high)
+  template atoms(): untyped =
+    splitter.atoms
+
+  var
+    first = 0 # Where the line starts.
+    stop = -1 # The last place where the line can break, -1 for none.
+    used = 0.0
+    i = 0
+  while i < atoms.len:
+    let kind = atoms[i].kind
+    let fits = used + atoms[i].width <= width + Hair
+    case kind
+    of akInk:
+      if fits:
+        used += atoms[i].width
+      elif stop < 0:
+        tooWide(runs, atoms, first, width)
+      else:
+        let line = lineOf(runs, atoms, first, stop, gap)
+        if line.pieces.len > 0: # Else blanks that leave no room for the first word.
+          result.add line
+        first = stop + 1 # Behind all blanks, as each of them sets `stop`.
+        # Back to the start of the new line. It can lie before `i` only when the ink since
+        # fitted, but not with the hyphen that a break there would show.
+        i = first - 1
+        used = 0
+        stop = -1
+    of akBlanks:
+      used += atoms[i].width
+      stop = i
+    of akBreak:
+      stop = i
+    of akHyphen:
+      # After a blank or another break there is no word to put a hyphen to.
+      if fits and i > first and atoms[i - 1].kind == akInk:
+        stop = i
+    of akLineEnd:
+      result.add lineOf(runs, atoms, first, i, gap)
+      first = i + 1
+      used = 0
+      stop = -1
+    inc i
 
 proc wrapped*(runs: openArray[TextRun], width: float64): seq[TextLine] =
   ## Fills lines of at most `width` points with the text of the runs, one after the other. A
@@ -339,56 +399,14 @@ proc wrapped*(runs: openArray[TextRun], width: float64): seq[TextLine] =
   ## width not above 0 and up to 1e12 points, and for a component of a colour outside 0 to 1.
   ## Text and size are refused as `Content.text` refuses them. A soft hyphen needs a font
   ## with a hyphen, also where the line does not break.
-  checkWidth(width)
-  result = @[]
-  var splitter = Splitter()
-  for number, run in runs:
-    run.check()
-    splitter.split(run, number)
-  if runs.len > 0:
-    splitter.atoms.add Atom(kind: akLineEnd, run: runs.high)
-  template atoms(): untyped =
-    splitter.atoms
+  wrap(runs, width, none(float64))
 
-  var
-    first = 0 # Where the line starts.
-    stop = -1 # The last place where the line can break, -1 for none.
-    used = 0.0
-    i = 0
-  while i < atoms.len:
-    let kind = atoms[i].kind
-    let fits = used + atoms[i].width <= width + Hair
-    case kind
-    of akInk:
-      if fits:
-        used += atoms[i].width
-      elif stop < 0:
-        tooWide(runs, atoms, first, width)
-      else:
-        let line = lineOf(runs, atoms, first, stop)
-        if line.pieces.len > 0: # Else blanks that leave no room for the first word.
-          result.add line
-        first = stop + 1 # Behind all blanks, as each of them sets `stop`.
-        # Back to the start of the new line. It can lie before `i` only when the ink since
-        # fitted, but not with the hyphen that a break there would show.
-        i = first - 1
-        used = 0
-        stop = -1
-    of akBlanks:
-      used += atoms[i].width
-      stop = i
-    of akBreak:
-      stop = i
-    of akHyphen:
-      # After a blank or another break there is no word to put a hyphen to.
-      if fits and i > first and atoms[i - 1].kind == akInk:
-        stop = i
-    of akLineEnd:
-      result.add lineOf(runs, atoms, first, i)
-      first = i + 1
-      used = 0
-      stop = -1
-    inc i
+proc wrapped*(runs: openArray[TextRun], width, lineGap: float64): seq[TextLine] =
+  ## Wraps with at least `lineGap` points below each baseline. A font file can ask
+  ## for more room. Raises `PdfValueError` for a gap outside 0 to 1e12 points.
+  if not (lineGap >= 0 and lineGap <= FurthestPoint):
+    raise newException(PdfValueError, "line gap outside 0..1e12 points: " & $lineGap)
+  wrap(runs, width, some(lineGap))
 
 proc check(lines: openArray[TextLine], x, y, width: float64) =
   checkWidth(width)
