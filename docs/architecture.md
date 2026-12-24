@@ -32,6 +32,7 @@ or names a file that is gone.
 - `src/nimPDFio/limits.nim` defines the limits a caller sets and the errors raised past them.
 - `src/nimPDFio/geometry.nim` defines the points, matrices, paths and boxes of a page.
 - `src/nimPDFio/textstring.nim` converts PDF text strings and calendar dates.
+- `src/nimPDFio/mapposition.nim` defines where a map on a page lies in the world.
 - `src/nimPDFio/fonts/encodings.nim` maps the bytes of a simple font to glyph names.
 - `src/nimPDFio/fonts/glyphnames.nim` converts Adobe glyph names to UTF-8 text.
 - `src/nimPDFio/fonts/glyphlistdata.nim` holds the generated glyph tables, included by `glyphnames.nim`.
@@ -81,5 +82,8 @@ decoding comes from nimJPEGio.
 - `src/nimPDFio/filters.nim` unpacks the streams of a file, filter by filter.
 - `src/nimPDFio/doc/catalog.nim` finds the document catalog.
 - `src/nimPDFio/doc/pages.nim` walks the page tree and reads the boxes, rotation and resources of a page.
+- `src/nimPDFio/doc/mapread.nim` reads the map positions of a page, in the ISO form.
+- `src/nimPDFio/doc/mapterrago.nim` reads a map position in TerraGo's form.
+- `src/nimPDFio/doc/mapwork.nim` bounds what reading a map position may cost.
 - `src/nimPDFio/paint/functions.nim` evaluates the functions stored in PDF files.
 - `src/nimPDFio/paint/calculator.nim` runs the calculator programs of type 4 functions.
