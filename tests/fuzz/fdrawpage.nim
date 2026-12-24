@@ -3,11 +3,11 @@
 ## Build and run it with `nim fuzz fdrawpage`.
 ## Fuzz settings: release, max_len=4096, timeout=5
 
-import std/[math, sequtils, strformat, strutils]
+import std/[fenv, math, sequtils, strformat, strutils]
 import nimPDFio/[geometry, limits, objects, reader]
 import nimPDFio/doc/[layers, pages]
 import nimPDFio/draw/[interpret, list]
-import ./fdocpages
+import ./[fdocpages, ffontsfnt]
 
 const Separator = "\n\xFF\n" ## Between the contents in the fuzzer's input.
 
@@ -23,6 +23,9 @@ const DrawResources* = """<</ExtGState<<
 /Picture 6 0 R/Drawing 7 0 R/Neither 1 0 R/F0 8 0 R/F1 9 0 R/F2 10 0 R
 >>/Properties<<
 /L0 11 0 R/L1 12 0 R/M<</Type/OCMD/OCGs[11 0 R 12 0 R]/P/AllOff>>
+>>/Font<<
+/T0 14 0 R/T1 15 0 R/T2 16 0 R/T3 17 0 R/T4 18 0 R
+/T5<</Subtype/Type1/BaseFont/Courier/Encoding/WinAnsiEncoding>>
 >>>>"""
   ## The names that the content of `pageFile` can use.
 
@@ -88,7 +91,7 @@ func text*(list: DrawList, id: PathId): string =
   result = result.strip
 
 func text*(d: PageDrawing): seq[string] =
-  ## Each item as kind, colour, opacity when it is not 1, and path.
+  ## Each fill and stroke as kind, colour, opacity when it is not 1, and path.
   for item in d.list.items:
     let c = d.list.paints[item.paint].rgb
     var line = if item.kind == dkFill: "fill" else: "stroke"
@@ -125,22 +128,70 @@ func drawSeeds*(): seq[string] =
     ].join(Separator),
     "/OC /L0 BDC q /OC /M BDC 0 0 m 9 9 l S Q /F1 Do EMC /F0 Do EMC EMC /T BMC\n" &
       "0 0 5 5 re f\n\xFF\n/OC /L1 BDC EMC EMC 0 0 m 1 1 l S\n\xFF\n/OC /L1 BDC 0 0 5 5 re B",
+    "BT /T0 9 Tf 5 50 Td 1 Tc 2 Tw 90 Tz 3 Ts 12 TL (AB C) Tj 2 Tr [(D) -20 <414G>] TJ\n" &
+      "T* 1 2 (A) \" (B) ' q /T1 5 Tf 1 0 0 1 9 9 Tm <0001000200> Tj Q 1 1 TD (A) Tj ET",
+    "BT /T2 9 Tf 50 90 Td <00010002> Tj /T3 9 Tf 7 Tr (A) Tj /T4 9 Tf (A) Tj ET\n" &
+      "/T5 1 Tf (x) Tj /F0 Do\n\xFF\n(A) Tj BT /T0 3 Tf (B) Tj",
     "BI /W 2 /H 2 /BPC 8 /CS /G ID \x01EI\xFF\x02 EI 1 1 m % left\n9 9 l S 5 [1 2 (",
   ]
+
+func reaches(list: DrawList, run: GlyphRun): Box =
+  ## Bounds of the outlines of a run in horizontal writing, each point placed alone.
+  result = EmptyBox
+  for glyph in list.glyphs[run.first ..< run.first + run.count]:
+    let outline = list.glyphInfo[glyph.info].outline
+    if outline >= 0:
+      for p in list.points(PathId(outline)):
+        let placed = Point(
+          x: run.m[0] * p.x + run.m[2] * p.y + glyph.x,
+          y: run.m[1] * p.x + run.m[3] * p.y + glyph.y,
+        )
+        if placed.isFinite:
+          result.extend(placed)
+
+proc checkRun(list: DrawList, item: DrawItem) =
+  ## Checks the text of an operator, whose places and shapes must be numbers.
+  let run = list.runs[item.data]
+  doAssert run.count > 0 and list.fonts[run.font].name.len >= 0
+  doAssert run.stroke in -1 ..< list.paints.len and run.strokeAlpha in 0'f32 .. 1'f32
+  doAssert run.stroke == -1 or list.styles[item.style].width >= 0
+  for term in run.m:
+    doAssert abs(term) <= maximumPositiveValue(float32)
+  for glyph in list.glyphs[run.first ..< run.first + run.count]:
+    doAssert Point(x: glyph.x, y: glyph.y).isFinite
+    let info = list.glyphInfo[glyph.info]
+    doAssert info.outline in -1 ..< list.pathCount
+    doAssert info.outline >= 0 or not (info.incomplete or info.substituted)
+  if run.mode in [3'u8, 7]:
+    doAssert item.box == EmptyBox
+  elif not list.fonts[run.font].vertical:
+    let
+      placed = list.reaches(run).intersection(list.clips[item.clip.int].box)
+      # The box is worked out in 64 bits, a point here in 32.
+      slack =
+        1e-5 *
+        max([1'f32, abs(placed.x0), abs(placed.x1), abs(placed.y0), abs(placed.y1)])
+    if not placed.isEmpty and slack < 1:
+      doAssert not item.box.isEmpty and
+        placed.intersection(item.box.grown(slack)) == placed, $placed & $item.box
 
 proc checkDrawing(d: PageDrawing) =
   ## Every index must lead somewhere, and every number must be usable.
   for item in d.list.items:
-    doAssert item.kind in {dkFill, dkStroke}
-    let path = PathId(item.data)
-    doAssert item.data in 0 ..< d.list.pathCount
-    doAssert d.list.verbs(path).len > 0 and d.list.verbs(path)[0] == pvMove
-    for p in d.list.points(path):
-      doAssert p.isFinite
+    doAssert item.kind in {dkFill, dkStroke, dkGlyphs}
+    if item.kind == dkGlyphs:
+      d.list.checkRun(item)
+    else:
+      let path = PathId(item.data)
+      doAssert item.data in 0 ..< d.list.pathCount
+      doAssert d.list.verbs(path).len > 0 and d.list.verbs(path)[0] == pvMove
+      for p in d.list.points(path):
+        doAssert p.isFinite
     doAssert item.clip.int in 0 ..< d.list.clips.len
     doAssert item.vis.int in 0 ..< d.list.rules.len
     doAssert item.alpha in 0'f32 .. 1'f32
-    doAssert d.list.paints[item.paint].kind == pkColour
+    if item.kind != dkGlyphs or item.paint != -1:
+      doAssert d.list.paints[item.paint].kind == pkColour
     if item.kind == dkStroke:
       let style = d.list.styles[item.style]
       doAssert style.width >= 0 and style.cap <= 2 and style.join <= 2
@@ -178,6 +229,45 @@ func bodies(contents: openArray[string]): seq[string] =
     result.add "<</Subtype/Form" & entries & "/Length " & $content.len & ">>stream\n" &
       content & "\nendstream"
 
+let
+  Shapes = glyphFontTables(
+    [
+      simpleGlyph(@[(0, 0, true), (400, 0, true), (0, 700, true)]),
+      simpleGlyph(@[(0, 0, true), (500, 0, true), (0, 500, true)]),
+      simpleGlyph(@[(-90, -50, true), (250, 0, true), (0, 250, false)]),
+      "",
+      "\0\1\0\0",
+    ]
+  )
+  Program = fontFile(
+    @[(tag: "cmap", bytes: charTable({0x20: 3, 0x41: 1, 0x42: 2, 0x43: 4}))] & Shapes
+  )
+  Bare = fontFile(Shapes)
+    ## Without characters, as a composite font takes long to turn a table of them around.
+
+func fileStream(data: string): string =
+  "<</Length " & $data.len & ">>stream\n" & data & "\nendstream"
+
+proc fontObjects(): seq[string] =
+  ## The two layers and the fonts that `DrawResources` names, from object 11 on.
+  func composite(encoding, program: string): string =
+    "<</Subtype/Type0/BaseFont/C/Encoding/" & encoding & "/DescendantFonts[<<" &
+      "/Subtype/CIDFontType2/DW 500/FontDescriptor<<" & program & ">>>>]>>"
+
+  @[
+    "<</Type/OCG/Name(a)>>",
+    "<</Type/OCG/Name(b)>>",
+    fileStream(Program),
+    "<</Subtype/TrueType/BaseFont/A/Encoding/WinAnsiEncoding/FirstChar 32/Widths[" &
+      "600 ".repeat(96) & "]/FontDescriptor<</Flags 32/FontFile2 13 0 R>>>>",
+    composite("Identity-H", "/FontFile2 19 0 R"),
+    composite("Identity-V", "/FontFile2 19 0 R"),
+    "<</Subtype/Type3/FontMatrix[.1 0 0 .1 0 0]/Encoding<</Differences[65/A]>>" &
+      "/CharProcs<<>>/FirstChar 65/Widths[9]>>",
+    composite("90ms-RKSJ-H", ""),
+    fileStream(Bare),
+  ]
+
 proc drawnWithLayers(streams, more: openArray[string], limits: PdfLimits): PageDrawing =
   var r = openPdf(pageFile(streams, more = more), limits)
   let
@@ -194,7 +284,7 @@ proc checkDraw*(input: string) {.raises: [].} =
       let
         parts = input.split(Separator, 3)
         content = parts[0]
-        more = bodies(parts.toOpenArray(1, parts.high))
+        more = bodies(parts.toOpenArray(1, parts.high)) & fontObjects()
         middle = content.len div 2
         # Few forms, as three that draw each other soon ask for a million.
         limits = PdfLimits(maxStateDepth: 50, maxForms: 40)
