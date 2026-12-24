@@ -102,3 +102,6 @@ decoding comes from nimJPEGio.
 - `src/nimPDFio/text/fontparts.nim` holds what the font modules share.
 - `src/nimPDFio/paint/functions.nim` evaluates the functions stored in PDF files.
 - `src/nimPDFio/paint/calculator.nim` runs the calculator programs of type 4 functions.
+- `src/nimPDFio/paint/color.nim` holds the colour spaces and turns their colours into RGB.
+- `src/nimPDFio/paint/cie.nim` turns colours measured by the CIE into the sRGB of screens.
+- `src/nimPDFio/paint/cmyk.nim` turns amounts of the four printing inks into RGB.

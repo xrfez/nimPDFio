@@ -127,6 +127,20 @@ proc namedStep(word: string, offset: int): Step =
         return Step(op: op, offset: offset)
     raise syntaxError(offset, "unknown operator in a PDF calculator function")
 
+func wordEnd(source: openArray[byte], pos: int): int =
+  result = pos
+  while result < source.len and char(source[result]) notin White + Delimiters:
+    inc result
+
+proc nextWord(source: openArray[byte], pos: var int, limits: PdfLimits): PdfToken =
+  # The PDF lexer alone would read on past a vertical tab, white space here but not to it.
+  skipTrivia(source, pos)
+  let stop = wordEnd(source, pos)
+  if stop > pos:
+    result = nextToken(source.toOpenArray(0, stop - 1), pos, limits)
+  else:
+    result = nextToken(source, pos, limits)
+
 func digitValue(c: char): int =
   # 36, which no base reaches, for what is no digit.
   case c
@@ -176,9 +190,7 @@ func readPostScriptNumber(
 ): Option[float64] =
   # Reads a number in a form that PDF lacks. Anything else is left to the PDF lexer.
   result = none(float64)
-  var stop = pos
-  while stop < source.len and char(source[stop]) notin White + Delimiters:
-    inc stop
+  let stop = wordEnd(source, pos)
   # A longer word is left to the lexer, which raises the limit error for a number.
   if stop - pos <= maxBytes:
     var word = newString(stop - pos)
@@ -197,7 +209,7 @@ proc readStep(source: openArray[byte], pos: var int, limits: PdfLimits): Step =
     let value = Value(kind: vkNumber, num: number.get)
     result = Step(op: opPush, value: value, offset: start)
   else:
-    let token = nextToken(source, pos, limits)
+    let token = nextWord(source, pos, limits)
     case token.kind
     of tkInteger:
       result = Step(
@@ -219,7 +231,7 @@ proc readStep(source: openArray[byte], pos: var int, limits: PdfLimits): Step =
 proc expectWord(
     source: openArray[byte], pos: var int, limits: PdfLimits, word: string
 ) =
-  let token = nextToken(source, pos, limits)
+  let token = nextWord(source, pos, limits)
   if token.kind != tkKeyword or token.text != word:
     raise
       syntaxError(token.offset, "expected " & word & " in a PDF calculator function")
@@ -351,8 +363,9 @@ proc mostAfter(
   result = min(result, MaxCalculatorStack)
 
 proc checkStack(c: Calculator, inputCount, outputCount, sourceLen: int) =
-  # Refuses a program that no way through can finish with enough values. A branch with a step
-  # that finds too few is left to the run, which may never take it.
+  # Refuses a program that no way through can finish with enough values, as far as that shows
+  # without running it. A branch with a step that finds too few is left to the run, which may
+  # never take it.
   var most = inputCount # -1 where no run arrives.
   var straightFrom = 0
   var mostByJump = newSeqWith(c.steps.len + 1, -1)
@@ -381,9 +394,10 @@ proc parseCalculator*(
 ): Calculator =
   ## Reads a program of at most `maxLength` operators and numbers.
   ##
-  ## Raises `PdfSyntaxError` for a malformed program and for one that no way through can finish
-  ## with `outputCount` values on the stack. A branch with an operator that finds too few values
-  ## is read all the same: `run` raises when it takes that branch. Raises `PdfLimitError` past
+  ## Raises `PdfSyntaxError` for a malformed program and for one that plainly cannot finish with
+  ## `outputCount` values on the stack, whichever way it takes. A branch with an operator that
+  ## finds too few values is read all the same, and so is a program that computes a count too
+  ## large for the stack: `run` raises when it gets there. Raises `PdfLimitError` past
   ## `maxLength`, when braces nest deeper than `limits.maxDepth` or for a number of more than
   ## `limits.maxNumberBytes`.
   result = Calculator()
