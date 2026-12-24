@@ -178,3 +178,7 @@ nimPDFio is licensed under the [MIT licence](LICENSE). The bundled Adobe font da
 - Adobe's metrics for the 14 standard PDF fonts come with
   [Adobe's AFM terms](tests/data/fonts/afm/readme.txt). The
   [generated metric tables](src/nimPDFio/fonts/std14data.nim) reproduce those terms.
+
+To build nimPDFio and run its tests without installing Nim locally, use the
+[development container](contrib/devcontainer/README.md) with Docker or an
+editor that supports dev containers.
