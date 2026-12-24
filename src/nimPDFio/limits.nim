@@ -45,14 +45,6 @@ type
     maxLayerSearch*: int = 10_000_000
       ## Resources looked at in the search for unlisted layers. The search ends there and
       ## raises no error.
-    maxContentBytes*: int = 256 * 1024 * 1024
-      ## Unpacked content of one page, all its streams together.
-    maxStateDepth*: int = 4096 ## Graphics states that a page's content saves at a time.
-    maxResourceValues*: int = 10_000_000
-      ## Values read to look up the names in a page's content. An object counts each
-      ## time it is read, with all it holds.
-    maxPoolLen*: int = 20_000_000
-      ## Entries in each list of a page's drawing: its items, points, styles and so on.
     maxCachedBytes*: int = 64 * 1024 * 1024
       ## Approximate memory for parsed objects that a reader keeps. Exceeding it raises
       ## no error: the reader parses the objects again. 0 keeps none.

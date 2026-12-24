@@ -5,6 +5,10 @@ form XObjects it draws, and lists what they paint, first things first. The file 
 `openPdf`:
 
 ```nim fragment
+import nimPDFio/reader
+import nimPDFio/doc/pages
+import nimPDFio/draw/interpret
+
 var r = openPdf(readFile("map.pdf"))
 let drawing = r.drawList(r.page(r.readPages, 0))
 ```
