@@ -198,7 +198,8 @@ Entries of 19 or 21 bytes instead of 20 are read without a note. A file gets at 
 of the `nkRebuilt` notes. Objects that stand in it twice are not noted.
 
 The modules that read the catalog and the pages add notes of their own:
-[pages.md](pages.md).
+[pages.md](pages.md). So does `documentInfo`, as
+"What a file says about itself" below tells.
 
 ### Errors
 
@@ -215,6 +216,54 @@ wrong.
 
 An encrypted file raises `PdfUnsupportedError`. So does an object whose object stream is
 packed with a filter that `decoded` refuses, as told below.
+
+## What a file says about itself
+
+`documentInfo` returns the title, the author and the other fields that a viewer shows as
+the properties of a document:
+
+```nim
+import std/options
+import nimPDFio
+
+var made = initPdfDocument(title = "Report")
+made.addPage(PageSize(width: 612, height: 792), "")
+made.finish()
+
+var r = openPdf(made.take())
+let info = r.documentInfo
+echo info.title, ", PDF ", info.version
+if info.created.date.isSome:
+  echo "made in ", info.created.date.get.year
+elif info.created.text.len > 0:
+  echo "made: ", info.created.text
+```
+
+`title`, `author`, `subject`, `keywords`, `creator` and `producer` are UTF-8 texts from the
+`/Info` dictionary that the newest trailer names. One that only an older trailer names does
+not count. A text is empty when the file gives none, and keeps a zero byte inside it.
+`language` is the catalog's `/Lang`. `version` is the higher of the header's and the
+catalog's, and 0.0 when there is neither. None of this is checked against the file.
+
+`created` and `modified` each have the `text` as written and a `date` when the text is one:
+its `year`, `month`, `day`, `hour`, `minute` and `second`, and in `offsetMinutes` the minutes
+east of UTC when the file tells them. Import `nimPDFio/textstring` to name its type `PdfDate`.
+Shortened dates are read, and so are dates without `D:`, with blanks around them, with
+every usual spelling of the zone, in the ISO form `2024-03-15T12:30:45+01:00`, also without
+the zone or the time, and with the year 2000 written as `19100`. An impossible date, such
+as one in a month 13, is never turned into another one: it has its text and no `date`.
+
+What is absent or null adds no note. These are added to the reader's `notes`:
+
+| Note | What is done |
+|---|---|
+| `nkInfoWrong` | `/Info` is a number, an array, a reference to nothing or the like, so it gives nothing. |
+| `nkInfoText` | An entry of `/Info` that is no string is left out. Unreadable bytes of a text became U+FFFD. |
+| `nkInfoDate` | A date has its text only. |
+| `nkLangWrong` | The same as `nkInfoText`, for `/Lang`. |
+| `nkVersionWrong` | The header, for which the number is 0, or the catalog's `/Version` gives no version, so the other one counts. |
+| `nkCatalogMissing` | The file has no catalog, or one beyond a limit. `/Info` and the header are still read. |
+| `nkObjectUnreadable` | A damaged object, or one beyond a limit, counts as null. |
 
 ## The data of a stream
 

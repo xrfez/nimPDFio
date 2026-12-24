@@ -12,6 +12,7 @@ For people and for coding agents. Start here, read the one page your task needs.
 | put pictures on a page | [guide/write-images.md](guide/write-images.md) |
 | draw a plot: lines, shapes, colours, clipping | [guide/write-shapes.md](guide/write-shapes.md) |
 | write text in a TrueType font | [guide/write-text-in-a-font.md](guide/write-text-in-a-font.md) |
+| read the title, author, dates, language and version of a file | [guide/reading.md](guide/reading.md#what-a-file-says-about-itself) |
 | open a PDF and read its objects and streams | [guide/reading.md](guide/reading.md) |
 | look up a function, a type or what it raises | [api.md](api.md) |
 | change its code | [architecture.md](architecture.md) |

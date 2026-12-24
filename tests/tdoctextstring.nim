@@ -11,6 +11,9 @@
 ## Compact and colon offsets first raised PdfSyntaxError. Removing the upper low-surrogate
 ## bound consumes U+E000 after an unpaired high surrogate.
 ## Dropping signed-offset separator or minute checks accepts malformed dates.
+## Leading blanks, ISO dates and years written as 19 and 100 first raised PdfSyntaxError,
+## and the year 0 did not. Removing a mark an ISO date needs, or the length that a year
+## such as 19100 needs behind it, breaks otherSpellings or invalidDates.
 import std/[assertions, options, random, strutils, unicode]
 import nimPDFio/[limits, objects, textstring]
 import ./fuzz/fdoctext
@@ -283,6 +286,29 @@ block compactAndColonOffsets:
         doAssert formatPdfDate(date) == "D:" & local & canonical, zone
         doAssert parsePdfDate(formatPdfDate(date)) == date, zone
 
+block otherSpellings:
+  let day = PdfDate(year: 2024, month: 3, day: 15)
+  var time = PdfDate(year: 2024, month: 3, day: 15, hour: 12, minute: 30, second: 45)
+  time.offsetMinutes = some(60)
+  for prefix in ["", " ", "\0\t\v\n\f\r ", "D:", " D:"]:
+    doAssert parsePdfDate(prefix & "20240315") == day, prefix
+    doAssert parsePdfDate(prefix & "2024-03-15") == day, prefix
+    doAssert parsePdfDate(prefix & "2024-03") == PdfDate(year: 2024, month: 3), prefix
+    doAssert parsePdfDate(prefix & "2024-03-15T12:30:45+01:00") == time, prefix
+    doAssert parsePdfDate(prefix & "2024-03-15 12:30:45.999+01:00\n") == time, prefix
+  time.offsetMinutes = none(int)
+  time.second = 0
+  doAssert parsePdfDate("2024-03-15T12:30") == time
+  time.second = 45
+  for (text, year) in [
+    ("191000315123045", 2000), ("191240315123045", 2024), ("19100 0315123045", 2000)
+  ]:
+    time.year = year
+    doAssert parsePdfDate(text) == time, text
+  # Fourteen digits are a date of 1910, whatever program wrote them.
+  time.year = 1910
+  doAssert parsePdfDate("19100315123045") == time
+
 block invalidDates:
   for value in [
     "", "D:", "202", "2A24", "20240", "202400", "202413", "20240431", "19000229",
@@ -294,8 +320,12 @@ block invalidDates:
     "20240101235959Z01'00", "20240101235959Z00'01", "20240101235959Z00'00X",
     "20240101235959Z00X00", "20240101235959Z00'00''", "20240101235959Z02",
     "20240101235959Z02'", "20240101235959+02X", "20240101235959+2", "20240101235959+2'",
-    "20240101235959+24", "20240101235959+24'", "20240101235959 Z", " 20240101235959Z",
-    "D: 20200101120000Z", "20240101235959\0Z",
+    "20240101235959+24", "20240101235959+24'", "20240101235959 Z", "D: 20200101120000Z",
+    "0000", "00000101000000", "19100", "1910003", "19100031512304", "1910003151230455",
+    "19100  0315123045", "19990 0315123045", "191000315123060", "2024-3-15", "2024-03-",
+    "2024-03/15", "2024-03-15T", "2024-03-15T12", "2024-03-15T12-30",
+    "2024-03-15T12:30:", "2024-03-15T12:30:45.", "2024-03-15T12:30:60",
+    "2024-03-15 T12:30", "2024-03-15Z", "2024-04-31", "0000-01-01", "20240101235959\0Z",
   ]:
     doAssertRaises PdfSyntaxError:
       discard parsePdfDate(value)
