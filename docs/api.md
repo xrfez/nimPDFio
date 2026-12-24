@@ -502,7 +502,7 @@ A text or date that is no string is left out. A date that is none, such as one i
 
 An object beyond a limit counts as null, with a note. Raises `PdfUnsupportedError` when an object it needs lies in an object stream with a filter that `decoded` refuses.
 
-Raises: PdfError.
+Raises: PdfError, PdfUnsupportedError.
 
 ## nimPDFio/doc/layers
 

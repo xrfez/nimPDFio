@@ -51,7 +51,10 @@
 ## qpdf protects files too: reading them caught strings and streams left encrypted, and
 ## what lies in an object stream decrypted a second time.
 import
-  std/[algorithm, assertions, base64, options, os, osproc, sets, strutils, tables, tempfiles, times]
+  std/[
+    algorithm, assertions, base64, options, os, osproc, sets, strutils, tables,
+    tempfiles, times,
+  ]
 from std/unicode import Rune, runes, `$`, `==`
 import nimPDFio
 import nimPDFio/crypto/[chain, cms, x509]
@@ -1146,8 +1149,8 @@ proc checkDocuments() =
   if programs["qpdf"].len > 0:
     checkVersions(programs["qpdf"], dir)
     checkIdentity(programs["qpdf"], dir)
-  checkTurn(dir, programs)
     checkProtected(programs["qpdf"], dir)
+  checkTurn(dir, programs)
   for name in ["qpdf", "pdfinfo", "pdftotext", "pdftoppm", "mutool"]:
     let tool = programs[name]
     if tool.len > 0:

@@ -5,6 +5,7 @@
 
 import std/[assertions, importutils, options, strutils]
 import nimPDFio/[document, filewriter, limits, objects, reader, xref]
+import ../cryptsamples
 
 privateAccess(PdfReader)
 privateAccess(XrefTable)
@@ -84,6 +85,19 @@ func brokenTableSeed(): string =
   body & "xref\n0 1\n0000000000 65535 f \n(a string that never ends\nstartxref\n" &
     $body.len & "\n%%EOF\n"
 
+proc protectedSeed(): string =
+  ## A file that opens with the empty password, with a string and a stream that qpdf encrypted.
+  let known = sample("rc128empty")
+  result = "%PDF-1.5\n"
+  var rows = row(1, result.len, 0)
+  result.add "2 0 obj\n<</Title<" & known.title.toHex & ">>>\nendobj\n"
+  rows.add row(1, result.len, 0)
+  result.add "6 0 obj\n<</Length " & $known.page.len & "/Filter/Crypt/DP<</Name/X>>>>"
+  result.add "\nstream\n" & known.page & "\nendstream\nendobj\n"
+  let id = "/ID[<" & FileId.toHex & ">]"
+  result =
+    streamTable(result, rows, "/Index[2 1 6 1]" & id & "/Encrypt" & known.encrypt)
+
 proc pageSeed(): string =
   var d = initPdfDocument("Title")
   d.addPage(PageSize(width: 10, height: 20), "0 0 m")
@@ -92,7 +106,7 @@ proc pageSeed(): string =
 
 proc openSeeds*(): seq[string] =
   ## Small files made by the writer, two with tables that are streams, one with an object
-  ## stream, and one with a damaged table.
+  ## stream, one with a damaged table, and one that is protected.
   @[
     objectsSeed(),
     updatedSeed(),
@@ -101,6 +115,7 @@ proc openSeeds*(): seq[string] =
     hybridSeed(),
     objectStreamSeed(),
     brokenTableSeed(),
+    protectedSeed(),
   ]
 
 proc tryOpen(data: string, options: PdfLimits): Option[PdfReader] {.raises: [].} =
