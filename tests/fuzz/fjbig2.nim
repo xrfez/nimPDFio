@@ -1,0 +1,127 @@
+## Checks the JBIG2 decoder on arbitrary bytes, as globals and as a page: only the errors it
+## documents, and a picture that fits its own numbers and the room that it needs.
+##
+## Build with Clang, --noMain:on, --panics:on, -d:noSignalHandler, -d:useMalloc,
+## and -fsanitize=fuzzer,address,undefined in both --passC and --passL.
+## For seed generation, use a normal Nim C build with -d:fuzzSeeds.
+## Run the seed generator with a corpus directory.
+
+import std/[assertions, strutils]
+import nimPDFio/[limits, objects]
+import nimPDFio/images/[jbig2, raw]
+
+const
+  PixelCap = 1 shl 16
+  FileHeader = "\x97JB2\r\n\x1a\n\3" ## In order, with an unknown number of pages.
+  # Each segment by its fields: number, type, references, page, length and data.
+  Page = "00000000 30 00 01 00000013 00000010 00000008 0000000000000000 00 0000"
+  TallPage = "00000000 30 00 01 00000013 00000010 ffffffff 0000000000000000 04 0000"
+  WidePage =
+    "00000001 70 00 00000001 00000013 00000009 00000003 0000000000000000 04 0000"
+  StripeEnd = "00000002 32 00 01 00000004 00000007"
+  Ends = "00000003 31 00 01 00000000 00000004 33 00 00 00000000"
+  LongCount = "00000101 3e e0000005 00 00010002000300040005 01 00000001 61"
+  Region = "00000005 26 00 01 00000027" & "00".repeat(39)
+
+func seed(globalsHex, pageHex: string): string =
+  ## The length of the globals, the globals and the page.
+  let globals = parseHexStr(globalsHex.replace(" ", ""))
+  result = char(globals.len) & globals & parseHexStr(pageHex.replace(" ", ""))
+
+proc jbig2Seeds*(): seq[string] =
+  ## Pictures with every kind of segment that is read, and one that is refused.
+  result = @[
+    seed("", Page),
+    seed("", Page & Page & Ends),
+    seed("", TallPage & StripeEnd & Ends),
+    seed("", WidePage & LongCount),
+    seed(TallPage & LongCount, StripeEnd),
+    seed(LongCount, FileHeader.toHex & Page),
+    seed("", Page & Region),
+  ]
+
+proc decoded(
+    globals, src: openArray[byte], maxPixels: Natural
+): Jbig2Picture {.raises: [PdfError].} =
+  jbig2Decode(src, maxPixels, readGlobals(globals, maxPixels))
+
+proc checkShape(picture: Jbig2Picture) {.raises: [].} =
+  ## The numbers of a picture agree, and it has one colour.
+  let image = picture.image
+  doAssert image.width > 0 and image.height > 0
+  doAssert image.width <= PixelCap div image.height
+  doAssert image.components == 1 and image.bitsPerComponent == 1
+  doAssert image.samples.len == image.height * ((image.width + 7) div 8)
+  doAssert image.samples[0] in {'\x00', '\xff'}
+  doAssert image.samples.allCharsInSet({image.samples[0]})
+  doAssert image.decodedRows in 0 .. image.height
+  if image.status == dsWhole:
+    doAssert image.decodedRows == image.height
+
+proc checkRoom(globals, src: openArray[byte], picture: Jbig2Picture) {.raises: [].} =
+  ## The picture needs exactly the pixels that it has.
+  let needed = picture.image.width * picture.image.height
+  try:
+    doAssert decoded(globals, src, needed) == picture
+  except PdfError:
+    doAssert false, "refused with exactly the room it needs"
+  try:
+    discard decoded(globals, src, needed - 1)
+    doAssert false, "passed its cap"
+  except PdfLimitError:
+    discard
+  except PdfError as e:
+    doAssert false, e.msg
+
+proc checkFileHeader(
+    globals, src: openArray[byte], picture: Jbig2Picture
+) {.raises: [].} =
+  ## The header of a file before the segments changes nothing but the faults.
+  var file = @(FileHeader.toOpenArrayByte(0, FileHeader.high))
+  file.add src
+  try:
+    let other = decoded(globals, file, PixelCap)
+    doAssert other.image == picture.image
+    doAssert other.faults == picture.faults + {jfHeaderPassed}
+  except PdfError as e:
+    doAssert false, e.msg
+
+proc checkJbig2*(data: openArray[byte]) {.raises: [].} =
+  ## The first byte is the length of the globals, which stand before the page.
+  if data.len > 0:
+    let globalsEnd = min(int(data[0]), data.high)
+    template globals(): untyped =
+      data.toOpenArray(1, globalsEnd)
+
+    template src(): untyped =
+      data.toOpenArray(globalsEnd + 1, data.high)
+
+    try:
+      let picture = decoded(globals, src, PixelCap)
+      checkShape(picture)
+      checkRoom(globals, src, picture)
+      if src.len < 8 or src[0] != byte(FileHeader[0]):
+        checkFileHeader(globals, src, picture)
+    except PdfError:
+      discard
+
+when isMainModule:
+  when defined(fuzzSeeds):
+    import std/[os, syncio]
+    let corpus = paramStr(1)
+    createDir(corpus)
+    for i, seed in jbig2Seeds():
+      writeFile(corpus / ("jbig2-" & $i), seed)
+  else:
+    proc initialize(
+        argc: ptr cint, argv: ptr cstringArray
+    ): cint {.cdecl, exportc: "LLVMFuzzerInitialize".} =
+      {.emit: "N_CDECL(void, NimMain)(void); NimMain();".}
+      result = 0
+
+    proc testOneInput(
+        data: ptr UncheckedArray[byte], len: csize_t
+    ): cint {.cdecl, exportc: "LLVMFuzzerTestOneInput", raises: [].} =
+      if len > 0:
+        checkJbig2(data.toOpenArray(0, int(len) - 1))
+      result = 0
