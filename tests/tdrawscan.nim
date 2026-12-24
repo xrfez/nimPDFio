@@ -2,13 +2,15 @@
 ## guard was then removed alone, and the block named here failed:
 ##
 ## stringOperands: the kinds that `readString` and `readNumber` ask for, the emptied buffer
-## wrongDigit: the syntax error of a hex string caught, the buffer emptied after it
+## wrongDigit: a wrong digit told, in an operand and in an array, and read as 0, white
+## space passed over, the end of a string asked for
 ## arrayMembers: the kinds that `readArray` asks for, a damaged array among them, the end at
 ## `]`, a `>` passed alone, an unsound number told as something else
 ## arrayWithoutEnd: the place where the walk stops
 ## joinedStreams: strings that end with their stream
 ## imageAtTheEnd: the last stream taken for a position behind it
-## limits: `maxStringBytes` for an operand and for a member, `maxNumberBytes`
+## limits: `maxStringBytes` for an operand and for a member, for a whole pair of digits
+## and for a single one, `maxNumberBytes`
 ## noAllocation: a new buffer for each string
 
 import std/[assertions, random, strutils]
@@ -96,13 +98,28 @@ block stringOperands:
   doAssert not ContentScanner().readString(1, bytes) and bytes.len == 0
 
 block wrongDigit:
-  # The lexer refuses the string, and the page goes on.
-  var s = scanner("<41G> Tj [(A) <41G> (B)] TJ")
-  var bytes = @[1'u8]
-  doAssert s.nextOperator == op"Tj"
-  doAssert not s.readString(1, bytes) and bytes.len == 0
-  doAssert s.nextOperator == op"TJ"
-  doAssert s.members == "(A) ? (B)"
+  # The lexer refuses such a string. Here a wrong digit counts as 0.
+  for (data, expected) in [
+    ("<4142G43>", "AB\x04\x30"),
+    ("<G>", "\0"),
+    ("<4\n1 (42>", "A\x04\x20"),
+    ("<4%1>", "@\x10"),
+  ]:
+    var s = scanner(data & " Tj <41> Tj [(A) " & data & " (B)] TJ")
+    var bytes = @[1'u8]
+    doAssert s.nextOperator == op"Tj" and s.damaged, data
+    doAssert s.readString(1, bytes) and bytes.toText == expected, data & bytes.toText
+    doAssert s.nextOperator == op"Tj" and not s.damaged
+    doAssert s.nextOperator == op"TJ" and s.damaged, data
+    doAssert s.members == "(A) (" & expected & ") (B)", data
+  # Without its end it is no string.
+  for data in ["<41G", "[(A) <41G", "<", "[<"]:
+    var s = scanner(data, " Tj")
+    var bytes = @[1'u8]
+    doAssert s.nextOperator == op"Tj" and s.damaged, data
+    doAssert not s.readString(1, bytes) and bytes.len == 0, data
+    if data[0] == '[':
+      doAssert not s.members.endsWith(")") or s.members == "(A)", s.members
 
 block arrayMembers:
   check("[(A) 100 <42>]", "(A) 100.0 (B)")
@@ -155,6 +172,9 @@ block joinedStreams:
   var bytes: seq[byte] = @[]
   doAssert s.nextOperator == op"Tj"
   doAssert s.readString(1, bytes) and bytes.toText == "E"
+  # The array is damaged when only a hex string in it has no end.
+  var cut = scanner("[<43", "<44>] TJ")
+  doAssert cut.nextOperator == op"TJ" and cut.damaged and cut.members == "? (D)"
   s.rewind()
   doAssert s.nextOperator == op"TJ"
   doAssert s.members == "(A) 2.0 ? (C) ? (D)"
@@ -176,7 +196,7 @@ block limits:
     except PdfLimitError as error:
       doAssert error.limit == "maxStringBytes"
 
-  for data in ["(abcd)", "<61626364>", "<6162637>"]:
+  for data in ["(abcd)", "<61626364>", "<6162637>", "<616263G>"]:
     var s = scanner(data & " Tj [" & data & "] TJ")
     doAssert s.nextOperator == op"Tj"
     refused:

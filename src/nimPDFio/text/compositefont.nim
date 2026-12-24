@@ -110,6 +110,7 @@ proc loadComposite*(
   r.loadGlyphs(state, result, descendant, descriptor)
 
 func embedded*(font: CompositeFont): bool =
+  ## Whether the file holds a program for the font, also one that cannot be read.
   font.program.status != gsNotEmbedded
 
 func cid(font: CompositeFont, code: CmapCode): int =
@@ -165,6 +166,7 @@ func glyph*(font: CompositeFont, code: CmapCode): CodeGlyph =
       result = CodeGlyph(number: number, status: gsFound)
 
 func outline*(font: CompositeFont, code: CmapCode): Option[GlyphOutline] =
+  ## The shape of a code in em, that of glyph 0 for one without a glyph.
   font.program.outline(font.glyphNumber(code))
 
 func text*(font: CompositeFont, code: CmapCode): CodeText =

@@ -1,10 +1,10 @@
 ## Reads what a page draws: runs the operators of its content and of the forms in it, and
-## lists the lines and areas they paint, each with the layers that show it.
+## lists the lines, areas and texts they paint, each with the layers that show it.
 
 import std/[options, tables]
 import ../[filters, geometry, limits, objects, reader]
 import ../doc/[layers, pages]
-import ./[forms, list, painter, resources, scan, visibility]
+import ./[forms, list, painter, resources, scan, textpainter, textstate, visibility]
 
 export DrawFeature
 
@@ -22,9 +22,11 @@ type
   Section = object ## What holds only within the content of the page or of one form.
     inImage: bool ## `BI` came, and the data after `ID` is still to come.
     compatible: int ## Open `BX` sections, in which unknown operators are allowed.
+    place: TextPlace ## Where the text stands, which `q` and `Q` do not touch.
 
   Interpreter = object
     painter: Painter
+    text: TextPainter
     forms: Forms
     section: Section
     contentBytes: int ## Content of the page and of each form drawn so far.
@@ -177,17 +179,31 @@ func numbersNeeded(operator: OperatorCode): int =
       op"B",
       op"B*",
       op"b",
-      op"b*":
+      op"b*",
+      op"BT",
+      op"ET",
+      op"T*":
     0
-  of op"w", op"J", op"j", op"M", op"g", op"G":
+  of op"w",
+      op"J",
+      op"j",
+      op"M",
+      op"g",
+      op"G",
+      op"Tc",
+      op"Tw",
+      op"Tz",
+      op"TL",
+      op"Tr",
+      op"Ts":
     1
-  of op"m", op"l":
+  of op"m", op"l", op"Td", op"TD":
     2
   of op"rg", op"RG":
     3
   of op"re", op"v", op"y", op"k", op"K":
     4
-  of op"c", op"cm":
+  of op"c", op"cm", op"Tm":
     6
   else:
     -1
@@ -196,9 +212,22 @@ func operandsNeeded(operator: OperatorCode): int =
   ## How many operands an operator takes, of whatever kind, or -1 for one whose number
   ## depends on the colour space or that is not carried out.
   case operator
-  of op"d", op"BDC", op"DP":
+  of op("\""):
+    3
+  of op"d", op"BDC", op"DP", op"Tf":
     2
-  of op"gs", op"cs", op"CS", op"Do", op"sh", op"BMC", op"MP", op"ri", op"i":
+  of op"gs",
+      op"cs",
+      op"CS",
+      op"Do",
+      op"sh",
+      op"BMC",
+      op"MP",
+      op"ri",
+      op"i",
+      op"Tj",
+      op"TJ",
+      op"'":
     1
   else:
     numbersNeeded(operator)
@@ -285,23 +314,24 @@ proc perform(
   of op"ID":
     result = p.skipImage(s)
   # Text
-  of op"Tj", op"TJ", op"'", op("\""):
-    p.painter.tell(dfText)
   of op"BT",
       op"ET",
       op"Tc",
       op"Tw",
       op"Tz",
       op"TL",
-      op"Tf",
       op"Tr",
       op"Ts",
       op"Td",
       op"TD",
       op"Tm",
-      op"T*",
-      op"d0",
-      op"d1":
+      op"T*":
+    result = p.painter.setText(p.section.place, s, operator, needed)
+  of op"Tf":
+    result = p.text.selectFont(p.painter, r, res, s)
+  of op"Tj", op"TJ", op"'", op("\""):
+    result = p.text.showText(p.painter, p.section.place, s, operator, r.limits)
+  of op"d0", op"d1":
     discard
   # Marked content and compatibility
   of op"BDC":
@@ -341,6 +371,8 @@ proc run(
     operator = s.nextOperator()
   if s.count > 0 or s.damaged:
     p.painter.tell(dfDamage) # The content ends before the operator.
+  if p.section.place.isOpen:
+    p.painter.tell(dfDamage) # It ends before the ET.
 
 # The page
 
@@ -399,8 +431,8 @@ proc pageResources(
     forms.share(entry.refVal, result)
 
 proc drawList*(r: var PdfReader, page: PdfPage, layers = PdfLayers()): PageDrawing =
-  ## Lists the lines and areas of a page in the order they are painted, with those of the
-  ## forms it draws. `page` must come from the same reader.
+  ## Lists the lines, areas and texts of a page in the order they are painted, with those
+  ## of the forms it draws. `page` must come from the same reader.
   ##
   ## `layers` says which layer each `LayerId` in the rules of the list means. Read them
   ## once with `layers(r)` and pass them for all pages of the file. `list.shown` then
@@ -410,6 +442,7 @@ proc drawList*(r: var PdfReader, page: PdfPage, layers = PdfLayers()): PageDrawi
   var p = Interpreter(
     painter:
       initPainter(pageBox(page.cropBox), initVisibility(layers, budget), r.limits),
+    text: initTextPainter(r.limits),
     forms: initForms(budget),
   )
   let resources = r.pageResources(page, p.forms, budget)

@@ -2,8 +2,9 @@
 ## float. Of a name, string, array or dictionary only the place is kept, so that one no
 ## operator looks into costs no memory.
 ##
-## Tokens are those of `nextToken`, with two differences: a number may have any length,
-## and a letter ends it, so that `0 0m` is a number, a number and an operator.
+## Tokens are those of `nextToken`, with three differences: a number may have any length,
+## a letter ends it, so that `0 0m` is a number, a number and an operator, and a hex string
+## with something else than a digit in it can be read.
 
 import std/[algorithm, math]
 import ../[lexer, limits]
@@ -54,6 +55,7 @@ const
   Delimiters = {'(', ')', '<', '>', '[', ']', '{', '}', '/', '%'}
   WordEnds = White + Delimiters
   Digits = {'0' .. '9'}
+  HexDigits = Digits + {'a' .. 'f', 'A' .. 'F'}
   NumberParts = Digits + {'+', '-', '.'}
   NoOperator* = 0'u32 ## The content has no further operator.
 
@@ -200,10 +202,14 @@ func skipString(s: ContentScanner, pos: var int): bool =
   pos = min(i, stop)
   result = depth == 0
 
-func skipHexString(s: ContentScanner, pos: var int): bool =
+func skipHexString(s: ContentScanner, pos: var int, sound: var bool): bool =
+  ## Passes over a hex string. One without an end stops with its stream and gives false.
+  ## Something else than a digit in it makes `sound` false.
   let stop = s.streamEnd(pos)
   var i = pos + 1
   while i < stop and char(s.data[i]) != '>':
+    if char(s.data[i]) notin HexDigits + White:
+      sound = false
     inc i
   pos = min(i + 1, stop)
   result = i < stop
@@ -235,7 +241,8 @@ func skipOperand(s: ContentScanner, pos: var int): bool =
         inc depth
         pos += 2
       else:
-        sound = s.skipHexString(pos) and sound
+        if not s.skipHexString(pos, sound):
+          sound = false
     of '>':
       if doubled:
         dec depth
@@ -292,8 +299,11 @@ func putOperand(s: var ContentScanner, c: char) =
     if s.data.at(first + 1) == '<':
       s.put(if s.skipOperand(s.pos): okOther else: okDamaged)
     else:
-      let whole = s.skipHexString(s.pos)
+      var sound = true
+      let whole = s.skipHexString(s.pos, sound)
       s.put(if whole: okString else: okDamaged, first ..< s.pos)
+      if not sound:
+        s.damaged = true # The string can be read all the same.
   else:
     # A closing delimiter that nothing opened.
     s.damaged = true
@@ -401,30 +411,58 @@ func readNumbers*(s: ContentScanner, fromEnd: int, numbers: var seq[float32]): b
 
 func readNumber*(s: ContentScanner, fromEnd: int, number: var float64): bool =
   ## Replaces `number` by an operand, counted back from the operator, also when it does
-  ## not count in `numbers` because another kind follows it. Returns false for any other kind.
+  ## not count in `numbers` because another kind follows it. Returns false for any other
+  ## kind, and leaves `number` unchanged then.
   let found = s.operand(fromEnd)
   result = found.kind == okNumber
   if result:
     number = found.number
 
+func readHexString(
+    s: ContentScanner, place: Slice[int], bytes: var seq[byte], limits: PdfLimits
+): bool =
+  ## Replaces `bytes` by the hex string at `place`. Anything but a digit counts as the
+  ## digit 0, as programs that show PDFs read it. False for a string without its end.
+  result = place.a < place.b and char(s.data[place.b]) == '>'
+  bytes.setLen(0)
+  if result:
+    var high = -1 ## The first digit of a pair.
+    for i in place.a + 1 ..< place.b:
+      if char(s.data[i]) notin White:
+        let digit = max(0, hexValue(char(s.data[i])))
+        if high < 0:
+          high = digit
+        elif bytes.len >= limits.maxStringBytes:
+          raise limitError("maxStringBytes")
+        else:
+          bytes.add byte(high * 16 + digit)
+          high = -1
+    if high >= 0:
+      if bytes.len >= limits.maxStringBytes:
+        raise limitError("maxStringBytes")
+      bytes.add byte(high * 16)
+
 func readString(
     s: ContentScanner, place: Slice[int], bytes: var seq[byte], limits: PdfLimits
 ): bool =
   ## Replaces `bytes` by the string at `place`. False when no string stands there, or one
-  ## that the lexer refuses.
-  var pos = 0
-  try:
-    result = s.data.toOpenArray(place.a, place.b).readStringBytes(pos, bytes, limits)
-  except PdfSyntaxError:
-    # A string without its end, or something else than a digit in a hex string.
-    bytes.setLen(0)
-    result = false
+  ## without its end.
+  if s.data.at(place.a) == '<' and s.data.at(place.a + 1) != '<':
+    result = s.readHexString(place, bytes, limits)
+  else:
+    var pos = 0
+    try:
+      result = s.data.toOpenArray(place.a, place.b).readStringBytes(pos, bytes, limits)
+    except PdfSyntaxError:
+      bytes.setLen(0)
+      result = false
 
 func readString*(
     s: ContentScanner, fromEnd: int, bytes: var seq[byte], limits = PdfLimits()
 ): bool =
   ## Replaces `bytes` by a string operand, counted back from the operator. Returns false
-  ## when that operand is no string or cannot be read. Reuses the memory of `bytes`.
+  ## when that operand is no string or has no end. In a hex string, which `damaged` then
+  ## tells, anything but a digit counts as 0. Reuses the memory of `bytes`.
   ## Raises `PdfLimitError` for a string longer than `maxStringBytes`.
   let found = s.operand(fromEnd)
   result = found.kind == okString

@@ -255,7 +255,7 @@ block textRoundTrip:
       GlyphInfo(vertical: VerticalMetrics(advance: -1, originX: 0.3, originY: 0.9))
     )
     paint = b.addPaint(Paint())
-    empty = b.addGlyphRun([], GlyphRun(font: font, stroke: -1))
+    empty = b.addGlyphRun([], GlyphRun(font: font))
   discard b.addGlyphRun([Glyph(info: shapeless)], GlyphRun(font: font, stroke: -1))
   let run = b.addGlyphRun(
     [
@@ -289,7 +289,7 @@ block textRoundTrip:
       strokeAlpha: 0.5,
       mode: 3,
     ), "a run keeps all but first and count: " & $got
-  doAssert l.runs[empty].count == 0
+  doAssert l.runs[empty].count == 0 and l.runs[empty].stroke == -1
   var
     text = ""
     pens: seq[float32] = @[]
@@ -469,10 +469,11 @@ block nonFiniteNumbers:
         discard b.addStyle(style)
     b.refused(PdfValueError, "a dash length"):
       discard b.addStyle(StrokeStyle(width: 1), [1'f32, bad])
-    b.refused(PdfValueError, "a glyph transform"):
-      discard b.addGlyphRun(
-        [Glyph(info: info)], GlyphRun(font: font, stroke: -1, m: [1'f32, 0, bad, 1])
-      )
+    for i in 0 .. 3:
+      var m = [1'f32, 0, 0, 1]
+      m[i] = bad
+      b.refused(PdfValueError, "element " & $i & " of a glyph transform"):
+        discard b.addGlyphRun([Glyph(info: info)], GlyphRun(font: font, m: m))
     b.refused(PdfValueError, "a stroke alpha"):
       discard b.addGlyphRun([], GlyphRun(font: font, stroke: -1, strokeAlpha: bad))
     b.refused(PdfValueError, "a glyph width"):

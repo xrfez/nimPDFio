@@ -1,13 +1,14 @@
 ## Keeps the state that the operators of a page's content set, and puts what they paint
 ## into the page's list.
 
-import std/[hashes, math, options, tables]
+import std/[fenv, hashes, math, options, tables]
 import ../[geometry, limits, objects, reader]
-import ./[build, list, resources, scan, visibility]
+import ./[build, list, resources, scan, textstate, visibility]
 from ../doc/pages import PdfBox
 
 const
   Unset = -1'i32
+  MaxCoordinate = maximumPositiveValue(float32)
   SolidLine = 0'i32 ## Index in `Painter.dashes` of the pattern without lengths.
 
 type
@@ -41,13 +42,15 @@ type
     dash: int32 ## Index in `Painter.dashes`.
 
   GraphicsState = object
-    matrix: Matrix = IdentityMatrix
+    matrix*: Matrix = IdentityMatrix
     clip: ClipId
     fill*, stroke*: Colour
     fillAlpha: float32 = 1
     strokeAlpha: float32 = 1
     line*: LineStyle
     style: int32 = Unset ## Index of `line` in the list once something was stroked.
+    text*: TextParams
+    font*: int32 = NoFont ## Index in the fonts of the page.
 
   Subpath = enum
     spNone ## No current point.
@@ -429,21 +432,23 @@ func hash(line: LineStyle): Hash =
     h = h !& hash(field)
   result = !$h
 
+func toStyle(line: LineStyle): StrokeStyle =
+  StrokeStyle(
+    width: line.width,
+    pen: line.pen,
+    miterLimit: line.miterLimit,
+    cap: line.cap,
+    join: line.join,
+    dashPhase: line.dashPhase,
+  )
+
 proc strokeStyle(p: var Painter): int32 =
   ## The index of the line style in the list, where equal ones are stored once.
   if p.state.style == Unset:
     let line = p.state.line
     p.state.style = p.styles.getOrDefault(line, Unset)
     if p.state.style == Unset:
-      let style = StrokeStyle(
-        width: line.width,
-        pen: line.pen,
-        miterLimit: line.miterLimit,
-        cap: line.cap,
-        join: line.join,
-        dashPhase: line.dashPhase,
-      )
-      p.state.style = p.builder.addStyle(style, p.dashes[line.dash])
+      p.state.style = p.builder.addStyle(line.toStyle, p.dashes[line.dash])
       p.styles[line] = p.state.style
   result = p.state.style
 
@@ -472,7 +477,7 @@ func painting*(operator: OperatorCode): Painting =
     Painting() # `n` only ends the path.
 
 proc withoutPatterns(p: var Painter, how: Painting): Painting =
-  ## Leaves out the parts that a pattern paints.
+  ## Leaves out the parts that a pattern paints, and tells of it.
   result = how
   result.fill = how.fill and not p.state.fill.patterned
   result.stroke = how.stroke and not p.state.stroke.patterned
@@ -574,6 +579,49 @@ proc leavePath(p: var Painter) =
     p.tell(dfDamage)
   p.clearPath()
   p.clipRule = crNone
+
+# Text
+
+proc addText*(
+    p: var Painter, glyphs: openArray[Glyph], run: sink GlyphRun, outlines: Box
+): bool =
+  ## Puts the glyphs of one operator into the list with the colours in force. `outlines` is
+  ## the box of their shapes. The item stays also when nothing of it is painted, so that
+  ## its text can be found. False when it lacks its stroke because the builder refused it.
+  const Reach =
+    Box(x0: -MaxCoordinate, y0: -MaxCoordinate, x1: MaxCoordinate, y1: MaxCoordinate)
+  let
+    asked =
+      Painting(fill: run.mode in {0'u8, 2, 4, 6}, stroke: run.mode in {1'u8, 2, 5, 6})
+    parts = p.withoutPatterns(asked)
+  var
+    style = 0'i32
+    bounds = if asked.fill or asked.stroke: outlines else: EmptyBox
+  result = true
+  if parts.stroke:
+    try:
+      style = p.strokeStyle()
+      run.stroke = p.paintOf(p.state.stroke)
+      run.strokeAlpha = p.state.strokeAlpha
+      bounds = bounds.grown(strokeOutset(p.state.line.toStyle)).intersection(Reach)
+    except PdfValueError:
+      result = false
+  p.builder.addItem(
+    DrawItem(
+      kind: dkGlyphs,
+      box: bounds,
+      alpha: p.state.fillAlpha,
+      vis: p.marks.current,
+      clip: p.state.clip,
+      paint:
+        if p.state.fill.patterned:
+          Unset
+        else:
+          p.paintOf(p.state.fill),
+      style: style,
+      data: p.builder.addGlyphRun(glyphs, run),
+    )
+  )
 
 # Forms
 

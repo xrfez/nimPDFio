@@ -90,22 +90,37 @@ type
       ## PathId of the shape in em, -1 when there is none to be had. A blank has an empty
       ## path.
     part*: Part ## The drawing of a Type 3 glyph, else empty.
-    incomplete*, substituted*: bool
+    incomplete*: bool
+      ## Of a damaged glyph, `outline` has only what could be read. Draw that. For a
+      ## search nothing is missing.
+    substituted*: bool
+      ## `outline` is the font's sign for a missing letter, often a box, as the font has no
+      ## glyph for the code. Draw it, as viewers do. A search finds the text in `facts`,
+      ## which the page then does not show.
 
   Glyph* = object ## One placement.
-    x*, y*: float32 ## The pen, with the rise, in page points.
+    x*, y*: float32
+      ## The pen, with the rise, in page points.
+      ## In vertical writing the origin of the glyph, `vertical` of its info, comes to
+      ## lie here.
     info*: int32 ## Index in glyphInfo.
 
   GlyphRun* = object ## Placements of one text operator, which share a transform.
     first*, count*: int32
     font*: int32 ## Index in fonts.
-    stroke*: int32 ## Index of a stroke's paint, -1 for none.
+    stroke*: int32 = -1 ## Index of a stroke's paint, -1 for none.
     m*: array[4, float32] ## From em to the page, without the translation.
     right*: Point
       ## One em along the line before horizontal scaling: where a vertical glyph's origin
       ## is measured.
     strokeAlpha*: float32
-    mode*: range[0'u8 .. 7'u8] ## Tr.
+      ## Opacity of the stroke, as `alpha` of the item is that of the fill. It has no
+      ## meaning when `stroke` is -1, nor for a search.
+    mode*: range[0'u8 .. 7'u8]
+      ## Tr. Who draws fills the outlines in modes 0, 2, 4 and 6, then strokes them in
+      ## modes 1, 2, 5 and 6 when `stroke` is not -1. Modes 3 and 7 paint nothing. Modes
+      ## 4 to 7 also clip what follows, which the list does not hold. Who searches reads
+      ## the text in every mode: mode 3 is how a scanned page carries its words.
 
   ImagePlace* = object
     ## One use of an image, with a transform from the unit square to the page.
@@ -150,8 +165,9 @@ type
     alpha*: float32 = 1
     vis*: VisId
     clip*: ClipId
-    paint*: int32
-    style*: int32 ## Stroke style index for dkStroke.
+    paint*: int32 ## Of dkGlyphs the paint of the fill, -1 when a pattern fills it.
+    style*: int32
+      ## Stroke style index for dkStroke, and for dkGlyphs when its run has a stroke.
     data*: int32 ## Path, image placement, glyph run, shading or group index.
 
   PathSpan = object
