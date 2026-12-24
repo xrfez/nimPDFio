@@ -65,8 +65,9 @@ type
     maxCachedBytes*: int = 64 * 1024 * 1024
       ## Approximate memory for parsed objects, unpacked object streams and colour spaces
       ## that a reference leads to, which a reader keeps together. A colour space written
-      ## in place is kept with the resources it stands in, not here. Exceeding it raises
-      ## no error: they are read again. 0 keeps none.
+      ## in place is kept with the resources it stands in, not here: those can take up to
+      ## as much again for each resource dictionary. Exceeding it raises no error: they
+      ## are read again. 0 keeps none.
 
   PdfSyntaxError* = object of PdfError ## Invalid PDF syntax or input offset.
     offset*: int ## Zero-based byte offset into the input.

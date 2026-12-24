@@ -9,7 +9,7 @@ proc parseValue(
   depth: int,
   limits: PdfLimits,
   nulInName: var bool,
-): PdfObject {.raises: [PdfSyntaxError, PdfLimitError].}
+): PdfObject {.gcsafe, raises: [PdfSyntaxError, PdfLimitError].}
 
 proc parseArray(
     data: openArray[byte],

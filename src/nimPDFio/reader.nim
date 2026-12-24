@@ -212,7 +212,7 @@ proc parseValue(r: var PdfReader, at: PdfRef, pos: var int): PdfObject =
     if nulInName:
       r.noted.incl PdfNote(what: nkNulInName, num: at.num)
 
-proc parsePacked(r: var PdfReader, at: PdfRef): PdfObject {.raises: [PdfError].}
+proc parsePacked(r: var PdfReader, at: PdfRef): PdfObject {.gcsafe, raises: [PdfError].}
 
 proc streamLength(r: var PdfReader, dict: PdfDict): Option[int64] =
   ## Returns the value of `/Length`, or none when no number can be found.

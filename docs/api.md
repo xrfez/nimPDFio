@@ -1260,8 +1260,9 @@ PdfLimits = object
   maxAttributes*: int = 1000 ## Attributes of all signers in the data of one signature together, signed or not.
   maxCachedBytes*: int = 67108864 ## Approximate memory for parsed objects, unpacked object streams and colour spaces
                                   ## that a reference leads to, which a reader keeps together. A colour space written
-                                  ## in place is kept with the resources it stands in, not here. Exceeding it raises
-                                  ## no error: they are read again. 0 keeps none.
+                                  ## in place is kept with the resources it stands in, not here: those can take up to
+                                  ## as much again for each resource dictionary. Exceeding it raises no error: they
+                                  ## are read again. 0 keeps none.
 ```
 
 Bounds for reading PDF data. Sizes are in bytes.

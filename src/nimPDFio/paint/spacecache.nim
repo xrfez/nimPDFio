@@ -43,6 +43,7 @@ type
     entries: Table[PdfRef, Entry]
     order: Deque[PdfRef] # The oldest first.
     bytes: int
+    most: int ## The entries that the table has had room for since it was made.
     state: ReadState
 
 func refused*(error: ref PdfSyntaxError): KeptSpace =
@@ -119,27 +120,40 @@ func find*(c: SpaceCache, id: PdfRef): Option[KeptSpace] =
   c.entries.withValue(id, entry):
     result = some(entry.kept)
 
+func put(c: var SpaceCache, id: PdfRef, entry: sink Entry) =
+  if c.entries.len == 0:
+    # The default is 64 slots.
+    c.entries = initTable[PdfRef, Entry](0)
+  c.bytes += entry.bytes
+  c.entries[id] = entry
+  c.order.addLast id
+  c.most = max(c.most, c.order.len)
+
+func shrink(c: var SpaceCache) =
+  ## Moves the entries to a table and a queue of their size.
+  var smaller = SpaceCache(state: c.state)
+  for id in c.order:
+    var entry = Entry()
+    if c.entries.pop(id, entry):
+      smaller.put(id, entry)
+  c = smaller
+
 func dropOldest*(c: var SpaceCache, most: int) =
   ## Drops the oldest until all others together cost `most` bytes or less.
   while c.bytes > most and c.order.len > 0:
     var entry = Entry()
     if c.entries.pop(c.order.popFirst(), entry):
       c.bytes -= entry.bytes
-  if c.order.len == 0:
-    # Their memory does not shrink by itself.
-    c.entries = default(Table[PdfRef, Entry])
-    c.order = default(Deque[PdfRef])
+  # Their memory does not shrink by itself. A table with room for 3 slots an entry, as it
+  # has after it grew, takes the 4 that `cost` counts when a quarter of them is gone.
+  if 4 * c.order.len < 3 * c.most:
+    c.shrink()
 
 func add*(c: var SpaceCache, id: PdfRef, kept: sink KeptSpace) =
   ## Keeps the outcome for a reference that has none. The caller has seen to the room.
   assert id notin c.entries
   let bytes = cost(kept)
-  if c.entries.len == 0:
-    # The default is 64 slots.
-    c.entries = initTable[PdfRef, Entry](0)
-  c.entries[id] = Entry(kept: kept, bytes: bytes)
-  c.order.addLast id
-  c.bytes += bytes
+  c.put(id, Entry(kept: kept, bytes: bytes))
 
 func forget*(c: var SpaceCache) =
   ## Drops everything, as the file turned out to say something else.

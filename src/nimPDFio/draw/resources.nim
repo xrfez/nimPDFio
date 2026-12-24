@@ -1,4 +1,5 @@
-## Looks up the names that a page's content uses. Each name is looked up once.
+## Looks up the names that a page's content uses. Each name is looked up once, and
+## that of a colour space again with another reader or after a correction of its table.
 
 import std/[options, tables]
 import ../[limits, objects, reader]
@@ -72,8 +73,9 @@ type
     ownSpaces: Table[SpacePlace, KeptSpace]
       ## The colour spaces that are written in these resources or use their names.
     ownBytes: int
-    ownUnder: ReadState
-      ## The reader, and the state of its table, that they were read with.
+    under: ReadState
+      ## The reader, and the state of its table, that the colour spaces and the dictionary
+      ## of their names were read with.
 
 func initResources*(
     dict: sink PdfDict, budget = ValueBudget(), holder = 0'i32
@@ -114,6 +116,16 @@ proc follow*(res: Resources, r: var PdfReader, value: PdfObject): PdfObject =
   ## circle of references. What is read counts towards `maxResourceValues`.
   res.budget.find(r, value).value
 
+proc startOver(res: var Resources, r: PdfReader) =
+  ## Drops the colour spaces and the dictionary of their names when they come from another
+  ## reader or from before a correction of its table: either can stand under a reference.
+  if res.under != r.spaces.state:
+    res.entries[rkColourSpace] = none(Named)
+    res.spaces.clear()
+    res.ownSpaces.clear()
+    res.ownBytes = 0
+    res.under = r.spaces.state
+
 proc named(res: var Resources, r: var PdfReader, kind: ResourceKind): lent Named =
   ## The dictionary of this kind, which is empty when there is none.
   if res.entries[kind].isNone:
@@ -131,6 +143,7 @@ proc entry*(
     res: var Resources, r: var PdfReader, kind: ResourceKind, name: string
 ): PdfObject =
   ## What stands beside `name`, which can be a reference, or null.
+  res.startOver(r)
   inc res.lookUps
   res.named(r, kind).values.getOrDefault(name)
 
@@ -141,12 +154,8 @@ func lookUps*(res: Resources): int =
 
 proc ownSpace*(res: var Resources, r: PdfReader, place: SpacePlace): Option[KeptSpace] =
   ## The colour space that these resources keep for the place. None of them is used with
-  ## another reader or after a correction of the table, as a part of one can stand under
-  ## a reference.
-  if res.ownUnder != r.spaces.state:
-    res.ownSpaces.clear()
-    res.ownBytes = 0
-    res.ownUnder = r.spaces.state
+  ## another reader or after a correction of the table.
+  res.startOver(r)
   result = none(KeptSpace)
   res.ownSpaces.withValue(place, kept):
     result = some(kept[])
@@ -293,6 +302,7 @@ proc colourSpace*(res: var Resources, r: var PdfReader, name: string): ColourSpa
   ## The colour space that `cs` or `CS` selects with this name.
   result = spaceNamed(PdfName(name))
   if result == csUnknown:
+    res.startOver(r)
     if name notin res.spaces:
       res.spaces[name] = res.readSpace(r, res.find(r, rkColourSpace, name).value)
     result = res.spaces.getOrDefault(name)

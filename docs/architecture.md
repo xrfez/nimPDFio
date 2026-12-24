@@ -115,6 +115,7 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5 and SHA-2 from checks
 - `src/nimPDFio/doc/nametree.nim` reads the trees in which a file keeps values by name.
 - `src/nimPDFio/draw/interpret.nim` reads what a page and its forms draw into a drawing list.
 - `src/nimPDFio/draw/forms.nim` reads the forms that a page draws.
+- `src/nimPDFio/draw/functionreader.nim` reads a function of the file with all its parts.
 - `src/nimPDFio/draw/painter.nim` keeps the drawing state and adds what is painted to the list.
 - `src/nimPDFio/draw/resources.nim` looks up the names that a page's content uses.
 - `src/nimPDFio/draw/spaces.nim` turns a colour space of the file into one to convert with.
