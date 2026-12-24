@@ -102,7 +102,9 @@ proc find*(budget: ValueBudget, r: var PdfReader, value: PdfObject): PdfFound =
     if budget.valuesRead > r.limits.maxResourceValues:
       raise limitError("maxResourceValues")
 
-proc follow(res: Resources, r: var PdfReader, value: PdfObject): PdfObject =
+proc follow*(res: Resources, r: var PdfReader, value: PdfObject): PdfObject =
+  ## The value itself, or what it refers to: null when that is nothing, damaged or a
+  ## circle of references. What is read counts towards `maxResourceValues`.
   res.budget.find(r, value).value
 
 proc named(res: var Resources, r: var PdfReader, kind: ResourceKind): lent Named =
@@ -118,12 +120,17 @@ proc named(res: var Resources, r: var PdfReader, kind: ResourceKind): lent Named
     res.entries[kind] = some(named)
   result = res.entries[kind].get
 
+proc entry*(
+    res: var Resources, r: var PdfReader, kind: ResourceKind, name: string
+): PdfObject =
+  ## What stands beside `name`, which can be a reference, or null.
+  res.named(r, kind).values.getOrDefault(name)
+
 proc find(
     res: var Resources, r: var PdfReader, kind: ResourceKind, name: string
 ): PdfFound =
   ## What `name` stands for, or null.
-  let value = res.named(r, kind).values.getOrDefault(name)
-  result = res.budget.find(r, value)
+  res.budget.find(r, res.entry(r, kind, name))
 
 func number*(value: PdfObject): Option[float64] =
   ## The number, or none for any other value.

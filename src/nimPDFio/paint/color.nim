@@ -76,8 +76,11 @@ type
 
 const
   DeviceGray* = ColorSpace(kind: csGray)
+    ## One number from 0, black, to 1, white. Taken as a grey of the screen.
   DeviceRgb* = ColorSpace(kind: csRgb)
+    ## Red, green and blue from 0 to 1. Taken as a colour of the screen (sRGB).
   DeviceCmyk* = ColorSpace(kind: csCmyk)
+    ## Cyan, magenta, yellow and black ink from 0, none, to 1. Its first colour is black.
 
 func colorError(message: string): ref PdfSyntaxError =
   result = newException(PdfSyntaxError, message)
