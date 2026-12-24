@@ -400,13 +400,13 @@ proc ccittDecode*(
   ## up to the last good row. Uncompressed mode and other extensions are not supported and
   ## count as damage.
   ##
-  ## The status says how the picture ends. `rsWhole`: all of `rows` were read, or the pattern
-  ## ended it (with `endOfBlock`, or with `rows` unknown), or with `rows` unknown and
-  ## `endOfBlock` false the data ended between rows. `rsCut`: the data ran out before the
-  ## picture was whole, and the rest up to `rows` is white. `rsDamaged`: a row could not be
-  ## read, and the picture ended there or went on past it. Pass the image's height as `rows`
-  ## when it is known: with `rows` unknown and `endOfBlock` false, a cut picture is `rsWhole`
-  ## with the rows read.
+  ## The status says how the picture ends. `rsWhole`: every one of `rows` was read without
+  ## damage, or the pattern ended a picture that has a row, or, with `rows` unknown and
+  ## `endOfBlock` false, the data ended between rows. `rsCut`: the data ended inside a row or
+  ## before `rows` rows, or no row was read; the rest up to `rows` is white. `rsDamaged`: a
+  ## row could not be read, and the picture ended there or went on past it. Pass the image's
+  ## height as `rows` when it is known: with `rows` unknown and `endOfBlock` false, a picture
+  ## that was cut between two rows is `rsWhole` with the rows read.
   ##
   ## Raises `PdfLimitError` when the picture would pass `maxPixels` pixels: for `rows` rows,
   ## or one if they are not known, before anything is read, and otherwise before the row that
