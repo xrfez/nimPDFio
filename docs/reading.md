@@ -30,7 +30,8 @@ for note in r.notes:
 ```
 
 `openPdf` reads the header, the cross-reference tables and the trailers.
-`trailer` borrows the newest trailer. `load(ref)` returns one object, or null for
+`trailer` borrows the newest trailer; for a table that is a stream, that is the stream's
+dictionary, with entries such as `/W`. `load(ref)` returns one object, or null for
 an object that is free or absent or has another generation. `resolve(value)` returns
 the value itself, or follows it through up to `maxReferenceHops` references.
 
@@ -49,20 +50,35 @@ and takes a damaged object for null with the note `nkObjectUnreadable`.
 
 ### Updates and tables
 
-The `/Prev` chain is followed through up to `maxPrevHops` older tables. The newest
+A table is either classic, with the keyword `xref`, or a stream. The `/Prev` chain is
+followed through up to `maxPrevHops` older tables of both kinds. The newest
 entry of an object wins, and within one table the first. Linearized files are read
-the same way. `/Size` is not consulted. Only entries that are in the file take
-memory, whatever number of them a table claims.
+the same way. `/Size` is consulted only for a stream without `/Index`. Only entries that
+are in the file take memory, whatever number of them a table claims.
+
+In a hybrid file a classic table names a stream in `/XRefStm`. What the classic table has
+in use counts first, then the stream, then what the classic table calls free, and only
+then the older tables. The stream's own `/Prev` is not followed.
+
+A table that is a stream must have `/Size`, a `/W` whose first three numbers are between 0
+and 8, and every entry it claims. Its data can be packed with `FlateDecode`, with
+or without a predictor, `ASCIIHexDecode`, `ASCII85Decode` and `RunLengthDecode`; another
+filter raises `PdfUnsupportedError`, and `feature` names it. Packed, a small file can
+claim millions of entries. So the entries of all such tables of a file together count
+against `maxObjects`, and their unpacked bytes against `maxDecodedStreamBytes`.
+
+An object that lies inside an object stream is in `refs`. Loading it, or a stream whose
+`/Length` it is, raises `PdfUnsupportedError` with the feature `object stream`.
 
 Up to 1,024 bytes may precede the header, and offsets in the file count from the
 header. The `offset` of a `PdfSyntaxError` counts from the start of the bytes given
 to `openPdf`.
 
-Tables are read as written. The last `startxref` must lie in the last 2,048 bytes.
-It and each `/Prev` must lead to the keyword `xref`, with at most 16 bytes of white
-space or comments before it, and entries keep the numbers their table gives them. A
-table is never looked for in another place. A file whose tables cannot be read so is a
-damaged file.
+Tables are read as written. The last `startxref` must lie in the last 2,048 bytes. It
+and each `/Prev` must lead to the keyword `xref` or to the object header of a stream
+with `/W`, with at most 16 bytes of white space or comments before it, and entries keep
+the numbers their table gives them. A table is never looked for in another place. A file
+whose tables cannot be read so is a damaged file.
 
 ### Damaged files
 
@@ -119,8 +135,12 @@ a stream is unpacked.
 | `nkPrevLoop` | Ends the chain at a table already read. |
 | `nkPrevZero` | Ends the chain when `/Prev` is the integer 0. |
 | `nkRepeatedEntry` | Takes the first of two different entries in one table. |
+| `nkTableType` | Reads the stream as a table, as it has `/W` and every entry it claims, although its `/Type` is not `XRef`. |
+| `nkTableIndex` | Leaves out the last number of an `/Index` with an odd count of them. |
+| `nkTableRows` | Leaves out the entries past those that `/Index`, or else `/Size`, counts. |
+| `nkTableRow` | Takes the objects for null whose entries are of an unknown kind or name an impossible object stream. The number is that of the table's stream. |
 | `nkStreamStart` | Starts the data after a lone CR, after blanks and their line end, or directly after `stream`. `/Length` tells which it is. Without a usable `/Length`, blanks count as data. |
-| `nkLengthMissing`, `nkLengthWrong` | Searches for the end of the data, as told below. |
+| `nkLengthMissing`, `nkLengthWrong` | Searches for the end of the data, as told below. The data of a table goes on to the first `endstream`. |
 | `nkStreamCut` | Finds no `endstream`, and takes the data before `endobj` or up to the next object or table. |
 | `nkEndobjMissing` | Takes the object as it is. After a stream whose `/Length` is right, `endobj` is looked for in the next 256 bytes. |
 | `nkEmptyObject` | Returns null when `endobj` appears where the object value should be. |
@@ -128,7 +148,7 @@ a stream is unpacked.
 | `nkRebuiltUnreadable`, `nkRebuiltTooLarge` | Finds the objects by a scan, because the tables cannot be read or exceed a limit. |
 | `nkRebuiltMisplaced` | Corrects the table by a scan, because an entry does not lead to its object. |
 | `nkDataCut`, `nkDataDamaged` | Unpacks what comes before the cut or the damage, and runs the filters that follow on it. |
-| `nkFlateFrame` | Uses Flate data whole, although its zlib header or checksum is missing or wrong. |
+| `nkFlateFrame` | Uses Flate data whole, although its zlib header or checksum is missing or wrong. For a table, only the checksum may be. |
 | `nkPredictorZero` | Reads `/Predictor 0` as no prediction. |
 | `nkDecodeParms` | Gives one dictionary to each of several filters. Ignores parameters that are neither a dictionary nor null, or a reference to nothing. |
 
@@ -168,8 +188,7 @@ entry changes no other object and adds no note, wherever it leads, except that a
 in a stream without a length can take in the next object while that one's entry is still
 wrong.
 
-A cross-reference stream, a hybrid file with `/XRefStm` and an encrypted file raise
-`PdfUnsupportedError`.
+An encrypted file and an object inside an object stream raise `PdfUnsupportedError`.
 
 ## The data of a stream
 

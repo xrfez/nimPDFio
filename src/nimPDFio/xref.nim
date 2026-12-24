@@ -1,7 +1,8 @@
-## Reads the classic cross-reference tables and the trailers of a PDF file.
+## Reads the cross-reference tables of a PDF file, classic ones and streams, and the trailers.
 
-import std/[algorithm, parseutils, strutils]
+import std/[algorithm, options, strutils]
 import ./[lexer, limits, objects, parser, streamdata]
+import ./read/xrefstream
 
 const
   Reach* = 256
@@ -29,6 +30,12 @@ type
     nkEmptyObject = "the object has no value before endobj"
     nkNulInName = "a name holds #00, which the standard forbids"
     nkPrevZero = "/Prev 0 ends the chain of cross-reference tables"
+    nkTableType = "the stream of a cross-reference table has a missing or wrong /Type"
+    nkTableIndex = "the /Index of a cross-reference stream ends in half a pair"
+    nkTableRows =
+      "a cross-reference stream holds more entries than its /Index or /Size says"
+    nkTableRow =
+      "a cross-reference stream has entries of unknown kinds, whose objects count as null"
     nkRebuiltUnreadable =
       "the file's table of objects cannot be read, so it was rebuilt from the objects"
     nkRebuiltTooLarge =
@@ -98,21 +105,33 @@ type
     num*: int32
     section: int32 ## The table it was read from. 0 is the newest, but for `putFirst`.
     inUse*: bool
+    holder*: int32
+      ## The object stream that holds the object, or 0 for one that lies in the file.
     gen*: int64 ## As written, so it can exceed every generation a `PdfRef` can hold.
-    offset*: int64 ## As written. Added to `XrefTable.base` to reach the object.
+    offset*: int64
+      ## As written. Added to `XrefTable.base` to reach the object. For an object in an
+      ## object stream, its index in there.
 
   XrefTable* = object ## All tables of a file as one.
     base*: int
       ## Where offsets count from: the position of the header, or 0 without a header.
-    trailer*: PdfDict ## The newest trailer.
+    trailer*: PdfDict
+      ## The newest trailer. For a table that is a stream, the dictionary of the stream.
     notes*: seq[PdfNote]
     entries*: seq[XrefEntry] ## One per object number, ascending.
     superseded*: seq[int64] ## Offsets of objects in use that a newer entry replaced.
     tables*: seq[int] ## File positions of the tables, in no order.
+    streamRows, streamBytes: int
+      ## What the tables that are streams have held so far. Packed, a small file can claim
+      ## any amount, so all of them together keep to the limits.
 
 template bytes*(data: string): untyped =
   ## Views the bytes of a string without copying them.
   data.toOpenArrayByte(0, data.high)
+
+func isPlaced*(entry: XrefEntry): bool {.inline.} =
+  ## Checks that the object is in use and lies in the file at its offset.
+  entry.inUse and entry.holder == 0
 
 func isKeyword*(token: PdfToken, word: string): bool {.inline.} =
   ## Checks for a keyword by its exact spelling.
@@ -214,39 +233,156 @@ proc readTable(
     table.notes.add PdfNote(what: nkNulInName)
   result = trailer.dictVal
 
-proc isXrefStream(data: string, start: int, limits: PdfLimits): bool =
-  var pos = start
-  discard readObjectHeader(data, pos, limits)
-  let value = parseObject(data.bytes, pos, limits)
-  if value.kind == pkDict:
-    let kind = value.dictVal.getOrDefault("Type")
-    result = kind.kind == pkName and string(kind.nameVal) == "XRef"
-
 proc refuse*(feature: string) {.noreturn.} =
   ## Raises `PdfUnsupportedError` for a feature that this reader does not know.
   let error = newException(PdfUnsupportedError, "unsupported PDF feature: " & feature)
   error.feature = feature
   raise error
 
+func hasType*(dict: PdfDict, name: string): bool =
+  ## Checks for a `/Type` that is this name.
+  let kind = dict.getOrDefault("Type")
+  kind.kind == pkName and string(kind.nameVal) == name
+
+proc refuseEncrypted(trailer: PdfDict) =
+  # A key whose value is null counts as absent.
+  if trailer.getOrDefault("Encrypt").kind != pkNull:
+    refuse("encryption")
+
+proc findRows(
+    table: var XrefTable, data: string, num: int32, dict: PdfDict, afterMark: int
+): Slice[int] =
+  ## Finds the data of a table that is a stream. Without a `/Length` that leads to its
+  ## end, it goes on to the first `endstream`. That cannot pass a part for the whole, as
+  ## the rows are counted.
+  if plainStart(data, afterMark) < 0:
+    table.notes.add PdfNote(what: nkStreamStart, num: num)
+  let length = dict.getOrDefault("Length")
+  var stated = none(Slice[int])
+  if length.kind == pkInt:
+    stated = statedSpan(data, afterMark, length.intVal)
+  if stated.isSome:
+    result = stated.get
+  else:
+    let start = afterLineEnd(data, afterMark)
+    let stop = data.find(StreamEnd, start)
+    if stop < 0:
+      raise syntaxError(start, "the cross-reference stream has no endstream")
+    let what = if length.kind == pkInt: nkLengthWrong else: nkLengthMissing
+    table.notes.add PdfNote(what: what, num: num)
+    result = start ..< stop
+
+proc addRows(table: var XrefTable, rows: RowTable, num, section: int32) =
+  ## Adds the entries of the stream `num`, and a note for each thing worked around in it.
+  const notes: array[RowFault, PdfNoteKind] =
+    [rfHalfPair: nkTableIndex, rfMoreRows: nkTableRows, rfFlateFrame: nkFlateFrame]
+  for fault in rows.faults:
+    table.notes.add PdfNote(what: notes[fault], num: num)
+  var hasUnknown = false
+  for row in rows.rows:
+    var entry = XrefEntry(num: row.num, section: section)
+    case row.kind
+    of rkFree, rkPlaced:
+      entry.inUse = row.kind == rkPlaced
+      entry.offset = row.place
+      entry.gen = row.detail
+    of rkPacked:
+      entry.inUse = true
+      entry.holder = int32(row.place)
+      entry.offset = row.detail
+    of rkUnknown:
+      hasUnknown = true
+    table.entries.add entry
+  # One note for all of them, as a small file can hold millions.
+  if hasUnknown:
+    table.notes.add PdfNote(what: nkTableRow, num: num)
+
+proc readStreamTable(
+    table: var XrefTable, data: string, start: int, section: int32, limits: PdfLimits
+): PdfDict =
+  ## Reads the table that is the stream at `start`, and returns its dictionary.
+  # Nothing here is ever encrypted, not even in an encrypted file.
+  var pos = start
+  let header = readObjectHeader(data, pos, limits)
+  let value = parseObject(data.bytes, pos, limits)
+  let mark = afterTrivia(data, pos, data.len)
+  if value.kind != pkDict or "W" notin value.dictVal or
+      not data.continuesWith(StreamMark, mark):
+    raise syntaxError(header.start, "expected a cross-reference table")
+  result = value.dictVal
+  refuseEncrypted(result)
+  let num =
+    if header.num <= high(int32):
+      int32(header.num)
+    else:
+      0'i32
+  if not result.hasType("XRef"):
+    table.notes.add PdfNote(what: nkTableType, num: num)
+  let span = table.findRows(data, num, result, mark + StreamMark.len)
+  let rows = readRowTable(
+    result,
+    data.toOpenArrayByte(span.a, span.b),
+    header.start,
+    max(0, limits.maxDecodedStreamBytes - table.streamBytes),
+    limits,
+  )
+  table.streamBytes += rows.unpackedBytes
+  # One more than the objects, for the entry of number 0.
+  if rows.rowCount - 1 > limits.maxObjects - table.streamRows:
+    raise limitError("maxObjects")
+  table.streamRows += rows.rowCount
+  table.addRows(rows, num, section)
+
+proc readHybridStream(
+    table: var XrefTable,
+    data: string,
+    place: PdfObject,
+    first: int,
+    section: int32,
+    limits: PdfLimits,
+) =
+  ## Reads the stream that the `/XRefStm` of a classic table names. The entries of the
+  ## classic table start at `first`. Those it calls free come after the stream's: it says
+  ## so of the objects in object streams, for programs that know no such streams.
+  if place.kind != pkInt:
+    raise syntaxError(table.base, "/XRefStm is not an integer")
+  let start = filePosition(data, table.base, place.intVal)
+  var free: seq[XrefEntry] = @[]
+  var kept = first
+  for i in first ..< table.entries.len:
+    let entry = table.entries[i]
+    if entry.inUse:
+      table.entries[kept] = entry
+      inc kept
+    else:
+      free.add entry
+  table.entries.setLen(kept)
+  # The stream's own /Prev is not followed: the chain is the one of the classic tables.
+  discard table.readStreamTable(data, start, section, limits)
+  table.entries.add free
+  table.tables.add start
+
 proc readSection(
     table: var XrefTable, data: string, start: int, section: int32, limits: PdfLimits
 ): PdfDict =
-  ## Reads the table at `start` with its trailer, which it returns.
+  ## Reads the table at `start` with its trailer, which it returns. The stream of a
+  ## hybrid file takes the number after `section`.
   var pos = start
   let token = nextToken(data.bytes, pos, limits)
   # Without this cap, tables placed along one long gap would each read all of it.
   if token.offset - start > MaxGap:
     raise syntaxError(start, "expected a cross-reference table")
-  if token.kind == tkInteger and isXrefStream(data, start, limits):
-    refuse("cross-reference stream")
-  if not token.isKeyword("xref"):
+  if token.kind == tkInteger:
+    result = table.readStreamTable(data, start, section, limits)
+  elif token.isKeyword("xref"):
+    let first = table.entries.len
+    result = table.readTable(data, pos, section, limits)
+    refuseEncrypted(result)
+    let stream = result.getOrDefault("XRefStm")
+    if stream.kind != pkNull:
+      table.readHybridStream(data, stream, first, section + 1, limits)
+  else:
     raise syntaxError(token.offset, "expected a cross-reference table")
-  result = table.readTable(data, pos, section, limits)
-  # A key whose value is null counts as absent.
-  if result.getOrDefault("XRefStm").kind != pkNull:
-    refuse("hybrid cross-reference table")
-  if result.getOrDefault("Encrypt").kind != pkNull:
-    refuse("encryption")
 
 proc keepNewest(table: var XrefTable) =
   ## Leaves one entry per object number, in ascending order.
@@ -263,22 +399,28 @@ proc keepNewest(table: var XrefTable) =
       if table.entries[kept - 1].section == entry.section and
           table.entries[kept - 1] != entry:
         table.notes.add PdfNote(what: nkRepeatedEntry, num: entry.num)
-      if entry.inUse:
+      if entry.isPlaced:
         table.superseded.add entry.offset
   table.entries.setLen(kept)
 
 proc readXref*(data: string, limits = PdfLimits()): XrefTable =
   ## Finds the header and the last `startxref`, then reads the newest table and those its
   ## `/Prev` chain leads to, each where the file says it is and numbered as written.
+  ## A table can be a stream, and a classic one can name a stream in `/XRefStm`, which
+  ## counts before the older tables and before what the classic one calls free.
   ## The newest entry of an object wins, and the first one within a table. `/Size` is
-  ## not consulted. Nothing is searched for: a table that is not at its place raises
-  ## `PdfSyntaxError`. Also raises `PdfLimitError` and `PdfUnsupportedError`.
+  ## only consulted for a stream without `/Index`. No table is searched for: one that is
+  ## not at its place raises `PdfSyntaxError`, as does a stream with fewer entries than
+  ## it says. Also raises `PdfUnsupportedError`, and `PdfLimitError`, for which the
+  ## entries of all streams together count against `maxObjects`, and their unpacked bytes
+  ## against `maxDecodedStreamBytes`.
   result = XrefTable(base: findHeader(data))
   var next = filePosition(data, result.base, result.readStart(data, limits))
   var visited: seq[int] = @[]
   var hasNext = true
   while hasNext:
-    let trailer = result.readSection(data, next, int32(visited.len), limits)
+    # Two numbers for each table, as a classic one can come with a stream.
+    let trailer = result.readSection(data, next, int32(2 * visited.len), limits)
     if visited.len == 0:
       result.trailer = trailer
     visited.add next
@@ -298,7 +440,7 @@ proc readXref*(data: string, limits = PdfLimits()): XrefTable =
           hasNext = false
         elif visited.len > limits.maxPrevHops:
           raise limitError("maxPrevHops")
-  result.tables = move(visited)
+  result.tables.add visited
   result.keepNewest()
 
 func refs*(table: XrefTable): seq[PdfRef] =
@@ -350,7 +492,7 @@ proc listPlaces*(table: XrefTable, data: string, limits: PdfLimits): seq[int] =
   ## an object header, whatever its number. The positions ascend and are never empty.
   result = table.tables
   for entry in table.entries:
-    if entry.inUse:
+    if entry.isPlaced:
       result.addPlace(data, table.base, entry.offset, limits)
   for offset in table.superseded:
     result.addPlace(data, table.base, offset, limits)

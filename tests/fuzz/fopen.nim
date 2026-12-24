@@ -38,6 +38,31 @@ proc updatedSeed(): string =
   result.add "trailer\n<</Size 4/Root 1 0 R/Prev " & $prev & ">>\n"
   result.add "startxref\n" & $table & "\n%%EOF\n"
 
+func streamTable(body, rows, dict: string): string =
+  ## Adds a table that is a stream of plain rows, with three fields of 1, 2 and 1 bytes.
+  body & "9 0 obj\n<</Type/XRef/Size 10/W[1 2 1]/Length " & $rows.len & dict &
+    ">>\nstream\n" & rows & "\nendstream\nendobj\nstartxref\n" & $body.len & "\n%%EOF\n"
+
+func row(kind, place, detail: int): string =
+  char(kind) & char(place shr 8) & char(place and 0xFF) & char(detail)
+
+proc streamTableSeed(): string =
+  ## An update whose table is a stream, with entries of every kind, over a classic file.
+  let old = objectsSeed()
+  let prev = old.rfind("\nxref\n") + 1
+  let body = old & "2 0 obj\n(new)\nendobj\n"
+  let rows = row(1, old.len, 0) & row(2, 7, 0) & row(3, 1, 0)
+  result = streamTable(body, rows, "/Index[2 1 5 2]/Root 1 0 R/Prev " & $prev)
+
+proc hybridSeed(): string =
+  ## A classic table that calls object 2 free, and the stream that says where it is.
+  let body = "%PDF-1.5\n1 0 obj\n<</A 2 0 R>>\nendobj\n"
+  let two = body & "2 0 obj\n(two)\nendobj\n"
+  let stream = streamTable(two, row(1, body.len, 0), "/Index[2 1]")
+  result = stream & "xref\n0 3\n0000000000 65535 f \n0000000009 00000 n \n"
+  result.add "0000000000 00000 f \ntrailer\n<</Size 10/Root 1 0 R/XRefStm " & $two.len
+  result.add ">>\nstartxref\n" & $stream.len & "\n%%EOF\n"
+
 proc pageSeed(): string =
   var d = initPdfDocument("Title")
   d.addPage(PageSize(width: 10, height: 20), "0 0 m")
@@ -45,8 +70,8 @@ proc pageSeed(): string =
   result = d.take()
 
 proc openSeeds*(): seq[string] =
-  ## Small files made by the writer.
-  @[objectsSeed(), updatedSeed(), pageSeed()]
+  ## Small files made by the writer, and two with tables that are streams.
+  @[objectsSeed(), updatedSeed(), pageSeed(), streamTableSeed(), hybridSeed()]
 
 proc tryOpen(data: string, options: PdfLimits): Option[PdfReader] {.raises: [].} =
   try:
@@ -132,7 +157,9 @@ proc checkOpen*(data: string) {.raises: [].} =
 
 func pointedAtLastTable*(data: string): string =
   ## Adds a `startxref` that is right, so that a changed length does not hide the rest.
-  let start = data.rfind("\nxref") + 1 - max(data.find("%PDF-"), 0)
+  # The seeds have their stream tables as object 9.
+  let table = max(data.rfind("\nxref"), data.rfind("\n9 0 obj")) + 1
+  let start = table - max(data.find("%PDF-"), 0)
   data & "\nstartxref\n" & $start & "\n%%EOF\n"
 
 when isMainModule:

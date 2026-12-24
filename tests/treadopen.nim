@@ -229,24 +229,16 @@ block unsupportedFeatures:
   let encrypted = closed(body, table, "<</Encrypt 2 0 R>>")
   unsupported(encrypted, "encryption")
   unsupported(update(encrypted, "", "0 0\n"), "encryption")
-  unsupported(closed(body, table, "<</XRefStm 9>>"), "hybrid cross-reference table")
   doAssert readXref(closed(body, table, "<</Encrypt null/XRefStm null>>"))
     .entryOf(1).inUse
 
-  let stream = "2 0 obj\n<</Type/XRef/Size 3/W[1 2 1]/Length 0>>\nstream\n\nendstream\n"
+block otherObjectsAreNoTables:
+  # Files whose table is a stream are in treadxrefstream.nim.
+  let body = oneObject()
+  let other = "2 0 obj\n<</Type/XRef/Size 3/Length 0>>\nstream\n\nendstream\n"
   let tail = "startxref\n" & $body.len & "\n%%EOF\n"
-  unsupported(body & stream & tail, "cross-reference stream")
-  # Another object at the same place is damage, not a feature.
-  for kind in ["/Type/Page", "/Type(XRef)", ""]:
-    syntaxError(
-      body & stream.replace("/Type/XRef", kind) & tail,
-      "expected a cross-reference table",
-    )
-  syntaxError(body & stream.replace(" obj", " job") & tail, "expected the keyword obj")
-  unsupported(
-    closed(body & stream, table, "<</Prev " & $body.len & ">>"),
-    "cross-reference stream",
-  )
+  syntaxError(body & other & tail, "expected a cross-reference table")
+  syntaxError(body & other.replace(" obj", " job") & tail, "expected the keyword obj")
 
 func fileOf(objects: varargs[string]): string =
   ## A file whose table lists the given bodies as objects 1, 2 and so on.
