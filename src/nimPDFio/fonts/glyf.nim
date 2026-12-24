@@ -429,8 +429,8 @@ func outline*(f: SfntFont, glyph: Natural): GlyphOutline {.raises: [].} =
   ## `incomplete`. So does a glyph that holds itself, without that part, and one that passes
   ## a limit: 65536 points, 1024 parts, or parts nested 16 deep. A part that is placed by
   ## matching points is left out when an earlier part of its glyph is not whole. A missing
-  ## left side bearing moves nothing and is incomplete. A glyph without a shape that gives
-  ## the bearing has its left edge at 0.
+  ## left side bearing moves nothing, and a glyph that has points is then incomplete. A
+  ## glyph without a shape that gives the bearing has its left edge at 0.
   let scale = 1.0 / float64(f.unitsPerEm)
   if glyph < f.glyphCount:
     var

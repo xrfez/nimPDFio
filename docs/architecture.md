@@ -38,6 +38,8 @@ or names a file that is gone.
 - `src/nimPDFio/fonts/cmap.nim` reads the CMaps that turn text bytes into CIDs or Unicode.
 - `src/nimPDFio/fonts/sfnt.nim` reads the tables of TrueType and OpenType font files.
 - `src/nimPDFio/fonts/sfntcmap.nim` finds the glyphs of character codes in a font's cmap table.
+- `src/nimPDFio/fonts/glyf.nim` reads the outlines of TrueType glyphs.
+- `src/nimPDFio/fonts/outline.nim` defines what the outline of a glyph is, for every kind of font.
 - `src/nimPDFio/fonts/std14.nim` looks up names and metrics of the 14 standard fonts.
 - `src/nimPDFio/fonts/std14data.nim` holds the generated metric tables, included by `std14.nim`.
 - `src/nimPDFio/codecs/decoded.nim` defines what the stream decoders return.
