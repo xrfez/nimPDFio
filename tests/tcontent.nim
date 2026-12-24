@@ -12,6 +12,9 @@
 ## after an error, without the faces or the glyphs in `rewind`, and without `checkSize`, as a
 ## size below the least one was written; emptyFontText without the rewind after an empty
 ## text; sameTextInAnotherFont without `faces` in `==`.
+## Characters that share a glyph were all shown with F1. Removed one at a time, each fails
+## sharedGlyphText: the change of the font within a text, the rank in the font's name and the
+## rank in `faceGlyphs`. Without the check of the point, refusedFontText failed for "".
 
 import std/[assertions, strutils, unicode]
 import nimPDFio
@@ -123,6 +126,30 @@ block refusedFontText:
     c.text(1, 2, face, 9, "B")
     doAssert c.faces == @[face]
     doAssert c.faceGlyphs[^1] == FaceGlyph(face: 0, glyph: 2)
+
+block sharedGlyphText:
+  # Three characters of one drawing. The codes are the glyph's, whichever font name is on.
+  let shared = triangleFont([(0x2D, 1), (0x35, 2), (0x2010, 1), (0x2212, 1)])
+  var c: Content
+  c.text(12.5, 30, shared, 10, "5-\u2212\u22125\u2010")
+  c.text(1, 2, shared, 9, "\u2212")
+  doAssert c.bytes ==
+    "BT /F1 10 Tf 12.5 30 Td <00020001> Tj /F1T2 10 Tf <00010001> Tj " &
+    "/F1 10 Tf <0002> Tj /F1T1 10 Tf <0001> Tj ET\n" &
+    "BT /F1T2 9 Tf 1 2 Td <0001> Tj ET\n", c.bytes
+  doAssert c.faces == @[shared]
+  doAssert c.faceGlyphs ==
+    @[
+      FaceGlyph(face: 0, glyph: 2),
+      FaceGlyph(face: 0, glyph: 1),
+      FaceGlyph(face: 0, glyph: 1, rank: 2),
+      FaceGlyph(face: 0, glyph: 1, rank: 1),
+    ]
+  # The second font of the page has names of its own.
+  var second: Content
+  second.text(0, 0, face, 9, "A")
+  second.text(0, 0, shared, 9, "\u2010")
+  doAssert "/F2T1 9 Tf" in second.bytes
 
 block emptyFontText:
   var c: Content
@@ -333,6 +360,8 @@ static:
   doAssert not declared(takeBytes), "the facade exported takeBytes"
   doAssert not declared(nimPDFio.faceGlyphs) and declared(nimPDFio.faces),
     "the facade exported faceGlyphs"
+  doAssert not declared(nimPDFio.addFaceName) and not declared(nimPDFio.rankedGlyphs),
+    "the facade exported how characters of one glyph are told apart"
   var c: Content
   doAssert c.bytes == "" and c.fonts == {} and c.opacities.len == 0
   c.saved:

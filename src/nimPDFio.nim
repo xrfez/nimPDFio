@@ -10,9 +10,9 @@ import nimPDFio/doc/[catalog, layers, mapread, pages]
 
 export objects, serialize, document
 export filewriter except requireOpen
-export content except takeBytes, faceGlyphs, FaceGlyph
+export content except addFaceName, takeBytes, faceGlyphs, FaceGlyph
 export stdfonts except checkSize, encodedBytes
-export fontface except characterOf, glyphs, parsed
+export fontface except characterOf, glyphs, parsed, rankedGlyphs
 export image.ImageHandle
 export limits except limitError, syntaxError
 export reader except addNote, memoryBytes

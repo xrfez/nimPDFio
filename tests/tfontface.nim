@@ -8,7 +8,8 @@
 ## character in refusedFiles, and its two errors there and in damagedFiles; the end of loca in
 ## cutLoca; the default value in
 ## noFont; the size in sizes; both halves of the UTF-8 check in invalidText; the first of two
-## characters with one glyph in sharedGlyphs; a damaged OS/2 table in embeddingRights.
+## characters with one glyph in sharedGlyphs, and their ranks, which fail there when every
+## rank is 0 and when `characterOf` answers with the next glyph's character past the last; a damaged OS/2 table in embeddingRights.
 ## A font of only U+05D0 was "a font without a Unicode table"; scriptsOnly names the script.
 ## U+2028 and U+2029 were measured as a blank; refusedCharacters refuses them with the line ends.
 ## An hmtx one bearing short was "without the widths"; shortBearing keeps the widths.
@@ -21,7 +22,7 @@ import std/[assertions, random, strutils, typedthreads, unicode]
 import nimPDFio
 import nimPDFio/limits
 import nimPDFio/fonts/[glyf, sfnt, ttsubset]
-from nimPDFio/write/fontface import characterOf, glyphs, parsed
+from nimPDFio/write/fontface import characterOf, glyphs, parsed, rankedGlyphs
 import ./fuzz/ffontsfnt
 
 const Threads = 8
@@ -131,6 +132,21 @@ block sharedGlyphs:
   doAssert font.characterOf(2) == Rune(0x0394)
   doAssert font.characterOf(1) == Rune(0x2010)
   doAssert font.characterOf(3) == Rune(0)
+  # Characters of one glyph are ranked by their numbers. The refused letter has no rank.
+  doAssert font.characterOf(2, 1) == Rune(0x2206)
+  # What cannot be written is not counted as glyph 0's.
+  doAssert font.characterOf(0, 1) == Rune(0)
+  doAssert font.characterOf(1, 1) == Rune(0) and font.characterOf(2, 2) == Rune(0)
+  var ranked: seq[(int, int32)] = @[]
+  for shown in font.rankedGlyphs("\u2206\u2010\u0394"):
+    ranked.add shown
+  doAssert ranked == @[(2, 1'i32), (1, 0'i32), (2, 0'i32)]
+  let five = fontOf(4, [(0x20, 1), (0x21, 1), (0x22, 1), (0x2000, 1), (0x1F600, 1)])
+  var ranks: seq[int32] = @[]
+  for (glyph, rank) in five.rankedGlyphs("\u{1F600}\u2000\"! "):
+    doAssert glyph == 1
+    ranks.add rank
+  doAssert ranks == @[4'i32, 3, 2, 1, 0]
   doAssert font.textWidth(10, "Δ") == font.textWidth(10, "∆")
 
 block refusedCharacters:

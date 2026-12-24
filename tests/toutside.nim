@@ -27,6 +27,8 @@
 ## The letters of DejaVu Sans, skipped where the font is not installed: pdftotext caught
 ## /ToUnicode with one half of a character past U+FFFF and /W left out, pdffonts a font
 ## without /FontFile2, and the pictures widths a tenth too small.
+## Characters that share a glyph: with one font entry for all, both readers of text gave a
+## hyphen for the minus sign.
 ## A page that mixes both kinds of font: with `fontResources` building the dictionary
 ## of a standard font itself, not by `fontObject`, pdftotext lost the Ω of Symbol.
 ## Raw pages have no resources. qpdf and the blue ticket check that page.
@@ -37,7 +39,7 @@
 import std/[algorithm, assertions, os, osproc, strutils, tables, tempfiles, times]
 from std/unicode import Rune, runes, `$`, `==`
 import nimPDFio
-import ./fuzz/fpng
+import ./fuzz/[ffontsfnt, fpng]
 
 const
   Sheet = PageSize(width: 160, height: 128)
@@ -798,6 +800,35 @@ proc checkFontFiles() =
       checkFontFile(font, dir, level)
     checkBothKinds(font, dir)
 
+proc checkSharedGlyph() =
+  ## The hyphen and the minus sign are one drawing here, and each is copied as itself.
+  const Text = "5-3\u22122"
+  let font = triangleFont(
+    [(ord('-'), 1), (ord('2'), 2), (ord('3'), 3), (ord('5'), 5), (0x2212, 1)]
+  )
+  let dir = createTempDir("pdf-", "")
+  defer:
+    removeDir(dir)
+  for level in [0, 1]:
+    let pdf = dir / "shared" & $level & ".pdf"
+    var doc = initPdfDocument(compressionLevel = level)
+    var c: Content
+    c.text(10, 20, font, 28, Text)
+    doc.addPage(Banner, c)
+    doc.finish()
+    writeFile(pdf, doc.take())
+    if findExe("qpdf").len > 0:
+      run(findExe("qpdf"), "--check", pdf)
+    if findExe("pdftotext").len > 0:
+      run(findExe("pdftotext"), "-raw", "-enc", "UTF-8", pdf, pdf & ".poppler.txt")
+      let text = readFile(pdf & ".poppler.txt").strip
+      doAssert text == Text, "pdftotext gave " & text
+    if findExe("mutool").len > 0:
+      run(findExe("mutool"), "draw", "-q", "-F", "txt", "-o", pdf & ".mupdf.txt", pdf)
+      let text = readFile(pdf & ".mupdf.txt").strip
+      doAssert text == Text, "mutool gave " & text
+
 block outside:
+  checkSharedGlyph()
   checkFontFiles()
   checkDocuments()
