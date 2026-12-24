@@ -53,6 +53,10 @@ type
     nkCryptDamaged = "an encrypted string or stream is damaged at its end"
     nkPasswordUnneeded =
       "the file opens without a password, and the one given does not fit"
+    nkCryptAdded =
+      "an update added the protection, and an older trailer has no /Encrypt"
+    nkCryptAbsent =
+      "/Encrypt leads to no dictionary, so the file is read as unprotected"
     nkPackedCount = "the object stream's /N is not the number of objects it lists"
     nkPackedIndex =
       "the file's table gives a wrong index for the object in its object stream"
@@ -461,14 +465,24 @@ proc readXref*(data: string, limits = PdfLimits()): XrefTable =
   ## it says. Also raises `PdfUnsupportedError`, as for an `/Encrypt` that only an older
   ## trailer has, and `PdfLimitError`, for which the entries of all streams together count
   ## against `maxObjects`, and their unpacked bytes against `maxDecodedStreamBytes`.
+  ## Notes `nkCryptAdded` when the newest trailer has `/Encrypt`, an older one has none, and
+  ## that older table stands before the newest: an update added the protection. A linearized
+  ## file is one writing, so it is not noted: the table the chain names first stands before
+  ## the one `/Prev` leads to.
   result = XrefTable(base: findHeader(data))
   var next = filePosition(data, result.base, result.readStart(data, limits))
   result.start = next
   var visited: seq[int] = @[]
   var hasNext = true
+  var addedCrypt = false
   while hasNext:
     # Two numbers for each table, as a classic one can come with a stream.
+    let place = next
     let trailer = result.readSection(data, next, int32(2 * visited.len), limits)
+    if not addedCrypt and visited.len > 0 and result.trailer.isProtected and
+        not trailer.isProtected and place < result.start:
+      result.notes.add PdfNote(what: nkCryptAdded)
+      addedCrypt = true
     visited.add next
     let prev = trailer.getOrDefault("Prev")
     hasNext = prev.kind != pkNull

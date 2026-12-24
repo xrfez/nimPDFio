@@ -68,8 +68,16 @@ proc openPdf*(data: sink string, limits = PdfLimits(), password = ""): PdfReader
   ## `/Encrypt` and `/ID` of a protected file refer to.
   ##
   ## A protected file opens with its user's or its owner's `password`, in UTF-8, and
-  ## everything loaded from it is clear. The empty password is tried as well; when only
-  ## that one fits, `notes` says so. What the owner allows is not enforced.
+  ## what is loaded from it is clear. These stay as stored, as a protected file never
+  ## encrypts them: the `/Encrypt` dictionary and `/ID`, a cross-reference stream, the
+  ## `/Contents` of a signature, and what the file says is clear, such as its metadata or
+  ## a stream with the `Crypt` filter `Identity`. The empty password is tried as well;
+  ## when only that one fits, `notes` says so. What the owner allows is not enforced.
+  ##
+  ## An `/Encrypt` that leads to no dictionary is noted, and the file is read as
+  ## unprotected. An update that added `/Encrypt` is noted when an older trailer has none
+  ## and its table stands before the newest. A linearized file is not that case: the table
+  ## the chain names first stands before the one it leads to.
   ##
   ## If these cannot be read or exceed a limit, the whole file is scanned for its objects
   ## and its trailer, and `notes` says so. The last object of a number counts, and an
@@ -613,13 +621,14 @@ proc resolve*(r: var PdfReader, value: sink PdfObject): PdfObject =
     result = r.load(result.refVal)
 
 proc unlock(r: var PdfReader, password: string) =
-  ## Opens the protection of a file whose newest trailer has /Encrypt. A null counts as none.
+  ## Opens the protection of a file whose newest trailer has /Encrypt. A null counts as none,
+  ## and so does a value that leads to no dictionary, which is noted.
   let encrypt = r.table.trailer.getOrDefault("Encrypt")
   if encrypt.kind != pkNull:
     # Nothing is kept of what is read before the key is known.
     r.isOpening = true
     r.protection =
-      some(r.openProtection(encrypt, r.table.trailer.getOrDefault("ID"), password))
+      r.openProtection(encrypt, r.table.trailer.getOrDefault("ID"), password)
     r.isOpening = false
 
 proc fill(r: var PdfReader, container: Container, num: int32) =

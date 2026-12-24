@@ -49,7 +49,8 @@
 ## qpdf names the version of each file: it caught a header that always says 1.7. It
 ## prints the trailer: it caught an /ID that was left out.
 ## qpdf protects files too: reading them caught strings and streams left encrypted, and
-## what lies in an object stream decrypted a second time.
+## what lies in an object stream decrypted a second time. qpdf --linearize --encrypt caught
+## a one-writing file noted as an update that added /Encrypt.
 import
   std/[
     algorithm, assertions, base64, options, os, osproc, sets, strutils, tables,
@@ -1129,6 +1130,13 @@ proc checkProtected(qpdf, dir: string) =
           plain.checkSame(protected, plain.trailer[key], protected.trailer[key], seen)
         doAssert seen.len == plain.refs.len, "objects were left out"
         doAssert protected.notes.len == 0, $protected.notes
+  # One writing: the table the chain names first stands before the one it leads to.
+  let linear = dir / "linear.pdf"
+  run(qpdf, ["--linearize", "--encrypt", "user", "owner", "256", "--", source, linear])
+  doAssertRaises PdfPasswordError:
+    discard openPdf(readFile(linear))
+  var opened = openPdf(readFile(linear), password = "user")
+  doAssert opened.notes.len == 0, $opened.notes
 
 proc checkDocuments() =
   let dir = createTempDir("pdf-", "")

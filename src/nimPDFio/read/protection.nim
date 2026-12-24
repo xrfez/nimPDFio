@@ -5,7 +5,7 @@
 ## the file are generic for that reason: `R` is `PdfReader`, with its `lookUp`, `limits` and
 ## `addNote`.
 
-import std/[sequtils, sets]
+import std/[options, sequtils, sets]
 import ../[limits, objects, xref]
 import ./decrypt
 
@@ -54,16 +54,11 @@ proc cryptFilters[R](r: var R, clear: var HashSet[int32], listed: PdfDict): PdfD
       filter = toPdf(initPdfDict(@[("CFM", cfm)]))
     result[name] = filter
 
-proc cipherDict[R](r: var R, clear: var HashSet[int32], encrypt: PdfObject): PdfDict =
+proc cipherDict[R](r: var R, clear: var HashSet[int32], encrypt: PdfDict): PdfDict =
   ## The /Encrypt dictionary without a reference in it.
-  let found = r.follow(clear, encrypt)
-  if found.kind != pkDict:
-    raise newException(
-      PdfSyntaxError, "damaged PDF encryption: /Encrypt leads to no dictionary"
-    )
   result = PdfDict()
   for key in CipherEntries:
-    var value = r.follow(clear, found.dictVal.getOrDefault(key))
+    var value = r.follow(clear, encrypt.getOrDefault(key))
     if key == "CF" and value.kind == pkDict:
       value = toPdf(r.cryptFilters(clear, value.dictVal))
     result[key] = value
@@ -80,18 +75,27 @@ proc firstId[R](r: var R, clear: var HashSet[int32], id: PdfObject): string =
 
 proc openProtection*[R](
     r: var R, encrypt, id: PdfObject, password: string
-): Protection =
+): Option[Protection] =
   ## Opens a file whose trailer has these values for /Encrypt and /ID. Notes what was mended,
-  ## with the number of the /Encrypt dictionary, and a password that was not needed. Raises
-  ## like `initFileCipher`, and `PdfSyntaxError` when `encrypt` leads to no dictionary.
+  ## with the number of the /Encrypt dictionary, and a password that was not needed. When
+  ## `encrypt` leads to no dictionary, notes that and returns none: the file is read as
+  ## unprotected. Raises like `initFileCipher`.
   mixin addNote, limits, lookUp
-  result = Protection()
-  let dict = r.cipherDict(result.clear, encrypt)
-  result.cipher = initFileCipher(dict, r.firstId(result.clear, id), password)
-  for what in result.cipher.notes.faultsOf:
-    r.addNote(what, r.lookUp(encrypt).id.num)
-  if result.cipher.usedEmpty:
-    r.addNote(nkPasswordUnneeded)
+  let found = r.lookUp(encrypt)
+  if found.value.kind == pkDict:
+    var protection = Protection()
+    if found.id.num > 0:
+      protection.clear.incl found.id.num
+    let dict = r.cipherDict(protection.clear, found.value.dictVal)
+    protection.cipher = initFileCipher(dict, r.firstId(protection.clear, id), password)
+    for what in protection.cipher.notes.faultsOf:
+      r.addNote(what, found.id.num)
+    if protection.cipher.usedEmpty:
+      r.addNote(nkPasswordUnneeded)
+    result = some(protection)
+  else:
+    r.addNote(nkCryptAbsent, found.id.num)
+    result = none(Protection)
 
 func isClear*(p: Protection, num: int32): bool =
   ## Whether object `num` belongs to /Encrypt or /ID, which are never encrypted.

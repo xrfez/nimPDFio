@@ -1885,7 +1885,9 @@ proc openPdf(data: sink string; limits = PdfLimits(); password = ""): PdfReader
 
 Opens a file from its bytes and takes ownership of them. Reads the header, the cross-reference tables and the trailers, but no object, except those that the `/Encrypt` and `/ID` of a protected file refer to.
 
-A protected file opens with its user's or its owner's `password`, in UTF-8, and everything loaded from it is clear. The empty password is tried as well; when only that one fits, `notes` says so. What the owner allows is not enforced.
+A protected file opens with its user's or its owner's `password`, in UTF-8, and what is loaded from it is clear. These stay as stored, as a protected file never encrypts them: the `/Encrypt` dictionary and `/ID`, a cross-reference stream, the `/Contents` of a signature, and what the file says is clear, such as its metadata or a stream with the `Crypt` filter `Identity`. The empty password is tried as well; when only that one fits, `notes` says so. What the owner allows is not enforced.
+
+An `/Encrypt` that leads to no dictionary is noted, and the file is read as unprotected. An update that added `/Encrypt` is noted when an older trailer has none and its table stands before the newest. A linearized file is not that case: the table the chain names first stands before the one it leads to.
 
 If these cannot be read or exceed a limit, the whole file is scanned for its objects and its trailer, and `notes` says so. The last object of a number counts, and an object that an update freed is there again. Up to 1,024 bytes may precede the header. Offsets in the file count from the header, while the `offset` of a `PdfSyntaxError` counts from the start of `data`. Raises the first error, a `PdfSyntaxError` or `PdfLimitError`, when the scan finds no object, and `PdfLimitError` for an object number above `maxObjects`. Raises `PdfUnsupportedError` for a damaged file that is protected or has cross-reference streams or object streams.
 
@@ -2270,7 +2272,7 @@ PdfNoteKind = enum
   nkDataCut = "the stream\'s packed data is incomplete",
   nkDataDamaged = "the stream\'s packed data is damaged", nkCryptEntry = "an entry that says how the file is encrypted is missing or wrong",
   nkCryptCut = "an encrypted string or stream does not end with a whole block",
-  nkCryptDamaged = "an encrypted string or stream is damaged at its end", nkPasswordUnneeded = "the file opens without a password, and the one given does not fit", nkPackedCount = "the object stream\'s /N is not the number of objects it lists", nkPackedIndex = "the file\'s table gives a wrong index for the object in its object stream", nkPackedHeader = "a header stands before the object in its object stream, and its number was read",
+  nkCryptDamaged = "an encrypted string or stream is damaged at its end", nkPasswordUnneeded = "the file opens without a password, and the one given does not fit", nkCryptAdded = "an update added the protection, and an older trailer has no /Encrypt", nkCryptAbsent = "/Encrypt leads to no dictionary, so the file is read as unprotected", nkPackedCount = "the object stream\'s /N is not the number of objects it lists", nkPackedIndex = "the file\'s table gives a wrong index for the object in its object stream", nkPackedHeader = "a header stands before the object in its object stream, and its number was read",
   nkObjectUnreadable = "the object cannot be read and counts as null", nkRootWrong = "/Root leads to no catalog, so this one was taken by its /Type",
   nkCatalogType = "the catalog has a missing or wrong /Type", nkPageNode = "the page tree holds something that is neither a page nor a node",
   nkPageType = "the page or page tree node has a missing or wrong /Type",

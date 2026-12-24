@@ -13,8 +13,13 @@
 ## reference, its /Name, /DP, and passing it over afterwards: `ownCryptFilter`, `identity`;
 ## the notes on data, the dictionary and the password: `cutAndDamagedData`,
 ## `mendedDictionary`, `passwords`; the kinds of /CF and its filters: `unusableCryptFilters`;
-## the kind of /Encrypt, and null: `unusableDictionary`; both limits: `manyCryptFilters`,
-## `manyFiltersOfOneStream`; an /Encrypt that only an older trailer has: `newestTrailerDecides`.
+## the kind of /Encrypt, opened unprotected, which raised again, and a direct null, which is
+## no note: `unusableDictionary`; both limits: `manyCryptFilters`, `manyFiltersOfOneStream`;
+## an /Encrypt that only an older trailer has: `newestTrailerDecides`; the note that an update
+## added /Encrypt, which was missing: `newestTrailerDecides`; the check that the older table
+## stands before the newest, so a linearized layout was noted: `newestTrailerDecides`; the
+## check that the older trailer has no /Encrypt, so both trailers were noted:
+## `newestTrailerDecides`.
 
 import std/[assertions, options, strutils]
 import nimPDFio/[filters, limits, objects, reader]
@@ -116,6 +121,20 @@ proc closed(
 proc protected(name: string, bodies: openArray[Body]): string =
   ## These objects, and object 9 for the /Encrypt dictionary.
   closed(@bodies & @[(DictNum, sample(name).encrypt)], "/Encrypt 9 0 R" & Id)
+
+proc withTableBefore(first: string): string =
+  ## Appends a table with no /Encrypt, and points the last startxref at the table already in
+  ## `first`. That table stands before the one its /Prev leads to, as in a linearized file.
+  const Marker = "PREVPLACE"
+  doAssert Marker in first
+  let newest = first.rfind("xref\n", last = first.rfind("startxref") - 1)
+  result = closed(newSeq[Body](), "", before = first)
+  let older = result.rfind("xref\n", last = result.rfind("startxref") - 1)
+  result = result.replace(Marker, align($older, Marker.len, '0'))
+  let mark = result.rfind("startxref\n")
+  let numberAt = mark + "startxref\n".len
+  let lineEnd = result.find('\n', numberAt)
+  result = result[0 ..< numberAt] & $newest & result[lineEnd .. ^1]
 
 proc packedRow(kind, place, detail: int): string =
   char(kind) & char(place shr 8) & char(place and 0xff) & char(detail)
@@ -530,17 +549,43 @@ block refusedByName:
 
 block unusableDictionary:
   let l = lockOf("aes256")
-  for value in ["5", "2 0 R", "77 0 R", "9 0 R", "7 0 R"]:
-    # An object that is no dictionary, none at all, a circle, and one in an object stream.
+  for value in ["5", "2 0 R", "4 0 R", "77 0 R", "9 0 R", "7 0 R"]:
+    # A number, a string, null, none at all, a circle, and one in an object stream.
     let pdf = withStreamTable(
-      [(2, "(two)"), (9, "9 0 R"), l.objectStream({7: sample("aes256").encrypt})],
+      [
+        (2, "(two)"),
+        (4, "null"),
+        (9, "9 0 R"),
+        l.objectStream({7: sample("aes256").encrypt}),
+      ],
       [7],
       "/Encrypt " & value & Id,
     )
-    raises(PdfSyntaxError, "/Encrypt leads to no dictionary"):
-      openPdf(pdf, password = "user")
+    var r = openPdf(pdf, password = "user")
+    doAssert not r.isProtected, value
+    doAssert r.load(at(2)) == toPdf("two"), value
+    let num =
+      if value == "5":
+        0
+      elif value == "2 0 R":
+        2
+      elif value == "4 0 R":
+        4
+      elif value == "77 0 R":
+        77
+      elif value == "9 0 R":
+        9
+      else:
+        7
+    doAssert note(nkCryptAbsent, num) in r.notes, value & ": " & $r.notes
+    if value == "9 0 R":
+      doAssert note(nkObjectUnreadable, num) in r.notes, value & ": " & $r.notes
   var plain = openPdf(closed({2: "(two)"}, "/Encrypt null"))
   doAssert plain.load(at(2)) == toPdf("two")
+  doAssert plain.notes.len == 0, $plain.notes
+  let broken = encryptOf("aes256", ("/O <", "/O 5 /Ignore <"))
+  raises(PdfSyntaxError, "/O is not a string"):
+    openPdf(closed({DictNum: broken}, "/Encrypt 9 0 R" & Id), password = "user")
 
 block manyCryptFilters:
   # Each could lead to one large object.
@@ -619,7 +664,7 @@ block newestTrailerDecides:
   let table = old.rfind("xref\n", last = old.rfind("startxref") - 1)
   refusedAs("encryption"):
     openPdf(closed({3: "(new)"}, Id, before = old, prev = table), password = "user")
-  # Only the newest has it, as in a linearized file.
+  # Only the newest has it, and its table stands behind the older one: an update added it.
   let plain = closed({2: l.text(2, Title), DictNum: sample("aes128").encrypt}, "")
   let first = plain.rfind("xref\n", last = plain.rfind("startxref") - 1)
   var r = openPdf(
@@ -628,3 +673,20 @@ block newestTrailerDecides:
   )
   doAssert r.load(at(2)) == toPdf(Title)
   doAssert r.load(at(3)) == toPdf("new")
+  doAssert r.notes == @[note(nkCryptAdded)], $r.notes
+  # Both have it: no note that an update added the lock.
+  var both = openPdf(
+    closed({3: l.text(3, "new")}, entries, before = old, prev = table),
+    password = "user",
+  )
+  doAssert both.load(at(2)) == toPdf(Title)
+  doAssert note(nkCryptAdded) notin both.notes, $both.notes
+  # The newest table stands before the one /Prev leads to: one writing, as qpdf linearizes.
+  const Marker = "PREVPLACE"
+  let early = closed(
+    {2: l.text(2, Title), DictNum: sample("aes128").encrypt},
+    entries & "/Prev " & Marker,
+  )
+  var linear = openPdf(withTableBefore(early), password = "user")
+  doAssert linear.load(at(2)) == toPdf(Title)
+  doAssert linear.notes.len == 0, $linear.notes

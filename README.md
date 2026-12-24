@@ -9,8 +9,10 @@ Its API may still change.
   page lies in the world, and the objects and streams. A damaged file is mended
   where that is possible, and `notes` tells what was worked around.
 - It does not draw pages, extract text or change files yet.
-- A password-protected file is refused with a `PdfUnsupportedError` that names the
-  feature, and so is one that has compressed objects and a damaged table of them.
+- A password-protected file opens with that password. Still refused, with a
+  `PdfUnsupportedError` that names the feature: certificates, a protected file whose
+  tables are lost, an older lock that an update dropped, and compressed objects with
+  a damaged table.
 
 Release 0.1.0 only writes: it does not open files.
 
@@ -32,8 +34,8 @@ requires "https://github.com/xrfez/nimPDFio >= 0.1.0"
 This also brings in [nimDeflate](https://github.com/xrfez/nimDeflate), which
 packs pages, [nimJPEGio](https://github.com/xrfez/nimJPEGio), which reads
 the headers of JPEG pictures, and [checksums](https://github.com/nim-lang/checksums)
-and [nimcrypto](https://github.com/cheatfate/nimcrypto), which only the modules in
-`nimPDFio/crypto/` use, for files protected by a password.
+and [nimcrypto](https://github.com/cheatfate/nimcrypto), which the reader uses to
+open a file protected by a password.
 
 Or clone this repository, nimDeflate 0.5.0 or newer and nimJPEGio 0.3.0 or newer,
 and give the compiler the three `src` folders:

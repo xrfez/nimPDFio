@@ -69,14 +69,14 @@ except PdfPasswordError as error:
 
 Give the password in UTF-8. Many files open with the empty one, which is tried after the
 password given. When only the empty one fits, `notes` has `nkPasswordUnneeded`. A file that
-neither opens raises `PdfPasswordError`. What the owner allows is not enforced.
+does not open raises `PdfPasswordError`. What the owner allows is not enforced.
 
 RC4 with keys of 40 to 128 bits and AES with 128 and 256 bits are read, that is `/V` 1, 2, 4
 and 5. A file protected in another way, as for certificates, raises `PdfUnsupportedError`,
 and `feature` names what is not known. So does loading one stream whose own crypt filter has
-an unknown method. An `/Encrypt` that leads to no dictionary, or is too damaged to try a
-password, raises `PdfSyntaxError`. A file that lists more than `maxFilters` crypt filters
-raises `PdfLimitError`.
+an unknown method. An `/Encrypt` that leads to no dictionary is read as none, and `notes`
+has `nkCryptAbsent`. One too damaged to try a password raises `PdfSyntaxError`. A file that
+lists more than `maxFilters` crypt filters raises `PdfLimitError`.
 
 These come as they stand in the file, as they are never encrypted: the `/Encrypt`
 dictionary and `/ID` with the objects they refer to, cross-reference streams, the
@@ -85,8 +85,12 @@ says is clear, such as its metadata or a stream with the `Crypt` filter `Identit
 
 `bytes` and `streamPlace` give the file as it stands, so the data there is still encrypted.
 The newest trailer decides whether a file is protected. If it names no `/Encrypt` and an
-older one does, the file raises `PdfUnsupportedError`. A protected file whose tables cannot
-be read is refused as well, as told under "Damaged files".
+older one does, the file raises `PdfUnsupportedError`. If the newest names `/Encrypt` and an
+older one does not, and that older table stands before the newest, an update added the
+protection: the file opens with the newest, and `notes` has `nkCryptAdded`. A linearized file
+is one writing, not that update: the table the chain names first stands before the one it
+leads to, and there is no note. A protected file whose tables cannot be read is refused as
+well, as told under "Damaged files".
 
 ### Updates and tables
 
@@ -187,7 +191,7 @@ its trailer is not recognised, and its strings come back as stored.
 `notes` lists each of these once, with the object's number or 0 for the file. Notes
 about objects appear when the object is loaded, and the last five kinds when the data of
 a stream is unpacked, which for an object stream is when one of its objects is loaded.
-The four before these belong to protected files.
+The six before these belong to protected files.
 
 | Note | What the reader does |
 |---|---|
@@ -214,6 +218,8 @@ The four before these belong to protected files.
 | `nkCryptEntry` | Uses the usual value, or the one that opens the file, for a missing or wrong entry of the `/Encrypt` dictionary, whose number the note has. With the number of a stream, its own crypt filter is not usable, and the usual method was used. |
 | `nkCryptCut` | Decrypts the whole blocks of a string or of a stream's data, which does not end with one. The number is that of the object. |
 | `nkCryptDamaged` | Gives all that was decrypted of a string or of a stream's data, as it does not end with padding. |
+| `nkCryptAdded` | Opens with the newest trailer's protection. An older trailer has no `/Encrypt` and its table stands before the newest, so an update added the lock. The number is 0. A linearized file, whose first table stands before the one `/Prev` names, has no such note. |
+| `nkCryptAbsent` | Reads the file as unprotected. `/Encrypt` leads to no dictionary. The number is that of the object, or 0 when the value stands in the trailer. |
 | `nkDataCut`, `nkDataDamaged` | Unpacks what comes before the cut or the damage, and runs the filters that follow on it. |
 | `nkFlateFrame` | Uses Flate data whole, although its zlib header or checksum is missing or wrong. For a table, only the checksum may be. |
 | `nkPredictorZero` | Reads `/Predictor 0` as no prediction. |
