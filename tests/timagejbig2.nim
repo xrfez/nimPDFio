@@ -14,9 +14,10 @@
 ## The segments of JBIG2 pictures (`nimPDFio/images/jbig2`) in the page and in the globals,
 ## and the page that is made from them. All data is put together here.
 
-import std/[assertions, strutils]
+import std/[assertions, random, strutils]
 import nimPDFio/[limits, objects]
 import nimPDFio/images/[jbig2, raw]
+import ./fuzz/fjbig2
 
 const
   NoLimit = 1 shl 24
@@ -351,3 +352,14 @@ block referencesAhead:
   for target in ["\1", "\5"]:
     let data = bytes(1, 4) & char(Extension) & "\x20" & target & "\1" & bytes(0, 4)
     (small & data & stripeEnd(7)).decode.check()
+
+block fuzzTwin:
+  var rng = initRand(4)
+  for seed in jbig2Seeds():
+    for stop in 0 .. seed.len:
+      checkJbig2(seed.toOpenArrayByte(0, stop - 1))
+    for _ in 1 .. 2000:
+      var damaged = seed
+      for _ in 0 .. rng.rand(3):
+        damaged[rng.rand(damaged.high)] = rng.rand(char)
+      checkJbig2(damaged.toOpenArrayByte(0, damaged.high))
