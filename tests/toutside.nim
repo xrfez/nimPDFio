@@ -31,6 +31,8 @@
 ## hyphen for the minus sign.
 ## A page that mixes both kinds of font: with `fontResources` building the dictionary
 ## of a standard font itself, not by `fontObject`, pdftotext lost the Ω of Symbol.
+## The scanned page: pdfimages showed other pixels when a movable pixel or the place of the
+## second region was wrong.
 ## Raw pages have no resources. qpdf and the blue ticket check that page.
 ## Six certificates, beside what openssl says of them: each fact that is compared failed when
 ## the reader gave another one, such as a path one longer or a key usage beside the right one.
@@ -48,8 +50,10 @@ import
 from std/unicode import Rune, runes, `$`, `==`
 import nimPDFio
 import nimPDFio/crypto/[cms, x509]
+import nimPDFio/images/jbig2
 import ./fuzz/[ffontsfnt, fpng]
 import ./makex509 except name
+from ./timagejbig2generic import jbig2Page
 
 const
   Sheet = PageSize(width: 160, height: 128)
@@ -283,6 +287,7 @@ proc findPrograms(): Table[string, string] =
     ("pdfinfo", "-v", "Poppler", "Poppler's pdfinfo"),
     ("pdftotext", "-v", "Poppler", "Poppler's pdftotext"),
     ("pdftoppm", "-v", "Poppler", "Poppler's pdftoppm"),
+    ("pdfimages", "-v", "Poppler", "Poppler's pdfimages"),
     ("mutool", "-v", "mutool version", "MuPDF's mutool"),
     ("openssl", "version", "OpenSSL 3", "OpenSSL 3"),
   ]:
@@ -1065,7 +1070,55 @@ proc checkSharedGlyph() =
       let text = readFile(pdf & ".mupdf.txt").strip
       doAssert text == Text, "mutool gave " & text
 
+proc scanPdf(data: string, width, height: int): string =
+  ## A file with a JBIG2 picture that covers its page, for pdfimages.
+  result = "%PDF-1.4\n"
+  var starts: seq[int] = @[]
+  let size = "/Width " & $width & " /Height " & $height
+  const show = "61 0 0 40 0 0 cm /Scan Do"
+  for body in [
+    "<</Type /Catalog /Pages 2 0 R>>",
+    "<</Type /Pages /Kids [3 0 R] /Count 1>>",
+    "<</Type /Page /Parent 2 0 R /MediaBox [0 0 61 40] " &
+      "/Contents 5 0 R /Resources <</XObject <</Scan 4 0 R>>>>>>",
+    "<</Type /XObject /Subtype /Image " & size &
+      " /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode /Length " &
+      $data.len & ">>\nstream\n" & data & "\nendstream",
+    "<</Length " & $show.len & ">>\nstream\n" & show & "\nendstream",
+  ]:
+    starts.add result.len
+    result.add $starts.len & " 0 obj\n" & body & "\nendobj\n"
+  let tableStart = result.len
+  result.add "xref\n0 6\n0000000000 65535 f \n"
+  for start in starts:
+    result.add align($start, 10, '0') & " 00000 n \n"
+  result.add "trailer <</Size 6 /Root 1 0 R>>\nstartxref\n" & $tableStart & "\n%%EOF\n"
+
+proc checkScan() =
+  ## pdfimages finds the pixels in a JBIG2 page that this library finds.
+  let tool = findPrograms()["pdfimages"]
+  if tool.len > 0:
+    let dir = createTempDir("pdf-", "")
+    defer:
+      removeDir(dir)
+    let page = jbig2Page()
+    let image =
+      jbig2Decode(page.data.toOpenArrayByte(0, page.data.high), 1 shl 20).image
+    writeFile(dir / "scan.pdf", scanPdf(page.data, image.width, image.height))
+    run(tool, dir / "scan.pdf", dir / "scan")
+    let shown = readFile(dir / "scan-000.pbm") # 1 is black there.
+    let rowBytes = (image.width + 7) div 8
+    let start = shown.len - image.samples.len
+    doAssert start > 0, "pdfimages wrote " & $shown.len & " bytes"
+    for y in 0 ..< image.height:
+      for x in 0 ..< image.width:
+        let at = y * rowBytes + x div 8
+        let bit = 7 - x mod 8
+        doAssert (ord(shown[start + at]) shr bit and 1) !=
+          (ord(image.samples[at]) shr bit and 1), "pixel " & $x & ", " & $y
+
 block outside:
   checkSharedGlyph()
+  checkScan()
   checkFontFiles()
   checkDocuments()

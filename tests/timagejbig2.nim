@@ -3,7 +3,7 @@
 ## for a page out of the globals; the division that keeps a product from overflowing; one
 ## row for a height not known; page information that is too short; a width or height of 0;
 ## the signature, the order and the page count of a file header; the first page information
-## that stands; the end of a stripe that is short, of another page or of none; the end of
+## that stands; the flags of that header, which a cut may leave out; the end of a stripe that is short, of another page or of none; the end of
 ## another page; a count of 5 or 6; a header, data and a number past the end of the input;
 ## the length FFFFFFFF, and that a generic region may have it; a region in the globals or
 ## before the page; the end of the file; the end of the page before a cut; padding that is
@@ -12,7 +12,8 @@
 ## its bits and its mask; the bit of the colour; and each fault that is told.
 ##
 ## The segments of JBIG2 pictures (`nimPDFio/images/jbig2`) in the page and in the globals,
-## and the page that is made from them. All data is put together here.
+## and the page that is made from them. All data is put together here. What a generic region
+## draws is in timagejbig2generic.nim.
 
 import std/[assertions, random, strutils]
 import nimPDFio/[limits, objects]
@@ -37,9 +38,6 @@ const
     20: "halftone region",
     22: "halftone region",
     23: "halftone region",
-    36: "generic region",
-    38: "generic region",
-    39: "generic region",
     40: "generic refinement region",
     42: "generic refinement region",
     43: "generic refinement region",
@@ -92,6 +90,8 @@ func stripeEnd(lastRow: int64, page = 1'i64): string =
 
 func fileHeader(flags: int, pages = ""): string =
   "\x97JB2\r\n\x1a\n" & char(flags) & pages
+
+const MmrRegion = repeat('\0', 17) & "\1data"
 
 let small = segment(Info, info(16, 8))
 let tall = segment(Info, info(16, Unknown)) # its height is not known
@@ -152,8 +152,6 @@ block pageAlone:
   (small & "\0").decode.check()
   (small & "\0\0\1").decode.check(status = dsCut, decoded = 0)
   (small & "\0\0\0\0").decode.check(status = dsCut, decoded = 0)
-  let region = parseHexStr("0000000126000100000027") & repeat('\0', 39)
-  lacks("generic region", (small & region).decode)
 
 block pageColour:
   # A 1 is black there and white in a PDF. Only the third bit of the flags is the colour.
@@ -194,6 +192,16 @@ block kindsNotBuilt:
       refuses(name & " stands before the page", (bare & small).decode)
       refuses(name & " stands before the page", globals(bare))
       refuses(name & " stands before the page", globals(small & bare))
+
+block genericRegions:
+  for kind in [36, 38, 39]:
+    let region = segment(kind, MmrRegion)
+    lacks("generic region in MMR", (small & region).decode)
+    lacks("generic region in MMR", region.decode(globals = globals(small)))
+    lacks("generic region in MMR", (small & region[0 ..< ^2]).decode)
+    refuses("generic region stands before the page", (region & small).decode)
+    refuses("generic region stands before the page", globals(region))
+    refuses("generic region stands before the page", globals(small & region))
 
 block headerSizes:
   # A field of the wrong size moves the segment behind it.
@@ -237,8 +245,9 @@ block fileHeaders:
   lacks("file in random-access order", globals(fileHeader(2)))
   # Cut, or not quite the signature.
   let whole = fileHeader(1, "\0\0\0\1")
-  for stop in 9 ..< whole.len:
+  for stop in 8 ..< whole.len:
     refuses("no page information", whole[0 ..< stop].decode)
+  small.decode(globals = globals(whole[0 ..< 8])).check({jfHeaderPassed})
   refuses("no page information", ("\x97JB2\r\n\x1a\r" & "\3" & small).decode)
 
 block reservedKinds:
@@ -292,7 +301,7 @@ block limits:
   # What the globals allowed is not allowed here.
   passesLimit "".decode(room = 127, globals = globals(small))
   # The limit comes before the region is refused, and before any memory is taken.
-  let region = segment(38, repeat('\0', 101))
+  let region = segment(38, MmrRegion & repeat('\0', 79))
   let huge = segment(Info, info(65_535, 65_535)) & region
   doAssert huge.len == 142
   passesLimit huge.decode
@@ -304,7 +313,7 @@ block limits:
   passesLimit (tall & stripeEnd(7)).decode(room = 127)
   passesLimit (tall & stripeEnd(Unknown)).decode
   passesLimit (tall & region).decode(room = 15)
-  lacks("generic region", (tall & region).decode(room = 16))
+  lacks("generic region in MMR", (tall & region).decode(room = 16))
 
 block cutData:
   let comment = segment(Extension, "comment")
@@ -322,9 +331,9 @@ block cutData:
 
 block unknownLengths:
   for kind in 0 .. 63:
-    let endless = segment(kind, "data", len = Unknown)
+    let endless = segment(kind, MmrRegion, len = Unknown)
     if kind in [36, 38, 39]:
-      lacks("generic region", (small & endless).decode)
+      lacks("generic region in MMR", (small & endless).decode)
       refuses("generic region", endless.decode)
     else:
       (small & endless).decode.check(status = dsCut, decoded = 0)

@@ -4,10 +4,8 @@
 ## they must be the same ones each time. Nothing outside them is read, whatever they hold.
 ##
 ## Coded data has no length of its own. Where the bytes end, or a marker (FF and a byte above
-## 8F) stands, the decoder goes on with 1 bits for as long as it is asked, and
-## `inventedBytes` counts them.
-##
-## The rules are written from memory of ITU-T T.88, annexes A and E.
+## 8F) stands, the decoder goes on with bytes of 1 bits for as long as it is asked, and
+## `inventedBytes` counts those bytes.
 
 import std/[bitops, options]
 import ../limits
@@ -228,9 +226,9 @@ func decodeInteger*(
     d: var ArithDecoder, data: openArray[byte], contexts: var IntegerContexts
 ): Option[int32] =
   ## Decodes one integer, or none for the value that the standard calls out of band (OOB).
-  ## Raises `PdfSyntaxError` for one that no `int32` holds: the coding has room for them, but
-  ## the standard ends at 2,000,004,435 either way, so the data is damaged. The decoder then
-  ## stands after that integer.
+  ## Raises `PdfSyntaxError` for one that no `int32` holds: the last range ends at
+  ## 4,294,971,731 either way, but no picture needs such a number. The decoder then stands
+  ## after that integer.
   var previous = 1
   let negative = d.decodeIntegerBit(data, contexts, previous) == 1
   var size = 0

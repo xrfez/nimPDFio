@@ -68,6 +68,7 @@ or names a file that is gone.
 - `src/nimPDFio/images/ccitt.nim` decodes CCITT fax pictures, Group 3 and Group 4.
 - `src/nimPDFio/images/ccitttables.nim` holds the code words of fax coding and the tables to find them.
 - `src/nimPDFio/images/jbig2arith.nim` decodes the bits, integers and symbol numbers of JBIG2's arithmetic coding.
+- `src/nimPDFio/images/jbig2generic.nim` decodes the generic regions of JBIG2 pictures.
 - `src/nimPDFio/images/jbig2.nim` walks the segments of JBIG2 pictures and makes their page.
 - `src/nimPDFio/images/png.nim` takes PNG files apart and unpacks their pixels.
 - `src/nimPDFio/draw/list.nim` defines a page as a list of drawing items in paint order.

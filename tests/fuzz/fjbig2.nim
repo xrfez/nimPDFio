@@ -43,25 +43,27 @@ proc decoded(
   jbig2Decode(src, maxPixels, readGlobals(globals, maxPixels))
 
 proc checkShape(picture: Jbig2Picture) {.raises: [].} =
-  ## The numbers of a picture agree, and it has one colour.
+  ## The numbers of a picture agree.
   let image = picture.image
   doAssert image.width > 0 and image.height > 0
   doAssert image.width <= PixelCap div image.height
   doAssert image.components == 1 and image.bitsPerComponent == 1
   doAssert image.samples.len == image.height * ((image.width + 7) div 8)
-  doAssert image.samples[0] in {'\x00', '\xff'}
-  doAssert image.samples.allCharsInSet({image.samples[0]})
   doAssert image.decodedRows in 0 .. image.height
   if image.status == dsWhole:
     doAssert image.decodedRows == image.height
+    doAssert picture.faults * {jfRegionCut, jfRegionLeftOut} == {}
 
 proc checkRoom(globals, src: openArray[byte], picture: Jbig2Picture) {.raises: [].} =
-  ## The picture needs exactly the pixels that it has.
+  ## The picture needs the pixels that it has. Regions that reach beyond the page can need
+  ## more.
   let needed = picture.image.width * picture.image.height
   try:
     doAssert decoded(globals, src, needed) == picture
-  except PdfError:
-    doAssert false, "refused with exactly the room it needs"
+  except PdfLimitError:
+    discard
+  except PdfError as e:
+    doAssert false, e.msg
   try:
     discard decoded(globals, src, needed - 1)
     doAssert false, "passed its cap"
