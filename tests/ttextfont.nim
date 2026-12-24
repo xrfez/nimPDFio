@@ -10,7 +10,8 @@
 ## cells: an embedded Symbol or ZapfDingbats keeps its own, guessed; not stated when
 ##   embedded (simplefont.nim, `defaultEncoding`).
 ## nameLikeAStandardFont: widths of a font named alike noted (simplefont.nim:189).
-## type1DamagedProgram: likely name is a guess (simplefont.nim, `guessTexts`).
+## type1DamagedProgram: likely name is a guess (simplefont.nim, `guessTexts`); the
+##   table is walked (fontprogram.nim:280).
 ## macTableByName: Mac byte only without a name (fontprogram.nim:191); by code only
 ##   without a named base (simplefont.nim:218).
 ## oneCharacterForOneGlyph: whole name known (fontprogram.nim:138); one character a name
@@ -88,6 +89,7 @@
 ##   without its kind (font.nim:114).
 ## pageValues: a font takes 1,024 (font.nim:143); a list takes from what is left
 ##   (fontparts.nim:20).
+## rangesOutOfOrder: the walk follows the table (fontprogram.nim:280).
 ## compositeLimits: cost of a list (cidvalues.nim:58); range backwards
 ##   (cidvalues.nim:76); cost of a range (cidvalues.nim:77); cost of an entry
 ##   (cidvalues.nim:111).
@@ -1386,6 +1388,20 @@ block pageValues:
   take(composite(widths), 1024 + 101, 1)
   limited("maxResourceValues"):
     take(composite(widths), 1024 + 100, 1)
+
+block rangesOutOfOrder:
+  # U+0055 is glyph 20. Its segment ends before an earlier one, so the walk leaves it
+  # out. Asking for every code would still find it. "!" is in an earlier segment.
+  func unordered(): string =
+    be16(4, 56, 0, 10, 8, 2, 2) & be16(0x21, 0x81, 0x40, 0x56, 0xFFFF) & be16(0) &
+      be16(0x20, 0x80, 0x40, 0x55, 0xFFFF) &
+      be16(1 - 0x20, 3 - 0x80, 8 - 0x40, 20 - 0x55, 1) & be16(0, 0, 0, 0, 0)
+
+  let font = loaded(
+    composite("", "/Encoding/Identity-H"), [streamOf(program([(3, 1, unordered())]))]
+  )
+  font.says(pair(2), "!", tsGuessed)
+  font.says(pair(20), "", tsNone)
 
 block fuzzTwin:
   for seed in fontSeeds():
