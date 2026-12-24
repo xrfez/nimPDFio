@@ -239,7 +239,7 @@ proc selectSpace*(
   if result:
     let space = res.colourSpace(r, p.name)
     colour.setSpace(space)
-    if space == csOther:
+    if space == csOther or res.deviceRedefined(r, space):
       p.tell(dfColourSpace)
     result = space != csUnknown
 
@@ -262,6 +262,9 @@ proc setColour*(p: var Painter, s: ContentScanner, colour: var Colour): bool =
     result = colour.space != csPattern and s.numbers >= needed
     if result:
       colour.setComponents(s, min(needed, 64))
+      # A pattern name and its tint are the operands, not a surplus.
+      if s.count != needed:
+        result = false
 
 proc paintOf(p: var Painter, colour: var Colour): int32 =
   ## The index of a plain colour in the list, where equal ones are stored once.

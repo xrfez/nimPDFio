@@ -26,12 +26,16 @@ type
     xkForm
 
   StateChange* = object ## What a dictionary of `/ExtGState` sets.
-    width*, miterLimit*, dashPhase*: Option[float64]
-    cap*, join*: Option[float64]
+    width*: Option[float64] ## The line width, when `/LW` is set.
+    miterLimit*: Option[float64] ## The mitre limit, when `/ML` is set.
+    dashPhase*: Option[float64] ## Where a dash pattern starts, when `/D` is set.
+    cap*: Option[float64] ## The line cap code, when `/LC` is set.
+    join*: Option[float64] ## The line join code, when `/LJ` is set.
     dashes*: Option[seq[float32]] ## Set together with `dashPhase`.
     dashIndex*: int32 = -1
       ## Where the caller keeps `dashes`, once it has looked at them.
-    fillAlpha*, strokeAlpha*: Option[float64]
+    fillAlpha*: Option[float64] ## The opacity of a fill, when `/ca` is set.
+    strokeAlpha*: Option[float64] ## The opacity of a stroke, when `/CA` is set.
     blends*: bool ## A blend mode other than the normal one.
     masks*: bool ## A soft mask.
     faulty*: bool ## The dictionary, or a value in it, is missing or of the wrong kind.
@@ -63,6 +67,10 @@ type
     spaces: Table[string, ColourSpace]
     objects: Table[string, PlacedObject]
     marks: Table[string, LayerMark]
+    defaultsRead: bool ## `/DefaultGray`, `/DefaultRGB` and `/DefaultCMYK`, once.
+    defaultGrey: bool
+    defaultRgb: bool
+    defaultCmyk: bool
 
 func initResources*(
     dict: sink PdfDict, budget = ValueBudget(), holder = 0'i32
@@ -238,6 +246,29 @@ proc readSpace(res: var Resources, r: var PdfReader, value: PdfObject): ColourSp
       result = spaceNamed(family.nameVal)
       if result == csUnknown:
         result = csOther
+
+proc defaultKeys(res: var Resources, r: var PdfReader): tuple[grey, rgb, cmyk: bool] =
+  ## Which device spaces this dictionary redefines. The lent lookup ends before the caller
+  ## stores the flags.
+  let spaces = res.named(r, rkColourSpace)
+  result.grey = "DefaultGray" in spaces.values
+  result.rgb = "DefaultRGB" in spaces.values
+  result.cmyk = "DefaultCMYK" in spaces.values
+
+proc deviceRedefined*(res: var Resources, r: var PdfReader, space: ColourSpace): bool =
+  ## Whether `space` is a device space this dictionary redefines. The keys are read once.
+  if not res.defaultsRead:
+    let found = res.defaultKeys(r)
+    res.defaultGrey = found.grey
+    res.defaultRgb = found.rgb
+    res.defaultCmyk = found.cmyk
+    res.defaultsRead = true
+  result =
+    case space
+    of csGrey: res.defaultGrey
+    of csRgb: res.defaultRgb
+    of csCmyk: res.defaultCmyk
+    else: false
 
 proc colourSpace*(res: var Resources, r: var PdfReader, name: string): ColourSpace =
   ## The colour space that `cs` or `CS` selects with this name.

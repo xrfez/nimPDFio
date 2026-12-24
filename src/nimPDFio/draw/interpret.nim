@@ -206,6 +206,10 @@ proc perform(
   template n(i: int): float64 =
     s.number(needed - i)
 
+  template noteDevice(space: ColourSpace) =
+    if res.deviceRedefined(r, space):
+      p.painter.tell(dfColourSpace)
+
   result = true
   case operator
   # Graphics state
@@ -227,9 +231,13 @@ proc perform(
     result =
       s.numbers >= 1 and s.readNumbers(2, p.painter.lengths) and
       p.painter.setDash(s.number(1), r.limits)
+    if result and s.count != 2:
+      result = false
   of op"gs":
     result =
       s.readName(1, p.name) and p.painter.apply(res.stateChange(r, p.name), r.limits)
+    if result and s.count != 1:
+      result = false
   of op"ri", op"i":
     discard # Hints for the device.
   # Paths
@@ -242,16 +250,22 @@ proc perform(
   # Colours
   of op"g":
     p.painter.state.fill.setDevice(csGrey, s, needed)
+    noteDevice(csGrey)
   of op"G":
     p.painter.state.stroke.setDevice(csGrey, s, needed)
+    noteDevice(csGrey)
   of op"rg":
     p.painter.state.fill.setDevice(csRgb, s, needed)
+    noteDevice(csRgb)
   of op"RG":
     p.painter.state.stroke.setDevice(csRgb, s, needed)
+    noteDevice(csRgb)
   of op"k":
     p.painter.state.fill.setDevice(csCmyk, s, needed)
+    noteDevice(csCmyk)
   of op"K":
     p.painter.state.stroke.setDevice(csCmyk, s, needed)
+    noteDevice(csCmyk)
   of op"cs":
     result = p.painter.selectSpace(r, res, s, p.painter.state.fill)
   of op"CS":

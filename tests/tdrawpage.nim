@@ -15,6 +15,8 @@
 ## toldOnce: each feature's count, `ID` without `BI`, wrong blend modes and masks, null
 ## entries, objects that are neither image nor form
 ## numbersLikeTheLexer: a double minus, a missing digit, a sign or point too many
+## redefinedDevice: `g`, `rg`, `k` and `cs` when that device space is redefined
+## surplusOperands: too many operands of `d`, `sc`, `scn` and `gs`
 
 import std/[assertions, random, sequtils, strformat, strutils]
 import nimPDFio/[content, document, geometry, lexer, limits, objects, reader]
@@ -272,8 +274,9 @@ block damagedOperators:
   check("1 m" & Line, [Drawn], 1)
   check("2 Q Q" & Line, [Drawn], 2)
   # An operator without operands must not find those of the one before.
+  # The 64 names are surplus, and the bare `gs` is left out.
   check(
-    "/Clear ".repeat(64) & "gs 0 0 m gs" & Line, ["stroke 0,0,0 at 0.5: 1 2 m 3 4 l"], 1
+    "/Clear ".repeat(64) & "gs 0 0 m gs" & Line, ["stroke 0,0,0 at 0.5: 1 2 m 3 4 l"], 2
   )
   check("/Bad gs" & Line, [Drawn], 1)
   for entry in ["Zero", "Less"]:
@@ -437,6 +440,49 @@ block numbersLikeTheLexer:
   doAssert scanned("1 2.5S") == "1.0 2.5 "
   doAssert scanned("1" & '0'.repeat(30) & " S") == "1e+30 "
   doAssert scanned("0." & '0'.repeat(400) & "1 S") == "0.0 "
+
+block redefinedDevice:
+  # A redefined device space is still painted as the device colour, and told only when
+  # that space is set.
+  const
+    Cal = "/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[1.8 1.8 1.8]>>"
+    All =
+      "<</ColorSpace<</DefaultGray[/CalGray<</WhitePoint[1 1 1]>>]/DefaultRGB[" & Cal &
+      "]/DefaultCMYK[/Lab<</WhitePoint[1 1 1]>>]/Same/DeviceRGB>>>>"
+    OnlyRgb = "<</ColorSpace<</DefaultRGB[" & Cal & "]>>>>"
+  proc told(content, resources: string): string =
+    drawn([content], resources = resources).notes
+      .mapIt($it.count & " " & $it.feature)
+      .join(", ")
+
+  doAssert drawn(["1 0 0 rg 0 0 m 1 1 l f"], resources = All).text ==
+    @["fill 255,0,0: 0 0 m 1 1 l"]
+  doAssert told("1 0 0 rg 0 0 m 1 1 l f", All) == "1 colour spaces"
+  doAssert told("1 0 0 RG 0 0 m 1 1 l S", All) == "1 colour spaces"
+  doAssert told("0.5 g 0 0 m 1 1 l f", All) == "1 colour spaces"
+  doAssert told("1 G 0 0 m 1 1 l S", All) == "1 colour spaces"
+  doAssert told("0 1 0 0 k 0 0 m 1 1 l f", All) == "1 colour spaces"
+  doAssert told("0 1 0 0 K 0 0 m 1 1 l S", All) == "1 colour spaces"
+  doAssert told("/DeviceRGB cs 1 0 0 sc 0 0 m 1 1 l f", All) == "1 colour spaces"
+  doAssert told("/Same CS 0 0 1 SC 0 0 m 1 1 l S", All) == "1 colour spaces"
+  # The key alone, or the wrong operator, is not a note.
+  doAssert told("0 0 m 1 1 l f", All) == ""
+  doAssert told("1 g 0 0 m 1 1 l f", OnlyRgb) == ""
+  doAssert told("/DeviceGray cs 1 sc 0 0 m 1 1 l f", OnlyRgb) == ""
+  doAssert drawn(["1 0 0 rg 0 0 m 1 1 l f"]).notes.len == 0
+
+block surplusOperands:
+  const Line = " 0 0 m 1 1 l S"
+  let dashed = drawn(["9 [2 1] 0 d" & Line])
+  doAssert dashed.text == @["stroke 0,0,0: 0 0 m 1 1 l"], $dashed.text
+  doAssert dashed.damage == 1, $dashed.notes
+  doAssert dashed.style == "1 0 0 10 [2 1] 0 1 0 0 1", dashed.style
+  let widened = drawn(["1 /Pen gs" & Line])
+  doAssert widened.damage == 1, $widened.notes
+  doAssert widened.style == "3 1 2 4 [2 1] 0.5 1 0 0 1", widened.style
+  check("0.2 0.4 1 sc 0 0 m 1 1 l f", ["fill 255,255,255: 0 0 m 1 1 l"], 1)
+  check("/DeviceRGB cs 9 1 0 0 scn 0 0 m 1 1 l f", ["fill 255,0,0: 0 0 m 1 1 l"], 1)
+  check("/Hatch CS 1 0 0 /P0 SCN 0 0 m 1 1 l B", ["fill 0,0,0: 0 0 m 1 1 l"])
 
 block fuzzSeeds:
   for seed in drawSeeds():

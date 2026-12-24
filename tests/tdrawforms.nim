@@ -141,11 +141,11 @@ block ownResources:
   page("/F0 Do", [form(Set)], more = Red).check([Rgb])
   page("/F0 Do", [form(Set, Whole & "/Resources null")], more = Red).check([Rgb])
   page("/F0 Do", [form("/F1 Do", Whole & Grey), form(Set)], more = Red).check(
-    ["fill 255,255,255: 0 0 m 1 1 l"]
+    ["fill 255,255,255: 0 0 m 1 1 l"], "1 damaged operators"
   )
   # With some, nothing of the page's counts.
   page("/F0 Do", [form(Set, Whole & Grey)], more = Red).check(
-    ["fill 255,255,255: 0 0 m 1 1 l"]
+    ["fill 255,255,255: 0 0 m 1 1 l"], "1 damaged operators"
   )
   page("/F0 Do", [form(Set, Whole & "/Resources<<>>")], more = Red).check(
     [Rgb],
@@ -329,6 +329,16 @@ block limits:
       [form("/S gs", Own), form("/S gs", Own), form("/S gs", Own), states],
       limits = PdfLimits(maxResourceValues: 300),
     )
+
+block redefinedOnAForm:
+  const
+    Cal = "/Resources<</ColorSpace<</DefaultRGB[/CalRGB<</WhitePoint[1 1 1]>>]>>>>"
+    Page = "/ColorSpace<</DefaultRGB[/CalRGB<</WhitePoint[1 1 1]>>]>>"
+    Set = "1 0 0 rg 0 0 m 1 1 l f"
+    Red = "fill 255,0,0: 0 0 m 1 1 l"
+  page("/F0 Do", [form(Set, Whole & Cal)]).check([Red], "1 colour spaces")
+  page("/F0 Do", [form(Set)], more = Page).check([Red], "1 colour spaces")
+  page("/F0 Do", [form(Set, Whole & "/Resources<<>>")], more = Page).check([Red])
 
 block drawnAMillionTimes:
   # Ten forms that each draw the next one ten times ask for ten thousand million lines.
