@@ -86,7 +86,7 @@ A file with transparency or interlaced rows is unpacked, and damage in it is fou
 It is written like the pixels of `addImage`: 16 bits a channel become 8, palette
 colours become red, green and blue, and transparency becomes an alpha mask.
 Unpacked, it takes one byte for each channel and the alpha of each pixel. A small
-file can hold a huge picture, so more than 256 MB of these bytes are refused.
+file can hold a huge picture, so more than 256 MiB of these bytes are refused.
 `maxPixelBytes` sets another limit.
 
 The checksums of the header, the palette and the transparency are checked. These
