@@ -211,14 +211,14 @@ block clipAndComposite:
   b.polygon([Point(), Point(x: 1), Point(x: 1, y: 1), Point(y: 1)])
   b.fill(clip = clip, alpha = 0.5)
   let list = b.finish()
-  doAssert picture(list, list.shown([]), Pixel, 1).rgba == @[96'u8, 0, 159, 255],
-    "fractional clip and opacity composite in paint order"
+  doAssert picture(list, list.shown([]), Pixel, 1).rgba == @[128'u8, 0, 127, 255],
+    "a rectangular clip takes its pixel whole, and opacity composites in paint order"
 
 block unsupported:
   var b = initDrawBuilder(Page)
   let rect = Box(x0: 0, y0: 0, x1: 2, y1: 2)
   b.addItem(DrawItem(kind: dkImage, box: rect))
-  let clip = b.addClip(WholePage, ckPath, rect)
+  let clip = b.addClip(WholePage, ckText, rect)
   b.polygon([Point(), Point(x: 1), Point(y: 1)])
   b.fill(clip = clip)
   discard b.beginGroup(isolated = true)

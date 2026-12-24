@@ -8,7 +8,7 @@
 ## that turn tighter than the pen is wide can gain up to a pixel of width. A hairline's
 ## mitre is drawn as a bevel.
 import std/[bitops, math]
-import ../geometry, ../draw/list
+import ../geometry
 
 type
   Vec* = object ## A position or offset in device pixels.
@@ -21,18 +21,22 @@ type
     normal: Vec
     least: float64
 
+  PixelBox* = object
+    ## Whole pixels of a picture. `right` and `bottom` are the first ones left out.
+    left*, top*, right*, bottom*: int
+
   Coverage* = object
     ## Work space for the items of one picture. Uses about eight bytes for every
-    ## pixel of the largest item's visible box.
+    ## pixel of the largest item's or clip's visible box.
     toPixels: Matrix
-    size, page: Spot
-      ## The picture's far corner, and where the transform puts the page's origin.
+    turned*: bool ## Whether the transform puts the page's rectangles at an angle.
+    pixels*: PixelBox ## The whole picture.
+    page: Spot ## Where the transform puts the page's origin.
     # The rest describes the item's own frame of whole pixels inside the picture.
-    column, row: int ## Its place in the picture.
-    width, height: int
+    frame: PixelBox ## Its place in the picture.
     origin: Spot ## `page` as seen from the frame.
-    left, top, right, bottom: int64 ## The clip, as seen from the frame.
-    turned: bool ## Whether the clip also needs `sides`, being at an angle.
+    right, bottom: int64 ## The far corner, as seen from the frame.
+    sided: bool ## Whether the item is also cut to `sides`.
     sides: array[4, HalfPlane]
     cells: seq[int64]
       ## The change of coverage from the pixel to the left, in 1/Whole. Rows of
@@ -51,6 +55,25 @@ const
   Far = float64(1'i64 shl 33)
     ## Pixels from the page's origin that a Spot can hold. A boundary is then no longer
     ## than 2^50 units, and a point worked out on it never rounds to beyond its ends.
+
+func width*(b: PixelBox): int {.inline.} =
+  ## Count the columns.
+  b.right - b.left
+
+func height*(b: PixelBox): int {.inline.} =
+  ## Count the rows.
+  b.bottom - b.top
+
+func intersection*(a, b: PixelBox): PixelBox {.inline.} =
+  ## Return the shared pixels. Without any, all four sides are zero.
+  result = PixelBox(
+    left: max(a.left, b.left),
+    top: max(a.top, b.top),
+    right: min(a.right, b.right),
+    bottom: min(a.bottom, b.bottom),
+  )
+  if result.left >= result.right or result.top >= result.bottom:
+    result = PixelBox()
 
 func `+`*(a, b: Vec): Vec {.inline.} =
   ## Translate a point by an offset.
@@ -166,14 +189,15 @@ func initCoverage*(width, height: int, m: Matrix): Coverage =
   ## Prepare for a picture drawn through `m`. Call `begin` before each item.
   Coverage(
     toPixels: m,
-    size: Spot(x: width * Pixel, y: height * Pixel),
+    turned: not ((m[1] == 0 and m[2] == 0) or (m[0] == 0 and m[3] == 0)),
+    pixels: PixelBox(right: width, bottom: height),
     page: Vec(x: m[4], y: m[5]).held(Far).spot(Spot()),
     last: -1,
   )
 
 # The routines up to `pop` run without checks. Their rows lie in 0 ..< height, because
-# `line` cuts y to top .. bottom first. Their columns lie in 0 .. width, because x is cut
-# to left .. right, and a row of `stride` cells has room for the two after the last pixel.
+# `line` cuts y to 0 .. bottom first. Their columns lie in 0 .. width, because x is cut
+# to 0 .. right, and a row of `stride` cells has room for the two after the last pixel.
 # Coordinates stay below 2^53, and one boundary changes a cell by 2^33 at most. Every
 # cell changed gets its mark, or it would still hold its change in the next item.
 {.push boundChecks: off, overflowChecks: off, rangeChecks: off.}
@@ -205,7 +229,7 @@ proc mark(marks: var openArray[uint64], first: int, a, b: int64) {.inline.} =
 proc across(
     cells: var openArray[int64],
     first: int,
-    left, right, lo, hi, height, sign: int64,
+    right, lo, hi, height, sign: int64,
     steepness: float64,
 ) {.inline.} =
   # Add the part of a boundary within one row that crosses several pixels, from `lo`
@@ -218,10 +242,10 @@ proc across(
   var
     x = lo
     done = 0'i64
-  if lo < left:
-    x = left
+  if lo < 0:
+    x = 0
     done = reached(x)
-    cells.deposit(first, left, left, done * sign)
+    cells.deposit(first, 0, 0, done * sign)
   while x < stop:
     let
       next = min(stop, ((x shr PixelBits) + 1) shl PixelBits)
@@ -240,18 +264,18 @@ proc trace(
     cells: var openArray[int64],
     marks: var openArray[uint64],
     stride, markStride: int,
-    left, right, top, bottom: int64,
+    right, top, bottom: int64,
     p, q: Spot,
     sign: int64,
 ) =
   # Add the rows top ..< bottom of a boundary, p being its upper end. Whatever leaves
-  # the clip to the left or right stands on its edge instead, which keeps the winding
+  # the frame to the left or right stands on its edge instead, which keeps the winding
   # of every point inside.
   let
     slope = float64(q.x - p.x) / float64(q.y - p.y)
     steepness = abs(1 / slope)
-    start = within(min(p.x, q.x), left, right)
-    stop = within(max(p.x, q.x), left, right)
+    start = within(min(p.x, q.x), 0, right)
+    stop = within(max(p.x, q.x), 0, right)
     # Most boundaries are too short for each row to need marks of its own.
     short = stop - start < Group * Pixel
   template at(height: int64): int64 =
@@ -268,18 +292,18 @@ proc trace(
       lo = min(x, nextX)
       hi = max(x, nextX)
       height = nextY - y
-    if hi <= left or lo >= right:
-      let edge = within(lo, left, right)
+    if hi <= 0 or lo >= right:
+      let edge = within(lo, 0, right)
       cells.deposit(row * stride, edge, edge, height * sign)
       if not short:
         marks.mark(row * markStride, edge, edge)
     else:
-      if lo shr PixelBits == hi shr PixelBits and lo >= left and hi < right:
+      if lo shr PixelBits == hi shr PixelBits and lo >= 0 and hi < right:
         cells.deposit(row * stride, x, nextX, height * sign)
       else:
-        cells.across(row * stride, left, right, lo, hi, height, sign, steepness)
+        cells.across(row * stride, right, lo, hi, height, sign, steepness)
       if not short:
-        marks.mark(row * markStride, max(lo, left), min(hi, right))
+        marks.mark(row * markStride, max(lo, 0), min(hi, right))
     y = nextY
     x = nextX
     inc row
@@ -294,18 +318,18 @@ proc line(c: var Coverage, a, b: Spot) {.inline.} =
     p = if down: a else: b
     q = if down: b else: a
     sign = if down: 1'i64 else: -1'i64
-    top = max(p.y, c.top)
+    top = max(p.y, 0)
     bottom = min(q.y, c.bottom)
     lo = min(p.x, q.x)
     hi = max(p.x, q.x)
-  # Past the frame's own right edge nothing is left to sum.
-  if top < bottom and (lo < c.right or c.right < c.width * Pixel):
+  # Past the frame's right edge nothing is left to sum.
+  if top < bottom and lo < c.right:
     let
       firstRow = int(top shr PixelBits)
       lastRow = int((bottom - 1) shr PixelBits)
     c.first = min(c.first, firstRow)
     c.last = max(c.last, lastRow)
-    if firstRow == lastRow and lo shr PixelBits == hi shr PixelBits and lo >= c.left and
+    if firstRow == lastRow and lo shr PixelBits == hi shr PixelBits and lo >= 0 and
         hi < c.right and top == p.y and bottom == q.y:
       inc c.steps
       c.cells.deposit(firstRow * c.stride, a.x, b.x, (bottom - top) * sign)
@@ -313,11 +337,8 @@ proc line(c: var Coverage, a, b: Spot) {.inline.} =
     else:
       c.steps +=
         lastRow - firstRow + 1 +
-        int((within(hi, c.left, c.right) - within(lo, c.left, c.right)) shr PixelBits)
-      trace(
-        c.cells, c.marks, c.stride, c.markStride, c.left, c.right, top, bottom, p, q,
-        sign,
-      )
+        int((within(hi, 0, c.right) - within(lo, 0, c.right)) shr PixelBits)
+      trace(c.cells, c.marks, c.stride, c.markStride, c.right, top, bottom, p, q, sign)
 
 {.pop.}
 
@@ -349,7 +370,7 @@ proc cut(c: var Coverage, a, b: Vec, side: int) =
       c.cut(middle, finish, side + 1)
 
 proc near(c: var Coverage, a, b: Vec) {.inline.} =
-  if c.turned:
+  if c.sided:
     c.cut(a, b, 0)
   else:
     c.line(a.spot(c.origin), b.spot(c.origin))
@@ -410,7 +431,7 @@ proc edge*(c: var Coverage, a, b: Vec) {.inline.} =
 proc polygon*(c: var Coverage, points: openArray[Vec]) =
   ## Add a contour, including the implicit closing edge of an open fill.
   var prev = points[^1]
-  if c.turned:
+  if c.sided:
     for p in points:
       c.edge(prev, p)
       prev = p
@@ -435,6 +456,16 @@ proc polygon*(c: var Coverage, points: openArray[Vec]) =
       else:
         c.distant(prev, p)
       prev = p
+
+proc fill*(
+    c: var Coverage,
+    verbs: openArray[PathVerb],
+    pts: openArray[Point],
+    points: var seq[Vec],
+) =
+  ## Add every contour of a path in page coordinates. `points` is work space.
+  for closed in contours(verbs, pts, c.toPixels, points):
+    c.polygon(points)
 
 func corners(m: Matrix, b: Box): array[4, Vec] {.inline.} =
   # In order around the box. Infinite sides move to where products stay finite.
@@ -476,63 +507,70 @@ func clipSides(m: Matrix, b: Box): array[4, HalfPlane] =
     result[2 * i] = HalfPlane(normal: normal, least: held(low, 1e39) * scale)
     result[2 * i + 1] = HalfPlane(normal: normal * -1, least: -held(high, 1e39) * scale)
 
-proc begin*(c: var Coverage, bounds, clip: Box) =
-  ## Start an item that is to be cut to the rectangle `clip`. All of it has to lie
-  ## within `bounds` and a pixel around; what does not may be lost. Both boxes are in
-  ## page coordinates.
-  let
-    m = c.toPixels
-    (first, last) = m.corners(bounds).covered(c.page)
-  var
-    left = max(0'i64, ((first.x shr PixelBits) - 2) shl PixelBits)
-    top = max(0'i64, ((first.y shr PixelBits) - 2) shl PixelBits)
-    right = min(c.size.x, ((last.x shr PixelBits) + 3) shl PixelBits)
-    bottom = min(c.size.y, ((last.y shr PixelBits) + 3) shl PixelBits)
-    shows = not (bounds.isEmpty or clip.isEmpty)
-  c.turned = not ((m[1] == 0 and m[2] == 0) or (m[0] == 0 and m[3] == 0))
-  if c.turned:
-    c.sides = m.clipSides(clip)
-  else:
-    let (low, high) = m.corners(clip).covered(c.page)
-    left = max(left, low.x)
-    top = max(top, low.y)
-    right = min(right, high.x)
-    bottom = min(bottom, high.y)
-  if not shows or left >= right or top >= bottom:
-    left = 0
-    top = 0
-    right = 0
-    bottom = 0
-  c.column = int(left shr PixelBits)
-  c.row = int(top shr PixelBits)
-  c.width = int((right + Pixel - 1) shr PixelBits) - c.column
-  c.height = int((bottom + Pixel - 1) shr PixelBits) - c.row
-  let corner = Spot(x: c.column * Pixel, y: c.row * Pixel)
-  c.origin = Spot(x: c.page.x - corner.x, y: c.page.y - corner.y)
-  c.left = left - corner.x
-  c.right = right - corner.x
-  c.top = top - corner.y
-  c.bottom = bottom - corner.y
+func under*(c: Coverage, bounds: Box, margin: float64): PixelBox =
+  ## The pixels of the picture under a box in page coordinates, each side of which is
+  ## moved outwards by `margin` pixels. A thin box keeps at least one column and row.
+  if not bounds.isEmpty:
+    let
+      (low, high) = c.toPixels.corners(bounds).covered(c.page)
+      more = nearest(margin * Pixel.float64)
+      left = int((low.x - more) shr PixelBits)
+      top = int((low.y - more) shr PixelBits)
+    result = PixelBox(
+      left: left,
+      top: top,
+      right: max(left + 1, int((high.x + more + Pixel - 1) shr PixelBits)),
+      bottom: max(top + 1, int((high.y + more + Pixel - 1) shr PixelBits)),
+    ).intersection(c.pixels)
+
+proc begin*(c: var Coverage, area: PixelBox) =
+  ## Start an item that shows only in the pixels of `area`, which lie in the picture.
+  ## What it has beside them may be lost.
+  c.frame = area
+  c.sided = false
+  c.origin = Spot(x: c.page.x - area.left * Pixel, y: c.page.y - area.top * Pixel)
+  c.right = area.width * Pixel
+  c.bottom = area.height * Pixel
   # A boundary standing on the right side changes the two cells after the last pixel.
-  c.stride = (c.width + 2 + Group - 1) and not (Group - 1)
+  c.stride = (area.width + 2 + Group - 1) and not (Group - 1)
   c.markStride = (c.stride shr GroupBits + 63) shr 6
-  if c.cells.len < c.stride * c.height:
-    c.cells.setLen(c.stride * c.height)
-  if c.marks.len < c.markStride * c.height:
-    c.marks.setLen(c.markStride * c.height)
-  c.first = c.height
+  if c.cells.len < c.stride * area.height:
+    c.cells.setLen(c.stride * area.height)
+  if c.marks.len < c.markStride * area.height:
+    c.marks.setLen(c.markStride * area.height)
+  c.first = area.height
   c.last = -1
+
+proc begin*(c: var Coverage, area: PixelBox, clip: Box) =
+  ## Start an item that shows only in the pixels of `area` and inside a rectangle in page
+  ## coordinates that stands at an angle in the picture.
+  c.begin(area)
+  c.sided = true
+  c.sides = c.toPixels.clipSides(clip)
+
+proc everywhere*(c: var Coverage) =
+  ## Add a square around all that can be drawn, for a clip at an angle to cut.
+  # Its place depends on the page alone, so that tiles agree.
+  c.polygon(
+    [
+      Vec(x: -Far, y: -Far),
+      Vec(x: Far, y: -Far),
+      Vec(x: Far, y: Far),
+      Vec(x: -Far, y: Far),
+    ]
+  )
 
 type Ink = object
   colour: uint64 ## Red, green, blue and full alpha in lanes of 16 bits, red lowest.
   opacity: int64 ## Times 255, in 1/2^20.
 
 # These run without checks as well: a mark stands for a group inside its row of cells,
-# `i < width` guards the pixels, and `paint` has found the picture to be complete.
+# `i < width` guards the pixels, and `paint` and `lower` have found the picture and the
+# mask to be complete.
 {.push boundChecks: off, overflowChecks: off, rangeChecks: off.}
 
-func alpha(ink: Ink, winding: int64, evenOdd: bool): uint64 {.inline.} =
-  # Fold the summed area by the fill rule and round to a byte.
+func share(winding: int64, evenOdd: bool): int64 {.inline.} =
+  # Fold the summed area by the fill rule, in 1/2^20 of a pixel.
   var area = abs(winding)
   if evenOdd:
     area = area and (2 * Whole - 1)
@@ -540,8 +578,16 @@ func alpha(ink: Ink, winding: int64, evenOdd: bool): uint64 {.inline.} =
       area = 2 * Whole - area
   else:
     area = min(area, Whole)
-  # 2^33 at most becomes 2^20, and the product stays below 2^48.
-  result = uint64((((area shr 13) * ink.opacity) + (1'i64 shl 39)) shr 40)
+  result = area shr 13
+
+func alpha(ink: Ink, share: int64): uint64 {.inline.} =
+  # Round to a byte. The product stays below 2^48.
+  uint64((share * ink.opacity + (1'i64 shl 39)) shr 40)
+
+func alpha(ink: Ink, share: int64, mask: byte): uint64 {.inline.} =
+  # Round just once, so that a full pixel shows the mask and a full mask the pixel.
+  # The product stays below 2^56.
+  (uint64(share * ink.opacity * mask.int64 + (255'i64 shl 39)) shr 40) div 255
 
 const Lanes = 0x00FF_00FF_00FF_00FF'u64
 
@@ -579,38 +625,104 @@ proc blendSpan(rgba: var openArray[byte], first, stop: int, ink: Ink, alpha: uin
     for pixel in first ..< stop:
       rgba.blend(pixel, ink, alpha)
 
-proc paintRow(
-    cells: var openArray[int64],
-    marks: var openArray[uint64],
+proc blendThrough(
     rgba: var openArray[byte],
-    evenOdd: bool,
+    mask: openArray[byte],
+    first, stop: int,
     ink: Ink,
-): int =
-  # Sum the changes in one row from the left and count the groups read. Between marked
+    share: int64,
+) =
+  # Neighbours in a mask are mostly alike, so work the alpha out only when it changes.
+  var
+    last = 0'u8
+    alpha = 0'u64
+  for pixel in first ..< stop:
+    if mask[pixel] != last:
+      last = mask[pixel]
+      alpha = ink.alpha(share, last)
+    if alpha == 255:
+      rgba.gather(4 * pixel, ink.colour)
+    elif alpha > 0:
+      rgba.blend(pixel, ink, alpha)
+
+iterator spans(
+    cells: var openArray[int64], marks: var openArray[uint64], width: int, read: var int
+): tuple[first, stop: int, winding: int64] {.inline.} =
+  # Sum the changes in one row from the left, clear them and add the groups read to
+  # `read`. The spans follow each other from the first pixel to the last. Between marked
   # groups the coverage is constant. A mark stands for a group inside the row of
   # `cells`, which is longer than that of the pixels.
-  let width = rgba.len div 4
   var
     winding = 0'i64
     col = 0
   for word in 0 ..< marks.len:
     var bits = marks[word]
-    if bits != 0:
-      marks[word] = 0
-      while bits != 0:
-        let start = (word * 64 + countTrailingZeroBits(bits)) shl GroupBits
-        bits = bits and (bits - 1)
-        inc result
-        if winding != 0 and col < start:
-          rgba.blendSpan(col, start, ink, ink.alpha(winding, evenOdd))
-        for i in start ..< start + Group:
-          winding += cells[i]
-          cells[i] = 0
-          if winding != 0 and i < width:
-            rgba.blend(i, ink, ink.alpha(winding, evenOdd))
-        col = start + Group
-  if winding != 0:
-    rgba.blendSpan(col, width, ink, ink.alpha(winding, evenOdd))
+    marks[word] = 0
+    while bits != 0:
+      let start = (word * 64 + countTrailingZeroBits(bits)) shl GroupBits
+      bits = bits and (bits - 1)
+      inc read
+      if col < start:
+        yield (col, min(start, width), winding)
+      for i in start ..< start + Group:
+        winding += cells[i]
+        cells[i] = 0
+        if i < width:
+          yield (i, i + 1, winding)
+      col = start + Group
+  if col < width:
+    yield (col, width, winding)
+
+proc paintRow(
+    cells: var openArray[int64],
+    marks: var openArray[uint64],
+    rgba: var openArray[byte],
+    mask: openArray[byte],
+    evenOdd: bool,
+    ink: Ink,
+): int =
+  # Composite one row, through the mask unless that is empty, and count the groups read.
+  let width = rgba.len div 4
+  if mask.len > 0:
+    for (first, stop, winding) in spans(cells, marks, width, result):
+      if winding != 0:
+        rgba.blendThrough(mask, first, stop, ink, winding.share(evenOdd))
+  else:
+    for (first, stop, winding) in spans(cells, marks, width, result):
+      if winding != 0:
+        let alpha = ink.alpha(winding.share(evenOdd))
+        if stop == first + 1: # Most often, and known when this is compiled.
+          rgba.blend(first, ink, alpha)
+        else:
+          rgba.blendSpan(first, stop, ink, alpha)
+
+proc lowerRow(
+    cells: var openArray[int64],
+    marks: var openArray[uint64],
+    mask: var openArray[byte],
+    evenOdd: bool,
+    ink: Ink,
+): int =
+  # Lower one row of a mask and count the groups read.
+  for (first, stop, winding) in spans(cells, marks, mask.len, result):
+    let most = byte(ink.alpha(winding.share(evenOdd)))
+    if most < 255:
+      for i in first ..< stop:
+        mask[i] = min(mask[i], most)
+
+template cellsOf(c: Coverage, row: int): untyped =
+  c.cells.toOpenArray(row * c.stride, (row + 1) * c.stride - 1)
+
+template marksOf(c: Coverage, row: int): untyped =
+  c.marks.toOpenArray(row * c.markStride, (row + 1) * c.markStride - 1)
+
+func initInk(rgb: array[3, byte], alpha: float64): Ink =
+  Ink(
+    colour:
+      rgb[0].uint64 or (rgb[1].uint64 shl 16) or (rgb[2].uint64 shl 32) or
+      (255'u64 shl 48),
+    opacity: nearest(clamp(alpha, 0.0, 1.0) * float64(255 shl 20)),
+  )
 
 proc paint*(
     c: var Coverage,
@@ -618,29 +730,59 @@ proc paint*(
     rgb: array[3, byte],
     alpha: float64,
     rgba: var openArray[byte],
+    mask: openArray[byte] = [],
+    area = PixelBox(),
 ) =
   ## Composite the area inside the item's boundaries onto the premultiplied pixels of
   ## the whole picture, and forget the boundaries. `alpha` must not be NaN.
-  let pictureWidth = int(c.size.x shr PixelBits)
-  doAssert rgba.len == 4 * pictureWidth * int(c.size.y shr PixelBits)
-  let ink = Ink(
-    colour:
-      rgb[0].uint64 or (rgb[1].uint64 shl 16) or (rgb[2].uint64 shl 32) or
-      (255'u64 shl 48),
-    opacity: nearest(clamp(alpha, 0.0, 1.0) * float64(255 shl 20)),
-  )
+  ## The coverage of each pixel is multiplied by its byte in `mask`, unless that is empty.
+  ## It has one for every pixel of `area`, in which the item has to lie.
+  let
+    picture = c.pixels
+    width = c.frame.width
+    ink = initInk(rgb, alpha)
+    maskWidth = if mask.len > 0: width else: 0
+  doAssert rgba.len == 4 * picture.width * picture.height
+  doAssert mask.len == 0 or
+    (mask.len == area.width * area.height and c.frame.intersection(area) == c.frame)
   # The changed rows belong to the frame, and the frame to the picture.
   for row in c.first .. c.last:
-    let pixels = 4 * ((c.row + row) * pictureWidth + c.column)
+    let
+      y = c.frame.top + row
+      at = 4 * (y * picture.width + c.frame.left)
+      maskAt = (y - area.top) * area.width + c.frame.left - area.left
     c.steps +=
       paintRow(
-        c.cells.toOpenArray(row * c.stride, (row + 1) * c.stride - 1),
-        c.marks.toOpenArray(row * c.markStride, (row + 1) * c.markStride - 1),
-        rgba.toOpenArray(pixels, pixels + 4 * c.width - 1),
+        c.cellsOf(row),
+        c.marksOf(row),
+        rgba.toOpenArray(at, at + 4 * width - 1),
+        mask.toOpenArray(maskAt, maskAt + maskWidth - 1),
         evenOdd,
         ink,
       )
-  c.first = c.height
+  c.first = c.frame.height
+  c.last = -1
+
+proc lower*(c: var Coverage, evenOdd: bool, mask: var openArray[byte]) =
+  ## Lower each byte of `mask` to the coverage of its pixel by the area inside the item's
+  ## boundaries, and forget the boundaries. The mask has one byte for every pixel that
+  ## `begin` was given.
+  let
+    width = c.frame.width
+    ink = initInk([0'u8, 0, 0], 1) # The mask is what a fill would paint.
+  doAssert mask.len == width * c.frame.height
+  for row in 0 ..< c.frame.height:
+    let at = row * width
+    c.steps +=
+      lowerRow(
+        c.cellsOf(row),
+        c.marksOf(row),
+        mask.toOpenArray(at, at + width - 1),
+        evenOdd,
+        ink,
+      )
+  c.steps += c.frame.height
+  c.first = c.frame.height
   c.last = -1
 
 {.pop.}
@@ -652,5 +794,5 @@ proc clear*(c: var Coverage) =
       c.cells[i] = 0
     for i in row * c.markStride ..< (row + 1) * c.markStride:
       c.marks[i] = 0
-  c.first = c.height
+  c.first = c.frame.height
   c.last = -1

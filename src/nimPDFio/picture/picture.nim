@@ -1,7 +1,7 @@
 ## Render a rectangle of a drawing list into memory.
 import std/options
 import ../geometry, ../draw/list
-import ./[coverage, stroke]
+import ./[clipmask, coverage, stroke]
 
 type
   PictureView* = object
@@ -30,24 +30,9 @@ func bounds(inv: Matrix, view: PictureView, margin: float64): Box =
   )
 
 func supported(list: DrawList, item: DrawItem, depth: int): bool =
-  result =
-    depth == 0 and item.kind in {dkFill, dkStroke} and item.blend == bmNormal and
+  # Its clip aside.
+  depth == 0 and item.kind in {dkFill, dkStroke} and item.blend == bmNormal and
     list.paints[item.paint].kind == pkColour
-  var id = item.clip
-  while result and id != WholePage:
-    let link = list.clips[id.int]
-    result = link.kind == ckRect
-    id = link.parent
-
-proc fill(
-    c: var Coverage,
-    verbs: openArray[PathVerb],
-    pts: openArray[Point],
-    m: Matrix,
-    points: var seq[Vec],
-) =
-  for closed in contours(verbs, pts, m, points):
-    c.polygon(points)
 
 proc render(
     list: DrawList, shown: openArray[bool], view: PictureView, inv: Matrix
@@ -57,19 +42,20 @@ proc render(
   let query = bounds(inv, view, 1)
   var
     c = initCoverage(view.width, view.height, view.toPixels)
+    clips = initClips(c)
     points: seq[Vec] = @[]
     stroker: Stroker
     depth = 0
   result.rgba = newSeq[byte](view.width * view.height * 4)
   for item in list.pick(shown, query):
-    if not list.supported(item, depth):
+    if not (list.supported(item, depth) and clips.select(c, list, item.clip, points)):
       inc result.skipped[item.kind]
       if item.kind == dkGroupBegin:
         inc depth
       elif item.kind == dkGroupEnd:
         dec depth
     else:
-      c.begin(item.box, list.clips[item.clip.int].box)
+      clips.begin(c, item.box)
       if item.kind == dkStroke:
         try:
           stroker.stroke(c, list, item, view.toPixels, view.width, view.height, points)
@@ -78,8 +64,9 @@ proc render(
           c.clear()
       else:
         let path = PathId(item.data)
-        c.fill(list.verbs(path), list.points(path), view.toPixels, points)
-      c.paint(
+        c.fill(list.verbs(path), list.points(path), points)
+      clips.paint(
+        c,
         item.kind == dkFill and item.evenOdd,
         list.paints[item.paint].rgb,
         item.alpha,
@@ -89,8 +76,9 @@ proc render(
 proc picture*(
     list: DrawList, shown: openArray[bool], view: PictureView, maxPixels: Natural
 ): Picture =
-  ## Draw colour fills and strokes with rectangular clips. Count unsupported operations,
-  ## including all picked members of compositing groups, in `skipped`.
+  ## Draw colour fills and strokes through clips of any shape. Count unsupported
+  ## operations, including all picked members of compositing groups and all items under
+  ## a clip of text or a soft mask, in `skipped`.
   ## Invalid pens or dash patterns are counted as skipped. Strokes under a pixel
   ## wide fade to preserve their ink, and their caps and joins keep only their area.
   ## Every dash is drawn by itself, with its own two caps. Joins appear only inside a
@@ -105,9 +93,16 @@ proc picture*(
   ## seam. Coverage is exact to a few bytes except where outlines cross or coincide
   ## within a pixel. A stroke that turns tighter than its pen is wide can gain up
   ## to a pixel of width. A hairline's mitre is a bevel.
+  ## The edge of a clip is as soft as that of a fill of the same path. A rectangle that
+  ## is upright in the picture instead shows every pixel it touches whole, and at least
+  ## one column and row. One edge may reach 1/1000 of a pixel into the next. Of clips
+  ## inside one another the smallest coverage counts in each pixel, so a repeated clip
+  ## changes nothing. A clip path without area lets nothing through.
   ## Beyond 2^30 pixels from the page's origin, rounding can make lines disappear.
   ## The work space takes about eight bytes for every pixel of the largest item's
-  ## visible box.
+  ## or clip's visible box. The coverage of clips is kept for the items that follow, in up to half
+  ## as much again: four bytes for every pixel of the picture, and 64 clips. The one
+  ## used longest ago goes first.
   ## Only reads the list. Several threads may draw from one list at once.
   ## Pass the rule values returned by `list.shown(layerOn)`.
   ## A zero dimension gives an empty picture. Raise ValueError for negative
