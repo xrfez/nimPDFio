@@ -11,7 +11,8 @@
 ## refusing a program that no way gets through: `calculatorStackCheck`; the largest radix value,
 ## the base range, the digit below the base, and for a number with an exponent the characters,
 ## the full length, the finiteness and the digit before it, and the length limit of both forms:
-## `calculatorPostScriptNumbers`.
+## `calculatorPostScriptNumbers`; the end of a word at a vertical tab: `calculatorSyntax`; reading
+## a program whose computed count can never fit: `calculatorStackCheck`.
 
 import std/[assertions, math, strutils]
 import nimPDFio/[limits, objects, parser]
@@ -134,6 +135,11 @@ block powerOverflow:
   function("<</FunctionType 2/Domain[0 10]/N 40/C1[" & tiny & "]>>").gives(
     [10.0], [10.0]
   )
+
+  # The sum is kept finite, not the product: from 3e38 to -3e38 it is twice too large.
+  let huge = "3" & repeat('0', 38)
+  function("<</FunctionType 2/Domain[0 1]/N 1/C0[" & huge & "]/C1[-" & huge & "]>>")
+    .gives([1.0], [-3e38])
 
 block exponentUnfit:
   # A fractional power of a negative number has no value: the lower end of the range, or 0.
@@ -681,6 +687,8 @@ block calculatorConditions:
 block calculatorSyntax:
   computes("% a comment } {" & "\r1%\n2 add", 3)
   computes("1 true{2}if", 1, 2)
+  computes("1\v3\vadd", 4)
+  computes("true\v{1}\v{2}\vifelse\v3", 1, 3)
   doAssert results("  %x" & "\n{4}\n%end\n\x00") == @[4.0]
   refused("lacks its opening brace at byte 0"):
     discard calculator("")
@@ -803,6 +811,10 @@ block calculatorStackCheck:
       discard f.values(0.0)
   refused("count does not fit the stack"):
     discard results("{true {5 copy} if 1}")
+  # No way through works, but only a run finds out what 1 and 1 add up to.
+  let doomed = calculator("{1 1 add copy}")
+  refused("count does not fit the stack"):
+    discard doomed.values(0.0)
   # Each of these could double the stack, as far as reading the program can tell.
   computes(repeat("0 cvi copy ", 100), 0)
 

@@ -338,7 +338,7 @@ func evalExponential(f: PdfFunction, x: float64, outputs: var openArray[float64]
           0.0
         else:
           power * step
-      value = f.atZero[i] + clip(product, (-MaxNumber, MaxNumber))
+      value = clip(f.atZero[i] + product, (-MaxNumber, MaxNumber))
 
 # Stitching functions (type 3)
 
