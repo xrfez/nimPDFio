@@ -15,7 +15,6 @@ modules; a module it does not name is shared.
 - Only the root module and modules in `edit/` may import both sides. The root only re-exports APIs.
   Only the root and tests may import `edit/`. There is no `edit/` yet.
 - Optional modules may use shared modules and at most one side. The root never imports them.
-  There are none yet.
 
 ## Modules
 
@@ -75,6 +74,10 @@ or names a file that is gone.
 
 Packing and unpacking deflate data come from the nimDeflate package, as JPEG
 decoding comes from nimJPEGio, AES from nimcrypto, and MD5 and SHA-2 from checksums.
+
+### Optional
+
+- `src/nimPDFio/crypto/pubkey.nim` tells whether an RSA or ECDSA signature is right, with the nim-bearssl package.
 
 ### Writing
 

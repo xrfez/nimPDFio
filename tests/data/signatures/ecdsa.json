@@ -1,0 +1,278 @@
+{
+ "algorithm": "ECDSA",
+ "numberOfTests": 22,
+ "testGroups": [
+  {
+   "publicKeyDer": "3059301306072a8648ce3d020106082a8648ce3d030107034200047925af711a7050af4580cfa3d2b48cf377df228d0cc9fd4f525f45757883b1ac319b4afe0ba400cbdb8d180cb170367565c157c11a4d98eac8749d751e753e31",
+   "curve": "P-256",
+   "sha": "SHA-1",
+   "tests": [
+    {
+     "tcId": 1,
+     "comment": "signed by openssl",
+     "flags": [],
+     "msg": "6e696d504446696f",
+     "sig": "3045022100aec40c19b3e7373d5449f587c16edaad7630e4f6da372b21c8eccaeb37d137a50220702a86e450efe089df9c0a4c9a5eb834f6fb842463db0b8850320f2882a00ae1",
+     "result": "valid"
+    },
+    {
+     "tcId": 3,
+     "comment": "another message",
+     "flags": [
+      "OtherMessage"
+     ],
+     "msg": "6e696d504446694f",
+     "sig": "3045022100aec40c19b3e7373d5449f587c16edaad7630e4f6da372b21c8eccaeb37d137a50220702a86e450efe089df9c0a4c9a5eb834f6fb842463db0b8850320f2882a00ae1",
+     "result": "invalid"
+    }
+   ]
+  },
+  {
+   "publicKeyDer": "3059301306072a8648ce3d020106082a8648ce3d030107034200047925af711a7050af4580cfa3d2b48cf377df228d0cc9fd4f525f45757883b1ac319b4afe0ba400cbdb8d180cb170367565c157c11a4d98eac8749d751e753e31",
+   "curve": "P-256",
+   "sha": "SHA-256",
+   "tests": [
+    {
+     "tcId": 15,
+     "comment": "r negative, its zero missing",
+     "flags": [
+      "MissingZero"
+     ],
+     "msg": "6e696d504446696f",
+     "sig": "30450220e79ed3e66550308355a4a548833e9e724fb05ba937b7cdb04e24b09b170c531f0221009740b296cb1e93f9e215be198b5ff5e0bb30375bab0bd47d2d75489f6bc1c5ac",
+     "result": "invalid"
+    },
+    {
+     "tcId": 28,
+     "comment": "raw numbers",
+     "flags": [
+      "WrongTag"
+     ],
+     "msg": "6e696d504446696f",
+     "sig": "e79ed3e66550308355a4a548833e9e724fb05ba937b7cdb04e24b09b170c531f9740b296cb1e93f9e215be198b5ff5e0bb30375bab0bd47d2d75489f6bc1c5ac",
+     "result": "invalid"
+    },
+    {
+     "tcId": 38,
+     "comment": "r and s exchanged",
+     "flags": [
+      "SpecialNumber"
+     ],
+     "msg": "6e696d504446696f",
+     "sig": "30460221009740b296cb1e93f9e215be198b5ff5e0bb30375bab0bd47d2d75489f6bc1c5ac022100e79ed3e66550308355a4a548833e9e724fb05ba937b7cdb04e24b09b170c531f",
+     "result": "invalid"
+    },
+    {
+     "tcId": 40,
+     "comment": "signed with another key",
+     "flags": [
+      "OtherKey"
+     ],
+     "msg": "6e696d504446696f",
+     "sig": "3045022100c27e1773ebf7a420849f871c5254ec21c43510d8817a7916ca9554517a7be0d3022005f50c7dfb2e5daa5dee63e1293eae8bdba4fc17646b8f01d5363704d355bbb3",
+     "result": "invalid"
+    }
+   ]
+  },
+  {
+   "publicKeyDer": "3059301306072a8648ce3d020106082a8648ce3d030107034200047925af711a7050af4580cfa3d2b48cf377df228d0cc9fd4f525f45757883b1ac319b4afe0ba400cbdb8d180cb170367565c157c11a4d98eac8749d751e753e31",
+   "curve": "P-256",
+   "sha": "SHA-384",
+   "tests": [
+    {
+     "tcId": 41,
+     "comment": "signed by openssl",
+     "flags": [],
+     "msg": "6e696d504446696f",
+     "sig": "304502206d73cfcf66530ac017db51b2e237758cc3b17eb071ab9ff092952b5e4f95fc22022100e770c4a31f856249401aa179c38af2d3992e7b8702320f534e96bc545208aef3",
+     "result": "valid"
+    },
+    {
+     "tcId": 43,
+     "comment": "another message",
+     "flags": [
+      "OtherMessage"
+     ],
+     "msg": "6e696d504446694f",
+     "sig": "304502206d73cfcf66530ac017db51b2e237758cc3b17eb071ab9ff092952b5e4f95fc22022100e770c4a31f856249401aa179c38af2d3992e7b8702320f534e96bc545208aef3",
+     "result": "invalid"
+    }
+   ]
+  },
+  {
+   "publicKeyDer": "3059301306072a8648ce3d020106082a8648ce3d030107034200047925af711a7050af4580cfa3d2b48cf377df228d0cc9fd4f525f45757883b1ac319b4afe0ba400cbdb8d180cb170367565c157c11a4d98eac8749d751e753e31",
+   "curve": "P-256",
+   "sha": "SHA-512",
+   "tests": [
+    {
+     "tcId": 45,
+     "comment": "signed by openssl",
+     "flags": [],
+     "msg": "6e696d504446696f",
+     "sig": "3045022100a4c3b549fb427f33f513d0b4b61cf3fd2d911c5cf30945216fd91b0f455f65a702207e254c78a3cc9ac2502469a8bd4ea6b6acb37b063b5945145298c724b8a3da15",
+     "result": "valid"
+    },
+    {
+     "tcId": 47,
+     "comment": "another message",
+     "flags": [
+      "OtherMessage"
+     ],
+     "msg": "6e696d504446694f",
+     "sig": "3045022100a4c3b549fb427f33f513d0b4b61cf3fd2d911c5cf30945216fd91b0f455f65a702207e254c78a3cc9ac2502469a8bd4ea6b6acb37b063b5945145298c724b8a3da15",
+     "result": "invalid"
+    }
+   ]
+  },
+  {
+   "publicKeyDer": "3076301006072a8648ce3d020106052b8104002203620004afacbbcc60afe017109b249599b989b657f60e4e795680617d7f0065e68c318c45941a8b8ae894f7b30f9d9d5192d1d96d53a636302f1242e8074b838cbbc36a4944e267fca42d7f40765df57b077dd491dd329e1e98016f12dc0e793c09ae2b",
+   "curve": "P-384",
+   "sha": "SHA-1",
+   "tests": [
+    {
+     "tcId": 49,
+     "comment": "signed by openssl",
+     "flags": [],
+     "msg": "6e696d504446696f",
+     "sig": "30650231008c0bd9d2322d5d3e4c81a37394c7e4675b36d8702e47b539ff5ae717214f5da3dbbae4cc5e2db4e8c1eb27eca18202f202306e2a89fbaa8c60028104710bd0e93e0cd99aaab13ecc4d8083c16b9986c4e10d3705031974e054c2f5d3786d1066832e",
+     "result": "valid"
+    },
+    {
+     "tcId": 51,
+     "comment": "another message",
+     "flags": [
+      "OtherMessage"
+     ],
+     "msg": "6e696d504446694f",
+     "sig": "30650231008c0bd9d2322d5d3e4c81a37394c7e4675b36d8702e47b539ff5ae717214f5da3dbbae4cc5e2db4e8c1eb27eca18202f202306e2a89fbaa8c60028104710bd0e93e0cd99aaab13ecc4d8083c16b9986c4e10d3705031974e054c2f5d3786d1066832e",
+     "result": "invalid"
+    }
+   ]
+  },
+  {
+   "publicKeyDer": "3076301006072a8648ce3d020106052b8104002203620004afacbbcc60afe017109b249599b989b657f60e4e795680617d7f0065e68c318c45941a8b8ae894f7b30f9d9d5192d1d96d53a636302f1242e8074b838cbbc36a4944e267fca42d7f40765df57b077dd491dd329e1e98016f12dc0e793c09ae2b",
+   "curve": "P-384",
+   "sha": "SHA-256",
+   "tests": [
+    {
+     "tcId": 53,
+     "comment": "signed by openssl",
+     "flags": [],
+     "msg": "6e696d504446696f",
+     "sig": "3066023100d69645dd08bcf22d249db092acca858b1daf82bdcfc1bb16ea37a9dfe0ba00bfcccfacf1b0d0fd28aca6aba6adb69cd7023100a3672df5463ea1e3b9fba47a52f6a0b3811c8389dca0858cd793fa3f102ca10cb379e24b785ff7afd62c00aa314901d7",
+     "result": "valid"
+    },
+    {
+     "tcId": 55,
+     "comment": "another message",
+     "flags": [
+      "OtherMessage"
+     ],
+     "msg": "6e696d504446694f",
+     "sig": "3066023100d69645dd08bcf22d249db092acca858b1daf82bdcfc1bb16ea37a9dfe0ba00bfcccfacf1b0d0fd28aca6aba6adb69cd7023100a3672df5463ea1e3b9fba47a52f6a0b3811c8389dca0858cd793fa3f102ca10cb379e24b785ff7afd62c00aa314901d7",
+     "result": "invalid"
+    }
+   ]
+  },
+  {
+   "publicKeyDer": "3076301006072a8648ce3d020106052b8104002203620004afacbbcc60afe017109b249599b989b657f60e4e795680617d7f0065e68c318c45941a8b8ae894f7b30f9d9d5192d1d96d53a636302f1242e8074b838cbbc36a4944e267fca42d7f40765df57b077dd491dd329e1e98016f12dc0e793c09ae2b",
+   "curve": "P-384",
+   "sha": "SHA-512",
+   "tests": [
+    {
+     "tcId": 93,
+     "comment": "signed by openssl",
+     "flags": [],
+     "msg": "6e696d504446696f",
+     "sig": "3066023100aa4a14e89035c24f86e121243df16201f2bf5a21e1dd8dd6188a9e5e54bbeaa23076ab8e3f9c7393f58faeeda2801dfd023100c9fa1d5d28d0563c51c4e3ec3e53c0670785b1ccbfe7ff21d8aa4fa0f9d2333b5d2b63ffdd93aae3d68f521be2a3d4f3",
+     "result": "valid"
+    },
+    {
+     "tcId": 95,
+     "comment": "another message",
+     "flags": [
+      "OtherMessage"
+     ],
+     "msg": "6e696d504446694f",
+     "sig": "3066023100aa4a14e89035c24f86e121243df16201f2bf5a21e1dd8dd6188a9e5e54bbeaa23076ab8e3f9c7393f58faeeda2801dfd023100c9fa1d5d28d0563c51c4e3ec3e53c0670785b1ccbfe7ff21d8aa4fa0f9d2333b5d2b63ffdd93aae3d68f521be2a3d4f3",
+     "result": "invalid"
+    }
+   ]
+  },
+  {
+   "publicKeyDer": "30819b301006072a8648ce3d020106052b810400230381860004005876074626fa917db9e018f436cfb0c9152b13f9520c5de6c9fbdac26cc21e3017b364ac283853aabcae5146c9b988d117a442b20cac4cb5652b84167043b602f6007a98c5bda52b5facb0499a51520231074904a673ffb1681d8688fc1e8e94643dd6f299ea359cf7bc20ed88f20cb9e1bf3c8911bcce7f2e60bec28b1b6c469b0811",
+   "curve": "P-521",
+   "sha": "SHA-1",
+   "tests": [
+    {
+     "tcId": 97,
+     "comment": "signed by openssl",
+     "flags": [],
+     "msg": "6e696d504446696f",
+     "sig": "308188024201a5234e063e8c2db2b13a1594166d6fb41ddc767174665621ed0a4a24c36990b0a1e25a652ec24eda4aa67f6cfeb9af7cc1643604de43541af3374b7f8dcb49185702420118077d71190aeb42e343b09855b319d0bbd7dc600edd856420436625a7fca5f91796f4ce845ea3a430a679ac6f87e6493e4a966922fa1fd87de3be044329ec933e",
+     "result": "valid"
+    },
+    {
+     "tcId": 99,
+     "comment": "another message",
+     "flags": [
+      "OtherMessage"
+     ],
+     "msg": "6e696d504446694f",
+     "sig": "308188024201a5234e063e8c2db2b13a1594166d6fb41ddc767174665621ed0a4a24c36990b0a1e25a652ec24eda4aa67f6cfeb9af7cc1643604de43541af3374b7f8dcb49185702420118077d71190aeb42e343b09855b319d0bbd7dc600edd856420436625a7fca5f91796f4ce845ea3a430a679ac6f87e6493e4a966922fa1fd87de3be044329ec933e",
+     "result": "invalid"
+    }
+   ]
+  },
+  {
+   "publicKeyDer": "30819b301006072a8648ce3d020106052b810400230381860004005876074626fa917db9e018f436cfb0c9152b13f9520c5de6c9fbdac26cc21e3017b364ac283853aabcae5146c9b988d117a442b20cac4cb5652b84167043b602f6007a98c5bda52b5facb0499a51520231074904a673ffb1681d8688fc1e8e94643dd6f299ea359cf7bc20ed88f20cb9e1bf3c8911bcce7f2e60bec28b1b6c469b0811",
+   "curve": "P-521",
+   "sha": "SHA-256",
+   "tests": [
+    {
+     "tcId": 101,
+     "comment": "signed by openssl",
+     "flags": [],
+     "msg": "6e696d504446696f",
+     "sig": "3081880242017e3b2171569ab957c080d60e64cfd2d05c902e737ea92dc905fa054aa0b9ed2dea0e2843168c814978d9d013be4fa3b1431f6b37d0df354797ecb9f36def134bdb024201b77ecb551bd451be5aaf1a3d921da556976f1a1bba0150a976a06ea41e92cfeec2b3c77c2492fcee17b6b9de9678304aac4cfcb50c589c0a5e38d90443b3459a3f",
+     "result": "valid"
+    },
+    {
+     "tcId": 103,
+     "comment": "another message",
+     "flags": [
+      "OtherMessage"
+     ],
+     "msg": "6e696d504446694f",
+     "sig": "3081880242017e3b2171569ab957c080d60e64cfd2d05c902e737ea92dc905fa054aa0b9ed2dea0e2843168c814978d9d013be4fa3b1431f6b37d0df354797ecb9f36def134bdb024201b77ecb551bd451be5aaf1a3d921da556976f1a1bba0150a976a06ea41e92cfeec2b3c77c2492fcee17b6b9de9678304aac4cfcb50c589c0a5e38d90443b3459a3f",
+     "result": "invalid"
+    }
+   ]
+  },
+  {
+   "publicKeyDer": "30819b301006072a8648ce3d020106052b810400230381860004005876074626fa917db9e018f436cfb0c9152b13f9520c5de6c9fbdac26cc21e3017b364ac283853aabcae5146c9b988d117a442b20cac4cb5652b84167043b602f6007a98c5bda52b5facb0499a51520231074904a673ffb1681d8688fc1e8e94643dd6f299ea359cf7bc20ed88f20cb9e1bf3c8911bcce7f2e60bec28b1b6c469b0811",
+   "curve": "P-521",
+   "sha": "SHA-384",
+   "tests": [
+    {
+     "tcId": 134,
+     "comment": "signed by openssl",
+     "flags": [],
+     "msg": "6e696d504446696f",
+     "sig": "308188024201a065df10919cf97bb70fda3ac3a72606b502d242ec34b64c4357e773767e45636d5d8a43e473546ed6bddf6ef8f4abfdf6db55e3626f1644ec28effb4121bdcbb902420161ab8ce72085f59f0309afe6fc174dbabc80ec82ca4343380ebb6107f1db8fbd799f8673902b25c2c61f62ce5a29a768efdbd1e41eebab71ec9751c1c69919a517",
+     "result": "valid"
+    },
+    {
+     "tcId": 136,
+     "comment": "another message",
+     "flags": [
+      "OtherMessage"
+     ],
+     "msg": "6e696d504446694f",
+     "sig": "308188024201a065df10919cf97bb70fda3ac3a72606b502d242ec34b64c4357e773767e45636d5d8a43e473546ed6bddf6ef8f4abfdf6db55e3626f1644ec28effb4121bdcbb902420161ab8ce72085f59f0309afe6fc174dbabc80ec82ca4343380ebb6107f1db8fbd799f8673902b25c2c61f62ce5a29a768efdbd1e41eebab71ec9751c1c69919a517",
+     "result": "invalid"
+    }
+   ]
+  }
+ ]
+}
