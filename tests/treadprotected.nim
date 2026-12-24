@@ -17,9 +17,13 @@
 ## no note: `unusableDictionary`; both limits: `manyCryptFilters`, `manyFiltersOfOneStream`;
 ## an /Encrypt that only an older trailer has: `newestTrailerDecides`; the note that an update
 ## added /Encrypt, which was missing: `newestTrailerDecides`; the check that the older table
-## stands before the newest, so a linearized layout was noted: `newestTrailerDecides`; the
-## check that the older trailer has no /Encrypt, so both trailers were noted:
-## `newestTrailerDecides`.
+## stands before the one that names it, so a linearized layout was noted, and that this one
+## is the table read last, not the newest (`visited[^1]`): `newestTrailerDecides`; the check
+## that the older trailer has no /Encrypt, so both trailers were noted:
+## `newestTrailerDecides`; following /Encrypt by `findLock`, not `lookUp`: `unusableDictionary`;
+## the scan of a file whose lock is known (`isLockKnown`): `dictionaryNotAtItsPlace`; the scan
+## for an /Encrypt that the table calls free or lacks: `shiftedTable`; the check of its
+## generation: `dictionaryOfAnotherGeneration`, but not that of a free entry: `shiftedTable`.
 
 import std/[assertions, options, strutils]
 import nimPDFio/[filters, limits, objects, reader]
@@ -121,6 +125,13 @@ proc closed(
 proc protected(name: string, bodies: openArray[Body]): string =
   ## These objects, and object 9 for the /Encrypt dictionary.
   closed(@bodies & @[(DictNum, sample(name).encrypt)], "/Encrypt 9 0 R" & Id)
+
+proc inOneSection(pdf: string, count: int, start: string): string =
+  ## Lists the objects 1 to `count` of a file by `closed` in one section, which begins with
+  ## `start`, as qpdf writes a table.
+  result = pdf.replace("xref\n1 1\n", "xref\n" & start)
+  for num in 2 .. count:
+    result = result.replace("\n" & $num & " 1\n", "\n")
 
 proc withTableBefore(first: string): string =
   ## Appends a table with no /Encrypt, and points the last startxref at the table already in
@@ -568,9 +579,19 @@ block unusableDictionary:
     doAssert r.load(at(2)) == toPdf("two"), value
     doAssert r.notes == @[note(nkCryptAbsent, num)], value & ": " & $r.notes
   # What cannot be read says nothing: a circle, and a dictionary in an object stream.
-  for (value, message) in {"9 0 R": "circle", "7 0 R": "object stream"}:
+  for (value, message) in {
+    "9 0 R": "too many references or a circle", "7 0 R": "object stream"
+  }:
     raises(PdfSyntaxError, message):
       openPdf(fileWith(value), password = "user")
+  # Nor does a chain that is too long, although it ends at the dictionary.
+  var chain: seq[Body] = @[(DictNum, sample("aes256").encrypt)]
+  for num in DictNum + 1 .. DictNum + PdfLimits().maxReferenceHops:
+    chain.add (num, $(num - 1) & " 0 R")
+  raises(PdfSyntaxError, "too many references or a circle"):
+    openPdf(
+      closed(chain, "/Encrypt " & $chain[^1].num & " 0 R" & Id), password = "user"
+    )
   var plain = openPdf(closed({2: "(two)"}, "/Encrypt null"))
   doAssert plain.load(at(2)) == toPdf("two")
   doAssert plain.notes.len == 0, $plain.notes
@@ -672,6 +693,51 @@ block placesAreEncrypted:
   var r = openPdf(pdf, password = "user")
   doAssert r.bytes == pdf
   doAssert r.bytes[r.streamPlace(at(5))] == l.encrypted(5, Hello)
+
+block shiftedTable:
+  # The table gives each object the number before or behind its own, so that it lacks the
+  # /Encrypt dictionary or calls it free.
+  let l = lockOf("aes128")
+  let lock = sample("aes128").encrypt
+  let withoutFreeEntry = closed(
+      {1: "(one)", 2: l.text(2, Title), 3: lock}, "/Encrypt 3 0 R" & Id
+    )
+    .inOneSection(3, "0 3\n")
+  let numberedFromOne = closed({1: lock, 2: l.text(2, Title)}, "/Encrypt 1 0 R" & Id)
+    .inOneSection(2, "1 3\n0000000000 65535 f \n")
+  for shifted in [withoutFreeEntry, numberedFromOne]:
+    var r = openPdf(shifted, password = "user")
+    doAssert r.isProtected
+    doAssert r.load(at(2)) == toPdf(Title)
+    doAssert r.notes == @[note(nkRebuiltMisplaced)], $r.notes
+    doAssertRaises PdfPasswordError:
+      discard openPdf(shifted, password = "wrong")
+  # No other entry leads to the dictionary, so the table is believed after the scan too.
+  let pdf = protected("aes128", {2: l.text(2, Title)})
+  let entry = align($pdf.find("9 0 obj"), 10, '0') & " 00000 n \n"
+  let free = pdf.replace(entry, entry.replace('n', 'f'))
+  # As a writer frees an object: the generation is that of the next one to take its number.
+  let freed = free.replace(" 00000 f", " 00001 f")
+  let unlisted = pdf.replace("9 1\n" & entry, "")
+  doAssert freed != free
+  for absent in [free, freed, unlisted]:
+    doAssert absent != pdf
+    var r = openPdf(absent, password = "user")
+    doAssert not r.isProtected
+    doAssert r.load(at(2)) == toPdf(l.encrypted(2, Title))
+    doAssert r.notes == @[note(nkCryptAbsent, DictNum)], $r.notes
+
+block dictionaryOfAnotherGeneration:
+  # The entry is in use, so the file does not say that it has no lock.
+  let l = lockOf("aes128")
+  let pdf = protected("aes128", {2: l.text(2, Title)})
+  let place = align($pdf.find("9 0 obj"), 10, '0')
+  let otherEntry = pdf.replace(place & " 00000 n", place & " 00001 n")
+  doAssert otherEntry != pdf
+  let otherReference = pdf.replace("/Encrypt 9 0 R", "/Encrypt 9 1 R")
+  for damaged in [otherEntry, otherReference]:
+    raises(PdfSyntaxError, "another generation"):
+      openPdf(damaged, password = "user")
 
 block newestTrailerDecides:
   let l = lockOf("aes128")

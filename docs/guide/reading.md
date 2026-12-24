@@ -76,8 +76,9 @@ and 5. A file protected in another way, as for certificates, raises `PdfUnsuppor
 and `feature` names what is not known. So does loading one stream whose own crypt filter has
 an unknown method. An `/Encrypt` that leads to a value which is no dictionary, or to no
 object, is read as none, and `notes` has `nkCryptAbsent`. One too damaged to try a password,
-or one that leads to an object which cannot be read, raises `PdfSyntaxError`. A file that
-lists more than `maxFilters` crypt filters raises `PdfLimitError`.
+or one that leads to an object which cannot be read or has another generation, raises
+`PdfSyntaxError`. A file that lists more than `maxFilters` crypt filters raises
+`PdfLimitError`.
 
 These come as they stand in the file, as they are never encrypted: the `/Encrypt`
 dictionary and `/ID` with the objects they refer to, cross-reference streams, the
@@ -90,8 +91,8 @@ older one does, the file raises `PdfUnsupportedError`. If the newest names `/Enc
 older table does not, and that table stands before the one whose `/Prev` names it, an update
 added the protection: the file opens with the newest, and `notes` has `nkCryptAdded`. The two
 tables of a linearized file are one writing, not that update: the named one stands behind
-the one that names it, and there is no note, also after the file was updated. A protected file whose tables cannot be read is refused as
-well, as told under "Damaged files".
+the one that names it, and there is no note, also after the file was updated. A protected
+file whose tables cannot be read is refused as well, as told under "Damaged files".
 
 ### Updates and tables
 
@@ -152,11 +153,11 @@ two causes:
 
 - The tables cannot be read when the file is opened, or exceed a limit. All of them are
   then left aside. Every object counts, also one that an update had freed.
-- An entry leads to no object, or to another one, when an object is loaded. This has the
-  file scanned once. Only wrong entries are corrected, and the trailer stays. An object
-  that is free or absent in the table can be loaded from then on if an entry of another
-  number leads to it, as in a table that numbers its first entry 1 instead of 0. Before
-  the scan it is null.
+- An entry leads to no object, or to another one, when an object is loaded, or `/Encrypt`
+  leads to an object that is free or absent. This has the file scanned once. Only wrong
+  entries are corrected, and the trailer stays. An object that is free or absent in the
+  table can be loaded from then on if an entry of another number leads to it, as in a table
+  that numbers its first entry 1 instead of 0. Before the scan it is null.
 
 What the scan takes from the file:
 
@@ -183,8 +184,9 @@ When the tables can be read, their trailers alone decide: a file whose trailers 
 `/Encrypt` opens with its strings as stored, also when such a dictionary stands in it, as
 in a file saved without its encryption. If an entry of such a file is wrong and the scan
 would raise one of these errors, nothing is corrected and nothing is raised for the file:
-loading that object raises `PdfSyntaxError`. The same holds for a wrong entry in a file that
-opened with its password. A file encrypted for certificates that lost
+loading that object raises `PdfSyntaxError`. A file whose newest trailer names `/Encrypt`
+has its wrong entries corrected, unless the scan meets a cross-reference stream, an object
+stream or an object number above `maxObjects`. A file encrypted for certificates that lost
 its trailer is not recognised, and its strings come back as stored.
 
 ### Faults that are worked around
