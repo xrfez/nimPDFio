@@ -1,9 +1,15 @@
 ## Guard test: contrib/devcontainer, the container for people who use this repository, keeps up with
-## CI. It fails when the Dockerfile's Nim or nph differs from ci.yml's, when CI installs a system
-## package the Dockerfile lacks (a line of ci.yml that ends in `# container: not needed` is left out:
-## a job the container does not do), or when a README no longer names what is there. CI's job
-## `container` builds the image and runs the suite in it.
-## Verified by changing the Nim version, removing mupdf-tools, and removing the root README link.
+## CI, whose job `container` builds the image and runs the suite in it. Each guard, and the change
+## that was seen to break it:
+## - ci.yml and the Dockerfile use the same nph: another `ARG NPH_VERSION`.
+## - ci.yml and the Dockerfile use the same Nim: another `ARG NIM_VERSION`.
+## - The Dockerfile has every system package CI installs: mupdf-tools taken out of it. (A line of
+##   ci.yml that ends in `# container: not needed` is left out: a job the container does not do.)
+## - The Dockerfile has fontconfig and openssl, which tests look for and CI's machines come with:
+##   each taken out of it.
+## - The folder's README names the Dockerfile's Nim: another version in that README.
+## - The root README links to the folder's README: the link taken out.
+## - CI builds the image: the job's `docker build` line taken out of ci.yml.
 
 import std/[os, strutils]
 
@@ -65,6 +71,12 @@ proc main() =
     "contrib/devcontainer/README.md does not name Nim " & nim
   doAssert "contrib/devcontainer/README.md" in page(root / "README.md"),
     "README.md does not link to contrib/devcontainer/README.md"
-  doAssert "contrib/devcontainer" in ci, "CI does not build contrib/devcontainer"
+  var built = false
+  for line in ci.splitLines:
+    let command = line.strip
+    if not command.startsWith("#") and "docker build " in command:
+      if command.endsWith(" contrib/devcontainer"):
+        built = true
+  doAssert built, "no job of ci.yml runs `docker build` on contrib/devcontainer"
 
 main()

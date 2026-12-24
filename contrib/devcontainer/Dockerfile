@@ -33,6 +33,10 @@ RUN if [ "$(dpkg --print-architecture)" = amd64 ]; then \
       && nph --version; \
     fi
 
+# Git refuses a repository that belongs to another user. One on a Windows drive, mounted by Docker
+# Desktop, shows as root's in here, so git in this container accepts a folder whoever owns it.
+RUN git config --system --add safe.directory '*'
+
 # A user of its own (Ubuntu 24.04's image has `ubuntu` at 1000: replaced).
 RUN (userdel -r ubuntu 2>/dev/null || true) \
  && groupadd -o --gid "${USER_GID}" "${USERNAME}" \
