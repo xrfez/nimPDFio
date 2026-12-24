@@ -47,7 +47,7 @@ jobs:
       - name: Install PDF checkers and renderers
         run: |
           sudo apt-get update
-          sudo apt-get install -y qpdf poppler-utils mupdf-tools
+          sudo apt-get install -y qpdf poppler-utils mupdf-tools fonts-urw-base35
       - name: Tests (the format guard included)
         run: nim test
       - run: nim nimPortable

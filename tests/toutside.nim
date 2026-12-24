@@ -1,6 +1,8 @@
 ## Writes documents and has qpdf, Poppler and MuPDF check, read and draw them; a
-## program that is not installed is skipped, except on Linux with CI set, where
-## that fails.
+## program that is absent is skipped, except on Linux with CI set, where that
+## fails. Another program of the same name counts as absent. What pdftoppm draws
+## for Symbol and ZapfDingbats is checked where fontconfig has fonts with their
+## signs, which Linux CI must have.
 ##
 ## qpdf caught a shortened /Length. Removing the clip's Q hid the green square,
 ## and swapping red and blue changed the background in both renderers.
@@ -23,7 +25,11 @@
 ## the symbolic fonts, and MuPDF copying ZapfDingbats as its codes.
 ## Without the named differences, pdftoppm draws ✓ and leaves € and ❨❩ blank.
 ## Raw pages have no resources. qpdf and the blue ticket check that page.
-import std/[algorithm, assertions, os, osproc, strutils, tempfiles, times]
+## Not asking a program what it is fails with another one first in PATH: Xpdf's
+## pdftotext, or a qpdf that only exits 99. Not asking fontconfig fails with a
+## FONTCONFIG_FILE that has DejaVu and no URW fonts: ZapfDingbats is blank in
+## pdftoppm.
+import std/[algorithm, assertions, os, osproc, strutils, tables, tempfiles, times]
 from std/unicode import Rune, runes, `$`, `==`
 import nimPDFio
 import ./fuzz/fpng
@@ -242,6 +248,38 @@ proc run(tool: string, args: varargs[string]) =
   defer:
     child.close()
   doAssert child.waitForExit() == 0, tool & " failed on " & $args
+
+proc findPrograms(): Table[string, string] =
+  ## Where each program is, and "" for one that is absent: not in PATH, or not
+  ## the one meant. Git for Windows, for one, has Xpdf's pdftotext.
+  result = initTable[string, string]()
+  for (name, flag, answer, title) in [
+    ("qpdf", "--version", "qpdf version", "qpdf"),
+    ("pdfinfo", "-v", "Poppler", "Poppler's pdfinfo"),
+    ("pdftotext", "-v", "Poppler", "Poppler's pdftotext"),
+    ("pdftoppm", "-v", "Poppler", "Poppler's pdftoppm"),
+    ("mutool", "-v", "mutool version", "MuPDF's mutool"),
+  ]:
+    var tool = findExe(name)
+    # Xpdf exits 99 after telling its version: only the words count.
+    if tool.len > 0 and answer notin execCmdEx(quoteShellCommand([tool, flag])).output:
+      tool = ""
+    if tool.len == 0:
+      when defined(linux):
+        doAssert not existsEnv("CI"), title & " is absent on Linux CI"
+      echo "Skipping ", title, " (absent)"
+    result[name] = tool
+
+proc hasSignFonts(): bool =
+  ## True when fontconfig, which Poppler asks for a font that a file does not
+  ## hold, names fonts with the signs of ZapfDingbats and Symbol.
+  result = false
+  let tool = findExe("fc-match")
+  if tool.len > 0:
+    let
+      dingbats = execCmdEx(quoteShellCommand([tool, "ZapfDingbats"])).output
+      symbols = execCmdEx(quoteShellCommand([tool, "Symbol"])).output
+    result = "D050000L" in dingbats and "Standard Symbols" in symbols
 
 proc checkText(tool, pdf: string, many: bool) =
   let path = pdf & ".txt"
@@ -536,12 +574,12 @@ proc checkWidths(boxes: string, words: seq[Placed]) =
               $word.font & " " & word.text & " is " & $width & " wide, not " & $expected
       doAssert found, $word.font & " has no word at " & word.text
 
-proc checkFonts(dir: string) =
+proc checkFonts(dir: string, programs: Table[string, string]) =
   let
     pdf = dir / "fonts.pdf"
     pages = fonts(pdf)
   for name in ["qpdf", "pdftotext", "mutool"]:
-    let tool = findExe(name)
+    let tool = programs[name]
     if tool.len > 0:
       for i, words in pages:
         let
@@ -568,7 +606,7 @@ proc dark(p: Picture, x0, y0, x1, y1: int): bool =
       if ord(p.data[at]) < 250 or ord(p.data[at + 1]) < 250 or ord(p.data[at + 2]) < 250:
         return true
 
-proc checkNamedSigns(dir: string) =
+proc checkNamedSigns(dir: string, programs: Table[string, string]) =
   ## The 15 signs Poppler's list omits: Symbol euro and ZapfDingbats U+2768 to U+2775.
   const
     Size = 28.0
@@ -587,24 +625,26 @@ proc checkNamedSigns(dir: string) =
   let pdf = dir / "signs.pdf"
   writeFile(pdf, doc.take())
   for (name, poppler) in [("pdftoppm", true), ("mutool", false)]:
-    let tool = findExe(name)
-    if tool.len == 0:
-      when defined(linux):
-        doAssert not existsEnv("CI"), name & " missing on Linux CI"
-      echo "Skipping ", name, " (not installed)"
-    else:
-      let prefix = pdf & (if poppler: ".poppler" else: ".mupdf")
-      if poppler:
-        run(tool, "-r", "72", pdf, prefix)
+    let tool = programs[name]
+    if tool.len > 0:
+      # MuPDF brings its own fonts; Poppler takes the machine's.
+      if poppler and not hasSignFonts():
+        when defined(linux):
+          doAssert not existsEnv("CI"), "Linux CI has no fonts for Symbol, ZapfDingbats"
+        echo "Skipping Symbol and ZapfDingbats in pdftoppm (no fonts with their signs)"
       else:
-        run(tool, "draw", "-q", "-r", "72", "-o", prefix & "-%d.ppm", pdf)
-      let picture = readPicture(prefix & "-1.ppm", Page)
-      for sign in signs:
-        let
-          advance = int(sign.font.textWidth(Size, sign.text))
-          x = int(sign.x)
-        doAssert picture.dark(x + 1, 26, x + advance - 1, 50),
-          $sign.font & " " & sign.text & " is blank in " & picture.path
+        let prefix = pdf & (if poppler: ".poppler" else: ".mupdf")
+        if poppler:
+          run(tool, "-r", "72", pdf, prefix)
+        else:
+          run(tool, "draw", "-q", "-r", "72", "-o", prefix & "-%d.ppm", pdf)
+        let picture = readPicture(prefix & "-1.ppm", Page)
+        for sign in signs:
+          let
+            advance = int(sign.font.textWidth(Size, sign.text))
+            x = int(sign.x)
+          doAssert picture.dark(x + 1, 26, x + advance - 1, 50),
+            $sign.font & " " & sign.text & " is blank in " & picture.path
 
 proc checkDocuments() =
   let dir = createTempDir("pdf-", "")
@@ -615,15 +655,12 @@ proc checkDocuments() =
   tickets(dir / "tickets.pdf")
   pictures(dir / "pictures.pdf")
   pngs(dir / "pngs.pdf")
-  checkNamedSigns(dir)
-  checkFonts(dir)
+  let programs = findPrograms()
+  checkNamedSigns(dir, programs)
+  checkFonts(dir, programs)
   for name in ["qpdf", "pdfinfo", "pdftotext", "pdftoppm", "mutool"]:
-    let tool = findExe(name)
-    if tool.len == 0:
-      when defined(linux):
-        doAssert not existsEnv("CI"), name & " missing on Linux CI"
-      echo "Skipping ", name, " (not installed)"
-    else:
+    let tool = programs[name]
+    if tool.len > 0:
       for (file, title, created) in [
         ("plain.pdf", "Cities", Created),
         ("packed.pdf", "Cités 東京", Created),
