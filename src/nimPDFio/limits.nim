@@ -74,6 +74,9 @@ type
   PdfUnsupportedError* = object of PdfError ## A PDF feature is unsupported.
     feature*: string ## Name of the feature.
 
+  PdfPasswordError* = object of PdfError
+    ## Neither the password given nor the empty one opens a protected file.
+
 proc syntaxError*(offset: int, message: string): ref PdfSyntaxError =
   ## Creates a syntax error at the given byte offset.
   result = newException(PdfSyntaxError, message & " at byte " & $offset)

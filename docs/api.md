@@ -1049,6 +1049,14 @@ PdfUnsupportedError = object of PdfError
 
 A PDF feature is unsupported.
 
+### `PdfPasswordError`
+
+```text
+PdfPasswordError = object of PdfError
+```
+
+Neither the password given nor the empty one opens a protected file.
+
 ## nimPDFio/mapposition
 
 ### `MapForm`
