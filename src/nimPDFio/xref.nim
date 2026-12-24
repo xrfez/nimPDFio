@@ -40,12 +40,33 @@ type
       "the zlib header or checksum of the stream's data is missing or wrong"
     nkDataCut = "the stream's packed data is incomplete"
     nkDataDamaged = "the stream's packed data is damaged"
+    nkObjectUnreadable = "the object cannot be read and counts as null"
+    nkRootWrong = "/Root leads to no catalog, so this one was taken by its /Type"
+    nkCatalogType = "the catalog has a missing or wrong /Type"
+    nkPageNode = "the page tree holds something that is neither a page nor a node"
+    nkPageType = "the page or page tree node has a missing or wrong /Type"
+    nkPageKids = "the page tree node has no usable /Kids"
+    nkPageKidsLeft = "a page has /Kids, which only a node can show"
+    nkPageCount =
+      "the page tree node's /Count is not the number of pages found below it"
+    nkNodeContents = "the page tree node has /Contents, which only a page can show"
+    nkPageLoop = "the page tree node is its own ancestor"
+    nkPageRepeated = "the page tree holds the object more than once"
+    nkBoxWrong =
+      "a page box is not four numbers around an area, or is off the media box"
+    nkMediaBoxMissing = "the page has no usable media box and is taken as Letter"
+    nkRotateWrong = "/Rotate is not a multiple of 90"
+    nkUserUnitWrong = "/UserUnit is not a positive number"
+    nkResourcesWrong = "/Resources is not a dictionary"
+    nkContentsWrong = "the page's /Contents holds something that is not a stream"
 
   PdfNote* = object ## One fault that was worked around.
     what*: PdfNoteKind
     num*: int32
-      ## Number of the object, or 0 when the note is about the whole file or about a stream
-      ## that the reader did not load.
+      ## Number of the object to look at: the faulty one, or the one that holds it when
+      ## the faulty one has no number of its own. 0 when the note is about the file as a
+      ## whole, or about a stream that the reader did not load, or when nothing with a
+      ## number holds the faulty one.
 
   XrefEntry* = object ## Where one object lies. The default value is a free entry.
     num*: int32
@@ -250,6 +271,13 @@ proc readXref*(data: string, limits = PdfLimits()): XrefTable =
           raise limitError("maxPrevHops")
   result.tables = move(visited)
   result.keepNewest()
+
+func refs*(table: XrefTable): seq[PdfRef] =
+  ## Lists the objects in use that a reference can name, ascending by number.
+  result = @[]
+  for entry in table.entries:
+    if entry.inUse and entry.num > 0 and entry.gen <= int64(high(uint16)):
+      result.add PdfRef(num: entry.num, gen: uint16(entry.gen))
 
 func entryOf*(table: XrefTable, num: int32): XrefEntry =
   ## Returns the entry of an object, or a free entry when no table lists it.

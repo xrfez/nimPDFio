@@ -44,6 +44,10 @@ The reader budgets parsed objects and their allocated cache slots against
 object would exceed that budget. The data of a stream is copied from the file
 at each `load`.
 
+`refs` lists the objects in use without loading them. `lookUp(value)` follows a value
+like `resolve`, but returns the last reference too, leaves a stream's data in the file,
+and takes a damaged object for null with the note `nkObjectUnreadable`.
+
 ### Updates and tables
 
 The `/Prev` chain is followed through up to `maxPrevHops` older tables. The newest
@@ -147,6 +151,9 @@ A `/Length` that is a chain of more than `maxReferenceHops` references counts as
 
 Entries of 19 or 21 bytes instead of 20 are read without a note. A file gets at most one
 of the `nkRebuilt` notes. Objects that stand in it twice are not noted.
+
+The modules that read the catalog and the pages add notes of their own:
+[doc-pages.md](doc-pages.md).
 
 ### Errors
 

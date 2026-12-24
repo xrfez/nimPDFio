@@ -332,7 +332,7 @@ proc unpack(r: var PdfReader, at: PdfRef, keepImage: bool): StreamData =
       result.imageParms = last.parms
     result.data = r.unpacked(stream, chain, faults)
     for what in faults:
-      r.addNote PdfNote(what: what, num: num)
+      r.addNote(what, num)
 
 proc decodedForImage*(r: var PdfReader, at: PdfRef): StreamData =
   ## Undoes the filters of the stream `at` refers to, up to an image filter at the end of

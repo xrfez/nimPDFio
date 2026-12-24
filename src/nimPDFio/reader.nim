@@ -23,6 +23,10 @@ type
     keptBytes, keptSlots: int
     noted: OrderedSet[PdfNote] ## A set, as an object can be parsed more than once.
 
+  PdfFound* = object ## What `lookUp` found.
+    id*: PdfRef ## The last reference followed. Its number is 0 for a direct value.
+    value*: PdfObject ## Never a reference. A stream is here without its data.
+
 proc `=copy`*(dest: var PdfReader, src: PdfReader) {.error.}
 proc `=dup`*(src: PdfReader): PdfReader {.error.}
 
@@ -76,9 +80,15 @@ func notes*(r: PdfReader): seq[PdfNote] =
   for note in r.noted:
     result.add note
 
-proc addNote*(r: var PdfReader, note: PdfNote) =
-  ## Adds a fault that another module of the reading side worked around.
-  r.noted.incl note
+proc addNote*(r: var PdfReader, what: PdfNoteKind, num = 0'i32) =
+  ## Adds a fault worked around by a module that builds on the reader. A note that is
+  ## already in the list is not added again.
+  r.noted.incl PdfNote(what: what, num: num)
+
+func refs*(r: PdfReader): seq[PdfRef] =
+  ## Lists the objects in use, ascending by number. None of them is loaded, so some
+  ## may turn out to be damaged. A scan that corrects the table can add to the list.
+  r.table.refs
 
 func entryOf(r: PdfReader, at: PdfRef): XrefEntry =
   ## Returns a free entry when the reference names no object.
@@ -343,6 +353,18 @@ proc withData(r: var PdfReader, parsed: sink ParsedObject): PdfObject =
   if result.kind == pkStream:
     result.streamData = r.data.substr(span.a, span.b)
 
+proc fetch(r: var PdfReader, at: PdfRef): ParsedObject =
+  ## Returns an object without the data of a stream, or null when it is not in use.
+  ## Every object asked for by its reference is read here, so that a wrong entry has the
+  ## file scanned whoever asks.
+  if not r.entryOf(at).inUse:
+    result = ParsedObject()
+  elif at.num in r.kept:
+    result = r.kept.getOrDefault(at.num)
+  else:
+    result = r.parseWhole(at)
+    r.keep(at.num, result)
+
 proc load*(r: var PdfReader, at: PdfRef): PdfObject =
   ## Returns the object that `at` refers to, or null when the object is free or absent
   ## or has another generation. An empty object returns null and adds a note.
@@ -361,14 +383,7 @@ proc load*(r: var PdfReader, at: PdfRef): PdfObject =
   ## Raises `PdfSyntaxError` when the scan does not find the object either, or would
   ## refuse the file, or when the object is damaged, and `PdfLimitError` when it exceeds
   ## a limit.
-  if not r.entryOf(at).inUse:
-    result = toPdf()
-  elif at.num in r.kept:
-    result = r.withData(r.kept.getOrDefault(at.num))
-  else:
-    let parsed = r.parseWhole(at)
-    r.keep(at.num, parsed)
-    result = r.withData(parsed)
+  r.withData(r.fetch(at))
 
 proc resolve*(r: var PdfReader, value: sink PdfObject): PdfObject =
   ## Follows `value` while it is a reference and returns the first object that is none.
@@ -381,3 +396,25 @@ proc resolve*(r: var PdfReader, value: sink PdfObject): PdfObject =
       raise limitError("maxReferenceHops")
     inc hops
     result = r.load(result.refVal)
+
+proc lookUp*(r: var PdfReader, value: sink PdfObject): PdfFound =
+  ## Follows `value` while it is a reference, and leaves the data of a stream in the
+  ## file. A damaged object, or a circle of references, counts as null and is noted.
+  ## Raises `PdfLimitError` when an object exceeds a limit, and after
+  ## `maxReferenceHops` references that form no circle.
+  result = PdfFound(value: value)
+  var followed: seq[PdfRef] = @[]
+  while result.value.kind == pkRef:
+    result.id = result.value.refVal
+    if result.id in followed:
+      r.addNote(nkObjectUnreadable, result.id.num)
+      result.value = toPdf()
+    elif followed.len >= r.limits.maxReferenceHops:
+      raise limitError("maxReferenceHops")
+    else:
+      followed.add result.id
+      try:
+        result.value = r.fetch(result.id).value
+      except PdfSyntaxError:
+        r.addNote(nkObjectUnreadable, result.id.num)
+        result.value = toPdf()

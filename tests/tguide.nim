@@ -3,6 +3,9 @@
 ## also fail it.
 ## Nonstandard fence lines, unfenced indented code, unclosed blocks, and a guide with no Nim
 ## example fail. Treating an indented list closer as an opener skipped the next Nim block.
+## A block that runs and reads a file fails: beside a reader's own files, an example that
+## wrote its input before reading it replaced their report.pdf. Without the refusal in
+## `scan`, or with fragments refused as well, refused_file_read fails.
 ## A `nim fragment` block is a whole program that is compiled and never run, so it may
 ## name a file of the reader's. Full Nim blocks are compiled and run.
 ## Without the leading blank lines, the compiler reports the temporary file's line.
@@ -23,6 +26,10 @@ const FenceProblem =
   "a line holding ``` or ~~~ must be exactly ```nim, ```nim fragment, ```sh or ```text " &
   "to open a block or ``` to close it: no indent, list, quote, other language or trailing " &
   "space, and none inside prose or code"
+
+const ReadProblem =
+  "an example that runs reads no file: it makes its bytes in memory, and the line that " &
+  "reads a file stands in a ```nim fragment block"
 
 func scan(
     pages: openArray[tuple[name, text: string]], problems: var seq[string]
@@ -55,6 +62,9 @@ func scan(
       elif opened == 0 and (line.startsWith("    ") or line.startsWith('\t')):
         problems.add name & ":" & $number & ": indented code must be in a fenced block"
       elif example.line != 0:
+        # Without the parenthesis, as `readFile "x"` and `"x".readFile` read one too.
+        if not example.fragment and "readFile" in line:
+          problems.add name & ":" & $number & ": " & ReadProblem
         example.code.add line & "\n"
     if opened != 0:
       problems.add name & ":" & $opened & ": block is still open at the end of the page"
@@ -163,6 +173,23 @@ block refused_inside_block:
       " (block open since line 1)"
   doAssert problems == expected,
     "bad line inside block was not diagnosed:\n" & problems.join("\n")
+
+block refused_file_read:
+  let read = "var r = openPdf(readFile(\"report.pdf\"))"
+  for line in [
+    read, "discard readFile \"report.pdf\"", "discard \"report.pdf\".readFile"
+  ]:
+    var problems: seq[string]
+    let text = ["```nim", "discard", line, "```"].join("\n")
+    discard scan([("docs/read.md", text)], problems)
+    doAssert problems == @["docs/read.md:3: " & ReadProblem],
+      "file read was not diagnosed: " & line & "\n" & problems.join("\n")
+  # The line may be shown, in a block that does not run.
+  for opening in ["```nim fragment", "```text"]:
+    var problems: seq[string]
+    discard
+      scan([NimPage, ("docs/read.md", [opening, read, "```"].join("\n"))], problems)
+    doAssert problems.len == 0, opening & " was refused:\n" & problems.join("\n")
 
 block list_fence:
   var problems: seq[string]

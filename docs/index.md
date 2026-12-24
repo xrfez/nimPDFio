@@ -5,3 +5,4 @@
 - [Put pictures on a page: JPEG files, PNG files and pixels](write-images.md)
 - [Understand how the library is organized](architecture.md)
 - [Reading PDF data](reading.md)
+- [The catalog and pages of a file](doc-pages.md)
