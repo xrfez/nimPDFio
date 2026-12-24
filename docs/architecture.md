@@ -164,7 +164,7 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5, SHA-1 and SHA-2 from
 - `src/nimPDFio/edit/edit.nim` holds an opened file together with its changed and new objects.
 ### Benchmark
 
-- `tools/bench.nim`: Linux benchmark for `nim bench [job substring]`: each job beside the call of qpdf or MuPDF that does the same work, and its Callgrind instructions, when they are installed.
+- `tools/bench.nim`: Linux benchmark for `nim bench [job substring]`: each job beside the MuPDF call that does the same work, and its Callgrind instructions, when mutool is installed.
 - `tools/benchfiles.nim`: deterministic report, map and small-object PDF fixtures for the benchmark.
 - `tools/benchlist.js`: MuPDF's side of the drawing jobs, for `mutool run`.
 - `src/nimPDFio/edit/update.nim` writes new and changed objects behind the bytes of a file.
