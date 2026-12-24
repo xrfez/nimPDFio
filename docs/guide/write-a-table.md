@@ -89,14 +89,16 @@ and the clearance above the footer.
 A string wider than its column extends to the left of the column.
 Compare `textWidth` with `NumberRight - Left` for the number column.
 At size 12, that column holds 30 Courier characters.
+On a narrower page, move `NumberRight` too, since the square column is
+`SquareRight - NumberRight` points wide.
 
 `StandardFont` has all 14 standard fonts. Courier, Helvetica and Times show the
 characters of WinAnsiEncoding; `sfSymbol` (α, ∑, €) and `sfZapfDingbats` (✓, ★, ❨❩)
 have their own, without Latin letters. `textWidth` applies no kerning, and
 neither does `text`. Both raise `PdfEncodingError` for a character the font
 cannot show, and `PdfValueError` for malformed UTF-8. For text from another source, call `firstUnencodable`
-before `open`, since an error after the first flush leaves an incomplete PDF
-that viewers cannot open. `firstUnencodable` returns `-1` when every character
+before `open`, since an error after `open` leaves an empty or incomplete PDF.
+`firstUnencodable` returns `-1` when every character
 fits, or the UTF-8 byte offset of the first that does not. Replace that
 character, for example with `<=` for `≤`, and check the replacement before
 measuring it. A font file of yours writes more characters:

@@ -2,10 +2,12 @@
 ## A nonzero exit and a fragment that does not compile also fail it.
 ## For example, adding `quit 1` to the first README example fails with README.md (exit 1).
 ## Nonstandard fence lines, unfenced indented code, unclosed blocks, and a README with no
-## runnable Nim example fail. Treating an indented list closer as an opener skipped the next Nim block.
-## A block that runs and reads a file fails: beside a reader's own files, an example that
-## wrote its input before reading it replaced their report.pdf. Without the refusal in
-## `scan`, or with fragments refused as well, refused_file_read fails.
+## runnable Nim example fail. Unfenced code on the same line as a quote or list marker
+## is outside the scan.
+## Removing the checks for file operation names, the writeFile allowance or leading tabs
+## and spaces makes example_rules fail. Refusing file access in fragments fails it too.
+## Refusing open with fmWrite on saving pages fails example_rules. Allowing open there
+## without fmWrite, or allowing it on other pages, fails it too.
 ## A `nim fragment` block is a whole program that is compiled and never run, so it may
 ## name a file of the reader's. Full Nim blocks are compiled and run.
 ## Without the leading blank lines, the compiler reports the temporary file's line.
@@ -27,9 +29,44 @@ const FenceProblem =
   "to open a block or ``` to close it: no indent, list, quote, other language or trailing " &
   "space, and none inside prose or code"
 
-const ReadProblem =
-  "an example that runs reads no file: it makes its bytes in memory, and the line that " &
-  "reads a file stands in a ```nim fragment block"
+const
+  WriteFilePages = ["README.md", "docs/guide/write-a-table.md"]
+  FileProblem =
+    "use in-memory bytes in runnable examples or show file access in a ```nim fragment block"
+  IndentProblem =
+    "put indented code in a fenced block and indent prose by at most three spaces"
+
+func namesFileOperation(line, page: string): bool =
+  # This also catches command calls, UFCS and references to the proc without parentheses.
+  let maySave = page in WriteFilePages
+  var opensFile, writesMode = false
+  for (token, isIdentifier) in line.tokenize(IdentChars + {'\x80' .. '\xFF'}):
+    if isIdentifier:
+      case token.normalize()
+      of "readfile", "newfilestream":
+        return true
+      of "writefile":
+        if not maySave:
+          return true
+      of "open":
+        opensFile = true
+      of "fmwrite":
+        writesMode = true
+      else:
+        discard
+  result = opensFile and not (maySave and writesMode)
+
+func codeIndent(line: string): bool =
+  var spaces = 0
+  for ch in line:
+    case ch
+    of ' ':
+      inc spaces
+    of '\t':
+      return true
+    else:
+      break
+  result = spaces >= 4
 
 func scan(
     pages: openArray[tuple[name, text: string]], problems: var seq[string]
@@ -59,12 +96,11 @@ func scan(
           else:
             " (block open since line " & $opened & ")"
         problems.add name & ":" & $number & ": " & FenceProblem & context
-      elif opened == 0 and (line.startsWith("    ") or line.startsWith('\t')):
-        problems.add name & ":" & $number & ": indented code must be in a fenced block"
+      elif opened == 0 and codeIndent(line):
+        problems.add name & ":" & $number & ": " & IndentProblem
       elif example.line != 0:
-        # Without the parenthesis, as `readFile "x"` and `"x".readFile` read one too.
-        if not example.fragment and "readFile" in line:
-          problems.add name & ":" & $number & ": " & ReadProblem
+        if not example.fragment and namesFileOperation(line, name):
+          problems.add name & ":" & $number & ": " & FileProblem
         example.code.add line & "\n"
     if opened != 0:
       problems.add name & ":" & $opened & ": block is still open at the end of the page"
@@ -119,6 +155,66 @@ proc checkExamples(all: seq[Example], scratch: string): seq[string] =
 
 const NimPage = (name: "README.md", text: "```nim\ndiscard\n```")
 
+block example_rules:
+  const
+    Guide = "docs/guide/reading.md"
+    SavingGuide = "docs/guide/write-a-table.md"
+    OtherWritingGuide = "docs/guide/write-shapes.md"
+  let read = "discard read_file (\"report.pdf\")"
+  let write = "\"report.pdf\".writeFile(bytes)"
+  let openFile = "let f = system.open(path, fmRead)"
+  let openWrite = "let f = system.open(path, fmWrite)"
+  let stream = "let f = newFileStream path"
+  let input = [
+    (Guide, read, FileProblem),
+    (Guide, write, FileProblem),
+    (Guide, openFile, FileProblem),
+    (Guide, stream, FileProblem),
+    (NimPage.name, write, ""),
+    (SavingGuide, write, ""),
+    (OtherWritingGuide, write, FileProblem),
+    (NimPage.name, read, FileProblem),
+    (SavingGuide, openFile, FileProblem),
+    (SavingGuide, "let f = open(path)", FileProblem),
+    (SavingGuide, openWrite, ""),
+    (NimPage.name, openWrite, ""),
+    (OtherWritingGuide, openWrite, FileProblem),
+    (SavingGuide, stream, FileProblem),
+    (Guide, "discard openPdf(bytes)", ""),
+  ]
+  var mismatches: seq[string]
+  for (page, line, problem) in input:
+    for opening in ["```nim", "```nim fragment", "```text"]:
+      var problems: seq[string]
+      discard scan([NimPage, (page, [opening, line, "```"].join("\n"))], problems)
+      let expected =
+        if opening == "```nim" and problem.len > 0:
+          @[page & ":2: " & problem]
+        else:
+          @[]
+      if problems != expected:
+        mismatches.add page & " " & opening & " " & line & "\n  expected: " & $expected &
+          "\n  got: " & $problems
+  for (line, problem) in [
+    ("   \tdiscard", IndentProblem),
+    (" \t  discard", IndentProblem),
+    (
+      "    continued prose",
+      "put indented code in a fenced block and indent prose by at most three spaces",
+    ),
+    ("   continued prose", ""),
+  ]:
+    var problems: seq[string]
+    discard scan([NimPage, ("docs/indent.md", "- prose\n" & line)], problems)
+    let expected =
+      if problem.len > 0:
+        @["docs/indent.md:2: " & problem]
+      else:
+        @[]
+    if problems != expected:
+      mismatches.add line.escape & "\n  expected: " & $expected & "\n  got: " & $problems
+  doAssert mismatches.len == 0, "example rules:\n" & mismatches.join("\n")
+
 block allowed_fences:
   let text = [
     "```nim", "block:", "    discard", "```", "```sh", "exit 1", "```", "```text",
@@ -166,7 +262,7 @@ block refused_file_read:
     var problems: seq[string]
     let text = ["```nim", "discard", line, "```"].join("\n")
     discard scan([("docs/read.md", text)], problems)
-    doAssert problems == @["docs/read.md:3: " & ReadProblem],
+    doAssert problems == @["docs/read.md:3: " & FileProblem],
       "file read was not diagnosed: " & line & "\n" & problems.join("\n")
   # The line may be shown, in a block that does not run.
   for opening in ["```nim fragment", "```text"]:
@@ -196,10 +292,8 @@ block unfenced_code:
   discard
     scan([NimPage, ("docs/indent.md", "  prose\n    discard\n\tdiscard")], problems)
   doAssert problems ==
-    @[
-      "docs/indent.md:2: indented code must be in a fenced block",
-      "docs/indent.md:3: indented code must be in a fenced block",
-    ], "unfenced code was not diagnosed:\n" & problems.join("\n")
+    @["docs/indent.md:2: " & IndentProblem, "docs/indent.md:3: " & IndentProblem],
+    "unfenced code was not diagnosed:\n" & problems.join("\n")
 
 block unclosed_block:
   var problems: seq[string]

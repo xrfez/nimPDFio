@@ -10,8 +10,9 @@
 ## - The folder's README names the Dockerfile's Nim: another version in that README.
 ## - The root README links to the folder's README: the link taken out.
 ## - CI builds the image: the job's `docker build` line taken out of ci.yml.
+## - Checking the raw line makes build_line miss a trailing comment and count a commented command.
 
-import std/[os, strutils]
+import std/[assertions, os, strutils]
 
 proc page(path: string): string =
   ## The file with LF line ends, whatever the checkout made of them.
@@ -34,6 +35,22 @@ proc installed(text: string): seq[string] =
           manager = true
         elif manager and word == "install":
           install = true
+
+proc buildsContainer(ci: string): bool =
+  for line in ci.splitLines:
+    let command = line.split('#', maxsplit = 1)[0].strip
+    if "docker build " in command:
+      if command.endsWith(" contrib/devcontainer"):
+        return true
+
+block build_line:
+  const Build = "docker build -t nimpdfio-dev contrib/devcontainer"
+  let found = buildsContainer("      - run: " & Build & " # builds the image")
+  let comment = buildsContainer("      - run: echo skipped # " & Build)
+  let wholeComment = buildsContainer("      # - run: " & Build)
+  doAssert (found, comment, wholeComment) == (true, false, false),
+    "expected a build with a trailing comment and no builds in comments, got " &
+      $(found, comment, wholeComment)
 
 proc main() =
   let root = currentSourcePath().parentDir.parentDir
@@ -71,12 +88,7 @@ proc main() =
     "contrib/devcontainer/README.md does not name Nim " & nim
   doAssert "contrib/devcontainer/README.md" in page(root / "README.md"),
     "README.md does not link to contrib/devcontainer/README.md"
-  var built = false
-  for line in ci.splitLines:
-    let command = line.strip
-    if not command.startsWith("#") and "docker build " in command:
-      if command.endsWith(" contrib/devcontainer"):
-        built = true
-  doAssert built, "no job of ci.yml runs `docker build` on contrib/devcontainer"
+  doAssert buildsContainer(ci),
+    "no job of ci.yml runs `docker build` on contrib/devcontainer"
 
 main()
