@@ -31,6 +31,8 @@ const
   Em = 1000.0 ## Units of a width in one em, except in a Type 3 font.
   SymbolicFlag = 4
   NonsymbolicFlag = 32
+  OwnLetters = {Std14Font.Symbol, Std14Font.ZapfDingbats}
+    ## Its own letters, embedded or not.
 
 func read(source: Source): bool =
   ## Whether the font program can be asked.
@@ -50,17 +52,19 @@ func defaultEncoding(
     source: Source
 ): tuple[base: Option[SimpleEncoding], stated: bool] =
   ## The encoding of a font that names no usable one, as common viewers read it: a
-  ## standard font that is not embedded has its own, a TrueType font that of Windows, any
-  ## other the standard one. Only the first is `stated`. /Flags plays no part.
+  ## standard font has its own, and Symbol or ZapfDingbats keeps it when embedded too, as a
+  ## guess. A TrueType font has that of Windows, any other the standard one. Only a standard
+  ## font that is not embedded is `stated`. /Flags plays no part.
   if source.kind == ftType3:
     result = (none(SimpleEncoding), false)
-  elif source.standard.isSome and not source.embedded:
+  elif source.standard.isSome and
+      (not source.embedded or source.standard.get in OwnLetters):
     let own =
       case source.standard.get
       of Std14Font.Symbol: SimpleEncoding.Symbol
       of Std14Font.ZapfDingbats: SimpleEncoding.ZapfDingbats
       else: StandardEncoding
-    result = (some(own), true)
+    result = (some(own), not source.embedded)
   elif source.kind == ftTrueType:
     result = (some(WinAnsiEncoding), false)
   else:

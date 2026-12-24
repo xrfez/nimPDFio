@@ -3,29 +3,31 @@
 ##
 ## Guards, each removed alone, under the block that failed first without it:
 ## codesOfAString: position in the string (font.nim:155); metric of a known name only
-##   (simplefont.nim:148).
+##   (simplefont.nim:150).
 ## codesOfAnotherFont: size of a code (font.nim:147); value of a code (font.nim:147).
-## standardFont: a standard font has its own encoding (simplefont.nim:57).
-## nameLikeAStandardFont: widths of a font named alike noted (simplefont.nim:181).
+## standardFont: a standard font has its own encoding (simplefont.nim:59).
+## embeddedSymbolFonts: an embedded Symbol or ZapfDingbats keeps its own, guessed
+##   (simplefont.nim:59); not stated when embedded (simplefont.nim:65).
+## nameLikeAStandardFont: widths of a font named alike noted (simplefont.nim:183).
 ## type1OwnEncoding: OpenType only (fontprogram.nim:79); likely name is a guess
-##   (simplefont.nim:244).
+##   (simplefont.nim:246).
 ## macTableByName: Mac byte only without a name (fontprogram.nim:191); by code only
-##   without a named base (simplefont.nim:214).
+##   without a named base (simplefont.nim:216).
 ## oneCharacterForOneGlyph: whole name known (fontprogram.nim:138); one character a name
-##   (fontprogram.nim:140); part of a name is a guess (simplefont.nim:230).
+##   (fontprogram.nim:140); part of a name is a guess (simplefont.nim:232).
 ## symbolTableUnderAWrongFlag: symbol table by code only without Unicode
 ##   (fontprogram.nim:187).
-## symbolTable: the program's name before the guess (simplefont.nim:246).
+## symbolTable: the program's name before the guess (simplefont.nim:248).
 ## symbolicTextFromUnicodeTable: private characters (fontprogram.nim:214); no-break
 ##   space (fontprogram.nim:214); shared glyph (fontprogram.nim:220); symbolic flag asks
-##   by code (simplefont.nim:213).
-## symbolicWithEncoding: flags without contradiction (simplefont.nim:201).
-## trueTypeWithoutEncoding: a TrueType font is Windows (simplefont.nim:64); the guess
-##   before the program's name (simplefont.nim:246); names without a table for codes
+##   by code (simplefont.nim:215).
+## symbolicWithEncoding: flags without contradiction (simplefont.nim:203).
+## trueTypeWithoutEncoding: a TrueType font is Windows (simplefont.nim:66); the guess
+##   before the program's name (simplefont.nim:248); names without a table for codes
 ##   (fontprogram.nim:116).
-## type3: no base (simplefont.nim:55); no metrics (simplefont.nim:183); guessed encoding
-##   noted (simplefont.nim:114); size of FontMatrix (simplefont.nim:155); scale is a
-##   number (simplefont.nim:157).
+## type3: no base (simplefont.nim:57); no metrics (simplefont.nim:185); guessed encoding
+##   noted (simplefont.nim:116); size of FontMatrix (simplefont.nim:157); scale is a
+##   number (simplefont.nim:159).
 ## damagedToUnicode: unreadable stream (fontparts.nim:126); damaged map caught
 ##   (charmaps.nim:18); ToUnicode is a stream (charmaps.nim:69); unsound map noted
 ##   (charmaps.nim:71); missing map noted (charmaps.nim:71).
@@ -238,6 +240,27 @@ block standardSymbolFonts:
   let changed =
     loaded("<</Subtype/Type1/BaseFont/ZapfDingbats/Encoding<</Differences[65/a1]>>>>")
   changed.says(65, "\u2701", tsEncoding)
+
+block embeddedSymbolFonts:
+  # Embedded, and its program unreadable: Symbol's and ZapfDingbats' own letters still
+  # stand, guessed rather than stated, and the widths follow their names.
+  let symbol = loaded(
+    "<</Subtype/Type1/BaseFont/Symbol/FontDescriptor<</FontFile 2 0 R>>>>",
+    [streamOf("%!PS-AdobeFont-1.0")],
+  )
+  symbol.says(0x41, "\u0391", tsGuessed)
+  symbol.says(0x42, "\u0392", tsGuessed)
+  symbol.says(0x27, "\u220B", tsGuessed)
+  symbol.wide(0x41, 0.722)
+  symbol.wide(0x27, 0.439)
+  symbol.lacksParts({fpProgram, fpWidths})
+  let dingbats = loaded(
+    "<</Subtype/Type1/BaseFont/ZapfDingbats/FontDescriptor<</FontFile 2 0 R>>>>",
+    [streamOf("%!PS-AdobeFont-1.0")],
+  )
+  dingbats.says(33, "\u2701", tsGuessed)
+  dingbats.wide(33, 0.974)
+  dingbats.lacksParts({fpProgram, fpWidths})
 
 block nameLikeAStandardFont:
   # Its metrics are used, but the file should have given them.
@@ -946,7 +969,19 @@ const
     ("/Type1/BaseFont/Helvetica", "/FontFile 2 0 R", some(StandardEncoding), tsGuessed),
     ("/Type1/BaseFont/Helvetica", "", some(StandardEncoding), tsEncoding),
     ("/Type1/BaseFont/Symbol", "", some(SimpleEncoding.Symbol), tsEncoding),
+    (
+      "/Type1/BaseFont/Symbol",
+      "/FontFile 2 0 R",
+      some(SimpleEncoding.Symbol),
+      tsGuessed,
+    ),
     ("/Type1/BaseFont/ZapfDingbats", "", some(SimpleEncoding.ZapfDingbats), tsEncoding),
+    (
+      "/Type1/BaseFont/ZapfDingbats",
+      "/FontFile 2 0 R",
+      some(SimpleEncoding.ZapfDingbats),
+      tsGuessed,
+    ),
     ("/MMType1/BaseFont/Map", "/FontFile 2 0 R", some(StandardEncoding), tsGuessed),
     ("/Type3/BaseFont/Helvetica", "", none(SimpleEncoding), tsNone),
   ]
