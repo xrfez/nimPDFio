@@ -158,18 +158,12 @@ packages in `atlas.lock`, as CI does when that file lists any:
 atlas rep atlas.lock
 ```
 
-From the repository root, `nim test` without a name runs everything. Pass a
-test name to run that test alone. The following command runs the formatting
-test.
+From the repository root:
 
 ```sh
-nim test tformat
-```
-
-This command generates the HTML documentation in `htmldocs/`.
-
-```sh
-nim docs
+nim test          # everything
+nim test tformat  # one test, here the formatting
+nim docs          # the HTML documentation, into htmldocs/
 ```
 
 ## Licence
