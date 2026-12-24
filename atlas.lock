@@ -42,7 +42,7 @@
       "",
       "version       = \"0.1.0\"",
       "author        = \"xrfez\"",
-      "description   = \"A PDF library for Nim, in early development: writes PDF files, does not read them yet\"",
+      "description   = \"A PDF library for Nim, in early development: reads and writes PDF files\"",
       "license       = \"MIT\"",
       "srcDir        = \"src\"",
       "",

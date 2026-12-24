@@ -1,9 +1,7 @@
 # Where a map on a page lies in the world
 
-`mapPositions` in `nimPDFio/doc/mapread` returns the maps of one page. Each has points of
-the page, the same points in the world, and what the file says of a coordinate system. The types
-are in `nimPDFio/mapposition`. A page point is `Point` from `nimPDFio/geometry`, which
-`mapposition` exports, so a program can import both.
+`mapPositions` returns the maps of one page. Each has points of the page, the same points
+in the world, and what the file says of a coordinate system.
 
 The example writes a one-page file with the library's writer, reads it, and finds where a
 point of the page lies in the world. Its made-up map is in a geographic system, so it needs
@@ -11,8 +9,7 @@ no library for coordinate systems. "Placing a point" below has the steps for eve
 
 ```nim
 import std/math
-import nimPDFio/[filewriter, geometry, mapposition, objects, reader]
-import nimPDFio/doc/[mapread, pages]
+import nimPDFio
 
 func nums(values: varargs[float64]): PdfObject =
   var items: seq[PdfObject] = @[]

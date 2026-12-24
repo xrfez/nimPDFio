@@ -1,10 +1,22 @@
 # nimPDFio
 
-A PDF library for Nim, in early development. Release 0.1.0 writes PDF files:
-pages of Courier text, lines, shapes, colours and clipping, enough for a ruled
-table over many pages or a plot. It does not open PDF files yet: the first
-reader modules, a tokenizer and a parser of one object, are imported by their
-own paths ([docs/reading.md](docs/reading.md)). Its API may still change.
+A PDF library for Nim, in early development. It writes PDF files and opens them.
+Its API may still change.
+
+- Writing: pages of Courier text, lines, shapes, colours, clipping and pictures,
+  enough for a ruled table over many pages or a plot.
+- Reading: the pages with their boxes and rotation, the layers, where a map on a
+  page lies in the world, and the objects and streams. A damaged file is mended
+  where that is possible, and `notes` tells what was worked around.
+- It does not draw pages, extract text or change files yet.
+- A password-protected file, and one whose cross-reference table is compressed,
+  is refused with a `PdfUnsupportedError` that names the feature.
+
+Release 0.1.0 only writes: it does not open files.
+
+`import nimPDFio` is enough for all of this. The tokenizer, the object parser, the
+cross-reference tables and their repair, fonts, colour functions and the drawing list
+of a page are not part of it and are imported by their own paths, such as `nimPDFio/lexer`.
 
 The goal is a library that reads, writes, and edits PDF files, with support for
 layers, georeferenced maps, and page drawing.
@@ -62,7 +74,46 @@ let tablePdf = report.take()
 echo tablePdf[0..7]  # %PDF-1.7
 ```
 
-Guides: [docs/index.md](docs/index.md)
+## The pages of a file
+
+`openPdf` takes the bytes of a whole file:
+
+```nim fragment
+import nimPDFio
+
+var r = openPdf(readFile("report.pdf"))
+```
+
+This example makes a file of two pages in memory instead, opens it, and prints the
+size of each page:
+
+```nim
+import nimPDFio
+
+var made = initPdfDocument(title = "Two sizes")
+made.addPage(PageSize(width: 612, height: 792), "")
+made.addPage(PageSize(width: 842, height: 595), "")
+made.finish()
+
+var r = openPdf(made.take())
+let pages = r.readPages
+echo pages.pageCount, " pages"  # 2 pages
+for i in 0 ..< pages.pageCount:
+  let box = r.page(pages, i).cropBox
+  echo "page ", i + 1, ": ", box.right - box.left, " x ", box.top - box.bottom
+  # page 1: 612.0 x 792.0
+  # page 2: 842.0 x 595.0
+```
+
+A box is in the page's own units and as the page lies before it is turned.
+[docs/doc-pages.md](docs/doc-pages.md) has the size as a viewer shows it.
+
+Use `layers` to list the layers of a file
+([docs/doc-list-the-layers.md](docs/doc-list-the-layers.md)), `mapPositions` for the maps
+of a page ([docs/doc-map-position.md](docs/doc-map-position.md)), and `load` and `decoded`
+for any object and the data of a stream ([docs/reading.md](docs/reading.md)).
+
+All guides: [docs/index.md](docs/index.md)
 
 ## Writing pages
 
