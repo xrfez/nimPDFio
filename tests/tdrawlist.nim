@@ -4,6 +4,8 @@
 ## NaN box and raised PdfError for the depth. Each check in the builder was then removed alone.
 ## Before validation moved into addStyle, a negative width with a zero pen was stored.
 ## Pool limit failures were checked with the capacity guard removed from append.
+## The text blocks failed before the list had fonts and glyph infos. Each check of addGlyphInfo
+## and addGlyphRun was then removed alone, and each bound of a part and of an index.
 import std/[assertions, importutils, random]
 import nimPDFio/geometry
 import nimPDFio/draw/[build, list]
@@ -179,16 +181,19 @@ block masksAndSharedGlyphs:
   let unmasked = b.removeMask(folded, masked)
   let unmaskedInner = b.removeMask(inner, masked)
   doAssert b.removeMask(unmasked, masked) == unmasked, "absent mask leaves chain alone"
+  let font = b.addFont(DrawFont())
+  let info = b.addGlyphInfo(GlyphInfo(outline: shape.int32))
   let run = b.addGlyphRun(
-    [Glyph(outline: shape, x: 3), Glyph(outline: shape, x: 5)], [10'f32, 0, 0, 10]
+    [Glyph(info: info, x: 3), Glyph(info: info, x: 5)],
+    GlyphRun(font: font, stroke: -1, m: [10'f32, 0, 0, 10]),
   )
   let image = b.addImage(ImagePlace(image: 2, m: IdentityMatrix))
   b.addItem(DrawItem(kind: dkImage, data: image, box: Far, clip: unmasked))
   b.addItem(DrawItem(kind: dkGlyphs, data: run, box: Near))
   let l = b.finish()
   doAssert l.pathCount == 1 and l.runs[run].count == 2
-  doAssert l.glyphs[0].outline == l.glyphs[1].outline and
-    l.verbs(l.glyphs[1].outline).len == 5
+  doAssert l.glyphs[0].info == info and l.glyphs[1].info == info
+  doAssert l.verbs(PathId(l.glyphInfo[info].outline)).len == 5
   doAssert l.glyphs[1].x == 5 and l.runs[run].m[0] == 10
   doAssert l.images[image].image == 2 and l.items[0].box == Far
   doAssert l.partItems.len == 1 and l.masks[mask].content == part and
@@ -203,6 +208,133 @@ block masksAndSharedGlyphs:
   for item in l.pick(l.shown([]), Page):
     inc picked
   doAssert picked == 2, "mask items cannot enter page paint order"
+
+block textRoundTrip:
+  # "A A": a code with a shape and a blank with an empty path. A third code has no shape.
+  var b = initDrawBuilder(Page)
+  let
+    shape = b.rectangle(Near)
+    blank = b.endPath()
+    font = b.addFont(
+      DrawFont(
+        name: "ABCDEF+Sans", kind: ftTrueType, missing: {fpWidths}, embedded: true
+      )
+    )
+    letter = b.addGlyphInfo(
+      GlyphInfo(
+        code: CmapCode(value: 0x41, size: 1, valid: true),
+        facts: SimpleCode(
+          text: CodeText(text: "A", source: tsEncoding),
+          glyph: CodeGlyph(number: 3, status: gsFound),
+          width: 0.6,
+        ),
+        outline: shape.int32,
+      )
+    )
+    space = b.addGlyphInfo(
+      GlyphInfo(
+        code: CmapCode(value: 0x20, size: 1, valid: true),
+        facts: SimpleCode(text: CodeText(text: " ", source: tsToUnicode), width: 0.25),
+        outline: blank.int32,
+      )
+    )
+    shapeless = b.addGlyphInfo(
+      GlyphInfo(vertical: VerticalMetrics(advance: -1, originX: 0.3, originY: 0.9))
+    )
+    paint = b.addPaint(Paint())
+    empty = b.addGlyphRun([], GlyphRun(font: font, stroke: -1))
+  discard b.addGlyphRun([Glyph(info: shapeless)], GlyphRun(font: font, stroke: -1))
+  let run = b.addGlyphRun(
+    [
+      Glyph(info: letter, x: 10, y: 5),
+      Glyph(info: space, x: 16, y: 5),
+      Glyph(info: letter, x: 18.5, y: 5),
+    ],
+    GlyphRun(
+      first: 77,
+      count: 88,
+      font: font,
+      stroke: paint,
+      m: [10'f32, 0, 1, 10],
+      right: Point(x: 10, y: 2),
+      strokeAlpha: 0.5,
+      mode: 3,
+    ),
+  )
+  b.addItem(DrawItem(kind: dkGlyphs, data: run, box: Near))
+  let l = b.finish()
+  doAssert l.items[0].data == run and l.items[0].box == Near
+  let got = l.runs[run]
+  doAssert got ==
+    GlyphRun(
+      first: 1,
+      count: 3,
+      font: font,
+      stroke: paint,
+      m: [10'f32, 0, 1, 10],
+      right: Point(x: 10, y: 2),
+      strokeAlpha: 0.5,
+      mode: 3,
+    ), "a run keeps all but first and count: " & $got
+  doAssert l.runs[empty].count == 0
+  var
+    text = ""
+    pens: seq[float32] = @[]
+  for i in got.first ..< got.first + got.count:
+    text.add l.glyphInfo[l.glyphs[i].info].facts.text.text
+    pens.add l.glyphs[i].x
+  doAssert text == "A A" and pens == @[10'f32, 16, 18.5]
+  doAssert l.fonts[got.font] ==
+    DrawFont(name: "ABCDEF+Sans", kind: ftTrueType, missing: {fpWidths}, embedded: true)
+  doAssert l.verbs(PathId(l.glyphInfo[letter].outline)).len == 5
+  doAssert l.verbs(PathId(l.glyphInfo[space].outline)).len == 0
+  doAssert l.glyphInfo[shapeless].outline == -1, "a code without a shape"
+  doAssert l.glyphInfo[shapeless].vertical.originY == 0.9
+  doAssert l.glyphInfo[letter].code.value == 0x41 and
+    l.glyphInfo[letter].facts.glyph.number == 3
+
+block glyphSize:
+  # A page can hold hundreds of thousands of placements.
+  doAssert sizeof(Glyph) == 12
+
+block missingGlyphReferences:
+  var b = initDrawBuilder(Page)
+  let
+    path = b.rectangle(Near)
+    font = b.addFont(DrawFont(name: "Sans"))
+    paint = b.addPaint(Paint())
+    part = b.addPart([DrawItem(kind: dkFill, data: path.int32)])
+    info = b.addGlyphInfo(GlyphInfo(outline: path.int32, part: part))
+  b.moveTo(Point(x: 1, y: 1)) # A pending path is not yet an outline.
+
+  for outline in [-2'i32, path.int32 + 1, int32.high, int32.low]:
+    b.refused(PdfValueError, "outline " & $outline):
+      discard b.addGlyphInfo(GlyphInfo(outline: outline))
+  for missing in [
+    Part(first: -1, count: 1),
+    Part(first: 1, count: -1),
+    Part(count: 2),
+    Part(first: 1, count: 1),
+    Part(first: 2),
+    Part(first: int32.high, count: int32.high),
+  ]:
+    b.refused(PdfValueError, $missing):
+      discard b.addGlyphInfo(GlyphInfo(part: missing))
+  for index in [-1'i32, 1, int32.high]:
+    b.refused(PdfValueError, "font " & $index):
+      discard b.addGlyphRun([], GlyphRun(font: index, stroke: -1))
+    b.refused(PdfValueError, "glyph info " & $index):
+      discard b.addGlyphRun(
+        [Glyph(info: info), Glyph(info: index)], GlyphRun(font: font, stroke: -1)
+      )
+  for index in [-2'i32, 1, int32.high]:
+    b.refused(PdfValueError, "stroke paint " & $index):
+      discard b.addGlyphRun([], GlyphRun(font: font, stroke: index))
+
+  discard b.addGlyphRun([Glyph(info: info)], GlyphRun(font: font, stroke: paint))
+  let l = b.finish()
+  doAssert l.runs.len == 1 and l.glyphs.len == 1 and l.glyphInfo.len == 1
+  doAssert l.glyphInfo[info].part == part
 
 block groupTransitions:
   var b = initDrawBuilder(Page)
@@ -270,6 +402,8 @@ block nonFiniteNumbers:
       discard initDrawBuilder(Box(x1: bad, y1: 100))
     var b = initDrawBuilder(Page)
     let path = b.rectangle(Near)
+    let font = b.addFont(DrawFont())
+    let info = b.addGlyphInfo(GlyphInfo(outline: path.int32))
     let layer = b.addRule(voLayer, layer = LayerId(0))
     discard b.beginGroup(vis = b.addRule(voNot, [layer]))
     b.moveTo(Point(x: 1, y: 1)) # A pending path, which a refusal must not touch.
@@ -288,8 +422,11 @@ block nonFiniteNumbers:
         b.cubicTo(good, good, p)
       b.refused(PdfValueError, "a glyph origin"):
         discard b.addGlyphRun(
-          [Glyph(outline: path), Glyph(outline: path, x: p.x, y: p.y)], [1'f32, 0, 0, 1]
+          [Glyph(info: info), Glyph(info: info, x: p.x, y: p.y)],
+          GlyphRun(font: font, stroke: -1),
         )
+      b.refused(PdfValueError, "a text direction"):
+        discard b.addGlyphRun([], GlyphRun(font: font, stroke: -1, right: p))
 
     let allBad = Box(x0: bad, y0: bad, x1: bad, y1: bad)
     for bounds in [
@@ -320,7 +457,20 @@ block nonFiniteNumbers:
     b.refused(PdfValueError, "a dash length"):
       discard b.addStyle(StrokeStyle(width: 1), [1'f32, bad])
     b.refused(PdfValueError, "a glyph transform"):
-      discard b.addGlyphRun([Glyph(outline: path)], [1'f32, 0, bad, 1])
+      discard b.addGlyphRun(
+        [Glyph(info: info)], GlyphRun(font: font, stroke: -1, m: [1'f32, 0, bad, 1])
+      )
+    b.refused(PdfValueError, "a stroke alpha"):
+      discard b.addGlyphRun([], GlyphRun(font: font, stroke: -1, strokeAlpha: bad))
+    b.refused(PdfValueError, "a glyph width"):
+      discard b.addGlyphInfo(GlyphInfo(facts: SimpleCode(width: bad)))
+    for vertical in [
+      VerticalMetrics(advance: bad),
+      VerticalMetrics(originX: bad),
+      VerticalMetrics(originY: bad),
+    ]:
+      b.refused(PdfValueError, "a vertical glyph measure"):
+        discard b.addGlyphInfo(GlyphInfo(vertical: vertical))
     b.refused(PdfValueError, "an image transform"):
       discard b.addImage(ImagePlace(m: [1.0, 0, 0, 1, 0, bad.float64]))
     b.refused(PdfValueError, "a group alpha"):
@@ -377,6 +527,8 @@ block poolLimits:
     paints
     styles
     dashes
+    fonts
+    glyphInfo
     runs
     glyphs
     images
@@ -396,7 +548,7 @@ block poolLimits:
 
   let
     p = Point(x: 1, y: 1)
-    m = [1'f32, 0, 0, 1]
+    unstroked = GlyphRun(stroke: -1)
     shading = DrawItem(kind: dkShading, box: Near)
   proc fillPool(b: var DrawBuilder, pool: Pool) =
     case pool
@@ -421,11 +573,21 @@ block poolLimits:
       discard b.addStyle(StrokeStyle())
     of dashes:
       discard b.addStyle(StrokeStyle(), [1'f32, 2])
+    of fonts:
+      discard b.addFont(DrawFont())
+      discard b.addFont(DrawFont())
+    of glyphInfo:
+      discard b.addGlyphInfo(GlyphInfo())
+      discard b.addGlyphInfo(GlyphInfo())
     of runs:
-      discard b.addGlyphRun([], m)
-      discard b.addGlyphRun([], m)
+      # The font is seeded, so that only the pool under test can be full.
+      b.list.fonts.setLen(1)
+      discard b.addGlyphRun([], unstroked)
+      discard b.addGlyphRun([], unstroked)
     of glyphs:
-      discard b.addGlyphRun([Glyph(), Glyph()], m)
+      b.list.fonts.setLen(1)
+      b.list.glyphInfo.setLen(1)
+      discard b.addGlyphRun([Glyph(), Glyph()], unstroked)
     of images:
       discard b.addImage(ImagePlace())
       discard b.addImage(ImagePlace())
