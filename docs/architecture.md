@@ -79,6 +79,7 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5 and SHA-2 from checks
 ### Optional
 
 - `src/nimPDFio/crypto/pubkey.nim` tells whether an RSA or ECDSA signature is right, with the nim-bearssl package.
+- `src/nimPDFio/crypto/x509.nim` reads a certificate into plain values.
 
 ### Writing
 

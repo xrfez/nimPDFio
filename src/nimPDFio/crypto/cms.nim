@@ -77,11 +77,12 @@ type
     cfTime ## The signing time cannot be, such as one in month 99.
     cfOtherContentType ## The signed content type is not the one of the content.
     cfAttributesNotDer
-      ## The signed attributes are not in DER's order, or a header anywhere inside them is not
-      ## DER's: longer than need be, of unknown length, or of a string in parts. What a value
-      ## says, such as a time with +0000, is not looked at. Programs then differ in the bytes
-      ## they hash: OpenSSL writes every header anew but those of and inside a value that is a
-      ## SEQUENCE.
+      ## The signed attributes, or the values of one, are not in DER's order, or a header
+      ## anywhere inside them is not DER's: longer than need be, of unknown length, or of a
+      ## string in parts. What a value says, such as a time with +0000, is not looked at, nor is
+      ## the order in a SET deeper inside. It does not say that the signature is wrong. Programs
+      ## can then differ in the bytes they hash: OpenSSL writes every header anew but those of
+      ## and inside a value that is a SEQUENCE, a SET or not of a universal kind.
 
   CmsSigner* = object
     ## One signer. The fields from `contentType` to `signingCertificateV2` come from the signed
@@ -94,7 +95,7 @@ type
     signedAttributes*: string
       ## The exact bytes that the signature is over: the signed attributes as they are written,
       ## under the header of a SET. Empty when there are none: then it is over the content.
-      ## With `cfAttributesNotDer` other programs hash other bytes.
+      ## With `cfAttributesNotDer` other programs may hash other bytes.
     contentType*: string ## An OID like "1.2.840.113549.1.7.1".
     messageDigest*: Option[string] ## The hash of the content, as the signer states it.
     signingTime*: Option[Time] ## The signer's own word.
@@ -140,7 +141,8 @@ type
   Attributes = object
     list: seq[Attribute]
     isDer: bool
-      ## In DER's order, and every header inside is DER's. What a value says is not looked at.
+      ## They and the values of each are in DER's order, and every header inside is DER's. What
+      ## a value says is not looked at.
 
 const
   SignedDataOid = "1.2.840.113549.1.7.2"
@@ -184,18 +186,6 @@ func toDigest(oid: string): CmsDigest =
 
 func toDigest(hash: CmsHash): CmsDigest =
   CmsDigest(hash: hash, oid: HashOids[hash])
-
-func enter(value: DerValue, tag: DerTag): DerCursor =
-  ## Goes into a value that must have this tag.
-  if value.tag != tag:
-    raise syntaxError(value.whole.a, "expected " & $tag & ", found " & $value.tag)
-  value.enter
-
-func unwrapped(value: DerValue, data: openArray[byte]): DerValue =
-  ## The one value that this one holds.
-  var rest = value.enter
-  result = rest.next(data)
-  rest.expectEnd()
 
 func readAlgorithm(value: DerValue, data: openArray[byte]): AlgorithmId =
   var rest = value.enter(DerSequence)
@@ -249,54 +239,64 @@ func withPssParameters(
       raise syntaxError(trailer.get.whole.a, "an unknown trailer of RSA-PSS")
   rest.expectEnd()
 
-# Signers
-
-template noting(signer: var CmsSigner, fault: CmsFault, body: untyped) =
-  ## Runs the body, and turns damage that it meets into a fault of the signer.
+template noting(faults: var set[CmsFault], fault: CmsFault, body: untyped) =
+  ## Runs the body, and turns damage that it meets into a fault.
   try:
     body
   except PdfSyntaxError:
-    signer.faults.incl fault
+    faults.incl fault
 
-func noteUnknown(signer: var CmsSigner, digest: CmsDigest) =
+func noteUnknown(faults: var set[CmsFault], digest: CmsDigest) =
   if digest.hash == chUnknown:
-    signer.faults.incl cfUnknownAlgorithm
+    faults.incl cfUnknownAlgorithm
 
-func setDigest(signer: var CmsSigner, algorithm: AlgorithmId, listed: HashSet[string]) =
-  ## Takes the digest algorithm. `listed` are the numbers of those ahead of the content.
-  signer.digest = algorithm.oid.toDigest
-  signer.noteUnknown(signer.digest)
-  if algorithm.oid notin listed:
-    signer.faults.incl cfHashNotListed
-  signer.noting(cfParameters):
-    algorithm.checkNoParameters()
-
-func setAlgorithm(
-    signer: var CmsSigner, algorithm: AlgorithmId, data: openArray[byte]
-) =
-  ## Takes the signature algorithm. The digest algorithm must be there already.
+func readSignatureAlgorithm*(
+    value: DerValue,
+    data: openArray[byte],
+    faults: var set[CmsFault],
+    digest = CmsDigest(),
+): CmsSignatureAlgorithm =
+  ## Reads the signature algorithm of a signer or of a certificate. `digest` is the hash to
+  ## take when the algorithm names none.
+  ##
+  ## Adds `cfUnknownAlgorithm` and `cfParameters` to `faults`. Raises `PdfSyntaxError` when the
+  ## value is not an algorithm with a readable number.
+  let algorithm = value.readAlgorithm(data)
   var known = KnownSignature()
   for candidate in KnownSignatures:
     if candidate.oid == algorithm.oid:
       known = candidate
-  signer.algorithm = CmsSignatureAlgorithm(scheme: known.scheme, oid: algorithm.oid)
+  result = CmsSignatureAlgorithm(scheme: known.scheme, oid: algorithm.oid)
   case known.scheme
   of csUnknown:
-    signer.faults.incl cfUnknownAlgorithm
+    faults.incl cfUnknownAlgorithm
   of csRsaPss:
     if algorithm.parameters.isNone:
-      signer.faults.incl cfParameters
+      faults.incl cfParameters
     else:
-      signer.noting(cfParameters):
-        signer.algorithm =
-          signer.algorithm.withPssParameters(algorithm.parameters.get, data)
-        signer.noteUnknown(signer.algorithm.digest)
-        signer.noteUnknown(signer.algorithm.maskDigest)
+      faults.noting(cfParameters):
+        result = result.withPssParameters(algorithm.parameters.get, data)
+        faults.noteUnknown(result.digest)
+        faults.noteUnknown(result.maskDigest)
   of csRsaPkcs1, csEcdsa:
-    signer.algorithm.digest =
-      if known.hash == chUnknown: signer.digest else: known.hash.toDigest
-    signer.noting(cfParameters):
+    result.digest = if known.hash == chUnknown: digest else: known.hash.toDigest
+    faults.noting(cfParameters):
       algorithm.checkNoParameters()
+
+# Signers
+
+func setDigest(signer: var CmsSigner, algorithm: AlgorithmId, listed: HashSet[string]) =
+  ## Takes the digest algorithm. `listed` are the numbers of those ahead of the content.
+  signer.digest = algorithm.oid.toDigest
+  signer.faults.noteUnknown(signer.digest)
+  if algorithm.oid notin listed:
+    signer.faults.incl cfHashNotListed
+  signer.faults.noting(cfParameters):
+    algorithm.checkNoParameters()
+
+func setAlgorithm(signer: var CmsSigner, value: DerValue, data: openArray[byte]) =
+  ## Takes the signature algorithm. The digest algorithm must be there already.
+  signer.algorithm = value.readSignatureAlgorithm(data, signer.faults, signer.digest)
   let named = signer.algorithm.digest.oid
   if named.len > 0 and named != signer.digest.oid:
     signer.faults.incl cfOtherHash
@@ -436,9 +436,9 @@ func takeCertificateHash(
   let oid = if isV2: SigningCertificateV2Oid else: SigningCertificateOid
   let value = signer.take(attributes, oid, DerSequence)
   if value.isSome:
-    signer.noting(cfAttributeKind):
+    signer.faults.noting(cfAttributeKind):
       let hash = value.get.readCertificateHash(data, isV2)
-      signer.noteUnknown(hash.digest)
+      signer.faults.noteUnknown(hash.digest)
       result = some(hash)
 
 proc setSigned(
@@ -455,17 +455,17 @@ proc setSigned(
 
   let stated = signer.take(attributes, ContentTypeOid, DerOid)
   if stated.isSome:
-    signer.noting(cfAttributeKind):
+    signer.faults.noting(cfAttributeKind):
       signer.contentType = stated.get.readOid(data)
       if signer.contentType != contentType:
         signer.faults.incl cfOtherContentType
   let digest = signer.take(attributes, MessageDigestOid, DerOctetString)
   if digest.isSome:
-    signer.noting(cfAttributeKind):
+    signer.faults.noting(cfAttributeKind):
       signer.messageDigest = some(digest.get.readBytes(data))
   let time = signer.take(attributes, SigningTimeOid, DerUtcTime, DerGeneralizedTime)
   if time.isSome:
-    signer.noting(cfTime):
+    signer.faults.noting(cfTime):
       signer.signingTime = some(time.get.readTime(data))
   signer.signingCertificate = signer.takeCertificateHash(attributes, data, isV2 = false)
   signer.signingCertificateV2 =
@@ -491,7 +491,7 @@ proc readSigner(
   ## Reads a signer as far as it is sound. Its attributes come last, so that damage in them
   ## hides nothing else.
   result = CmsSigner()
-  result.noting(cfDamaged):
+  result.faults.noting(cfDamaged):
     var rest = value.enter(DerSequence)
     result.version = rest.expect(data, DerInteger).readInt(data)
     result.id = rest.readSignerId(data)
@@ -499,7 +499,7 @@ proc readSigner(
     let signed = rest.optional(data, contextTag(0))
     if signed.isSome:
       result.signedAttributes = signed.get.asSet(data)
-    result.setAlgorithm(rest.next(data).readAlgorithm(data), data)
+    result.setAlgorithm(rest.next(data), data)
     result.signature = rest.expect(data, DerOctetString).readBytes(data)
     if signed.isSome:
       var attributes = signed.get.readAttributes(data, attributesLeft)

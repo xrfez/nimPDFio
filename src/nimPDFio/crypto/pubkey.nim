@@ -120,6 +120,7 @@ func readPublicKey*(der: openArray[byte], limits = PdfLimits()): PublicKey =
     raise unsupported("the algorithm " & oid)
 
 func kind*(key: PublicKey): KeyKind {.inline.} =
+  ## Which kind of signature this key can check.
   key.kind
 
 # Signatures

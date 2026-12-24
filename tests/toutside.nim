@@ -32,6 +32,8 @@
 ## A page that mixes both kinds of font: with `fontResources` building the dictionary
 ## of a standard font itself, not by `fontObject`, pdftotext lost the Ω of Symbol.
 ## Raw pages have no resources. qpdf and the blue ticket check that page.
+## Six certificates, beside what openssl says of them: each fact that is compared failed when
+## the reader gave another one, such as a path one longer or a key usage beside the right one.
 ## Not asking a program what it is fails with another one first in PATH: Xpdf's
 ## pdftotext, or a qpdf that only exits 99. Not asking fontconfig fails with a
 ## FONTCONFIG_FILE that has DejaVu and no URW fonts: ZapfDingbats is blank in
@@ -39,10 +41,15 @@
 ## qpdf names the version of each file: it caught a header that always says 1.7. It
 ## prints the trailer: it caught an /ID that was left out.
 import
-  std/[algorithm, assertions, options, os, osproc, strutils, tables, tempfiles, times]
+  std/[
+    algorithm, assertions, base64, options, os, osproc, strutils, tables, tempfiles,
+    times,
+  ]
 from std/unicode import Rune, runes, `$`, `==`
 import nimPDFio
+import nimPDFio/crypto/[cms, x509]
 import ./fuzz/[ffontsfnt, fpng]
+import ./makex509 except name
 
 const
   Sheet = PageSize(width: 160, height: 128)
@@ -277,6 +284,7 @@ proc findPrograms(): Table[string, string] =
     ("pdftotext", "-v", "Poppler", "Poppler's pdftotext"),
     ("pdftoppm", "-v", "Poppler", "Poppler's pdftoppm"),
     ("mutool", "-v", "mutool version", "MuPDF's mutool"),
+    ("openssl", "version", "OpenSSL 3", "OpenSSL 3"),
   ]:
     var tool = findExe(name)
     # Xpdf exits 99 after telling its version: only the words count.
@@ -749,6 +757,141 @@ proc checkTurn(dir: string, programs: Table[string, string]) =
         found = true
     doAssert found, "pdftotext found no turned word"
 
+proc after(lines: openArray[string], label: string): string =
+  ## The rest of the first line that begins like this.
+  result = "nothing"
+  for line in lines:
+    if result == "nothing" and line.startsWith(label):
+      result = line.substr(label.len).strip
+
+proc below(lines: openArray[string], label: string): string =
+  ## The line under the name of an extension, and "" without that extension.
+  result = ""
+  for i, line in lines:
+    if line.startsWith("X509v3 " & label & ":"):
+      result = lines[i + 1]
+
+proc spaced(bytes: string): string =
+  ## Like "01:AF".
+  result = ""
+  for c in bytes:
+    if result.len > 0:
+      result.add ':'
+    result.add ord(c).toHex(2)
+
+proc compareSerial(serial: string, lines: openArray[string]) =
+  let number = lines.after("Serial Number:")
+  if number.len > 0:
+    var value = 0
+    for c in serial:
+      value = value shl 8 or ord(c)
+    if serial[0] >= '\x80':
+      value -= 1 shl (8 * serial.len)
+    doAssert number.startsWith($value & " ("), number
+  else:
+    # Longer than openssl's own numbers: the bytes, on a line of their own.
+    let wide = lines[lines.find("Serial Number:") + 1]
+    doAssert serial.strip(chars = {'\0'}).spaced == wide.toUpperAscii
+
+proc compareAlgorithm(c: Certificate, lines: openArray[string]) =
+  proc lowerName(digest: CmsDigest): string =
+    ($digest.hash).replace("-", "").toLowerAscii
+
+  let named = lines.after("Signature Algorithm:")
+  let hash = c.algorithm.digest.lowerName
+  case c.algorithm.scheme
+  of csRsaPkcs1:
+    doAssert named == hash & "WithRSAEncryption"
+  of csEcdsa:
+    doAssert named == "ecdsa-with-" & hash.toUpperAscii
+  of csRsaPss:
+    doAssert named == "rsassaPss" and lines.after("Hash Algorithm:") == hash
+    let mask = "mgf1 with " & c.algorithm.maskDigest.lowerName
+    doAssert lines.after("Mask Algorithm:") == mask
+    let salt = lines.after("Salt Length: 0x").splitWhitespace[0]
+    doAssert parseHexInt(salt) == c.algorithm.saltLen
+  of csUnknown:
+    doAssert false, named
+  # The lines like "30:45:02:" behind the last label.
+  var signature = ""
+  for i in lines.find("Signature Value:") + 1 .. lines.high:
+    if lines[i].len > 0 and lines[i].allCharsInSet(HexDigits + {':'}):
+      signature.add lines[i].replace(":", "")
+  doAssert signature.toUpperAscii == c.signature.toHex
+
+proc compareExtensions(c: Certificate, lines: openArray[string]) =
+  const Usages: array[KeyUsage, string] = [
+    "Digital Signature", "Non Repudiation", "Key Encipherment", "Data Encipherment",
+    "Key Agreement", "Certificate Sign", "CRL Sign", "Encipher Only", "Decipher Only",
+  ]
+  var constraints = ""
+  if c.basicConstraints.isSome:
+    let basic = c.basicConstraints.get
+    constraints = "CA:" & ($basic.isCa).toUpperAscii
+    if basic.maxPath.isSome:
+      constraints.add ", pathlen:" & $basic.maxPath.get
+  doAssert lines.below("Basic Constraints") == constraints
+
+  var usages: seq[string] = @[]
+  for usage in c.keyUsage.get({}):
+    usages.add Usages[usage]
+  doAssert lines.below("Key Usage") == usages.join(", ")
+
+  # Not every release has a name for the second one.
+  let purposes = lines.below("Extended Key Usage").multiReplace(
+      ("E-mail Protection", "1.3.6.1.5.5.7.3.4"),
+      ("Document Signing", "1.3.6.1.5.5.7.3.36"),
+    )
+  doAssert c.extendedKeyUsage.get(@[]).join(", ") == purposes
+  doAssert lines.below("Subject Key Identifier") == c.subjectKeyId.spaced
+  # Early releases write "keyid:" before it.
+  let issuerKey = lines.below("Authority Key Identifier").replace("keyid:", "")
+  doAssert issuerKey == c.authorityKeyId.spaced
+
+  var unhandled: seq[string] = @[]
+  for (label, number) in [
+    ("X509v3 Name Constraints: critical", "2.5.29.30"),
+    ("1.3.6.1.4.1.99999.1: critical", "1.3.6.1.4.1.99999.1"),
+  ]:
+    if label in lines:
+      unhandled.add number
+  doAssert c.unhandledCritical == unhandled
+
+proc compareCertificate(data, shown: string) =
+  ## `shown` is what `openssl x509 -text -pubkey` says.
+  let c = data.toOpenArrayByte(0, data.high).parseCertificate
+  var lines: seq[string] = @[]
+  for line in shown.splitLines:
+    lines.add line.strip
+  doAssert lines.after("Version:").startsWith($c.version & " ")
+  c.serial.compareSerial(lines)
+  for (label, time) in [("Not Before:", c.notBefore), ("Not After :", c.notAfter)]:
+    doAssert lines.after(label) == time.utc.format("MMM d HH:mm:ss yyyy") & " GMT"
+  for (label, name) in [("Issuer:", c.issuer), ("Subject:", c.subject)]:
+    let theirs = lines.after(label)
+    if "CN=" in theirs:
+      doAssert "CN=" & name.text in theirs.split(','), theirs
+    else:
+      doAssert name.text.replace(", ", ",") == theirs
+  doAssert "KEY-----" & encode(c.publicKey) & "-----END" in lines.join
+  c.compareAlgorithm(lines)
+  c.compareExtensions(lines)
+
+proc checkCertificates(openssl, dir: string) =
+  let path = dir / "certificate.der"
+  for certificate in [Root, Mid, Signer, Pss, Old, Late]:
+    writeFile(path, certificate)
+    let (shown, status) = execCmdEx(
+      quoteShellCommand(
+        [
+          openssl, "x509", "-inform", "DER", "-in", path, "-noout", "-text", "-pubkey",
+          "-nameopt", "utf8,sep_comma_plus,sname",
+        ]
+      )
+    )
+    doAssert status == 0, shown
+    compareCertificate(certificate, shown)
+
 proc checkDocuments() =
   let dir = createTempDir("pdf-", "")
   defer:
@@ -759,6 +902,8 @@ proc checkDocuments() =
   pictures(dir / "pictures.pdf")
   pngs(dir / "pngs.pdf")
   let programs = findPrograms()
+  if programs["openssl"].len > 0:
+    checkCertificates(programs["openssl"], dir)
   checkNamedSigns(dir, programs)
   checkFonts(dir, programs)
   if programs["qpdf"].len > 0:
