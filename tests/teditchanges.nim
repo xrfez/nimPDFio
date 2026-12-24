@@ -10,7 +10,8 @@
 ##   (readChangedAndNew); asking the reader again (correctedTable); counting what the
 ##   object refers to (referencesOfChangedObjects).
 ##   `add`: `maxObjects`, the largest number of a reference (limitOfNumbers); counting what
-##   the object refers to (referencesOfChangedObjects); one walk alone (oneWalk).
+##   the object refers to (referencesOfChangedObjects); one walk alone (oneWalk); the walk
+##   counted once per object (walkCounted: a doubled walk counts 24, no count 0).
 ##   The walk: arrays, dictionaries, streams, an object that is a reference, the trailer,
 ##   numbers that no object can get (deadReferences); /Length, the places in a rebuilt
 ##   file, what is no object, the position of the header (deadLength); each of the two
@@ -18,6 +19,8 @@
 ##   (correctedTable); stream data left in the file (largeStreamStaysInTheFile).
 ##   What the file has: freed numbers (unknownNumbers); the kind of /Size (deadLength),
 ##   both of its bounds (sizes).
+## manyObjects holds the first new object against loading every object once, at three
+## times that reading. A quadratic walk of those objects failed that check.
 
 import
   std/[
@@ -423,16 +426,35 @@ block oneWalk:
   e.put(Two, toPdf("again"))
   doAssert e.notes.len == 0, "the file was walked again"
 
+block walkCounted:
+  # A sound file of 12 objects: the first `add` reads each once, so `walked` counts 12. A
+  # second walk inside that `add`, or one at the second `add`, would count 24.
+  var bodies = @[Catalog, Pages]
+  for num in 3 .. 12:
+    bodies.add (num, "(object " & $num & ")")
+  var e = editPdf(fileOf(bodies, "/Size 13"))
+  doAssert e.walked == 0, "the file was walked before the first new object"
+  doAssert e.add(toPdf()).num == 14, "/Size 13 counts as a number in use"
+  doAssert e.walked == 12, "the first new object read " & $e.walked & " objects"
+  doAssert e.add(toPdf()).num == 15
+  doAssert e.walked == 12, "the second new object walked the file again"
+
 block manyObjects:
-  const
-    Count = 200_000
-    # The time that counts is that of a release build.
-    Bound = when defined(release): 1.0 else: 10.0
+  # An absolute time says how fast the machine is. The first new object reads every
+  # object once, so it is held against that reading in a second reader: three times it.
+  # 50,000 objects still show a walk that grows faster than the file.
+  const Count = 50_000
   var bodies = @[Catalog]
   for num in 2 .. Count:
     bodies.add (num, "<</Next " & $(num mod Count + 1) & " 0 R/Box[0 0 612 792]>>")
-  var e = editPdf(fileOf(bodies, "/Size " & $(Count + 1)))
+  let data = fileOf(bodies, "/Size " & $(Count + 1))
+  var other = openPdf(data)
   var start = cpuTime()
+  for at in other.refs:
+    discard other.load(at)
+  let reading = cpuTime() - start
+  var e = editPdf(data)
+  start = cpuTime()
   doAssert e.add(toPdf()).num == Count + 2
   let first = cpuTime() - start
   start = cpuTime()
@@ -442,8 +464,18 @@ block manyObjects:
   for num in 1'i32 .. 2_000:
     e.put(PdfRef(num: num), toPdf())
   let changes = cpuTime() - start
-  echo "first new object ", first, " s, second ", second, " s, 2,000 changes ", changes
-  doAssert first < Bound, $first
+  echo "first new object ",
+    first,
+    " s, reading ",
+    reading,
+    " s, factor ",
+    first / reading,
+    ", second ",
+    second,
+    " s, 2,000 changes ",
+    changes
+  doAssert first < 3 * reading,
+    "the first new object took " & $first & " against reading " & $reading
   doAssert second < first / 100, "the second new object took " & $second
   doAssert changes < first / 2, "2,000 changes took " & $changes
 
