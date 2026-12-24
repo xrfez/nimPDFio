@@ -1,14 +1,12 @@
 # List the layers of a file
 
-A PDF calls its layers optional content groups. `layers` in `nimPDFio/doc/layers` returns
-all of them, which is what a viewer needs for its layer panel. The first half of this
-example writes a small map with two layers, so that there is something to read. The end
-is about [what a choice of layers shows](#what-a-choice-of-layers-shows):
+A PDF calls its layers optional content groups. `layers` returns all of them, which is
+what a viewer needs for its layer panel. The first half of this example writes a small map
+with two layers, so that there is something to read. The end is about [what a choice of layers shows](#what-a-choice-of-layers-shows):
 
 ```nim
 import std/strutils
-import nimPDFio/[filewriter, objects, reader]
-import nimPDFio/doc/layers
+import nimPDFio
 
 func dict(entries: varargs[(string, PdfObject)]): PdfObject =
   toPdf(initPdfDict(@entries))

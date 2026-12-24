@@ -2,12 +2,12 @@
 
 ## The pages
 
-`readPages` in `nimPDFio/doc/pages` walks the page tree once. `pageCount` is the number
-of pages it found, and `page` reads one of them, counted from 0. A program that reads a
-file passes the file's bytes to `openPdf`:
+`readPages` walks the page tree once. `pageCount` is the number of pages it found, and
+`page` reads one of them, counted from 0. A program that reads a file passes the file's
+bytes to `openPdf`:
 
 ```nim fragment
-import nimPDFio/reader
+import nimPDFio
 
 var r = openPdf(readFile("report.pdf"))
 ```
@@ -17,8 +17,6 @@ no file. It prints the size of every page as a viewer shows it:
 
 ```nim
 import nimPDFio
-import nimPDFio/reader
-import nimPDFio/doc/pages
 
 var made = initPdfDocument(title = "Report")
 made.addPage(PageSize(width: 612, height: 792), "")
@@ -60,13 +58,11 @@ that `readPages` raises `PdfLimitError`. An index without a page raises `PdfErro
 ## The catalog
 
 The catalog is the dictionary from which the pages, bookmarks and layers of a file
-hang. `catalog` in `nimPDFio/doc/catalog` returns it with its reference.
+hang. `catalog` returns it with its reference.
 This example, too, makes its page in memory:
 
 ```nim
 import nimPDFio
-import nimPDFio/reader
-import nimPDFio/doc/catalog
 
 var made = initPdfDocument(title = "Report")
 made.addPage(PageSize(width: 612, height: 792), "")

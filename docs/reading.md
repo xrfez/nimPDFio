@@ -2,13 +2,13 @@
 
 ## Opening a file
 
-Import `nimPDFio/reader` and pass the bytes of a whole file to `openPdf`. The
-library opens no file itself, and the reader takes ownership of the bytes.
+Import `nimPDFio` and pass the bytes of a whole file to `openPdf`. The library
+opens no file itself, and the reader takes ownership of the bytes.
 A `PdfReader` can be moved or passed to a proc. Copying one is a compile-time error.
 A program that reads a file passes the file's bytes:
 
 ```nim fragment
-import nimPDFio/reader
+import nimPDFio
 
 var r = openPdf(readFile("report.pdf"))
 ```
@@ -18,7 +18,6 @@ no file:
 
 ```nim
 import nimPDFio
-import nimPDFio/reader
 
 var made = initPdfDocument(title = "Report")
 made.addPage(PageSize(width: 612, height: 792), "")
@@ -173,13 +172,13 @@ A cross-reference stream, a hybrid file with `/XRefStm` and an encrypted file ra
 
 ## The data of a stream
 
-Import `nimPDFio/filters` to unpack page content, a font file or any other stream.
-`decoded` takes the reference callers hold, such as a page's contents, a font file
-or an XObject, and undoes all of its filters.
+`decoded` unpacks page content, a font file or any other stream. It takes the reference
+callers hold, such as a page's contents, a font file or an XObject, and undoes all of its
+filters.
 
 ```nim
 import nimPDFio
-import nimPDFio/[filters, lexer, reader]
+import nimPDFio/lexer
 
 var made = initPdfDocument()
 made.addPage(PageSize(width: 612, height: 792), "0 0 m 100 100 l S")
