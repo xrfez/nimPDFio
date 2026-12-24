@@ -82,8 +82,10 @@ What the scan takes from the file:
   `/Length` leads to `endstream`. Otherwise the last `endstream` before the next stream
   starts is the end, whatever stands around it. The objects of a PDF file embedded in a
   stream are left out even when the stream has no usable `/Length`, when the data starts
-  with `%PDF-`. An embedded file after other bytes, in a file whose table was rebuilt,
-  stays cut at the first object inside it, and those objects can be read as this file's.
+  with `%PDF-` and the file has a `%%EOF` of its own. An embedded file without that end
+  does not run on into the next one: the search stops at this stream's own end. An
+  embedded file after other bytes, in a file whose table was rebuilt, stays cut at the
+  first object inside it, and those objects can be read as this file's.
   A stream start the scan cannot see, `>>` then a comment then `stream`, is taken into
   the stream before it, and the object that holds it is lost.
 - The trailer is the last one whose `/Root` leads to a dictionary of the type `Catalog`.
@@ -92,8 +94,10 @@ What the scan takes from the file:
 
 An object number above `maxObjects` raises `PdfLimitError` in the scan as in a table.
 Damaged files with cross-reference streams or object streams are not rebuilt, because the
-scan does not look for the objects inside. They raise `PdfUnsupportedError`, and so do
-encrypted ones.
+scan does not look for the objects inside. They raise `PdfUnsupportedError`, and so does
+an encrypted file: a trailer `/Encrypt` entry, or an encryption dictionary the scan meets
+(`/Filter` and `/V`, `/R`, or both `/O` and `/U`), whoever names it or nobody. Strings of
+that file are not returned.
 
 ### Faults that are worked around
 
@@ -143,7 +147,9 @@ itself is damaged. An object's header must end within 256 bytes of the place its
 gives.
 
 The other objects still load. As long as the object of a wrong entry is not loaded, that
-entry changes no other object and adds no note, wherever it leads.
+entry changes no other object and adds no note, wherever it leads, except that a search
+in a stream without a length can take in the next object while that one's entry is still
+wrong.
 
 A cross-reference stream, a hybrid file with `/XRefStm` and an encrypted file raise
 `PdfUnsupportedError`.

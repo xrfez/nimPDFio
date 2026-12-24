@@ -55,7 +55,7 @@ type
     trailers: seq[FoundTrailer]
     tables: seq[int]
     searched: seq[SearchedStream]
-    hasXrefStream, hasObjectStream, isEncrypted, hasStandardHandler: bool
+    hasXrefStream, hasObjectStream, isEncrypted: bool
 
 template place(next: var NextPlace, start: int, search: untyped): int =
   ## Runs `search` only when the place found last does not answer for `start`.
@@ -153,19 +153,41 @@ proc readValue(s: var Scanner, data: string, value: var PdfObject): bool =
   if not result:
     s.stringsEnd = read.reached
 
+func nextEmbeddedData(data: string, start: int): int =
+  ## Where a later embedded file's data starts, or the end of `data`.
+  ## This stream's end is not that file's `%%EOF`.
+  result = start
+  var found = false
+  while not found:
+    let streamAt = findStreamStart(data, result)
+    if streamAt >= data.len:
+      result = data.len
+      found = true
+    else:
+      let dataAt = afterLineEnd(data, streamAt + StreamMark.len)
+      if data.continuesWith(EmbeddedStart, dataAt):
+        result = dataAt
+        found = true
+      else:
+        result = streamAt + StreamMark.len
+
 func embeddedEnd(s: var Scanner, data: string, start: int): int =
-  ## Finds the `endstream` after a PDF file that is the data of a stream, or returns -1.
-  ## The objects of that file are not those of this one.
+  ## The `endstream` after this embedded file's own `%%EOF`, or -1.
+  ## A file without that end does not run on into the next one. The search of the
+  ## last `endstream` before the next stream then stops at this stream's own end.
   result = -1
   if data.continuesWith(EmbeddedStart, start) and not s.noEmbeddedEnd:
+    let bound = nextEmbeddedData(data, start + EmbeddedStart.len)
     var mark = data.find(EmbeddedEnd, start)
-    while mark >= 0 and result < 0:
-      let next = afterTrivia(data, mark, data.len)
-      if keywordAt(data, StreamEnd, next, data.len):
+    while mark >= 0 and mark < bound and result < 0:
+      let next = afterTrivia(data, mark, bound)
+      if keywordAt(data, StreamEnd, next, bound):
         result = next
       else:
         mark = data.find(EmbeddedEnd, mark + EmbeddedEnd.len)
-    s.noEmbeddedEnd = result < 0
+    # Only a search that reached the end of the file can say no embedded file ends.
+    if result < 0 and bound == data.len:
+      s.noEmbeddedEnd = true
 
 func statedStop(data: string, afterMark: int, length: int64): int =
   ## The position after the `endstream` that `/Length` leads to, or -1.
@@ -211,11 +233,13 @@ func hasType(dict: PdfDict, name: string): bool =
   let kind = dict.getOrDefault("Type")
   kind.kind == pkName and string(kind.nameVal) == name
 
-func isStandardHandler(dict: PdfDict): bool =
-  ## Checks for the dictionary that holds the passwords of an encrypted file.
+func isEncryptionDict(dict: PdfDict): bool =
+  ## An encryption dictionary: `/Filter` and `/V`, `/R`, or both `/O` and `/U`.
+  ## A trailer need not name it. The strings of that file are not content.
   let filter = dict.getOrDefault("Filter")
-  filter.kind == pkName and string(filter.nameVal) == "Standard" and "O" in dict and
-    "U" in dict
+  result =
+    filter.kind == pkName and
+    ("V" in dict or "R" in dict or ("O" in dict and "U" in dict))
 
 func wordStop(data: string, start: int): tuple[stop: int, isNumber: bool] =
   ## Finds the end of a word, and whether it holds nothing but digits.
@@ -228,6 +252,15 @@ func endsInside(data: string, pos: int): bool =
   ## Checks that the file ends at `pos` or in a word there other than `endobj`.
   wordStop(data, pos).stop == data.len and not keywordAt(data, ObjectEnd, pos, data.len)
 
+func takenFromNextHeader(data: string, pos: int): bool =
+  ## The integer just read is the next object's number, not a value of this one.
+  ## Kept as `/Length`, it can hide an object in those bytes.
+  let genAt = afterTrivia(data, pos, data.len)
+  let gen = wordStop(data, genAt)
+  if gen.isNumber and gen.stop > genAt:
+    let objAt = afterTrivia(data, gen.stop, data.len)
+    result = keywordAt(data, HeaderEnd, objAt, data.len)
+
 proc readBody(s: var Scanner, data: string, found: var FoundObject) =
   ## Reads an object after its header, which `pos` has passed.
   let start = afterTrivia(data, s.pos, data.len)
@@ -238,20 +271,23 @@ proc readBody(s: var Scanner, data: string, found: var FoundObject) =
     found.isCut = s.endobjAfter(data, start) == data.len
   else:
     let next = afterTrivia(data, s.pos, data.len)
-    if value.kind == pkDict and data.continuesWith(StreamMark, next):
-      s.hasXrefStream = s.hasXrefStream or value.dictVal.hasType("XRef")
-      # The objects inside such a stream are not looked for.
-      s.hasObjectStream = s.hasObjectStream or value.dictVal.hasType("ObjStm")
-      if not s.skipStream(data, value.dictVal, next + StreamMark.len):
-        found.isCut = s.endobjAfter(data, next) == data.len
+    if value.kind == pkDict:
+      s.isEncrypted = s.isEncrypted or value.dictVal.isEncryptionDict
+      if data.continuesWith(StreamMark, next):
+        s.hasXrefStream = s.hasXrefStream or value.dictVal.hasType("XRef")
+        # The objects inside such a stream are not looked for.
+        s.hasObjectStream = s.hasObjectStream or value.dictVal.hasType("ObjStm")
+        if not s.skipStream(data, value.dictVal, next + StreamMark.len):
+          found.isCut = s.endobjAfter(data, next) == data.len
+      else:
+        found.isCut = endsInside(data, next)
+        found.isCatalog = value.dictVal.hasType("Catalog")
     else:
       found.isCut = endsInside(data, next)
-      if value.kind == pkDict:
-        found.isCatalog = value.dictVal.hasType("Catalog")
-        s.hasStandardHandler = s.hasStandardHandler or value.dictVal.isStandardHandler
-      elif value.kind == pkInt:
-        s.numbers[found.num] = value.intVal
-        # Without a value of its own, it took the number of the next header.
+      if value.kind == pkInt:
+        if not takenFromNextHeader(data, s.pos):
+          s.numbers[found.num] = value.intVal
+        # Start again so a header whose number was read is found. That number is not kept.
         s.pos = start
 
 proc readObject(s: var Scanner, data: string, start: int) =
@@ -395,9 +431,6 @@ proc chooseTrailer(s: Scanner, data: string): PdfDict =
   if chosen >= 0:
     result = s.readAgain(data, s.trailers[chosen])
   else:
-    if s.hasStandardHandler:
-      # No trailer says it, but the strings and streams of this file are not readable.
-      refuse("encryption")
     result = PdfDict()
     if s.trailers.len > 0:
       result = s.readAgain(data, s.trailers[^1])
@@ -417,7 +450,9 @@ proc rebuildXref*(data: string, limits = PdfLimits()): XrefTable =
   ## one is set to the last object of the type `Catalog`.
   ## Takes time and memory in step with the size of `data`.
   ## Raises `PdfUnsupportedError` for a file with cross-reference or object streams and
-  ## for an encrypted one, and `PdfLimitError` for an object number above `maxObjects`.
+  ## for an encrypted one. An encryption dictionary met in the scan refuses the file,
+  ## whether a trailer names it or nobody does. Raises `PdfLimitError` for an object
+  ## number above `maxObjects`.
   let base = max(0, headerPosition(data))
   var s = scan(data, base, limits)
   if s.missedLength(data):

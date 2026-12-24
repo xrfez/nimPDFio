@@ -12,6 +12,15 @@
 ## removed nextStream (repair.nim:184): markersThatAreMissing failed with @[(1, 9)] instead of
 ## @[(1, 9), (2, 49), (3, 70)]
 ## removed isClosed (repair.nim:147): stringsThatAreNotClosed failed with @[(1, 9)]
+## removed nextEmbeddedData (repair.nim:180): embeddedFileWithoutItsOwnEnd failed with
+## @[(1, 9), (2, 30), (5, 285)] instead of @[(1, 9), (2, 30), (3, 80), (4, 105), (5, 285), (6, 59)]
+## removed `bound == data.len` (repair.nim:189): embeddedFileWithoutItsOwnEnd failed with
+## @[(1, 143), (2, 30), (3, 80), (4, 105), (5, 285), (6, 59), (8, 166), (9, 214)]
+## instead of @[(1, 9), (2, 30), (3, 80), (4, 105), (5, 285), (6, 59)]
+## removed isEncryptionDict (repair.nim:275): unsupportedFiles failed with
+## rebuilt, expected: encryption
+## removed takenFromNextHeader (repair.nim:288): numberTakenFromTheNextHeader failed with
+## @[(1, 9), (2, 127), (67, 135)] instead of @[(1, 9), (2, 127), (3, 62), (4, 85), (67, 135)]
 
 import std/[assertions, importutils, strutils, times]
 import nimPDFio/[limits, objects, reader, repair, xref]
@@ -114,6 +123,35 @@ block embeddedFileWithoutALength:
       (4, "4 0 obj"),
     )
 
+block embeddedFileWithoutItsOwnEnd:
+  # No %%EOF of its own must not end at the next embedded file, so the object between
+  # stays. The later file still has an end, and its objects stay inside it.
+  let later = obj(4, stream(Embedded, "9"))
+  let cut =
+    Head & obj(1, "(one)") & "2 0 obj\n<<>>\nstream\n%PDF-1.4\n6 0 obj\n(cut)\nendobj\n" &
+    obj(3, "(between)") & later & obj(5, "(five)")
+  finds(
+    cut,
+    (1, "1 0 obj\n(one)"),
+    (2, "2 0 obj"),
+    (3, "3 0 obj"),
+    (4, "4 0 obj"),
+    (5, "5 0 obj"),
+    (6, "6 0 obj"),
+  )
+  let closed =
+    Head & obj(1, "(one)") &
+    "2 0 obj\n<</Length 9999>>\nstream\n%PDF-1.4\n7 0 obj\n(cut)\nendobj\nendstream\nendobj\n" &
+    obj(3, "(between)") & later & obj(5, "(five)")
+  finds(
+    closed,
+    (1, "1 0 obj\n(one)"),
+    (2, "2 0 obj"),
+    (3, "3 0 obj"),
+    (4, "4 0 obj"),
+    (5, "5 0 obj"),
+  )
+
 block lengthInALaterObject:
   let data = "a\nendstream\nendobj\n1 0 obj\n(inner)\nendobj\n5 0 obj\n(x)\nendobj\n"
   let pdf = Head & obj(1, "(one)") & obj(2, stream(data, "3 0 R")) & obj(3, $data.len)
@@ -122,6 +160,21 @@ block lengthInALaterObject:
   let before =
     Head & obj(3, $data.len) & obj(1, "(one)") & obj(2, stream(data, "3 0 R"))
   finds(before, (1, "1 0 obj\n(one)"), (2, "2 0 obj"), (3, "3 0 obj"))
+
+block numberTakenFromTheNextHeader:
+  # An object with no value stored the next header's number. The second scan believed
+  # that number as /Length and hid the object in those bytes.
+  let early = "ab\nendstream\nendobj\n"
+  let between = "3 0 obj\n(three)\nendobj\n"
+  let later = "4 0 obj\n<<>>\nstream\nzzzz\nendstream\nendobj\n"
+  let prefix = Head & "1 0 obj\n<</Length 2 0 R>>\nstream\n" & early & between & later
+  let start = prefix.find("stream\n") + "stream\n".len
+  let stolen = prefix.rfind("\nendstream") - start
+  let tail = $stolen & " 0 obj"
+  let pdf = prefix & "2 0 obj\n" & tail & "\n(tail)\nendobj\n"
+  finds(
+    pdf, (1, "1 0 obj"), (2, "2 0 obj"), (3, "3 0 obj"), (4, "4 0 obj"), (stolen, tail)
+  )
 
 block markersThatAreMissing:
   let last = obj(3, stream("z"))
@@ -244,10 +297,30 @@ block unsupportedFiles:
   )
   unsupported(one & trailer("<</Root 1 0 R/Encrypt 9 0 R>>"), "encryption")
   discard rebuildXref(one & trailer("<</Root 1 0 R/Encrypt null>>"))
-  # Cut before its trailer, only the encryption dictionary tells.
+  # Cut before its trailer, only the encryption dictionary tells. A trailer that still
+  # names the catalog, but not the dictionary, does not make the file readable.
   let handler = one & obj(2, "<</Filter/Standard/V 1/R 2/O(o)/U(u)/P -4>>")
   unsupported(handler, "encryption")
-  discard rebuildXref(handler & trailer("<</Root 1 0 R>>"))
+  unsupported(handler & trailer("<</Root 1 0 R>>"), "encryption")
+  let pubsec = one & obj(2, "<</Filter/Adobe.PubSec/V 1/SubFilter/adbe.pkcs7.s4>>")
+  unsupported(pubsec, "encryption")
+  unsupported(pubsec & trailer("<</Root 1 0 R/Encrypt 2 0 R>>"), "encryption")
+  unsupported(one & obj(2, "<</Filter/Standard/R 4>>"), "encryption")
+  unsupported(one & obj(2, "<</Filter/Standard/O(o)/U(u)>>"), "encryption")
+  # A stream dictionary, or those words only in data, is not an encryption dictionary.
+  discard rebuildXref(one & obj(2, stream("x")))
+  discard rebuildXref(one & obj(2, "<</V 1/R 2/O(o)/U(u)>>"))
+  discard rebuildXref(one & obj(2, stream("<</Filter/Standard/V 1/R 2/O(o)/U(u)>>")))
+  let secret = "(secret text)"
+  let named =
+    Head & obj(1, Catalog) & obj(2, secret) &
+    obj(3, "<</Filter/Adobe.PubSec/V 2/SubFilter/adbe.pkcs7.s4>>") &
+    trailer("<</Root 1 0 R>>")
+  try:
+    var r = openPdf(named)
+    doAssert false, "string came back: " & $r.load(PdfRef(num: 2))
+  except PdfUnsupportedError as error:
+    doAssert error.feature == "encryption", error.feature
 
 block positions:
   let pdf = obj(1, "(one)")
@@ -307,6 +380,17 @@ block soundFileIsNotScanned:
   for num in 0'i32 .. 6:
     discard r.load(PdfRef(num: num))
   doAssert not r.scanned
+
+block wordsInASoundFile:
+  # Those words in stream data are not an encryption dictionary, and a closed file
+  # is not scanned.
+  privateAccess(PdfReader)
+  let words = "<</Filter/Standard/V 1/R 2/O(o)/U(u)>> /Adobe.PubSec"
+  let body = Head & obj(1, Catalog) & obj(2, stream(words))
+  var held = openPdf(closed(body, {"1": Head.len, "2": body.find("2 0 obj")}))
+  doAssert held.load(PdfRef(num: 2)).streamData == words
+  doAssert held.notes.len == 0
+  doAssert not held.scanned
 
 block lineEndsChanged:
   # Every offset is wrong, and so is the length of the stream that holds a line end.
