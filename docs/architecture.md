@@ -145,3 +145,7 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5 and SHA-2 from checks
 ### Changing
 
 - `src/nimPDFio/edit/edit.nim` holds an opened file together with its changed and new objects.
+### Benchmark
+
+- `tools/bench.nim`: Linux benchmark for `nim bench [job substring]`, with results from qpdf, MuPDF and Callgrind when installed.
+- `tools/benchfiles.nim`: deterministic report, map and small-object PDF fixtures for the benchmark.
