@@ -9,6 +9,7 @@
 ##   emptyTexts
 ## - an object beyond a limit counts as null: entryBeyondLimit
 ## - a file without a catalog gives the rest: noCatalog
+## - a catalog beyond a limit is named by the object /Root refers to, not 0: noCatalog
 ## - the catalog is read before /Info: tableWithWrongNumbers
 ## - a header or /Version that is no version, and both notes: versions
 ## - the higher version counts: versions
@@ -295,7 +296,7 @@ block noCatalog:
     ["<</Type/Catalog/Pages 2 0 R" & long & ">>", NoPages, "<</Title(t)>>"],
     "<</Root 1 0 R/Info 3 0 R>>",
   )
-  doAssert large.read([note(nkCatalogMissing)], limits).title == "t"
+  doAssert large.read([note(nkCatalogMissing, 1)], limits).title == "t"
 
 block tableWithWrongNumbers:
   # /Info is object 1, which such a table calls free until the file is scanned.

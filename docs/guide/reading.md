@@ -262,7 +262,7 @@ What is absent or null adds no note. These are added to the reader's `notes`:
 | `nkInfoDate` | A date has its text only. |
 | `nkLangWrong` | The same as `nkInfoText`, for `/Lang`. |
 | `nkVersionWrong` | The header, for which the number is 0, or the catalog's `/Version` gives no version, so the other one counts. |
-| `nkCatalogMissing` | The file has no catalog, or one beyond a limit. `/Info` and the header are still read. |
+| `nkCatalogMissing` | The file has no usable `/Root`, noted under 0, or a catalog beyond a limit, noted under the object `/Root` names. `/Info` and the header are still read. |
 | `nkObjectUnreadable` | A damaged object, or one beyond a limit, counts as null. |
 
 ## The data of a stream

@@ -388,6 +388,7 @@ func parsePdfDate*(data: string): PdfDate =
 func formatPdfDate*(date: PdfDate): string =
   ## Writes D: and all fields through seconds. A known offset is written as
   ## Z for UTC or signed HH'mm' otherwise. Omits an absent offset.
+  ## Writes the year 0, which `parsePdfDate` refuses.
   ## Raises PdfValueError for invalid fields.
   let invalid = date.invalidField
   if invalid.len > 0:

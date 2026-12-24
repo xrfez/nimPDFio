@@ -37,9 +37,11 @@ func `$`*(version: PdfVersion): string =
   $version.major & "." & $version.minor
 
 func `<`*(a, b: PdfVersion): bool =
+  ## True when `a` is an older version than `b`.
   (a.major, a.minor) < (b.major, b.minor)
 
 func `<=`*(a, b: PdfVersion): bool =
+  ## True when `a` is `b` or an older version.
   (a.major, a.minor) <= (b.major, b.minor)
 
 proc entry(r: var PdfReader, dict: PdfDict, key: string, holder: int32): Entry =
@@ -98,11 +100,17 @@ proc readVersion(r: var PdfReader, catalog: PdfCatalog): PdfVersion =
   result = max(header.get(PdfVersion()), stated.get(PdfVersion()))
 
 proc findCatalog(r: var PdfReader): PdfCatalog =
-  ## Returns an empty catalog, with a note, for a file without a usable one.
+  ## Returns an empty catalog, with a note, for a file without a usable one. One that
+  ## `/Root` names and that is beyond a limit is noted under that object's number.
+  let root = r.trailer.getOrDefault("Root")
   try:
     result = r.catalog
-  except PdfSyntaxError, PdfLimitError:
+  except PdfSyntaxError:
     r.addNote(nkCatalogMissing)
+    result = PdfCatalog()
+  except PdfLimitError:
+    # Only a reference can lead to an object that is too large.
+    r.addNote(nkCatalogMissing, root.refVal.num)
     result = PdfCatalog()
 
 proc documentInfo*(r: var PdfReader): DocumentInfo =
@@ -114,7 +122,9 @@ proc documentInfo*(r: var PdfReader): DocumentInfo =
   ## month 13, is given as its text alone and never as another date. `parsePdfDate` in
   ## `nimPDFio/textstring` tells which spellings are read. All of this is noted, as are
   ## an `/Info` that is no dictionary, a version that is none, and a file without a
-  ## catalog, which has no language. What is absent or null is not noted.
+  ## catalog, which has no language. A catalog beyond a limit is noted under the object
+  ## `/Root` names; without a usable `/Root`, under 0. What is absent or null is not
+  ## noted.
   ##
   ## An object beyond a limit counts as null, with a note. Raises `PdfUnsupportedError`
   ## when an object it needs lies in an object stream with a filter that `decoded`

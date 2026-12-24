@@ -12,7 +12,8 @@
 ## bound consumes U+E000 after an unpaired high surrogate.
 ## Dropping signed-offset separator or minute checks accepts malformed dates.
 ## Leading blanks, ISO dates and years written as 19 and 100 first raised PdfSyntaxError,
-## and the year 0 did not. Removing a mark an ISO date needs, or the length that a year
+## and the year 0 did not. formatPdfDate writes the year 0, which parse refuses.
+## Removing a mark an ISO date needs, or the length that a year
 ## such as 19100 needs behind it, breaks otherSpellings or invalidDates.
 import std/[assertions, options, random, strutils, unicode]
 import nimPDFio/[limits, objects, textstring]
@@ -189,6 +190,9 @@ block dateShapes:
       doAssert date == expected
       doAssert parsePdfDate(formatPdfDate(date)) == date
   doAssert formatPdfDate(PdfDate(year: 9)) == "D:00090101000000"
+  doAssert formatPdfDate(PdfDate(year: 0)) == "D:00000101000000"
+  doAssertRaises PdfSyntaxError:
+    discard parsePdfDate(formatPdfDate(PdfDate(year: 0)))
   doAssert parsePdfDate("20000229").day == 29
   for (zone, minutes) in [
     ("Z", 0), ("+05'30'", 330), ("-00'45'", -45), ("+23'59", 1439)
