@@ -6,7 +6,7 @@ const MaxPdfDepth* = 64 ## Maximum supported container nesting.
 
 type
   PdfLimits* = object ## Bounds for reading PDF data. Sizes are in bytes.
-    maxDepth*: int = MaxPdfDepth ## Array and dictionary nesting.
+    maxDepth*: int = MaxPdfDepth ## Nesting of arrays, dictionaries and tagged values.
     maxNameBytes*: int = 1024 ## Decoded bytes in one name.
     maxStringBytes*: int = 16 * 1024 * 1024 ## Decoded bytes in one string.
     maxNumberBytes*: int = 512

@@ -13,8 +13,10 @@
 ## bits after them, clearing them, whole bytes: `bitStrings`; the tag of a part: `bitStrings`;
 ## content in a NULL: `nulls`; padded, cut, empty and large numbers: `objectIdentifiers`; each
 ## check of UTF-8, of ASCII and of two-byte characters: `texts`; each range, digit, bound and zone
-## of a time: `instants`; both orders of a SET, and that they hold from its first value on:
-## `strictSets`; each kind's strict form: the block of that kind; going into values, and damage
+## of a time: `instants`; the point of a strict fraction and its last digit: `instants`; the
+## OCTET STRING and the own tag as the tag of a part of a text or a time: `texts`, `instants`; both
+## orders of a SET, that they hold from its first value on, that values with different tags go by
+## tag and those that share one by their bytes, and the check when a SET ends: `strictSets`; each kind's strict form: the block of that kind; going into values, and damage
 ## inside: `nesting`, `strictAllThrough`.
 
 import std/[assertions, options, os, osproc, random, strutils, tempfiles, times]
@@ -313,6 +315,9 @@ block octetStrings:
     2, "expected universal tag 4, found universal tag 2", hex"24 03 02 01 41".read
   )
   refused(0, "expected universal tag 4, found universal tag 12", hex"0c 01 41".read)
+  refused(
+    2, "expected universal tag 4, found universal tag 12", hex"24 03 0c 01 41".read
+  )
 
 block nulls:
   doAssert hex"05 00".nullChecked and hex"05 00".strict
@@ -364,6 +369,19 @@ block texts:
   doAssert sign.read == "a@b*" and not sign.strict
   let parts = tlv(0x2c, hex"04 01 c3", hex"04 01 a4")
   doAssert parts.read == "ä" and not parts.strict
+  # Parts tagged as the string itself, at any depth, and among OCTET STRINGs.
+  for data in [
+    tlv(0x2c, hex"0c 02 41 42", hex"0c 00"),
+    endless(0x2c, hex"04 01 41", endless(0x2c, hex"0c 01 42")),
+  ]:
+    doAssert data.read == "AB" and not data.strict, data.toHex
+  refused(
+    2,
+    "expected universal tag 12, found universal tag 19",
+    tlv(0x2c, hex"13 01 41").read,
+  )
+  let hiddenParts = tlv(0xa2, hex"16 01 61", hex"04 01 62")
+  doAssert hiddenParts.only.readText(hiddenParts.bytes, DerIa5String) == "ab"
 
   for data in [
     hex"0c 01 ff", # No UTF-8 at all.
@@ -420,7 +438,13 @@ block instants:
   check(0x17, "2612241011+0000", "2026-12-24T10:11:00", false)
   check(0x17, "240229000000Z", "2024-02-29T00:00:00", true)
   check(0x18, "20500101000000Z", "2050-01-01T00:00:00", true)
-  check(0x18, "20261224101112.5Z", "2026-12-24T10:11:12.500000000", false)
+  check(0x18, "20261224101112.5Z", "2026-12-24T10:11:12.500000000", true)
+  check(0x18, "20261224101112.05Z", "2026-12-24T10:11:12.050000000", true)
+  check(0x18, "20261224101112.0000000001Z", "2026-12-24T10:11:12", true)
+  check(0x18, "20261224101112.50Z", "2026-12-24T10:11:12.500000000", false)
+  check(0x18, "20261224101112.0Z", "2026-12-24T10:11:12", false)
+  check(0x18, "20261224101112,5Z", "2026-12-24T10:11:12.500000000", false)
+  check(0x18, "20261224101112.5+0000", "2026-12-24T10:11:12.500000000", false)
   check(0x18, "20261224101112,1234567899Z", "2026-12-24T10:11:12.123456789", false)
   check(0x18, "2026122410Z", "2026-12-24T10:00:00", false)
   check(0x18, "202612241011+01", "2026-12-24T09:11:00", false)
@@ -457,6 +481,12 @@ block instants:
     refused(0, "a damaged time", data.read)
     doAssert not data.strict, written
   refused(0, "expected a time, found universal tag 19", hex"13 01 41".read)
+  for (lead, written) in {0x17: "261224101112Z", 0x18: "20261224101112Z"}:
+    let (start, rest) = (written[0 .. 5], written[6 .. ^1])
+    for partLead in [lead, 0x04]:
+      let data = tlv(lead or 0x20, tlv(partLead, start), tlv(partLead, rest))
+      doAssert data.read.startsWith("2026-12-24T10:11:12"), data.toHex
+      doAssert not data.strict, data.toHex
   let hidden = tlv(0x80, "20261224101112Z")
   doAssert hidden.only.readTime(hidden.bytes, DerGeneralizedTime).toUnix == 1_798_107_072
 
@@ -468,9 +498,14 @@ block strictSets:
   doAssert not tlv(0x30, tlv(0x31, two, one)).strict
   # The shorter one first, since its length sorts first.
   doAssert tlv(0x31, hex"04 01 ff", hex"04 02 00 00").strict
-  # By tag the constructed [0] comes first, by bytes the plain [1].
+  # By tag the constructed [0] comes first, by bytes the plain [1]. Different tags go by tag.
   doAssert tlv(0x31, hex"a0 00", hex"81 00").strict
-  doAssert tlv(0x31, hex"81 00", hex"a0 00").strict
+  doAssert not tlv(0x31, hex"81 00", hex"a0 00").strict
+  doAssert not tlv(0x31, hex"14 01 41", hex"30 00", hex"02 01 01").strict
+  doAssert not tlv(0x30, tlv(0x31, hex"81 00", hex"a0 00"), one).strict
+  # A tag that comes twice makes it a SET OF, which goes by bytes.
+  doAssert tlv(0x31, hex"81 00", hex"a0 00", hex"a0 00").strict
+  doAssert not tlv(0x31, hex"a0 00", hex"a0 00", hex"81 00").strict
   doAssert not tlv(0x31, hex"a0 00", hex"81 00", hex"81 00").strict
   doAssert not tlv(0x31, hex"81 00", hex"a0 00", hex"82 00").strict
 
