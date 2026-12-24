@@ -29,6 +29,16 @@ const
   EndlessRegion =
     "00000005 26 00 01 ffffffff 00000010 00000008 0000000000000000 04" &
     "0c 02ff d249e75759f7c52dd8ec7fffac 00000006"
+  # The flags of a symbol dictionary, its moved pixels, the counts of symbols and the data.
+  KeptDictionary = # 4 symbols and their contexts
+    "00000001 00 00 01 0000001e 0600 03ff 00000004 00000004" &
+    "554b5c3e0e2c86dff5c47b6f5b1bd583ffac"
+  GoingDictionary = # 2 symbols and 2 of the one before, with its contexts
+    "00000002 00 20 01 01 00000019 0500 03ff 00000004 00000002" &
+    "66b9c9bfebff711586593fffac"
+  MovedDictionary = # 2 symbols and a count that is mended
+    "00000003 00 00 01 0000001f 0000 fafefdff02fefefe 00000009 00000002" &
+    "66b3d14cb2bbff80c11f39ffac"
 
 func seed(globalsHex, pageHex: string): string =
   ## The length of the globals, the globals and the page.
@@ -36,21 +46,24 @@ func seed(globalsHex, pageHex: string): string =
   result = char(globals.len) & globals & parseHexStr(pageHex.replace(" ", ""))
 
 proc jbig2Seeds*(): seq[string] =
-  ## Pictures with every kind of segment that is read, whole and cut, and one that is
-  ## refused.
+  ## Pictures with every kind of segment that is read, whole and cut, two globals that lack
+  ## something, and one picture that is refused.
   result = @[
     seed("", Page),
     seed("", Page & Page & Ends),
     seed("", TallPage & StripeEnd & Ends),
     seed("", WidePage & LongCount),
-    seed(TallPage & LongCount, StripeEnd),
+    seed(TallPage & LongCount, TallPage & StripeEnd),
     seed(LongCount, FileHeader.toHex & Page),
     seed("", Page & Mmr),
     seed("", Page & Region),
     seed("", Page & Region & MovedRegion & Ends),
     seed("", TallPage & EndlessRegion & MovedRegion),
-    seed(TallPage, EndlessRegion & StripeEnd & Ends),
+    seed("", TallPage & EndlessRegion & StripeEnd & Ends),
     seed("", Page & Region[0 ..< ^12]),
+    seed(KeptDictionary, Page & GoingDictionary & Region),
+    seed(KeptDictionary & GoingDictionary & MovedDictionary, Page & Ends),
+    seed(GoingDictionary & Region, Page & MovedDictionary & KeptDictionary[0 ..< ^4]),
   ]
 
 proc decoded(
