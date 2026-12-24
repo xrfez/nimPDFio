@@ -1,4 +1,7 @@
 ## Converts PDF text strings and reads and writes PDF calendar dates.
+
+include ./buildmode
+
 import std/[options, parseutils, strutils, unicode]
 import ./[limits, objects]
 

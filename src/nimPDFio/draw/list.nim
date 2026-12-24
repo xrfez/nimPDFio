@@ -1,6 +1,9 @@
 ## A page in paint order. Each item carries its paint, bounds, clip and visibility.
 ## Only a group spans multiple items. Paths and glyph outlines share geometry pools.
 ## Text is kept as runs of placed glyphs, with the meaning of each code beside its shape.
+
+include ../buildmode
+
 import ../[geometry, layerid]
 import ../fonts/codes
 from ../fonts/cmap import CmapCode

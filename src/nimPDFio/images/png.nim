@@ -1,6 +1,8 @@
 ## Takes PNG files apart. The packed rows of most can stand in a PDF as they are;
 ## those of the others are unpacked to pixels and alpha of 8 bits.
 
+include ../buildmode
+
 import std/strutils
 from std/strbasics import add
 import ../objects

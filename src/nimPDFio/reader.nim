@@ -1,5 +1,7 @@
 ## Opens a PDF file held in memory and loads its objects one at a time.
 
+include ./buildmode
+
 import std/[algorithm, hashes, options, sets, strutils, tables]
 import ./[fileend, lexer, limits, objects, parser, repair, streamdata, xref]
 import ./read/[objectstream, protection, unpack]

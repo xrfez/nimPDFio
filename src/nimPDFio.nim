@@ -3,7 +3,9 @@
 ## in memory and opens no file.
 ##
 ## `openPdf` starts reading, `initPdfDocument` starts writing.
+## Build with the C or C++ backend and ORC, ARC, or Atomic ARC.
 
+include nimPDFio/buildmode
 import nimPDFio/[objects, serialize, filewriter, document, stdfonts, content]
 import nimPDFio/write/[fontface, image, layer]
 import nimPDFio/[filters, limits, mapposition, reader]

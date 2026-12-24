@@ -1,6 +1,8 @@
 ## Lists the layers of a file, which PDF calls optional content groups, and tells what a
 ## choice of them shows.
 
+include ../buildmode
+
 import std/[deques, hashes, sets, tables]
 import ../[layerid, limits, objects, reader, textstring]
 import ./[catalog, pages]

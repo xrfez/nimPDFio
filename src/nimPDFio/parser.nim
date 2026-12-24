@@ -1,5 +1,7 @@
 ## Parses one PDF object from bytes.
 
+include ./buildmode
+
 import ./[lexer, limits, objects]
 
 type

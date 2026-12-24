@@ -1,5 +1,7 @@
 ## Finds the pages of a file and reads their boxes, rotation, unit and resources.
 
+include ../buildmode
+
 import std/[math, options, sequtils, sets, tables]
 import ../[limits, objects, reader]
 import ./catalog

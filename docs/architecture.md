@@ -28,6 +28,7 @@ or names a file that is gone.
 
 ### Shared
 
+- `src/nimPDFio/buildmode.nim` checks the compiler configuration.
 - `src/nimPDFio/objects.nim` defines PDF values, references and the base errors. It imports no library module.
 - `src/nimPDFio/limits.nim` defines the limits a caller sets and the errors raised past them.
 - `src/nimPDFio/fileend.nim` defines what an update must know of the file it stands behind.

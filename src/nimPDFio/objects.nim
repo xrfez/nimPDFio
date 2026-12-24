@@ -1,5 +1,7 @@
 ## Value types shared by the PDF reader and writer.
 
+include ./buildmode
+
 import std/[algorithm, sequtils]
 
 type

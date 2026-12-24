@@ -1,5 +1,7 @@
 ## Builds a PDF in chunks with a classic cross-reference table.
 
+include ./buildmode
+
 import std/options
 from std/strutils import toHex
 import ./objects
