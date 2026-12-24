@@ -13,13 +13,17 @@
 ## a frame header accepted ("nothing_to_show"), and with the "no picture" refusal
 ## gone as well a DivByZeroDefect (the sweep of damaged streams). With "JPG: " for "JPEG: "
 ## in the message, the arithmetic_coding case failed.
-## The rows of a damaged picture counted like those of a cut one ("decodedRows 40"), all
-## rows counted in a cut one ("decodedRows 48"), the size check against the data taken out
-## (the picture was accepted), moved behind the allocation ("memory was taken") or set to
-## 256 or 1024 pixels a byte, either limit of the JPEG decoder left at its default ("exceeds
-## the configured limit"), its output left at its default ("samples differ"). With a
-## decoder that ends a scan at damage "the rows below the damage differ"; with one that has
-## no standard Huffman tables "a table used by the image was never defined".
+## The rows of a damaged picture: all of them ("grey_64x48_q75 broken at 0.0: decodedRows
+## 48"), counted like those of a cut one ("grey_64x48_rst3: decodedRows 40", and 16 in
+## damage_in_two_places), the search for a good pixel without its end ("index -1"), not kept
+## to the height ("enc_prog_420_7x3 with 17 at 165"), or with the decoder's limit on blocks
+## ("dsDamaged, decodedRows 0"). All rows counted in a cut one ("decodedRows 48"), the size
+## check against the data taken out (the picture was accepted), moved behind the allocation
+## ("memory was taken") or set to 256 or 1024 pixels a byte, either limit of the JPEG decoder
+## left at its default ("exceeds the configured limit"), its output left at its default
+## ("samples differ"). With a decoder that ends a scan at damage "the rows
+## below the damage differ"; with one that has no standard Huffman tables "a
+## table used by the image was never defined".
 ##
 ## JPEG pictures as PDF image samples (`nimPDFio/images/dct`): every stream of
 ## tests/data/jpeg against its stored samples, /ColorTransform against the Adobe
@@ -31,10 +35,11 @@
 ## RGB, NAME.stored the samples of the others as the file stores them (YCCK as CMYK);
 ## two three-component pictures also have a .stored file, for /ColorTransform 0.
 
-import std/[assertions, options, os, strutils]
+import std/[assertions, options, os, sequtils, strutils]
 import nimJPEGio
 import nimPDFio/[limits, objects]
 import nimPDFio/images/[dct, raw]
+import nimPDFio/paint/[color, images]
 
 const
   Dir = currentSourcePath().parentDir / "data" / "jpeg"
@@ -158,6 +163,30 @@ proc withoutIntervals(data: seq[byte], lost: Slice[int]): seq[byte] =
       stop = result.markerAt(byte(0xD0 + n), first)
     doAssert stop > first
     result = result[0 ..< first] & result[stop ..^ 1]
+
+proc broken(data: seq[byte], part: float): seq[byte] =
+  ## The stream with a restart marker at `part` of the way through its first scan, where
+  ## none is due. That is damage, and without a restart interval the rest of the scan is lost.
+  result = data
+  let
+    sos = data.markerAt(0xDA) + 2
+    first = sos + int(data[sos]) * 256 + int(data[sos + 1])
+  var stop = first
+  while data[stop] != 0xFF or data[stop + 1] == 0:
+    inc stop
+  let at = first + int(float(stop - first) * part)
+  result[at] = 0xFF
+  result[at + 1] = 0xD0
+
+proc rowsByAlpha(data: seq[byte], width, height: int): int =
+  ## The rows down to the last good pixel: the decoder leaves alpha 0 where it decoded
+  ## nothing, at full size.
+  var pixels = newSeq[byte](width * height * 4)
+  result = 0
+  discard decodeJpeg(data, pixels, JpegOptions(output: joRgba))
+  for i in countup(3, pixels.high, 4):
+    if pixels[i] == 255:
+      result = i div (width * 4) + 1
 
 block every_fixture_matches_its_samples:
   var seen: set[byte]
@@ -441,8 +470,54 @@ block damage_in_the_middle_keeps_the_lower_rows:
       name & ": the rows below the damage differ"
     doAssert hole.count('\0') == hole.len, name & ": samples in the gap"
 
+block damage_without_restart_markers_ends_the_rows:
+  for (name, rows) in [
+    ("grey_64x48_q75", 24),
+    ("rgb_64x48_q95", 24),
+    ("ycc420_64x48_q75", 32),
+    ("cmyk_32x24_q90", 16),
+    ("progressive_64x48", 32),
+    ("progressive_grey_64x48", 24),
+    ("progressive_cmyk_32x24", 16),
+  ]:
+    for (part, expected) in [(0.0, 0), (0.5, rows)]:
+      let
+        data = fixture(name).broken(part)
+        image = decode(data)
+        what = name & " broken at " & $part
+        stop = image.decodedRows * image.width * image.components
+        painted = image.decodeImage(
+          case image.components
+          of 1: DeviceGray
+          of 3: DeviceRgb
+          else: DeviceCmyk
+          ,
+          [],
+          [],
+          NoLimit,
+        )
+        paintedStop = image.decodedRows * image.width * int(painted.channels)
+      doAssert image.status == dsDamaged, what & ": " & $image.status
+      doAssert image.decodedRows == expected,
+        what & ": decodedRows " & $image.decodedRows
+      doAssert rowsByAlpha(data, image.width, image.height) == expected, what
+      # nothing was decoded below, and a painter does not take the zero samples for black
+      doAssert image.samples[stop ..^ 1].count('\0') == image.samples.len - stop, what
+      doAssert imSamples in painted.mends, what
+      doAssert painted.pixels[paintedStop ..^ 1].allIt(it == 255),
+        what & ": the rows below are painted"
+
+block damage_in_two_places:
+  # Intervals 1 and 2 of two MCUs are lost, and all from 4 on: only 4 MCUs are good, and the
+  # last of them ends the second of three rows of MCUs.
+  let
+    whole = fixture("ycc420_64x48_rst2")
+    data = whole.withoutIntervals(1 .. 2)
+    image = decode(data[0 ..< data.markerAt(0xD3)])
+  doAssert image.status == dsDamaged, $image.status
+  doAssert image.decodedRows == 32, "decodedRows " & $image.decodedRows
+
 block a_cut_ends_where_the_data_ends:
-  # The decoder leaves alpha 0 where it decoded nothing, which tells the rows that it has.
   for name in [
     "grey_64x48_rst3", "ycc420_64x48_rst2", "enc_420_nonint_35x19",
     "progressive_420_64x48_rst2", "enc_prog_v4_9x41", "progressive_cmyk_32x24",
@@ -454,13 +529,7 @@ block a_cut_ends_where_the_data_ends:
         cut = data[0 ..< at]
         image = decode(cut)
         what = name & " cut at " & $at
-      var
-        pixels = newSeq[byte](image.width * image.height * 4)
-        rows = 0
-      discard decodeJpeg(cut, pixels, JpegOptions(output: joRgba))
-      for i in countup(3, pixels.high, 4):
-        if pixels[i] == 255:
-          rows = i div (image.width * 4) + 1
+        rows = rowsByAlpha(cut, image.width, image.height)
       doAssert image.status == dsCut, what & ": " & $image.status
       doAssert image.decodedRows == rows,
         what & ": decodedRows " & $image.decodedRows & ", not " & $rows
@@ -586,3 +655,13 @@ block only_the_callers_limit_counts:
     doAssert false, "a picture without a quantisation table was decoded"
   except PdfError as e:
     doAssert e.msg == "JPEG: a table used by the image was never defined", e.msg
+
+block damage_in_a_picture_past_the_decoders_limits:
+  # As large as above, with its quantisation table: more blocks than the JPEG decoder takes
+  # at a reduced size, where the good rows are looked for. The good blocks are in the first row.
+  const Side = 1 shl 14
+  var data = fixture("grey_64x48_q75").broken(0.5).sized(Side, Side + 1)
+  data.setLen(Side * (Side + 1) div 512)
+  let image = jpegDecode(data, none(int), Side * (Side + 1))
+  doAssert image.status == dsDamaged and image.decodedRows == 8,
+    $image.status & ", decodedRows " & $image.decodedRows

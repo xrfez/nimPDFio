@@ -87,19 +87,37 @@ proc checkData(info: JpegInfo, dataLen: int) =
         " bytes of data",
     )
 
-func decodedRows(res: JpegResult): int =
+func rowsOfCut(res: JpegResult): int =
   ## The rows of a cut picture down to the last row of MCUs that has a decoded one: a
-  ## cut leaves the first MCUs in reading order, in a progressive picture too. After
-  ## damage the good MCUs can lie anywhere, and only their number is known, so all rows
-  ## count.
-  result = res.info.height
-  if res.status == jsTruncated:
-    var hMax, vMax = 1
-    for i in 0 ..< res.info.components:
-      hMax = max(hMax, res.info.hSamp[i])
-      vMax = max(vMax, res.info.vSamp[i])
-    let perRow = (res.info.width + 8 * hMax - 1) div (8 * hMax)
-    result = min(result, (res.mcus + perRow - 1) div perRow * 8 * vMax)
+  ## cut leaves the first MCUs in reading order, in a progressive picture too.
+  var hMax, vMax = 1
+  for i in 0 ..< res.info.components:
+    hMax = max(hMax, res.info.hSamp[i])
+    vMax = max(vMax, res.info.vSamp[i])
+  let perRow = (res.info.width + 8 * hMax - 1) div (8 * hMax)
+  result = min(res.info.height, (res.mcus + perRow - 1) div perRow * 8 * vMax)
+
+proc rowsOfDamaged(src: openArray[byte], info: JpegInfo): int =
+  ## The rows of a damaged picture down to the last row of MCUs that has a decoded one, 0
+  ## when none has. The good MCUs can lie anywhere, and only the alpha of `joRgba` tells
+  ## them from filled ones: 255 against 0.
+  ##
+  ## This costs a second decode of `src`, without the full transform: at an eighth of the
+  ## size a block is one pixel of 4 bytes, and an MCU is good or not as at full size. A
+  ## progressive stream takes its memory for coefficients again.
+  let opts = JpegOptions(
+    output: joRgba,
+    scale: jscEighth,
+    maxSamples: high(int), # the full decode took more
+    maxSourceBlocks: high(int),
+  )
+  var pixels = newSeq[byte](outputSize(info, opts))
+  discard decodeJpeg(src, pixels, opts)
+  var last = pixels.high # the alpha of the last good pixel, below 0 without one
+  while last >= 0 and pixels[last] != 255:
+    dec last, 4
+  let rowBytes = 4 * outputWidth(info, jscEighth)
+  result = min(info.height, (last + rowBytes) div rowBytes * 8)
 
 proc jpegDecode*(
     src: openArray[byte], colorTransform: Option[int], maxPixels: Natural
@@ -109,8 +127,9 @@ proc jpegDecode*(
   ## goes, with zero samples where nothing was decoded; see `RawImage.status`.
   ## A file cut before anything was decoded is `dsCut` with no decoded rows.
   ## Decoding goes on after damage at the next restart marker, so in a `dsDamaged`
-  ## picture the zero samples can lie anywhere, and `decodedRows` is the height. Without
-  ## restart markers the rest of the scan is lost.
+  ## picture zero samples can also lie above `decodedRows`, which ends with the last
+  ## rows that were decoded. Without restart markers the rest of the scan is lost.
+  ## Finding those rows decodes a damaged stream a second time, at an eighth of the size.
   ##
   ## A stream without Huffman tables, as webcams write it, is read with the standard
   ## ones, unless it is progressive.
@@ -162,4 +181,11 @@ proc jpegDecode*(
     of jsOk: dsWhole
     of jsTruncated: dsCut
     else: dsDamaged
-  result.decodedRows = decodedRows(res)
+  result.decodedRows =
+    case result.status
+    of dsWhole:
+      head.height
+    of dsCut:
+      rowsOfCut(res)
+    of dsDamaged:
+      rowsOfDamaged(src, head)
