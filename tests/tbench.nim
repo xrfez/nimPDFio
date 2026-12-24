@@ -1,4 +1,5 @@
 ## Holds the files of `nim bench` to what their names say, and its choice of the fastest run.
+## Not on Windows: benchmark paths and command stubs require POSIX paths and `/bin/sh`.
 ## No time is measured here: the runs of the race are numbers written below.
 ##
 ## Seen to fail with the thing named broken in tools/:

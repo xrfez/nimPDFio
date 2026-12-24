@@ -354,7 +354,7 @@ proc benchmark(word: string) =
     echo "Fixtures and Callgrind profiles in ", dir
     let versions = partnerVersions(exes)
     if versions.len > 0:
-      echo "Versions, asked once: ", versions.join("; ")
+      echo "Versions: ", versions.join("; ")
     showLaunches(exes)
     var rows = order.mapIt(initRow(it, dir, exes))
     for row in rows.mitems:
