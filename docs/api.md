@@ -143,7 +143,7 @@ proc text(c: var Content; x, y: float64; font: FontFace; size: float64;
           s: string)
 ```
 
-Draws one line of UTF-8 text in the fill colour with baseline at (x, y), in the letters of a font file. `addPage` takes the font along, and `finish` writes it into the file once, with only the letters used, so that every viewer shows them and the text can be searched and copied. Two characters that the font draws with one glyph, such as the space and U+00A0, are both copied as the lower one. An empty text draws nothing.
+Draws one line of UTF-8 text in the fill colour with baseline at (x, y), in the letters of a font file. `addPage` takes the font along, and `finish` writes it into the file once, with only the letters used, so that every viewer shows them and the text can be searched and copied. Characters that the font draws with one glyph, such as the space and U+00A0, are each copied as themselves. An empty text draws nothing.
 
 Each letter stands for itself, from left to right, as `textWidth` measures it. Whether the font may be put into documents is not judged: see `embedding`.
 

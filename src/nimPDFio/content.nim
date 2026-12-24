@@ -34,6 +34,8 @@ type
   FaceGlyph* = object ## A glyph that a page shows of one of its font files.
     face*: int ## The place of the font in `faces`.
     glyph*: uint16
+    rank*: int32
+      ## The place of the character among those that the font draws with this glyph.
 
   Content* = object
     ## A page's uncompressed operators and the fonts, opacity pairs and pictures
@@ -120,8 +122,18 @@ func faces*(c: Content): lent seq[FontFace] {.inline.} =
   c.faces.items
 
 func faceGlyphs*(c: Content): lent seq[FaceGlyph] {.inline.} =
-  ## Borrows the distinct glyphs shown of the fonts in `faces`, in order of first use.
+  ## Borrows the distinct glyphs shown of the fonts in `faces`, in order of first use. A
+  ## glyph shown for two characters is there for each.
   c.glyphs.items
+
+func addFaceName*(dst: var string, shown: FaceGlyph) =
+  ## Appends the name by which a page selects the font for a glyph: F1 for the first of
+  ## `faces`, and F1T1, F1T2 for the further characters that share a glyph in it.
+  dst.add 'F'
+  dst.addInt shown.face + 1
+  if shown.rank > 0:
+    dst.add 'T'
+    dst.addInt shown.rank
 
 func opacities*(c: Content): lent seq[Opacity] {.inline.} =
   ## Borrows the distinct opacity pairs in stream order, starting with GS1.
@@ -270,6 +282,10 @@ proc addExact(dst: var string, n: float64, name: string) =
       if digits[i] != '.':
         dst.add digits[i]
 
+template checkPoint(x, y: float64, name: string) =
+  checkNumber(x, "x of " & name, -1e12, 1e12)
+  checkNumber(y, "y of " & name, -1e12, 1e12)
+
 template addPoint(dst: var string, x, y: float64, name: string) =
   dst.addNumber(x, "x of " & name)
   dst.addNumber(y, "y of " & name)
@@ -320,8 +336,8 @@ proc text*(c: var Content, x, y: float64, font: FontFace, size: float64, s: stri
   ## Draws one line of UTF-8 text in the fill colour with baseline at (x, y), in the letters
   ## of a font file. `addPage` takes the font along, and `finish` writes it into the file
   ## once, with only the letters used, so that every viewer shows them and the text can be
-  ## searched and copied. Two characters that the font draws with one glyph, such as the
-  ## space and U+00A0, are both copied as the lower one. An empty text draws nothing.
+  ## searched and copied. Characters that the font draws with one glyph, such as the space
+  ## and U+00A0, are each copied as themselves. An empty text draws nothing.
   ##
   ## Each letter stands for itself, from left to right, as `textWidth` measures it. Whether
   ## the font may be put into documents is not judged: see `embedding`.
@@ -335,17 +351,25 @@ proc text*(c: var Content, x, y: float64, font: FontFace, size: float64, s: stri
   checkSize(size)
   let before = c.mark
   try:
-    let face = c.faces.numberOf(font)
-    c.stream.add "BT /F"
-    c.stream.addInt face
-    c.stream.add ' '
-    c.stream.addNumber(size, "font size")
-    c.stream.add "Tf "
-    c.stream.addPoint(x, y, "the text")
-    c.stream.add "Td <"
-    for glyph in font.glyphs(s):
+    # An empty text writes no numbers, but bad ones are refused for it too.
+    checkPoint(x, y, "the text")
+    let face = c.faces.numberOf(font) - 1
+    var rank = -1'i32
+    for (glyph, itsRank) in font.rankedGlyphs(s):
+      let shown = FaceGlyph(face: face, glyph: uint16(glyph), rank: itsRank)
+      if itsRank != rank:
+        c.stream.add(if rank < 0: "BT /" else: "> Tj /")
+        c.stream.addFaceName(shown)
+        c.stream.add ' '
+        c.stream.addNumber(size, "font size")
+        c.stream.add "Tf "
+        if rank < 0:
+          c.stream.addPoint(x, y, "the text")
+          c.stream.add "Td "
+        c.stream.add '<'
+        rank = itsRank
       c.stream.addHexCode(glyph)
-      discard c.glyphs.numberOf(FaceGlyph(face: face - 1, glyph: uint16(glyph)))
+      discard c.glyphs.numberOf(shown)
     c.stream.add "> Tj ET\n"
     if s.len == 0:
       c.rewind(before)

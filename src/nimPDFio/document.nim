@@ -1,6 +1,6 @@
 ## Writes a PDF one page at a time from drawing operations or raw streams.
 
-import std/[options, strutils, tables, times, unicode]
+import std/[algorithm, options, sequtils, strutils, tables, times, unicode]
 import ./[objects, filewriter, stdfonts, content, textstring]
 import ./images/png
 import ./write/[fontface, fontobjects, image]
@@ -20,6 +20,9 @@ type
     kids: seq[PdfObject]
     count: int
 
+  RankUses = OrderedTable[int32, FontUse]
+    # The font objects of one font file, by the rank of the characters that they copy as.
+
   PdfDocument* = object
     ## Owns a file writer, shared resource references and one unfinished page
     ## tree node per level.
@@ -28,7 +31,7 @@ type
     writer: PdfWriter
     info: PdfRef
     fonts: array[StandardFont, PdfRef]
-    faces: OrderedTable[FontFace, FontUse] # Written by `finish`, in order of first use.
+    faces: OrderedTable[FontFace, RankUses] # Written by `finish`, in order of first use.
     states: Table[Opacity, PdfRef]
     images: Table[ImageHandle, PdfRef]
     levels: seq[PageNode]
@@ -180,6 +183,14 @@ proc fontObject(d: var PdfDocument, font: StandardFont): PdfRef =
     dict["Encoding"] = toPdf(PdfName("WinAnsiEncoding"))
   result = d.writer.add(toPdf(dict))
 
+proc faceObject(d: var PdfDocument, font: FontFace, shown: FaceGlyph): PdfRef =
+  ## Notes that a page shows a glyph of a font file, and gives the font object to show it
+  ## with. The object is reserved when a page first shows a character of that rank.
+  if shown.rank notin d.faces.mgetOrPut(font, RankUses()):
+    d.faces[font][shown.rank] = initFontUse(d.writer.reserve())
+  d.faces[font][shown.rank].incl shown.glyph
+  result = d.faces[font][shown.rank].id
+
 proc fontResources(d: var PdfDocument, page: Content): PdfDict =
   ## Names the page's fonts, and notes which letters of the font files it shows.
   result = PdfDict()
@@ -187,12 +198,10 @@ proc fontResources(d: var PdfDocument, page: Content): PdfDict =
     if d.fonts[font].num == 0:
       d.fonts[font] = d.fontObject(font)
     result[$font] = toPdf(d.fonts[font])
-  for i, face in page.faces:
-    if face notin d.faces:
-      d.faces[face] = initFontUse(face, d.writer.reserve())
-    result["F" & $(i + 1)] = toPdf(d.faces[face].id)
   for shown in page.faceGlyphs:
-    d.faces[page.faces[shown.face]].incl shown.glyph
+    var name = ""
+    name.addFaceName(shown)
+    result[name] = toPdf(d.faceObject(page.faces[shown.face], shown))
 
 proc imageResources(d: PdfDocument, used: openArray[ImageHandle]): PdfDict =
   result = PdfDict()
@@ -391,9 +400,18 @@ proc take*(d: var PdfDocument): string {.inline.} =
   ## last chunk returned after `finish`.
   d.writer.take()
 
-proc writeFont(w: var PdfWriter, font: FontFace, use: FontUse, compressionLevel: int) =
+func glyphs(uses: RankUses): seq[uint16] =
+  ## The glyphs that a font file needs for all its font objects, in ascending order.
+  result = @[]
+  for use in uses.values:
+    result.add use.glyphs
+  result = result.sorted.deduplicate(isSorted = true)
+
+proc writeFont(
+    w: var PdfWriter, font: FontFace, uses: RankUses, compressionLevel: int
+) =
   ## Writes a font file with the letters used, and the objects that describe it.
-  let glyphs = use.glyphs
+  let glyphs = uses.glyphs
   let file = font.fontFile(glyphs)
   let name = font.subsetName(file)
   var dict = PdfDict()
@@ -402,10 +420,11 @@ proc writeFont(w: var PdfWriter, font: FontFace, use: FontUse, compressionLevel:
     program = w.add(packedStream(dict, file, compressionLevel, picture = false))
     descriptor = w.add(font.fontDescriptor(name, program))
     descendant = w.add(font.cidFont(glyphs, name, descriptor))
-    map = packedStream(
-      PdfDict(), font.unicodeMap(glyphs), compressionLevel, picture = false
+  for rank, use in uses:
+    let map = packedStream(
+      PdfDict(), font.unicodeMap(use.glyphs, rank), compressionLevel, picture = false
     )
-  w.put(use.id, compositeFont(name, descendant, w.add(map)))
+    w.put(use.id, compositeFont(name, descendant, w.add(map)))
 
 proc finish*(d: var PdfDocument) =
   ## Writes the font files that pages use, each once with only the letters shown, then the
@@ -416,8 +435,8 @@ proc finish*(d: var PdfDocument) =
   d.writer.requireOpen()
   if d.levels.len == 0:
     raise newException(PdfValueError, "PDF document has no pages")
-  for font, use in d.faces:
-    d.writer.writeFont(font, use, d.compressionLevel)
+  for font, uses in d.faces:
+    d.writer.writeFont(font, uses, d.compressionLevel)
   let catalog = d.writer.reserve()
   # Attaching a last child can grow the tree, so recheck the height each time.
   var level = 0

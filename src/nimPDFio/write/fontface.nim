@@ -3,7 +3,7 @@
 ##
 ## A `FontFace` is read whole when it is made. After that only a text or a size is refused.
 
-import std/[atomics, options, sequtils, strutils]
+import std/[algorithm, atomics, options, sequtils, strutils]
 from std/unicode import Rune, `==`, fastRuneAt, size, validateUtf8
 import ../[limits, objects, stdfonts]
 import ../fonts/[glyf, sfnt, sfntcmap, ttsubset]
@@ -60,8 +60,11 @@ type
       ## For each 256 characters, which block of `glyphs` has theirs. Block 0 has none.
     glyphs: seq[uint16]
       ## The glyph of each character that can be written, 0 for one that cannot.
-    lowest: seq[Rune]
-      ## For each glyph the lowest character it writes, U+0000 when it writes none.
+    byGlyph: seq[Rune]
+      ## The characters that can be written, glyph after glyph, ascending within each. The
+      ## place among those of its glyph is the rank of a character.
+    starts: seq[int32]
+      ## For each glyph where its characters start in `byGlyph`, and then where the last end.
 
   SharedFace = object
     otherOwners: Atomic[int] ## Handles besides one.
@@ -173,13 +176,50 @@ func glyphOf(face: FaceData, r: Rune): int {.inline.} =
   let blockStart = int(face.blocks[int(r) div BlockSize]) * BlockSize
   result = int(face.glyphs[blockStart + int(r) mod BlockSize])
 
+iterator written(face: FaceData): tuple[r: Rune, glyph: int] =
+  ## Yields the characters that can be written, in ascending order, with their glyphs.
+  for page, number in face.blocks:
+    if number != 0:
+      for code in page * BlockSize ..< (page + 1) * BlockSize:
+        let glyph = face.glyphOf(Rune(code))
+        if glyph != 0:
+          yield (Rune(code), glyph)
+
+func rankCharacters(face: var FaceData, glyphCount: int) =
+  ## Fills `byGlyph` by counting, since a font may give one glyph a million characters.
+  face.starts = newSeq[int32](glyphCount + 1)
+  for (_, glyph) in face.written:
+    inc face.starts[glyph + 1]
+  for glyph in 1 .. glyphCount:
+    face.starts[glyph] += face.starts[glyph - 1]
+  face.byGlyph = newSeq[Rune](face.starts[glyphCount])
+  var next = face.starts
+  for (r, glyph) in face.written:
+    face.byGlyph[next[glyph]] = r
+    inc next[glyph]
+
+func rankOf(face: FaceData, r: Rune, glyph: int): int32 {.inline.} =
+  ## The rank of a character among those that its glyph writes, 0 for the lowest.
+  let first = face.starts[glyph]
+  if face.byGlyph[first] == r:
+    result = 0 # Nearly every letter of a text. The search alone made drawing 12% slower.
+  else:
+    let last = face.starts[glyph + 1] - 1
+    result = int32(
+      face.byGlyph.toOpenArray(first, last).lowerBound(
+        r,
+        func (a, b: Rune): int =
+          cmp(int(a), int(b)),
+      )
+    )
+
 proc readFace(data: sink string, index: int): FaceData =
   ## Does all that can fail, before there is a handle.
   var font = parseSfnt(data, MaxGlyphs, index)
   if not font.everyWidth:
     raise syntaxError(0, "font without the widths of all its glyphs")
   let sound = font.soundGlyphs()
-  result = FaceData(glyphs: newSeq[uint16](BlockSize), lowest: newSeq[Rune](sound.len))
+  result = FaceData(glyphs: newSeq[uint16](BlockSize))
   var writable, hasDamage = false
   for (r, glyph) in font.characters:
     if not sound[glyph]:
@@ -187,14 +227,13 @@ proc readFace(data: sink string, index: int): FaceData =
     elif not (r.isControl or r.isIn(RightToLeft) or r.isIn(Joining)):
       writable = true
       result.setGlyph(r, glyph)
-      if result.lowest[glyph] == Rune(0): # Characters come in ascending order.
-        result.lowest[glyph] = r
   # A Unicode table is kept whatever it lists. Letters this build does not write are refused
   # by name when the text is measured. Only a font with no such table is refused here.
   if not writable and (hasDamage or "cmap" in font.damagedTables):
     raise syntaxError(0, "font without a sound character")
   elif not writable and not font.hasUnicodeTable:
     raise unsupported("a font without a Unicode table of characters to write")
+  result.rankCharacters(sound.len)
   result.font = move(font)
 
 proc newFontFace*(data: sink string, index: Natural = 0): FontFace =
@@ -225,10 +264,15 @@ func parsed*(font: FontFace): lent SfntFont =
   ## character table, while `glyphs` refuses it.
   font.data.font
 
-func characterOf*(font: FontFace, glyph: Natural): Rune =
-  ## The lowest character that `glyphs` gives this glyph for, U+0000 when there is none.
-  ## Raises `IndexDefect` for a glyph the font lacks.
-  font.data.lowest[glyph]
+func characterOf*(font: FontFace, glyph: Natural, rank: Natural = 0): Rune =
+  ## The character of this rank among those that `glyphs` gives this glyph for, the lowest
+  ## for 0. U+0000 when there is none. Raises `IndexDefect` for a glyph the font lacks.
+  let face = font.data
+  let count = face.starts[glyph + 1] - face.starts[glyph]
+  if rank < count:
+    result = face.byGlyph[face.starts[glyph] + rank]
+  else:
+    result = Rune(0)
 
 func name*(font: FontFace): string =
   ## The font's PostScript name, such as `DejaVuSans-Bold`, empty when the file has none.
@@ -313,14 +357,25 @@ func refuse(face: ptr FaceData, r: Rune) {.noinline, noreturn.} =
       "font " & escape(face.font.postScriptName) & " cannot encode " & character
     raise (ref PdfEncodingError)(msg: message, rune: r)
 
+func writableGlyph(face: ptr FaceData, r: Rune): int {.inline.} =
+  ## The glyph that writes a character. Raises for one that cannot be written.
+  result = face[].glyphOf(r)
+  if result == 0:
+    face.refuse(r)
+
 iterator glyphs*(font: FontFace, s: string): int =
   ## Yields the glyph of each character. Raises as `textWidth` does for text.
   let face = font.data
   for (_, r) in characters(s):
-    let glyph = face[].glyphOf(r)
-    if glyph == 0:
-      face.refuse(r)
-    yield glyph
+    yield face.writableGlyph(r)
+
+iterator rankedGlyphs*(font: FontFace, s: string): tuple[glyph: int, rank: int32] =
+  ## Yields the glyph of each character and the rank of the character among those that the
+  ## glyph writes: `characterOf` leads back from the two. Raises as `glyphs` does.
+  let face = font.data
+  for (_, r) in characters(s):
+    let glyph = face.writableGlyph(r)
+    yield (glyph, face[].rankOf(r, glyph))
 
 func textWidth*(font: FontFace, size: float64, s: string): float64 =
   ## Returns the advance in points for UTF-8 text at the given point size: the widths that the

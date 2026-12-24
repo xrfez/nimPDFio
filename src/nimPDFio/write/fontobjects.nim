@@ -1,7 +1,7 @@
 ## Builds the PDF objects that put the letters used of a font file into a document: a
 ## Type 0 font whose codes are the font file's own glyph numbers, two bytes each.
 
-import std/[options, strutils]
+import std/[algorithm, options, sequtils, sets, strutils]
 from std/unicode import Rune
 import nimDeflate/inflate
 import ../objects
@@ -18,22 +18,24 @@ const
   SymbolicFlag = 4 # Letters outside the standard Latin set, which any font may write.
   ItalicFlag = 64
 
-type FontUse* = object ## What the pages of a document have written in one font so far.
+type FontUse* = object
+  ## What the pages of a document have written so far with the characters of one rank of a
+  ## font. Each rank has a font object of its own, over the same font file, since a map
+  ## /ToUnicode gives a glyph one character.
   id*: PdfRef ## The font object that the pages name. It is written last.
-  used: seq[bool] # For each glyph of the font file.
+  used: HashSet[uint16] # A font can have thousands of ranks, each of a few glyphs.
 
-func initFontUse*(font: FontFace, id: PdfRef): FontUse =
-  FontUse(id: id, used: newSeq[bool](font.parsed.glyphCount))
+func initFontUse*(id: PdfRef): FontUse =
+  ## Starts without a glyph. `id` is reserved for the font object that the pages name.
+  FontUse(id: id)
 
 func incl*(use: var FontUse, glyph: uint16) {.inline.} =
-  use.used[glyph] = true
+  ## Notes that a page shows `glyph`, so that `glyphs` lists it, however often it is noted.
+  use.used.incl glyph
 
 func glyphs*(use: FontUse): seq[uint16] =
   ## The glyphs used, in ascending order, whatever the order of the pages.
-  result = @[]
-  for glyph, isUsed in use.used:
-    if isUsed:
-      result.add uint16(glyph)
+  sorted(toSeq(use.used))
 
 func inTextUnits(font: SfntFont, length: int): PdfObject =
   toPdf(float64(length) * TextUnits / float64(font.unitsPerEm))
@@ -92,7 +94,7 @@ func fontDescriptor*(font: FontFace, name: string, file: PdfRef): PdfObject =
   dict["Descent"] = face[].inTextUnits(face.descent)
   dict["CapHeight"] = face[].inTextUnits(capHeight)
   # No font file tells its stem width, which an entry is required for. This guess from the
-  # weight gives Helvetica's 88 at 400. Viewers use it only to replace a font.
+  # weight gives 87 at 400, and Helvetica has 88. Viewers use it only to replace a font.
   dict["StemV"] = toPdf(50 + weight * weight div (65 * 65))
   dict["FontFile2"] = toPdf(file)
   result = toPdf(dict)
@@ -148,10 +150,10 @@ func utf16Hex(r: Rune): string =
     let rest = code - 0x10000
     result = toHex(0xD800 + rest shr 10, 4) & toHex(0xDC00 + (rest and 0x3FF), 4)
 
-func unicodeMap*(font: FontFace, glyphs: seq[uint16]): string =
-  ## The CMap /ToUnicode, by which viewers search and copy text. A glyph stands for one
-  ## character here, so two characters that the font draws with one glyph, such as the space
-  ## and U+00A0, are both copied as the lower one.
+func unicodeMap*(font: FontFace, glyphs: seq[uint16], rank: Natural): string =
+  ## The CMap /ToUnicode, by which viewers search and copy text. It gives each glyph the
+  ## character of this rank among those that the font draws with it, such as U+00A0 for the
+  ## glyph of the space at rank 1.
   result = """
 /CIDInit /ProcSet findresource begin
 12 dict begin
@@ -169,7 +171,7 @@ endcodespacerange
     result.add " beginbfchar\n"
     for i in first .. last:
       let glyph = int(glyphs[i])
-      result.add "<" & toHex(glyph, 4) & "> <" & utf16Hex(font.characterOf(glyph)) &
+      result.add "<" & toHex(glyph, 4) & "> <" & utf16Hex(font.characterOf(glyph, rank)) &
         ">\n"
     result.add "endbfchar\n"
   result.add "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n"

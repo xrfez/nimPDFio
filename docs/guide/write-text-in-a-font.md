@@ -33,8 +33,8 @@ that `take` returns before hold the pages without them.
 The letters that a `saved` block drew before a `PdfValueError` discarded it are not in the
 file. Neither is a font that nothing else used.
 
-Some fonts draw two characters with one glyph, such as the space and the no-break space.
-Both are copied from the PDF as the character with the lower number.
+Some fonts draw two characters with one glyph, such as the space and the no-break space,
+or the micro sign and the Greek mu. Each is still copied from the PDF as itself.
 
 ## Reading the font
 

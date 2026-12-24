@@ -29,6 +29,11 @@
 ## leaves out, where a NUL made `finish` raise, its longest name and the name of a font
 ## without one (fontNames). Looking for the page's pictures after its fonts left the font of
 ## a refused page in the file (refusedPageLeavesNoFont).
+## Characters that share a glyph all copied as the lowest one. Removed one at a time: the rank
+## in `unicodeMap` and naming a glyph of two ranks once in the font below (sharedGlyphs); the
+## glyphs of the further ranks in the font file (sharedGlyphAlone); taking back the glyphs of
+## a discarded block (discardedSharedGlyph). Without the lookup of a rank that the document
+## has, `finish` misses the object that an earlier letter reserved (fontObjects).
 
 import std/[assertions, importutils, macros, strutils, times]
 from std/unicode import Rune, toUTF8
@@ -656,10 +661,105 @@ block everyLetterReadBack:
       doAssert written.glyph(shown) == CodeGlyph(number: glyph, status: gsFound)
     doAssert r.notes.len == 0
 
-block oneCharacterForAGlyph:
-  let font = triangleFont([(0x20, 4), (0xA0, 4), (0x394, 2), (0x2206, 2)])
-  let pdf = fileOf([shows(font, "∆\u00A0")])
-  doAssert "2 beginbfchar\n<0002> <0394>\n<0004> <0020>\nendbfchar" in pdf
+proc copied(pdf: string, index: int, content: Content): string =
+  ## The text that the fonts of a page give for the codes in its `content`.
+  result = ""
+  var r = openPdf(pdf)
+  let fonts = r.page(r.readPages, index).resources["Font"]
+  for shown in content.bytes.split('/')[1 .. ^1]:
+    let font = r.loadFont(fonts.dictVal[shown[0 ..< shown.find(' ')]])
+    let codes = parseHexStr(shown[shown.find('<') + 1 ..< shown.find('>')])
+    for at in countup(0, codes.high, 2):
+      result.add font.text(font.nextCode([byte(codes[at]), byte(codes[at + 1])], 0)).text
+  doAssert r.notes.len == 0
+
+func fontEntries(pdf: string): array[4, int] =
+  ## How many fonts for pages, fonts below them, font files and text maps there are.
+  [
+    pdf.count("/Subtype/Type0"),
+    pdf.count("/Subtype/CIDFontType2"),
+    pdf.count("/Length1 "),
+    pdf.count("begincmap"),
+  ]
+
+# U+002D, U+2010 and U+2212 are one drawing, and so are the space and U+00A0.
+let shared = triangleFont(
+  [(0x20, 4), (0x2D, 1), (0x35, 2), (0x36, 258), (0xA0, 4), (0x2010, 1), (0x2212, 1)]
+)
+
+block sharedGlyphs:
+  let text = "5-5\u22125\u2010\u2212 \u00A0-"
+  let page = shows(shared, text)
+  for level in [0, 1]:
+    doAssert fileOf([page], level).copied(0, page) == text
+  let pdf = fileOf([page])
+  doAssert pdf.fontEntries == [3, 1, 1, 3]
+  # Each map has the letters shown by its font, and no others.
+  for map in [
+    "3 beginbfchar\n<0001> <002D>\n<0002> <0035>\n<0004> <0020>\nendbfchar",
+    "2 beginbfchar\n<0001> <2010>\n<0004> <00A0>\nendbfchar",
+    "1 beginbfchar\n<0001> <2212>\nendbfchar",
+  ]:
+    doAssert pdf.count(map) == 1, map
+  doAssert "/W[1 [600 700] 4 [900]]" in pdf
+  doAssert fileOf([shows(shared, text)]) == pdf, "a second run gives other bytes"
+
+block sharedGlyphAlone:
+  # Nothing is written for the lowest character, which no page shows.
+  let page = shows(shared, "\u2212")
+  let pdf = fileOf([page])
+  doAssert pdf.fontEntries == [1, 1, 1, 1] and "/Font<</F1T2 1 0 R>>" in pdf
+  doAssert pdf.copied(0, page) == "\u2212" and "<002D>" notin pdf
+  doAssert pdf.fontsOf[0].shaped == @[0, 1] and "/W[1 [600]]" in pdf
+  # Beside a letter of the lowest rank, its glyph is in the font file all the same.
+  let beside = fileOf([shows(shared, "5\u2212")])
+  doAssert beside.fontEntries == [2, 1, 1, 2]
+  doAssert beside.fontsOf[0].shaped == @[0, 1, 2] and "/W[1 [600 700]]" in beside
+
+block sharedGlyphOnLaterPages:
+  let (plain, both) = (shows(shared, "5-"), shows(shared, "\u2212-6"))
+  let pdf = fileOf([plain, both, both])
+  doAssert pdf.fontEntries == [2, 1, 1, 2]
+  doAssert pdf.count("/Font<</F1 1 0 R>>") == 1
+  doAssert pdf.count("/F1T2 ") == 4, "two in the pages, two in their resources"
+  doAssert pdf.copied(0, plain) == "5-"
+  for index in [1, 2]:
+    doAssert pdf.copied(index, both) == "\u2212-6"
+  doAssert pdf.fontsOf[0].shaped == @[0, 1, 2, 258]
+
+block sharedGlyphNotShown:
+  # A text without the further character has the file of a font that lacks it.
+  let lacking = triangleFont([(0x20, 4), (0x2D, 1), (0x35, 2), (0x36, 258)])
+  let pdf = fileOf([shows(shared, "5-6 -")])
+  doAssert pdf == fileOf([shows(lacking, "5-6 -")])
+  doAssert pdf.fontEntries == [1, 1, 1, 1]
+
+block discardedSharedGlyph:
+  for before in ["", "5-"]:
+    var page = shows(shared, before)
+    doAssertRaises PdfValueError:
+      page.saved:
+        page.text(1, 2, shared, 9, "\u2212")
+        page.text(1, 2, shared, 9, "\u2010\n")
+    doAssert fileOf([page]) == fileOf([shows(shared, before)])
+    # Drawn afterwards, it is there again.
+    page.text(1, 2, shared, 9, "\u2212")
+    doAssert fileOf([page]).copied(0, page) == before & "\u2212"
+
+block sharedGlyphInTwoDocuments:
+  # Written by turns, each has only what its own pages show.
+  let pages = [
+    [shows(shared, "5\u2212"), shows(shared, "-")],
+    [shows(shared, "\u00A0"), shows(shared, "\u2010 6")],
+  ]
+  var docs =
+    [initPdfDocument(compressionLevel = 0), initPdfDocument(compressionLevel = 0)]
+  for index in 0 .. 1:
+    for i, doc in docs.mpairs:
+      doc.addPage(Sheet, pages[i][index])
+  for i, doc in docs.mpairs:
+    doc.finish()
+    doAssert doc.take() == fileOf(pages[i])
 
 block oneFontForAllPages:
   var doc = initPdfDocument(compressionLevel = 0)
