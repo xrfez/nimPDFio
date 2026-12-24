@@ -6,11 +6,11 @@ For people and for coding agents. Start here, read the one page your task needs.
 |---|---|
 | list the layers of a file | [guide/list-the-layers.md](guide/list-the-layers.md) |
 | read a map’s position | [guide/map-position.md](guide/map-position.md) |
-| read the catalog and pages | [guide/pages.md](guide/pages.md) |
-| draw a page from its paths and areas | [guide/draw-a-page.md](guide/draw-a-page.md) |
+| count the pages, read their size and what stands on them | [guide/pages.md](guide/pages.md) |
+| get the lines and areas of a page, to draw it yourself | [guide/draw-a-page.md](guide/draw-a-page.md) |
 | write a multi-page table | [guide/write-a-table.md](guide/write-a-table.md) |
 | put pictures on a page | [guide/write-images.md](guide/write-images.md) |
-| draw lines and shapes | [guide/write-shapes.md](guide/write-shapes.md) |
+| draw a plot: lines, shapes, colours, clipping | [guide/write-shapes.md](guide/write-shapes.md) |
 | write text in a TrueType font | [guide/write-text-in-a-font.md](guide/write-text-in-a-font.md) |
 | open a PDF and read its objects and streams | [guide/reading.md](guide/reading.md) |
 | look up a function, a type or what it raises | [api.md](api.md) |

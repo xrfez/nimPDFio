@@ -5,6 +5,8 @@
 ##   nim apidoc          # or: nim r tools/apidoc.nim
 ##
 ## The public symbols follow the exports of src/nimPDFio.nim and the modules it re-exports.
+## Signatures keep deprecations and omit declarations with the error pragma. Each exception
+## appears once in alphabetical order.
 
 import std/[algorithm, json, os, osproc, sequtils, strutils, tables, tempfiles]
 
@@ -36,12 +38,15 @@ proc importPath(module, path: string): string =
       path
   result = normalizedPath(resolved).replace(DirSep, '/')
 
-proc imported(source, module: string): OrderedTable[string, string] =
+proc imported(source, module: string, only = ""): OrderedTable[string, string] =
   ## Each module `source` imports, by the name it has there: `import a/[b, c as d]` gives
   ## b → a/b and d → a/c.
   for text in source.statements("import"):
     var folder = ""
-    for part in text.replace("[", "[,").split(','):
+    let halves = text.split(" except ", maxsplit = 1)
+    if only.len > 0 and halves.len == 2 and only in halves[1].split(',').mapIt(it.strip):
+      continue
+    for part in halves[0].replace("[", "[,").split(','):
       let item = part.strip
       if item.endsWith("["):
         folder = item[0 .. ^2]
@@ -57,7 +62,9 @@ proc imported(source, module: string): OrderedTable[string, string] =
     let keyword = text.find(" import ")
     if keyword >= 0:
       let path = text[0 ..< keyword]
-      result[path.split('/')[^1]] = importPath(module, path)
+      let names = text.substr(keyword + " import ".len).split(',').mapIt(it.strip)
+      if only.len == 0 or only in names:
+        result[path.split('/')[^1]] = importPath(module, path)
 
 proc exported(source, module: string): Exported =
   let modules = source.imported(module)
@@ -69,15 +76,16 @@ proc exported(source, module: string): Exported =
       else:
         @[]
     for item in halves[0].split(','):
-      let name = item.strip
+      let name = item.strip.strip(chars = {'`'})
       let dot = name.find('.')
       if name in modules:
         result.modules[modules[name]] = left
       elif dot >= 0:
-        result.symbols.add (modules[name[0 ..< dot]], name[dot + 1 .. ^1])
+        result.symbols.add (
+          modules[name[0 ..< dot]], name[dot + 1 .. ^1].strip(chars = {'`'})
+        )
       else:
-        for path in modules.values:
-          result.symbols.add (path, name)
+        result.symbols.add ("", name)
 
 proc plain(html: string): string =
   ## The doc comment of `nim jsondoc`, back from HTML to Markdown.
@@ -108,29 +116,50 @@ proc plain(html: string): string =
   text.strip
 
 proc signature(entry: JsonNode): (string, string) =
-  ## The declaration without the compiler's notes on effects, and what it raises, in words.
+  ## The declaration, keeping deprecation notices, and its documented exceptions.
   var code = entry["code"].getStr.strip
-  if entry["type"].getStr notin ["skType", "skConst", "skVar", "skLet"]:
-    let pragma = code.rfind("{.")
-    if pragma > 0:
-      let effects = code[pragma .. ^1].splitWhitespace.join(" ")
-      let at = effects.find("raises: [")
-      if at >= 0:
-        let what = effects[at + "raises: [".len .. ^1].split(']')[0]
-        result[1] =
-          if what.len == 0:
-            "Raises nothing."
-          else:
-            "Raises: " & what & "."
-      code = code[0 ..< pragma].strip
-  result[0] = code
+  var deprecated, raises: string
+  let pragmas = entry{"signature", "pragmas"}.getElems
+  for item in pragmas:
+    let pragma = item.getStr
+    let name = pragma.split(':', maxsplit = 1)[0]
+    case name
+    of "error":
+      return ("", "")
+    of "deprecated":
+      deprecated = pragma
+    of "raises":
+      let errors = pragma.substr("raises: [".len, pragma.len - 2)
+      let names = errors.split(',').mapIt(it.strip).deduplicate.sorted
+      raises =
+        if names == @[""]:
+          "Raises nothing."
+        else:
+          "Raises: " & names.join(", ") & "."
+    else:
+      discard
+  if pragmas.len > 0:
+    let first = pragmas[0].getStr.split(':', maxsplit = 1)[0]
+    var start = code.rfind("{.")
+    while start > 0:
+      var key = start + 2
+      while key < code.len and code[key] in Whitespace:
+        inc key
+      if code.continuesWith(first, key):
+        code = code.substr(0, start - 1).strip
+        break
+      start = code.rfind("{.", last = start - 1)
+    if deprecated.len > 0:
+      code.add " {." & deprecated & ".}"
+  result = (code, raises)
 
 proc section(title: string, entries: seq[JsonNode]): string =
-  if entries.len == 0:
-    return
-  result = "\n## " & title & "\n"
   for entry in entries:
     let (code, raises) = entry.signature
+    if code.len == 0:
+      continue
+    if result.len == 0:
+      result = "\n## " & title & "\n"
     result.add "\n### `" & entry["name"].getStr.strip(chars = {'`'}) & "`\n\n```text\n" &
       code & "\n```\n"
     let description = entry{"description"}.getStr.plain
@@ -155,17 +184,37 @@ proc collect(
     available: Table[string, seq[JsonNode]],
     sections: var Table[string, seq[JsonNode]],
     excluded: seq[string],
+    only = "",
 ) =
   sections.mgetOrPut(module, @[]).addEntries(
-    available.getOrDefault(module), "", excluded
+    available.getOrDefault(module), only, excluded
   )
-  let public = readFile(src / module.addFileExt("nim")).exported(module)
+  let source = readFile(src / module.addFileExt("nim"))
+  let public = source.exported(module)
   for path, omitted in public.modules:
     if path in available:
-      collect(src, path, available, sections, excluded & omitted)
+      collect(src, path, available, sections, excluded & omitted, only)
   for (path, name) in public.symbols:
-    if path in available and name notin excluded:
-      sections.mgetOrPut(path, @[]).addEntries(available[path], name, @[])
+    if (only.len == 0 or name == only) and name notin excluded:
+      if path.len > 0:
+        if path in available:
+          collect(src, path, available, sections, excluded, name)
+      else:
+        # Prefer declarations visible in this module. Otherwise follow the imports'
+        # public exports to find a declaration re-exported through another module.
+        let imports = toSeq(source.imported(module, name).values)
+        let owners = imports.filterIt(
+          available.getOrDefault(it).anyIt(
+            it["name"].getStr.strip(chars = {'`'}) == name
+          )
+        )
+        if owners.len > 0:
+          for owner in owners:
+            sections.mgetOrPut(owner, @[]).addEntries(available[owner], name, @[])
+        else:
+          for imported in imports:
+            if imported in available:
+              collect(src, imported, available, sections, excluded, name)
 
 proc apiText*(root: string): string =
   ## The text of docs/api.md for the project at `root`.
