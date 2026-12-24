@@ -20,6 +20,7 @@ type PdfEdit* = object
     ## No number up to this one is given to a new object. The part of the file in it is
     ## known once `isWalked`.
   isWalked: bool
+  walked: int ## Objects that the walk of the first `add` has read, for the tests.
 
 proc editPdf*(reader: sink PdfReader): PdfEdit =
   ## Starts changing a file that is open already, and takes ownership of its reader.
@@ -80,11 +81,12 @@ func highestRef(o: PdfObject, most: int32): int32 =
   of pkNull, pkBool, pkInt, pkReal, pkName, pkString:
     discard
 
-proc highestInObjects(r: var PdfReader, most: int32): int32 =
+proc highestInObjects(r: var PdfReader, most: int32, walked: var int): int32 =
   ## The highest number that an object in use refers to. An object that cannot be read is
-  ## passed over and noted.
+  ## passed over and noted. Each object read adds one to `walked`.
   result = 0
   for at in r.refs:
+    inc walked
     try:
       # Unlike `load`, this copies no stream data. It follows an object that is itself a
       # reference: `id` is then where that led, and every object on the way is in use.
@@ -132,15 +134,15 @@ proc highestInLengths(r: PdfReader, most: int32): int32 =
       let dict = r.readAgain(base, offsets.getOrDefault(num, -1))
       result = max(result, highestRef(dict, most))
 
-proc highestInFile(r: var PdfReader, most: int32): int32 =
+proc highestInFile(r: var PdfReader, most: int32, walked: var int): int32 =
   ## The highest number that the file has, claims in `/Size` or refers to. Reads every object.
   let wasRebuilt = r.fileEnd.rebuilt
-  result = r.highestInObjects(most)
+  result = r.highestInObjects(most, walked)
   let known = r.fileEnd
   if known.rebuilt != wasRebuilt:
     # A wrong entry had the table corrected on the way. That can bring objects to life, and
     # change what was read before.
-    result = max(result, r.highestInObjects(most))
+    result = max(result, r.highestInObjects(most, walked))
   result = max(result, r.highestInLengths(most))
   result = max(result, highestRef(toPdf(known.trailer), most))
   result = max(result, known.highestNum)
@@ -185,7 +187,7 @@ proc add*(e: var PdfEdit, o: sink PdfObject): PdfRef =
   ## Raises `PdfLimitError` when the number would exceed `maxObjects`.
   let most = e.lastNumber
   if not e.isWalked:
-    e.highest = max(e.highest, e.reader.highestInFile(most))
+    e.highest = max(e.highest, e.reader.highestInFile(most, e.walked))
     e.isWalked = true
   let used = max(e.highest, highestRef(o, most))
   if used >= most:

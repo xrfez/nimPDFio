@@ -10,7 +10,8 @@
 ##   (readChangedAndNew); asking the reader again (correctedTable); counting what the
 ##   object refers to (referencesOfChangedObjects).
 ##   `add`: `maxObjects`, the largest number of a reference (limitOfNumbers); counting what
-##   the object refers to (referencesOfChangedObjects); one walk alone (oneWalk).
+##   the object refers to (referencesOfChangedObjects); one walk alone (oneWalk); the walk
+##   counted once per object (walkCounted: a doubled walk counts 24, no count 0).
 ##   The walk: arrays, dictionaries, streams, an object that is a reference, the trailer,
 ##   numbers that no object can get (deadReferences); /Length, the places in a rebuilt
 ##   file, what is no object, the position of the header (deadLength); each of the two
@@ -424,6 +425,19 @@ block oneWalk:
   discard e.add(toPdf())
   e.put(Two, toPdf("again"))
   doAssert e.notes.len == 0, "the file was walked again"
+
+block walkCounted:
+  # A sound file of 12 objects: the first `add` reads each once, so `walked` counts 12. A
+  # second walk inside that `add`, or one at the second `add`, would count 24.
+  var bodies = @[Catalog, Pages]
+  for num in 3 .. 12:
+    bodies.add (num, "(object " & $num & ")")
+  var e = editPdf(fileOf(bodies, "/Size 13"))
+  doAssert e.walked == 0, "the file was walked before the first new object"
+  doAssert e.add(toPdf()).num == 14, "/Size 13 counts as a number in use"
+  doAssert e.walked == 12, "the first new object read " & $e.walked & " objects"
+  doAssert e.add(toPdf()).num == 15
+  doAssert e.walked == 12, "the second new object walked the file again"
 
 block manyObjects:
   # An absolute time says how fast the machine is. The first new object reads every
