@@ -3,8 +3,8 @@
 A PDF library for Nim, in early development. It writes PDF files and opens them.
 Its API may still change.
 
-- Writing: pages of text in the 14 standard fonts, lines, shapes, colours, clipping
-  and pictures, enough for a ruled table over many pages or a plot.
+- Writing: pages of text in the 14 standard fonts or a TrueType font, lines, shapes,
+  colours, clipping and pictures, enough for a ruled table over many pages or a plot.
 - Reading: the pages with their boxes and rotation, the layers, where a map on a
   page lies in the world, and the objects and streams. A damaged file is mended
   where that is possible, and `notes` tells what was worked around.
@@ -129,6 +129,10 @@ Use `Content.text` to place UTF-8 text in one of the 14 standard fonts, such as 
 `textWidth` measures it in points. Both raise `PdfEncodingError` on a character
 the font cannot show. Use `firstUnencodable` to find its byte index before
 drawing. All three reject malformed UTF-8 with `PdfValueError`.
+For other letters, read a TrueType font file with `newFontFace` and use the
+`FontFace` in the same calls. The document holds the letters used, so that the text
+shows everywhere and can be searched and copied
+([docs/write-text-in-a-font.md](docs/write-text-in-a-font.md)).
 
 Use `addJpeg`, `addPng` or `addImage` to put a JPEG file, a PNG file or pixels into
 the document once, and `Content.image` to draw it on any page

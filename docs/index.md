@@ -2,6 +2,7 @@
 
 - [Write a multi-page table to a PDF file](write-a-table.md)
 - [Draw a plot: lines, shapes, colours and clipping](write-shapes.md)
+- [Write text in a TrueType font](write-text-in-a-font.md)
 - [Put pictures on a page: JPEG files, PNG files and pixels](write-images.md)
 - [Understand how the library is organized](architecture.md)
 - [Open a file and read its objects and streams](reading.md)

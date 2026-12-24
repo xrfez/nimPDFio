@@ -69,8 +69,7 @@ type
       ## Never changes once a caller has the handle, so reading needs no lock.
 
   FontFace* = object
-    ## A TrueType font file, read once to measure text. `Content.text` does not take it: that
-    ## writes in the standard fonts only.
+    ## A TrueType font file, read once to measure text and to write it with `Content.text`.
     ##
     ## A copy is another name for the same font and equal to it. It costs no memory, and any
     ## number of threads may use copies at once, each its own, because nothing in the font

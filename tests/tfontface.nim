@@ -31,13 +31,6 @@ func contour(size: int): seq[GlyphPoint] =
 
 let letter = simpleGlyph(contour(90))
 
-func charTable(pairs: openArray[(int, int)]): string =
-  ## A Unicode table that gives characters, in ascending order, their glyphs.
-  var groups = ""
-  for (code, glyph) in pairs:
-    groups.add be32(code, code, glyph)
-  cmapTable([(3, 10, be16(12, 0) & be32(16 + groups.len, 0, pairs.len) & groups)])
-
 func with(tables: seq[FontTable], tag, bytes: string): seq[FontTable] =
   ## Replaces a table, or adds it.
   result = @[]

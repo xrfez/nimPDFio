@@ -22,10 +22,23 @@
 ## Restoring the raw addPage resources parameter accepts a missing font reference.
 ## Omitting `{.gcsafe.}` on addObject's forward declaration left finish unusable
 ## from a thread.
+## Fonts from files were not written. Removed one at a time: without the lookup in `faces`,
+## each page reserved a font of its own that `finish` then missed (oneFontForAllPages); the
+## two halves of a character past U+FFFF and the gap that ends a run of widths
+## (fontObjects); the end of a block at 100 entries (everyLetterReadBack); what `subsetName`
+## leaves out, where a NUL made `finish` raise, its longest name and the name of a font
+## without one (fontNames). Looking for the page's pictures after its fonts left the font of
+## a refused page in the file (refusedPageLeavesNoFont).
 
 import std/[assertions, importutils, macros, strutils, times]
+from std/unicode import Rune, toUTF8
 import nimPDFio
+import nimPDFio/reader
+import nimPDFio/doc/pages
+import nimPDFio/fonts/[glyf, sfnt]
+import nimPDFio/text/font
 import nimDeflate/inflate
+import ./fuzz/ffontsfnt
 
 const Sheet = PageSize(width: 612.5, height: 792)
 
@@ -523,3 +536,263 @@ block writtenOnAnyThread:
   joinThreads(threads)
   for made in slots:
     doAssert made == main, "a thread wrote different bytes"
+
+let face = triangleFont([(ord(' '), 4), (ord('A'), 1), (ord('B'), 2), (ord('C'), 258)])
+
+func shows(font: FontFace, text: string): Content =
+  result = Content()
+  result.text(10, 20, font, 12, text)
+
+proc fileOf(pages: openArray[Content], level: range[0 .. 9] = 0): string =
+  var doc = initPdfDocument(compressionLevel = level)
+  for page in pages:
+    doc.addPage(Sheet, page)
+  doc.finish()
+  result = doc.take()
+
+proc fontsOf(pdf: string): seq[SfntFont] =
+  ## The font files in an unpacked document.
+  result = @[]
+  for body in pdf.objectsByNumber():
+    if "/Length1 " in body:
+      let start = body.find("\nstream\n") + "\nstream\n".len
+      let file = body[start ..< body.rfind("\nendstream")]
+      doAssert file.len == body.numberAfter("/Length1 ")
+      result.add parseSfnt(file, 0xFFFF)
+
+proc shaped(font: SfntFont): seq[int] =
+  ## The glyphs that are drawn.
+  result = @[]
+  for glyph in 0 ..< font.glyphCount:
+    if font.outline(glyph).path.verbs.len > 0:
+      result.add glyph
+
+block fontObjects:
+  # 2048 units to the em: widths are no whole thousandths. Glyph 4 has no shape.
+  var tables = triangleTables([(ord(' '), 4), (ord('A'), 1), (0xE9, 2), (0x1F600, 258)])
+  for table in tables.mitems:
+    if table.tag == "head":
+      table.bytes[18 .. 19] = be16(2048)
+  tables.add (tag: "name", bytes: nameTable([(1, 0, 0, 6, "Test-Sans")]))
+  tables.add (tag: "OS/2", bytes: os2Table(4))
+  let font = newFontFace(fontFile(tables))
+  let pdf = fileOf([shows(font, "é \u{1F600}A")])
+  let objects = pdf.objectsByNumber()
+  let page = pdf.find("/Type/Page/")
+  doAssert "/Resources<</Font<</F1 1 0 R>>>>" in pdf[page .. ^1]
+  let composite = objects[1]
+  let (below, map) =
+    (composite.numberAfter("/DescendantFonts["), composite.numberAfter("/ToUnicode "))
+  let nameStart = composite.find("/BaseFont/") + "/BaseFont/".len
+  let name = composite[nameStart ..< composite.find('/', nameStart)]
+  doAssert name.len == 16 and name[6 .. ^1] == "+Test-Sans"
+  for letter in name[0 .. 5]:
+    doAssert letter in {'A' .. 'Z'}
+  doAssert composite ==
+    "<</Type/Font/Subtype/Type0/BaseFont/" & name &
+    "/Encoding/Identity-H/DescendantFonts[" & $below & " 0 R]/ToUnicode " & $map &
+    " 0 R>>"
+  let descriptor = objects[below].numberAfter("/FontDescriptor ")
+  doAssert objects[below] ==
+    "<</Type/Font/Subtype/CIDFontType2/BaseFont/" & name &
+    "/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor " &
+    $descriptor & " 0 R/W[1 [292.96875 341.796875] 4 [439.453125] 258 [12841.796875]]" &
+    "/CIDToGIDMap/Identity>>", objects[below]
+  # The writer rounds to six decimals. How it rounds a half is not the subject here.
+  var numbers = ""
+  for length in [-50, -200, 900, 800, 750, -250]:
+    numbers.addPdf(toPdf(float64(length) * 1000 / 2048))
+    numbers.add ' '
+  let n = numbers.splitWhitespace()
+  doAssert objects[descriptor].startsWith(
+    "<</Type/FontDescriptor/FontName/" & name & "/Flags 4/FontBBox[" &
+      n[0 .. 3].join(" ") & "]/ItalicAngle 0/Ascent " & n[4] & "/Descent " & n[5] &
+      "/CapHeight "
+  ), objects[descriptor]
+  doAssert "/StemV 165/FontFile2 " in objects[descriptor]
+  doAssert "4 beginbfchar\n<0001> <0041>\n<0002> <00E9>\n<0004> <0020>\n" &
+    "<0102> <D83DDE00>\nendbfchar\n" in objects[map]
+  # The letters used and glyph 0 are there. The others have neither shape nor width.
+  let cut = pdf.fontsOf[0]
+  doAssert cut.shaped == @[0, 1, 2, 258]
+  for glyph in 0 ..< cut.glyphCount:
+    let width =
+      if glyph in [0, 1, 2, 4, 258]:
+        500 + 100 * glyph
+      else:
+        0
+    doAssert cut.advanceWidth(glyph) == width, $glyph
+
+block everyLetterReadBack:
+  # More letters than one block of /ToUnicode may hold, and characters past U+FFFF.
+  var pairs: seq[(int, int)] = @[]
+  var text = ""
+  for glyph in 1 .. 259:
+    let code =
+      if glyph < 200:
+        0x3FF + glyph
+      else:
+        0x1D300 + glyph
+    if glyph != 4:
+      pairs.add (code, glyph)
+      text.add Rune(code).toUTF8
+  let font = triangleFont(pairs)
+  for level in [0, 1]:
+    let pdf = fileOf([shows(font, text)], level)
+    doAssert ("/Filter/FlateDecode" in pdf) == (level > 0)
+    if level == 0:
+      doAssert pdf.count("100 beginbfchar") == 2 and pdf.count("58 beginbfchar") == 1
+    var r = openPdf(pdf)
+    let page = r.page(r.readPages, 0)
+    let written = r.loadFont(page.resources["Font"].dictVal["F1"])
+    doAssert written.embedded and written.missing == {} and written.kind == ftCidType2
+    for (code, glyph) in pairs:
+      let shown = written.nextCode([byte(glyph shr 8), byte(glyph and 0xFF)], 0)
+      doAssert shown.valid and shown.size == 2
+      doAssert written.text(shown).text == Rune(code).toUTF8, $glyph
+      doAssert abs(
+        written.width(shown) * 1000 - font.textWidth(1000, Rune(code).toUTF8)
+      ) < 1e-6
+      doAssert written.glyph(shown) == CodeGlyph(number: glyph, status: gsFound)
+    doAssert r.notes.len == 0
+
+block oneCharacterForAGlyph:
+  let font = triangleFont([(0x20, 4), (0xA0, 4), (0x394, 2), (0x2206, 2)])
+  let pdf = fileOf([shows(font, "∆\u00A0")])
+  doAssert "2 beginbfchar\n<0002> <0394>\n<0004> <0020>\nendbfchar" in pdf
+
+block oneFontForAllPages:
+  var doc = initPdfDocument(compressionLevel = 0)
+  var pdf = ""
+  for text in ["A", "", "CA", "A"]:
+    var c = shows(face, text)
+    c.text(1, 2, sfCourier, 9, "x")
+    doc.addPage(Sheet, c)
+    let chunk = doc.take()
+    doAssert ("/F1 " in chunk) == (text.len > 0)
+    doAssert "/FontFile2" notin chunk, "the font waits for the letters of all pages"
+    pdf.add chunk
+  doc.finish()
+  pdf.add doc.take()
+  doAssert pdf.count("/Subtype/Type0") == 1 and pdf.count("/FontFile2 ") == 1
+  doAssert pdf.count("/Font<</Courier 1 0 R/F1 2 0 R>>") == 3
+  doAssert pdf.fontsOf[0].shaped == @[0, 1, 258]
+  # Pages in another order: the letters are the same, and so is the font.
+  let (one, other) = (shows(face, "AB"), shows(face, "CA"))
+  doAssert fileOf([one, other]).fontsOf[0].data == fileOf([other, one]).fontsOf[0].data
+
+block severalFonts:
+  # The same bytes read twice are two fonts. A page numbers its own.
+  let tables = triangleTables([(ord('A'), 1), (ord('B'), 2)])
+  let (first, second) = (newFontFace(fontFile(tables)), newFontFace(fontFile(tables)))
+  var both = shows(second, "B")
+  both.text(1, 2, first, 9, "A")
+  let pdf = fileOf([shows(first, "A"), both])
+  let fonts = pdf.fontsOf
+  doAssert fonts.len == 2
+  doAssert fonts[0].shaped == @[0, 1] and fonts[1].shaped == @[0, 2]
+  doAssert "/Font<</F1 1 0 R>>" in pdf
+  let start = pdf.rfind("/Font<</F1 ")
+  let ids = pdf[start ..< pdf.find(">>", start)].splitWhitespace
+  doAssert ids[1] != "1" and ids[4] == "1", $ids
+
+block oneContentInTwoDocuments:
+  let page = shows(face, "AB")
+  let one = fileOf([page])
+  doAssert one == fileOf([page]) and one.fontsOf[0].shaped == @[0, 1, 2]
+  doAssert fileOf([shows(face, "C"), page]).fontsOf[0].shaped == @[0, 1, 2, 258]
+
+block spacesOnly:
+  let pdf = fileOf([shows(face, "  ")])
+  doAssert "<00040004> Tj" in pdf
+  let cut = pdf.fontsOf[0]
+  doAssert cut.shaped == @[0] and cut.advanceWidth(4) == 900
+
+block discardedFontLeavesNoTrace:
+  var plain: Content
+  plain.text(1, 2, sfCourier, 9, "x")
+  var page = plain
+  doAssertRaises PdfValueError:
+    page.saved:
+      page.text(1, 2, face, 9, "AB")
+      page.text(1, 2, face, 9, "\n")
+  doAssert fileOf([page]) == fileOf([plain])
+  # Of a font that is used elsewhere, the discarded letters are not in the file.
+  var shown = shows(face, "A")
+  doAssertRaises PdfValueError:
+    shown.saved:
+      shown.text(1, 2, face, 9, "B\n")
+  doAssert fileOf([shown]) == fileOf([shows(face, "A")])
+
+block refusedPageLeavesNoFont:
+  var other = initPdfDocument()
+  let foreign = other.addImage(1, 1, 1, "x")
+  var doc = initPdfDocument(compressionLevel = 0)
+  doAssertRaises PdfValueError:
+    doc.addPage(PageSize(width: 0, height: 1), shows(face, "A"))
+  var page = shows(face, "A")
+  page.image(foreign, 0, 0, 1, 1)
+  doAssertRaises PdfValueError:
+    doc.addPage(Sheet, page)
+  doc.addPage(Sheet, "")
+  doc.finish()
+  doAssert doc.take() == fileOf([Content()])
+
+block fontNames:
+  proc named(name: string): string =
+    ## The font's name in the file, without the six letters.
+    let table = nameTable([(3, 1, 0x409, 6, name)])
+    let tables = triangleTables([(ord('A'), 1)]) & (tag: "name", bytes: table)
+    let pdf = fileOf([shows(newFontFace(fontFile(tables)), "A")])
+    let start = pdf.find("/FontName/") + "/FontName/".len + "ABCDEF+".len
+    result = pdf[start ..< pdf.find('/', start)]
+
+  func wide(name: string): string =
+    result = ""
+    for c in name:
+      result.add '\0'
+      result.add c
+
+  doAssert named(wide("Ann-Bold")) == "Ann-Bold"
+  doAssert named(wide("A\0n (n)/#+")) == "Ann"
+  doAssert named(wide(repeat('n', 200))) == repeat('n', 63)
+  doAssert named("") == "Unnamed" and named(wide("\0")) == "Unnamed"
+
+block shortBearing:
+  # hmtx ends before the last bearing. The font in the document has it, as 0.
+  var tables = triangleTables([(ord('A'), 1), (ord('Z'), 259)])
+  for table in tables.mitems:
+    if table.tag == "hmtx":
+      table.bytes.setLen(table.bytes.len - 2)
+  let cut = fileOf([shows(newFontFace(fontFile(tables)), "Z")]).fontsOf[0]
+  doAssert cut.damagedTables.len == 0 and cut.advanceWidth(259) == 26400
+  doAssert cut.leftSideBearing(259) == 0
+
+type PageTask = object
+  font: FontFace
+  first: int
+  pages: array[5, Content]
+
+proc drawPages(task: ptr PageTask) {.thread.} =
+  for i, page in task.pages.mpairs:
+    page.text(1, 2, task.font, 9, ["A", "BA", "C "][(task.first + i) mod 3])
+
+block fontPagesFromThreads:
+  proc drawn(threaded: bool): string =
+    var tasks: array[4, PageTask]
+    var threads: array[4, Thread[ptr PageTask]]
+    for i, task in tasks.mpairs:
+      task.font = face
+      task.first = 5 * i
+      if threaded:
+        createThread(threads[i], drawPages, addr task)
+      else:
+        drawPages(addr task)
+    if threaded:
+      joinThreads(threads)
+    var pages: seq[Content] = @[]
+    for task in tasks:
+      pages.add task.pages
+    result = fileOf(pages, 1)
+
+  doAssert drawn(threaded = true) == drawn(threaded = false)

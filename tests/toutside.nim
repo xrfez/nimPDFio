@@ -24,6 +24,11 @@
 ## The fonts' check caught Poppler giving no width to the euro and ornaments of
 ## the symbolic fonts, and MuPDF copying ZapfDingbats as its codes.
 ## Without the named differences, pdftoppm draws ✓ and leaves € and ❨❩ blank.
+## The letters of DejaVu Sans, skipped where the font is not installed: pdftotext caught
+## /ToUnicode with one half of a character past U+FFFF and /W left out, pdffonts a font
+## without /FontFile2, and the pictures widths a tenth too small.
+## A page that mixes both kinds of font: with `fontResources` building the dictionary
+## of a standard font itself, not by `fontObject`, pdftotext lost the Ω of Symbol.
 ## Raw pages have no resources. qpdf and the blue ticket check that page.
 ## Not asking a program what it is fails with another one first in PATH: Xpdf's
 ## pdftotext, or a qpdf that only exits 99. Not asking fontconfig fails with a
@@ -46,6 +51,14 @@ const
   Count = 3000
   Rows = ["Café", "Zürich", "Málaga"]
   Created = "D:20261223202009Z" # What `creationDate` is in a file.
+  Banner = PageSize(width: 620, height: 60)
+  Cell = 5 # Pixels a side of the squares that two pictures of a text are compared by.
+  Greeting = "Größe in µm, Ωμέγα, Русский текст 😀"
+  DejaVu = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", # Debian, Ubuntu
+    "/usr/share/fonts/TTF/DejaVuSans.ttf", # Arch
+    "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", # Fedora
+  ]
   Black = [0, 0, 0]
   White = [255, 255, 255]
   Magenta = [255, 0, 255]
@@ -686,5 +699,105 @@ proc checkDocuments() =
         else:
           render(tool, pdf, pages, name == "pdftoppm")
 
+func darkness(p: Picture, column, row: int): int =
+  ## The mean darkness of a square, from 0 for white to 255.
+  result = 0
+  for y in Cell * row ..< Cell * (row + 1):
+    for x in Cell * column ..< Cell * (column + 1):
+      result += 255 - ord(p.data[p.offset(x, y)])
+  result = result div (Cell * Cell)
+
+proc checkAlike(a, b: Picture, right: float64) =
+  ## The same ink in both, up to the smoothing of edges, and none right of the text.
+  var inked, last = 0
+  for column in 0 ..< a.width div Cell:
+    for row in 0 ..< a.height div Cell:
+      let (one, other) = (a.darkness(column, row), b.darkness(column, row))
+      doAssert abs(one - other) <= 70,
+        a.path & " and " & b.path & " differ at " & $(column, row) & ": " & $one & ", " &
+          $other
+      if one > 40:
+        inc inked
+        last = Cell * (column + 1)
+  doAssert inked > 150, a.path & " has too little ink: " & $inked
+  doAssert float64(last) in right - 10 .. right + float64(Cell),
+    "the text ends at " & $last & ", not at " & $right
+
+proc checkFontFile(font: FontFace, dir: string, level: range[0 .. 9]) =
+  const (Left, Size) = (10.0, 28.0)
+  let pdf = dir / "letters" & $level & ".pdf"
+  var doc = initPdfDocument(compressionLevel = level)
+  var c: Content
+  c.text(Left, 20, font, Size, Greeting)
+  doc.addPage(Banner, c)
+  doc.finish()
+  writeFile(pdf, doc.take())
+  if findExe("qpdf").len > 0:
+    run(findExe("qpdf"), "--check", pdf)
+  if findExe("pdftotext").len > 0:
+    run(findExe("pdftotext"), "-raw", "-enc", "UTF-8", pdf, pdf & ".txt")
+    let text = readFile(pdf & ".txt").strip(chars = Whitespace)
+    doAssert text == Greeting, text
+  if findExe("pdffonts").len > 0:
+    let (output, status) = execCmdEx(quoteShellCommand([findExe("pdffonts"), pdf]))
+    let columns = output.strip.splitLines[^1].splitWhitespace
+    doAssert status == 0 and columns[0].endsWith("+DejaVuSans"), output
+    # Type (two words), encoding, embedded, subset, Unicode.
+    doAssert columns[1 .. 6] == @["CID", "TrueType", "Identity-H", "yes", "yes", "yes"],
+      output
+  if findExe("pdftoppm").len > 0 and findExe("mutool").len > 0:
+    run(findExe("pdftoppm"), "-r", "72", pdf, pdf & ".poppler")
+    run(findExe("mutool"), "draw", "-q", "-r", "72", "-o", pdf & ".mupdf.ppm", pdf)
+    checkAlike(
+      readPicture(pdf & ".poppler-1.ppm", Banner),
+      readPicture(pdf & ".mupdf.ppm", Banner),
+      Left + font.textWidth(Size, Greeting),
+    )
+
+proc checkBothKinds(font: FontFace, dir: string) =
+  ## One page with Symbol, Helvetica and a font file.
+  const (Size, Base) = (28.0, 20.0)
+  let
+    pdf = dir / "both.pdf"
+    words = [(x: 10.0, text: "Ω"), (x: 60.0, text: "é"), (x: 110.0, text: "ő")]
+  var doc = initPdfDocument()
+  var c: Content
+  c.text(words[0].x, Base, sfSymbol, Size, words[0].text)
+  c.text(words[1].x, Base, sfHelvetica, Size, words[1].text)
+  c.text(words[2].x, Base, font, Size, words[2].text)
+  doc.addPage(Banner, c)
+  doc.finish()
+  writeFile(pdf, doc.take())
+  if findExe("pdftotext").len > 0:
+    run(findExe("pdftotext"), "-raw", "-enc", "UTF-8", pdf, pdf & ".txt")
+    let text = readFile(pdf & ".txt")
+    # Symbol's Omega is the ohm sign (U+2126) to a reader of its glyph names.
+    for word in ["\u2126", words[1].text, words[2].text]:
+      doAssert word in text, pdf & " lost " & word & ": " & text
+  if findExe("pdftoppm").len > 0:
+    run(findExe("pdftoppm"), "-r", "72", pdf, pdf & ".poppler")
+    let picture = readPicture(pdf & ".poppler-1.ppm", Banner)
+    for word in words:
+      let x = int(word.x)
+      doAssert picture.dark(x, int(Base), x + int(Size), int(Base + Size)),
+        word.text & " is blank in " & picture.path
+
+proc checkFontFiles() =
+  var path = ""
+  for candidate in DejaVu:
+    if path.len == 0 and fileExists(candidate):
+      path = candidate
+  if path.len == 0:
+    echo "Skipping the letters of a font file (DejaVu Sans is not installed)"
+  else:
+    let dir = createTempDir("pdf-", "")
+    defer:
+      removeDir(dir)
+    let font = newFontFace(readFile(path))
+    for level in [0, 1]:
+      checkFontFile(font, dir, level)
+    checkBothKinds(font, dir)
+
 block outside:
+  checkFontFiles()
   checkDocuments()
