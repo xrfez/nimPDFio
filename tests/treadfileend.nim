@@ -9,6 +9,8 @@
 ##   places unless rebuilt (twoUpdates); the number and the generation of the object found
 ##   at an entry, and where it starts (correctedByALoad); objects in object streams
 ##   (correctedWithoutTheirTypes); what is no stream (placeOfAStream).
+## againstQpdf required the last object qpdf listed to equal our highest number. The list
+## qpdf 12.3.2 gives for the hybrid file, objects 1 and 2, failed that check.
 
 import std/[assertions, os, osproc, sequtils, strscans, strutils, tables]
 import std/tempfiles
@@ -387,7 +389,55 @@ proc shownByQpdf(path: string): seq[PdfObjectPlace] =
         index: index,
       )
 
+proc writtenNums(pdf: Pdf): seq[int32] =
+  ## The object numbers this test wrote into the file.
+  for num in pdf.offsets.keys:
+    result.add int32(num)
+
+proc agreesWithQpdf(
+    shown: seq[PdfObjectPlace],
+    found: PdfFileEnd,
+    known: openArray[int32],
+    wrote: int32,
+    hybrid: bool,
+): bool =
+  ## qpdf 11.3 lists every object of a hybrid file, the one behind /XRefStm included.
+  ## qpdf 12.3.2 lists only the classic table, objects 1 and 2. For a hybrid file either
+  ## list must be among `known`, and the highest number is `wrote`. Any other file must
+  ## match qpdf's list strictly.
+  if shown.len == 0:
+    result = false
+  elif hybrid:
+    result = found.highestNum == wrote
+    for place in shown:
+      if place.id.num notin known:
+        result = false
+  elif found.rebuilt:
+    result = shown[^1].id.num == found.highestNum and shown == found.places
+  else:
+    result = shown[^1].id.num == found.highestNum
+
 block againstQpdf:
+  # qpdf 11.3 lists objects 1, 2 and 3. qpdf 12.3.2 lists only objects 1 and 2.
+  const HybridHighest = 3'i32
+    # Highest number hybridFile's tables list. Object 4 is the stream.
+  block hybridEitherVersion:
+    let pdf = hybridFile()
+    let found = openPdf(pdf.text).fileEnd
+    let known = writtenNums(pdf)
+    let listedBy12 = @[
+      PdfObjectPlace(id: PdfRef(num: 1), offset: int64(pdf.offsets[1])),
+      PdfObjectPlace(id: PdfRef(num: 2), offset: int64(pdf.offsets[2])),
+    ]
+    doAssert agreesWithQpdf(listedBy12, found, known, HybridHighest, true), $listedBy12
+    var wrongHighest = found
+    wrongHighest.highestNum = 2
+    doAssert not agreesWithQpdf(listedBy12, wrongHighest, known, HybridHighest, true)
+    let unknown = @[
+      PdfObjectPlace(id: PdfRef(num: 1), offset: int64(pdf.offsets[1])),
+      PdfObjectPlace(id: PdfRef(num: 9)),
+    ]
+    doAssert not agreesWithQpdf(unknown, found, known, HybridHighest, true), $unknown
   if findExe("qpdf").len == 0:
     doAssert not (defined(linux) and existsEnv("CI")), "qpdf is not installed"
     echo "skipped: qpdf is not installed"
@@ -406,7 +456,5 @@ block againstQpdf:
       writeFile(path, pdf.text)
       let shown = shownByQpdf(path)
       let found = openPdf(pdf.text).fileEnd
-      doAssert shown.len > 0
-      doAssert shown[^1].id.num == found.highestNum, $i & ": " & $shown
-      if found.rebuilt:
-        doAssert shown == found.places, $i & ": " & $shown
+      doAssert agreesWithQpdf(shown, found, writtenNums(pdf), HybridHighest, i == 1),
+        $i & ": " & $shown
