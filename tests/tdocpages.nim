@@ -211,6 +211,42 @@ const
   Media = "/MediaBox[0 0 100 200]"
   Sized = "/Type/Page" & Media
 
+block whereResourcesStand:
+  proc taken(node, page: string, notes: openArray[PdfNote] = []): PdfPage =
+    ## Page 3 below node 2, with these entries. Objects 4 and 5 are dictionaries, 6 is
+    ## null, 7 refers to 5, and node 8 lists the page as well, with the resources 5 0 R.
+    allPages(
+      tree(
+        "<</Type/Pages/Kids[3 0 R]/Count 1" & Media & node & ">>",
+        "<</Type/Page" & page & ">>",
+        "<</A 1>>",
+        "<</B 2>>",
+        "null",
+        "5 0 R",
+        "<</Type/Pages/Kids[3 0 R]/Count 1/Resources 5 0 R>>",
+      ),
+      notes,
+    )[0]
+
+  let own = taken("/Resources 4 0 R", "/Resources 5 0 R")
+  doAssert own.resourcesId == at(5) and "B" in own.resources
+  let inherited = taken("/Resources 4 0 R", "")
+  doAssert inherited.resourcesId == at(4) and "A" in inherited.resources
+  # An entry that is null or no dictionary counts as absent, so the node's are taken.
+  doAssert taken("/Resources 4 0 R", "/Resources 6 0 R").resourcesId == at(4)
+  let wrong = taken("/Resources 4 0 R", "/Resources 3", [note(nkResourcesWrong, 3)])
+  doAssert wrong.resourcesId == at(4) and "A" in wrong.resources
+  # The node that lists the page gives them, not the one that /Parent names.
+  let elsewhere = taken("/Resources 4 0 R", "/Parent 8 0 R")
+  doAssert elsewhere.resourcesId == at(4) and "A" in elsewhere.resources
+  # The last reference that leads to the dictionary is the object it is.
+  doAssert taken("", "/Resources 7 0 R").resourcesId == at(5)
+  # Resources written in place are no object, and neither are none.
+  doAssert taken("/Resources<</A 1>>", "").resourcesId == at(0)
+  doAssert taken("/Resources 4 0 R", "/Resources<</B 2>>").resourcesId == at(0)
+  let none = taken("", "")
+  doAssert none.resourcesId == at(0) and none.resources.len == 0
+
 block writtenPages:
   for count in [1, 33, 3000]:
     var r = openPdf(documentOf(count))

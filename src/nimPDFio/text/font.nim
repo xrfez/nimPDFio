@@ -59,7 +59,7 @@ proc kindOf(
     likely: FontKind,
 ): FontKind =
   ## The /Subtype when it is one of `kinds`, else `likely`, which is noted.
-  let subtype = r.entry(dict, "Subtype").name
+  let subtype = r.entry(state, dict, "Subtype").name
   result = likely
   var known = false
   for kind in kinds:
@@ -69,24 +69,24 @@ proc kindOf(
   if not known:
     state.missing.incl fpSubtype
 
-proc isComposite(r: var PdfReader, dict: PdfDict): bool =
-  let subtype = r.entry(dict, "Subtype").name
+proc isComposite(r: var PdfReader, state: var Loading, dict: PdfDict): bool =
+  let subtype = r.entry(state, dict, "Subtype").name
   result = subtype == "Type0"
   if not result and "DescendantFonts" in dict:
     result = true
     for kind in ftType1 .. ftType3:
       result = result and $kind != subtype
 
-proc descendantOf(r: var PdfReader, dict: PdfDict): PdfDict =
+proc descendantOf(r: var PdfReader, state: var Loading, dict: PdfDict): PdfDict =
   ## The one font below a composite font, empty when there is none.
-  var value = r.entry(dict, "DescendantFonts")
+  var value = r.entry(state, dict, "DescendantFonts")
   if value.kind == pkArray and value.arrayVal.len > 0:
-    value = r.lookUp(value.arrayVal[0]).value
+    value = r.find(state, value.arrayVal[0]).value
   if value.kind == pkDict: # also without the array around it
     result = value.dictVal
 
 proc simpleFont(r: var PdfReader, state: var Loading, dict: PdfDict): PdfFont =
-  let descriptor = r.dictAt(dict, "FontDescriptor")
+  let descriptor = r.dictAt(state, dict, "FontDescriptor")
   let likely =
     if "CharProcs" in dict:
       ftType3
@@ -95,9 +95,9 @@ proc simpleFont(r: var PdfReader, state: var Loading, dict: PdfDict): PdfFont =
     else:
       ftType1
   let kind = r.kindOf(state, dict, ftType1 .. ftType3, likely)
-  var name = r.entry(dict, "BaseFont").name
+  var name = r.entry(state, dict, "BaseFont").name
   if name.len == 0:
-    name = r.entry(descriptor, "FontName").name
+    name = r.entry(state, descriptor, "FontName").name
   let simple = r.loadSimple(state, kind, name, dict, descriptor)
   result = PdfFont(
     kind: kind,
@@ -109,18 +109,18 @@ proc simpleFont(r: var PdfReader, state: var Loading, dict: PdfDict): PdfFont =
   )
 
 proc compositeFont(r: var PdfReader, state: var Loading, dict: PdfDict): PdfFont =
-  let descendant = r.descendantOf(dict)
+  let descendant = r.descendantOf(state, dict)
   if descendant.len == 0:
     state.missing.incl fpWidths
-  let descriptor = r.dictAt(descendant, "FontDescriptor")
+  let descriptor = r.dictAt(state, descendant, "FontDescriptor")
   let likely =
     if "FontFile" in descriptor or "FontFile3" in descriptor: ftCidType0 else: ftCidType2
   let kind = r.kindOf(state, descendant, ftCidType0 .. ftCidType2, likely)
-  if r.entry(dict, "Subtype").name != "Type0":
+  if r.entry(state, dict, "Subtype").name != "Type0":
     state.missing.incl fpSubtype
-  var name = r.entry(dict, "BaseFont").name
+  var name = r.entry(state, dict, "BaseFont").name
   if name.len == 0:
-    name = r.entry(descendant, "BaseFont").name
+    name = r.entry(state, descendant, "BaseFont").name
   let parts = r.loadComposite(state, dict, descendant, descriptor)
   result = PdfFont(
     kind: kind, name: name, embedded: parts.embedded, composite: true, parts: parts
@@ -134,8 +134,10 @@ proc loadFont*(
   ## Loads a font like the other `loadFont`, for a caller that loads many. `bytesLeft` is
   ## what the streams of all of them together may still unpack to, and `valuesLeft` what
   ## of `maxResourceValues` is left for them. Each font takes 1,024 first, then one for
-  ## each entry of its lists. Both go down by what this font uses, also when an error is
-  ## raised. `PdfLimitError` names the limit that does not suffice.
+  ## each entry of its lists and each glyph in its table of characters, and all that an
+  ## object holds each time the font reads it through a reference. Both go down by what
+  ## this font uses, also when an error is raised. `PdfLimitError` names the limit that
+  ## does not suffice.
   let found = r.lookUp(value).value
   if found.kind != pkDict:
     raise
@@ -148,7 +150,7 @@ proc loadFont*(
   )
   try:
     result =
-      if r.isComposite(found.dictVal):
+      if r.isComposite(state, found.dictVal):
         r.compositeFont(state, found.dictVal)
       else:
         r.simpleFont(state, found.dictVal)

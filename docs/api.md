@@ -662,6 +662,8 @@ PdfPage = object
   rotation*: int             ## Clockwise turn for display: 0, 90, 180 or 270 degrees.
   userUnit*: float64         ## Size of one unit in points (1/72 inch).
   resources*: PdfDict        ## The page's own or inherited ones. Empty when it has none.
+  resourcesId*: PdfRef ## The object that `resources` were read from, on the page or on the node that it
+                       ## inherits them from. Its number is 0 when they are written in place, or absent.
   contents*: seq[PdfRef]     ## The streams that together, in order, draw the page.
 ```
 
@@ -1358,8 +1360,8 @@ PdfLimits = object
   maxForms*: int = 1000000   ## Form XObjects drawn on one page. One counts each time that it is drawn.
   maxFormDepth*: int = 64    ## Nesting of the form XObjects that a page draws.
   maxStateDepth*: int = 4096 ## Graphics states that a page's content saves at a time.
-  maxResourceValues*: int = 10000000 ## Values read to look up the names in a page's content. An object counts each time
-                                     ## it is read, with all it holds.
+  maxResourceValues*: int = 10000000 ## Values read to look up the names in a page's content, and to load its fonts. An
+                                     ## object counts each time it is read, with all it holds.
   maxColourBytes*: int = 67108864 ## Memory for the colour spaces of one page, above all for the functions of its spot
                                   ## colours.
   maxPoolLen*: int = 20000000 ## Entries in one list of a page's drawing, such as its points.

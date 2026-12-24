@@ -10,17 +10,22 @@ export CodeGlyph, CodeText, FontKind, FontPart, GlyphStatus, TextSource
 type Loading* = object ## What the reading of one font has met so far.
   missing*: set[FontPart]
   entriesLeft*: int
-  valuesLeft*: int ## What of `maxResourceValues` the font's lists may still take.
+  valuesLeft*: int ## What of `maxResourceValues` the font may still take.
   bytesLeft*: int ## How much the streams of the font may still unpack to.
+
+proc spendValues*(state: var Loading, values: int) =
+  ## Counts against `maxResourceValues` alone what is no entry of the font's lists: an
+  ## object read through a reference, and the table of the characters of its glyphs.
+  if values > state.valuesLeft:
+    raise limitError("maxResourceValues")
+  state.valuesLeft -= values
 
 proc spend*(state: var Loading, entries: int) =
   ## Counts work on the font's lists against `maxFontEntries` and `maxResourceValues`.
   if entries > state.entriesLeft:
     raise limitError("maxFontEntries")
-  if entries > state.valuesLeft:
-    raise limitError("maxResourceValues")
+  state.spendValues(entries)
   state.entriesLeft -= entries
-  state.valuesLeft -= entries
 
 func weight(value: PdfObject): int =
   ## How much there is to copy in a value, counted in elements and bytes.
@@ -41,6 +46,15 @@ func weight(value: PdfObject): int =
     result += string(value.nameVal).len
   of pkNull, pkBool, pkInt, pkReal, pkRef:
     discard
+
+proc find*(r: var PdfReader, state: var Loading, value: sink PdfObject): PdfFound =
+  ## What `value` is or refers to, as `lookUp` finds it. A reference is read anew each
+  ## time, with all that its object holds, so that counts against `maxResourceValues`:
+  ## many fonts can name one large object, whatever they use of it.
+  let named = value.kind == pkRef
+  result = r.lookUp(value)
+  if named:
+    state.spendValues(weight(result.value))
 
 proc element*(r: var PdfReader, state: var Loading, value: PdfObject): PdfObject =
   ## An element of a list, with a reference followed. A short list can refer to one large
@@ -74,13 +88,18 @@ func name*(value: PdfObject): string =
   if value.kind == pkName:
     result = string(value.nameVal)
 
-proc entry*(r: var PdfReader, dict: PdfDict, key: string): PdfObject =
-  ## The value of a key, with references followed. A stream comes without its data.
-  r.lookUp(dict.getOrDefault(key)).value
+proc entry*(
+    r: var PdfReader, state: var Loading, dict: PdfDict, key: string
+): PdfObject =
+  ## The value of a key, with references followed and counted as `find` does. A stream
+  ## comes without its data.
+  r.find(state, dict.getOrDefault(key)).value
 
-proc dictAt*(r: var PdfReader, dict: PdfDict, key: string): PdfDict =
+proc dictAt*(
+    r: var PdfReader, state: var Loading, dict: PdfDict, key: string
+): PdfDict =
   ## The dictionary of a key, empty when there is none.
-  let value = r.entry(dict, key)
+  let value = r.entry(state, dict, key)
   if value.kind == pkDict:
     result = value.dictVal
 

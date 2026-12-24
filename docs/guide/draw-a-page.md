@@ -237,8 +237,10 @@ for states in [known.states, @[true, false], @[false, true]]:
 `drawList` unpacks all of the page's own content first, and each form when it is first
 drawn. A page that passes one of these fields of `PdfLimits` raises `PdfLimitError`:
 `maxContentBytes`, `maxForms`, `maxFormDepth`, `maxStateDepth`, `maxPoolLen`,
-`maxResourceValues`, `maxColourBytes` or `maxLayerDepth`. [Its fields](../api.md#pdflimits) say
-what each bounds, and [the limits](../limits.md#the-limits) when to raise it.
+`maxDecodedStreamBytes`, `maxStringBytes`, `maxResourceValues`, `maxColourBytes` or
+`maxLayerDepth`. [Its fields](../api.md#pdflimits) say what each bounds, and
+[the limits](../limits.md#the-limits) when to raise it. The fonts of a page count together: a
+stream once for each font that names it.
 
 More than 1,024 clips within each other raise `PdfLimitError` as well. Rectangles directly
 within each other count as one.

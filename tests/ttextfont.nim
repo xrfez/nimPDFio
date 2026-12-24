@@ -87,8 +87,11 @@
 ## damagedDescendant: list of descendants not empty (font.nim:79); descendant is a
 ##   dictionary (font.nim:81); absent descendant noted (font.nim:108); composite font
 ##   without its kind (font.nim:114).
-## pageValues: a font takes 1,024 (font.nim:143); a list takes from what is left
-##   (fontparts.nim:20).
+## pageValues: a font takes 1,024 (font.nim:145); a list takes from what is left
+##   (fontparts.nim:19); the reference to a program is read (fontprogram.nim, `loadProgram`).
+## valuesBehindAReference: what a reference leads to counts (fontparts.nim, `find`).
+## charactersCount: the table of characters counts for a composite font
+##   (compositefont.nim, `loadGlyphs`) and for a simple one (simplefont.nim, `guessTexts`).
 ## rangesOutOfOrder: the walk follows the table (fontprogram.nim:280).
 ## compositeLimits: cost of a list (cidvalues.nim:58); range backwards
 ##   (cidvalues.nim:76); cost of a range (cidvalues.nim:77); cost of an entry
@@ -1371,7 +1374,7 @@ block nothingAllocated:
 
 block pageValues:
   # N plain fonts raise below N x 1,024 and pass at N x 1,024. A list of 100 numbers
-  # takes 101 more, so 1,125 passes and 1,124 does not.
+  # takes 101 more and the reference to the program one, so 1,126 passes and 1,125 does not.
   const Plain = "<</Subtype/Type1/BaseFont/Courier>>"
   proc take(font: string, left, times: int) =
     var r = openPdf(fileOf([font]))
@@ -1385,9 +1388,67 @@ block pageValues:
   limited("maxResourceValues"):
     take(Plain, 2 * 1024 - 1, 2)
   let widths = "/W[1[" & "1 ".repeat(100) & "]]"
-  take(composite(widths), 1024 + 101, 1)
+  take(composite(widths), 1024 + 102, 1)
   limited("maxResourceValues"):
-    take(composite(widths), 1024 + 100, 1)
+    take(composite(widths), 1024 + 101, 1)
+
+block valuesBehindAReference:
+  proc cost(font: string, others: varargs[string]): int =
+    ## What loading object 1 takes from `maxResourceValues`. `others` are 2 0 R and so on.
+    var r = openPdf(fileOf(@[font] & @others))
+    var
+      bytesLeft = r.limits.maxDecodedStreamBytes
+      valuesLeft = r.limits.maxResourceValues
+    discard r.loadFont(toPdf(PdfRef(num: 1)), bytesLeft, valuesLeft)
+    result = r.limits.maxResourceValues - valuesLeft
+
+  # An object behind a reference is read whole, whatever the font uses of it: the list
+  # and its 1,000 numbers, and the 1,000 numbers that no key of a descriptor asks for.
+  let numbers = "[" & "500 ".repeat(1000) & "]"
+  const Simple = "<</Subtype/Type1/BaseFont/Courier/FirstChar 65/LastChar 66/Widths "
+  doAssert cost(Simple & "2 0 R>>", numbers) == cost(Simple & numbers & ">>") + 1001
+  let described =
+    cost(Simple & "[500 600]/FontDescriptor<</Flags 32/Junk " & numbers & ">>>>")
+  doAssert cost(
+    Simple & "[500 600]/FontDescriptor 2 0 R>>", "<</Flags 32/Junk " & numbers & ">>"
+  ) > described + 1001
+  # Each time: /Subtype is asked for twice.
+  doAssert cost("<</Subtype 2 0 R/BaseFont/Courier>>", numbers) ==
+    cost("<</Subtype/Type1/BaseFont/Courier>>") + 2 * 1001
+  # The descendant of a composite font, its map of glyphs and its text.
+  let below = "<</Subtype/CIDFontType2/BaseFont/F/Junk " & numbers & ">>"
+  const Above = "<</Subtype/Type0/BaseFont/F/Encoding/Identity-H"
+  doAssert cost(Above & "/DescendantFonts[2 0 R]>>", below) >
+    cost(Above & "/DescendantFonts[" & below & "]>>") + 1001
+  let plain = cost(composite(""), streamOf(program(Face)))
+  doAssert cost(composite("/CIDToGIDMap 3 0 R"), streamOf(program(Face)), numbers) ==
+    plain + 1001
+  doAssert cost(
+    composite("", "/Encoding/Identity-H/ToUnicode 3 0 R"),
+    streamOf(program(Face)),
+    numbers,
+  ) == plain + 2 * 1001
+
+block charactersCount:
+  # The table of characters has an entry for each glyph up to the last one with a
+  # character: 10 for a font whose glyph 9 has one, and 40 when it is glyph 39.
+  proc cost(font, face: string): int =
+    var r = openPdf(fileOf([font, streamOf(face)]))
+    var
+      bytesLeft = r.limits.maxDecodedStreamBytes
+      valuesLeft = r.limits.maxResourceValues
+    discard r.loadFont(toPdf(PdfRef(num: 1)), bytesLeft, valuesLeft)
+    result = r.limits.maxResourceValues - valuesLeft
+
+  let
+    near = program([(3, 1, run(0x41, 9))])
+    far = program([(3, 1, run(0x41, 39))])
+  doAssert cost(composite(""), far) == cost(composite(""), near) + 30
+  # A simple font turns the table around only for a code that nothing else gives a text.
+  let symbols = [(3, 0, run(0xF001, 1))]
+  let simple = trueType(Widths, flags = 4)
+  doAssert cost(simple, program(@symbols & @[(3, 1, run(0x41, 39))])) ==
+    cost(simple, program(@symbols & @[(3, 1, run(0x41, 9))])) + 30
 
 block rangesOutOfOrder:
   # U+0055 is glyph 20. Its segment ends before an earlier one, so the walk leaves it

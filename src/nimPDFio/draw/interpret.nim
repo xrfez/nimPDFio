@@ -416,30 +416,17 @@ func pageBox(box: PdfBox): Box =
   Box(x0: edge(box.left), y0: edge(box.bottom), x1: edge(box.right), y1: edge(box.top))
 
 proc pageResources(
-    r: var PdfReader, page: PdfPage, forms: var Forms, budget: ValueBudget
+    page: PdfPage, forms: var Forms, budget: ValueBudget
 ): ref Resources =
-  ## The page's resources, which its forms share when they name the same object, also
-  ## one the page inherits from the nearest parent that has it.
-  var entry = page.dict.getOrDefault("Resources")
-  var above = page.dict.getOrDefault("Parent")
-  var steps = 0
-  while entry.kind == pkNull and steps < r.limits.maxPageTreeDepth:
-    let found = r.lookUp(above)
-    if found.value.kind == pkDict:
-      entry = found.value.dictVal.getOrDefault("Resources")
-      above = found.value.dictVal.getOrDefault("Parent")
-      inc steps
-    else:
-      steps = r.limits.maxPageTreeDepth
-  let
-    own = r.lookUp(entry)
-    isNamed = own.id.num != 0 and own.value.kind == pkDict
-    # As far as it is known, for notes.
-    holder = if isNamed: own.id.num else: page.id.num
+  ## The page's resources. Its forms share them when they name the object that `page`
+  ## read them from, be it the page's own or one that it inherits.
+  let isNamed = page.resourcesId.num != 0
+  # As far as it is known, for notes.
+  let holder = if isNamed: page.resourcesId.num else: page.id.num
   new(result)
   result[] = initResources(page.resources, budget, holder)
   if isNamed:
-    forms.share(entry.refVal, result)
+    forms.share(page.resourcesId, result)
 
 proc drawList*(r: var PdfReader, page: PdfPage, layers = PdfLayers()): PageDrawing =
   ## Lists the lines, areas and texts of a page in the order they are painted, with those
@@ -456,7 +443,7 @@ proc drawList*(r: var PdfReader, page: PdfPage, layers = PdfLayers()): PageDrawi
     text: initTextPainter(r.limits),
     forms: initForms(budget),
   )
-  let resources = r.pageResources(page, p.forms, budget)
+  let resources = pageResources(page, p.forms, budget)
   var content = p.readContent(r, page.contents)
   p.contentBytes = content.len
   p.run(r, layers, resources[], content)

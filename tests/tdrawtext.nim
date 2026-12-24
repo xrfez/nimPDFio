@@ -24,10 +24,11 @@
 ## outOfReach: the pen, the transform, a width that is no number, a box out of reach
 ## limits: the letters of one operator, counted as they come
 ## fontsOnce: a font put into the list once, and the resources shared by page and form
-## fontsCountTogether: two fonts share one list (fontparts.nim:20); a font takes 1,024
-##   (font.nim:143); what a font does not use is handed back (resources.nim:371); a lone
-##   loadFont starts at the whole limit (font.nim:174)
-## inheritedFonts: inherited resources are shared (interpret.nim:426)
+## fontsCountTogether: two fonts share one list (fontparts.nim:19); a font takes 1,024
+##   (font.nim:145); what a font does not use is handed back (resources.nim:381); a lone
+##   loadFont starts at the whole limit (font.nim:176)
+## inheritedFonts: inherited resources are shared (interpret.nim, `pageResources`), under
+##   the object that `page` read them from (pages.nim, `readResources`)
 
 import std/[assertions, importutils, options, os, sequtils, strformat, strutils, syncio]
 import nimPDFio/[geometry, limits, objects, reader]
@@ -665,3 +666,48 @@ block inheritedFonts:
   doAssert drawn.list.fonts.len == 1, $drawn.list.fonts.len
   limited("maxDecodedStreamBytes"):
     discard draw(bytes.len - 1)
+
+  const
+    Courier = "<</Font<</F<</Subtype/Type1/BaseFont/Courier>>>>/XObject<</X 7 0 R>>>>"
+    Helvetica = "<</Font<</F<</Subtype/Type1/BaseFont/Helvetica>>>>>>"
+    Shows = "BT /F 10 Tf (A) Tj ET"
+
+  proc fontsOf(page, formResources: string, notes = 0): seq[string] =
+    ## The fonts of the page 3 0 R, which node 2 lists with the resources 4 0 R (Courier)
+    ## and which draws a form. Node 9 has the resources 8 0 R (Helvetica) and lists it too.
+    var r = openPdf(
+      fileOf(
+        [
+          "<</Type/Catalog/Pages 2 0 R>>",
+          "<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 100 100]/Resources 4 0 R>>",
+          "<</Type/Page/Contents 5 0 R" & page & ">>",
+          Courier,
+          stream(Shows & " /X Do", ""),
+          "null",
+          stream(Shows, "/Subtype/Form/BBox[0 0 100 100]/Resources " & formResources),
+          Helvetica,
+          "<</Type/Pages/Kids[3 0 R]/Count 1/Resources 8 0 R>>",
+          "7",
+        ]
+      )
+    )
+    let drawn = r.drawList(r.page(r.readPages, 0))
+    doAssert r.notes.len == notes, $r.notes
+    result = drawn.list.fonts.mapIt(it.name)
+
+  # The node that lists the page gives its resources, whatever /Parent says. A form that
+  # names those of the other node has its own font.
+  doAssert fontsOf("/Parent 9 0 R", "8 0 R") == @["Courier", "Helvetica"]
+  doAssert fontsOf("/Parent 9 0 R", "4 0 R") == @["Courier"]
+  # Inherited is whatever `page` took from the node: also past an entry of the page that
+  # is null or no dictionary, and without a usable /Parent.
+  for (page, notes) in {
+    "/Parent 2 0 R": 0,
+    "/Parent 2 0 R/Resources 6 0 R": 0,
+    "/Parent 2 0 R/Resources 10 0 R": 1,
+    "/Parent 2 0 R/Resources 7": 1,
+    "": 0,
+    "/Parent 99 0 R": 0,
+    "/Parent 3 0 R": 0,
+  }:
+    doAssert fontsOf(page, "4 0 R", notes) == @["Courier"], page

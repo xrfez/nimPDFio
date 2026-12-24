@@ -26,7 +26,7 @@ proc load(
     r: var PdfReader, state: var Loading, value: PdfObject, path: var seq[PdfRef]
 ): LoadedMap =
   ## `path` holds the maps that led here: a map among its own parents is damage.
-  let found = r.lookUp(value)
+  let found = r.find(state, value)
   result = LoadedMap(map: nil)
   if found.value.kind == pkName:
     let known = predefinedCmap(found.value.name)
@@ -68,7 +68,7 @@ proc loadToUnicode*(r: var PdfReader, state: var Loading, font: PdfDict): CMap =
   if value.kind != pkNull:
     let loaded = r.loadMap(state, value)
     # A predefined map has CIDs and no text, so one named here says nothing.
-    if r.lookUp(value).value.kind == pkStream:
+    if r.find(state, value).value.kind == pkStream:
       result = loaded.map
     if result == nil or not loaded.sound:
       state.missing.incl fpToUnicode

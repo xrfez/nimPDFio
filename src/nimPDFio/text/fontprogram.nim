@@ -114,7 +114,7 @@ proc loadProgram*(
   result = FontProgram(status: gsNotEmbedded)
   for key in ProgramKeys:
     if result.status == gsNotEmbedded:
-      let file = r.lookUp(descriptor.getOrDefault(key))
+      let file = r.find(state, descriptor.getOrDefault(key))
       if file.value.kind == pkStream:
         let data = r.streamBytes(state, file.id)
         result =
