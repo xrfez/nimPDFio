@@ -19,19 +19,20 @@ const
     ## Composite glyphs inside one another. Real fonts need a few, so this leaves room.
   # The flags of a point of a simple glyph.
   OnCurve = 0x01
-  XShort = 0x02 ## x takes one byte, and `XSame` is its sign.
-  YShort = 0x04
-  Repeat = 0x08 ## The next byte says how many more points have these flags.
-  XSame = 0x10 ## Without `XShort`: x is the one before, and takes no byte.
-  YSame = 0x20
-  HeaderSize = 10 ## The contour count and the glyph's box.
+  XShort* = 0x02 ## x takes one byte, and `XSame` is its sign.
+  YShort* = 0x04
+  Repeat* = 0x08 ## The next byte says how many more points have these flags.
+  XSame* = 0x10 ## Without `XShort`: x is the one before, and takes no byte.
+  YSame* = 0x20
+  HeaderSize* = 10 ## The contour count and the glyph's box.
   # The flags of a part of a composite glyph.
   ArgsAreWords = 0x0001
-  ArgsAreOffsets = 0x0002 ## Else they are points to lay on one another.
+  ArgsAreOffsets* = 0x0002 ## Else they are points to lay on one another.
   HaveScale = 0x0008
-  MoreParts = 0x0020
+  MoreParts* = 0x0020
   HaveXyScale = 0x0040
   HaveMatrix = 0x0080
+  HaveInstructions* = 0x0100 ## The glyph has instructions after its last part.
   UseMyMetrics = 0x0200
   ScaledOffset = 0x0800
   UnscaledOffset = 0x1000
@@ -50,13 +51,13 @@ type
       ## Points that may still be read, also counting those of parts that were dropped.
     partsLeft: int = MaxParts
 
-  GlyphTables = object
+  GlyphTables* = object ## Where a font has its outlines.
     loca, glyf: Slice[int]
     longOffsets: bool
 
-  Part = object ## One glyph inside a composite glyph.
-    flags, glyph: int
-    arg1, arg2: int
+  Part* = object ## One glyph inside a composite glyph.
+    flags*, glyph*: int
+    arg1*, arg2*: int
       ## An offset, or a point of the glyph so far and the point of this part to lay on it.
     xx, xy, yx, yy: float64 ## x becomes xx x + xy y, y becomes yx x + yy y.
 
@@ -64,13 +65,16 @@ type
     glyph: int ## -1 when a part gives none.
     xMin: int ## The left edge of that glyph's box, 0 for a glyph without a shape.
 
-func u8At(data: string, table: Slice[int], pos: int): int =
+func u8At*(data: string, table: Slice[int], pos: int): int =
+  ## Reads the byte at `pos` bytes into the table.
   requireBytes(table, pos, 1)
   result = ord(data[table.a + pos])
 
-func glyphTables(f: SfntFont): GlyphTables =
+func glyphTables*(f: SfntFont): GlyphTables =
   ## Finds loca and glyf. A table that the end of the file cuts off counts as far as it goes,
   ## a missing one as empty.
+  ##
+  ## Raises `PdfSyntaxError` when head does not say how loca holds its numbers.
   let format = i16At(f.data, f.tableRange("head"), 50)
   if format notin 0 .. 1:
     raise syntaxError(0, "font with an unknown loca format")
@@ -80,11 +84,13 @@ func glyphTables(f: SfntFont): GlyphTables =
     longOffsets: format == 1,
   )
 
-func glyphBytes(
+func glyphBytes*(
     data: string, tables: GlyphTables, glyph: int, incomplete: var bool
 ): Slice[int] =
   ## Returns where the glyph's description lies in `data`. It is empty for a glyph without a
-  ## shape.
+  ## shape. Sets `incomplete` when loca runs backward here or leads past the end of glyf.
+  ##
+  ## Raises `PdfSyntaxError` when loca ends before the glyph's entries.
   var start, stop: int64
   if tables.longOffsets:
     start = u32At(data, tables.loca, 4 * glyph)
@@ -101,7 +107,7 @@ func glyphBytes(
       stop = tables.glyf.len
     result = tables.glyf.a + int(min(start, stop)) ..< tables.glyf.a + int(stop)
 
-func contourEnds(
+func contourEnds*(
     data: string, glyph: Slice[int], contours: int
 ): tuple[ends: seq[int], points: int, sound: bool] =
   ## Reads how many points there are up to the end of each contour. Only the contours before
@@ -210,7 +216,8 @@ func readArg(data: string, glyph: Slice[int], pos: var int, flags: int): int =
       result -= 0x100
     inc pos
 
-func readPart(data: string, glyph: Slice[int], pos: var int): Part =
+func readPart*(data: string, glyph: Slice[int], pos: var int): Part =
+  ## Reads the part that stands `pos` bytes into the composite glyph, and moves `pos` past it.
   result = Part(
     flags: u16At(data, glyph, pos), glyph: u16At(data, glyph, pos + 2), xx: 1, yy: 1
   )
