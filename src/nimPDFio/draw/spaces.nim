@@ -289,6 +289,8 @@ proc choose(res: var Resources, r: var PdfReader, spec: PdfObject): KeptSpace =
       else:
         res.build(r, res.define(r, value, walk))
     result.adjusted = result.adjusted or walk.adjusted
+    # Looking a name up after a correction has these resources start over, and a part
+    # read before it would then count as new.
     if not walk.shared and r.spaces.state == state:
       res.keepOwn(r, own, result)
 
@@ -308,8 +310,10 @@ proc readSpace*(res: var Resources, r: var PdfReader, spec: PdfObject): Space =
   ## `maxCachedBytes`, for the whole file. One that stands in `res`, or uses its names, is
   ## kept with `res` and its copies, and goes when they do. Chosen again, nothing is read,
   ## and nothing counts towards `maxResourceValues`. An array given as `spec` is always
-  ## read. Keeping starts over when the reader corrects its table, or when `res` is used
-  ## with another reader.
+  ## read. Keeping starts over, and `/ColorSpace` is looked up again, when the reader
+  ## corrects its table, or when `res` is used with another reader. The spaces kept with
+  ## `res` can take up to `maxCachedBytes` for each resource dictionary, beside what the
+  ## reader keeps.
   ##
   ## Raises `PdfUnsupportedError` for a kind that is not read yet: its `feature` is the
   ## name of the kind, "Pattern" for a pattern. Raises `PdfSyntaxError` when `spec` leads to

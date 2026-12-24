@@ -4,15 +4,19 @@
 ## A space written in place is kept with the resources (`inPlace`, `finishedPages`,
 ## `crossedReaders`). One that a reference leads to is kept in the reader (`oneRead`).
 ## Resources used with another reader, or after a correction, are read anew
-## (`crossedReaders`, `correctedAfterwards`, `correctedMeanwhile`). In place, past
-## `maxCachedBytes`, keeping starts over (`ownGoes`, `noRoom`). Objects, object streams and
+## (`crossedReaders`, `correctedAfterwards`, `correctedMeanwhile`), and so is their
+## dictionary of colour spaces: `otherDictionary` failed for each way to it while that was
+## kept for good. Without the look at the state in `choose`, `keptAcross` failed. While the
+## table of the kept spaces kept its size, `sizes` failed. In place, past `maxCachedBytes`, keeping starts over (`ownGoes`, `noRoom`). Objects, object streams and
 ## spaces kept by reference share that budget (`oldestGoes`, `objectsMakeRoom`, `threeKinds`).
 
-import std/[assertions, deques, importutils, random, sequtils, strutils, tables]
+import
+  std/[assertions, deques, importutils, options, random, sequtils, strutils, tables]
 import nimPDFio/[limits, objects, parser, reader]
 import nimPDFio/draw/spaces
 import nimPDFio/paint/[color, functions, spacecache]
-from nimPDFio/draw/resources import Resources, ValueBudget, initResources
+from nimPDFio/draw/resources import
+  ColourSpace, Resources, ValueBudget, colourSpace, initResources
 import ./fuzz/fdrawpage
 
 privateAccess(PdfReader)
@@ -245,13 +249,61 @@ block correctedMeanwhile:
       r = openPdf(fileOf(["[0.9505 1 1.089]", "2.2", Space], leadsTo = [0, 1, 3]))
       res = resources("/Cs1 " & entry)
     doAssert res.told(r, "/Cs1") == "calgray, adjusted"
-    if not entry.startsWith("3"):
-      # Kept across the correction, the next choice would still be told to start over.
-      # Nothing should have been stored.
-      doAssert res.ownSpaces.len == 0, entry & " was kept out of date"
     for _ in 1 .. 2:
       doAssert res.told(r, "/Cs1") == "calgray", entry & " was kept out of date"
       r.blind()
+
+block keptAcross:
+  # The number of parts is missing when it is asked for. The name behind /Alternate is
+  # looked up after the correction, with which these resources start over.
+  var
+    r = openPdf(
+      fileOf([profile("/N 2 0 R/Alternate 3 0 R"), "4", "/Own"], leadsTo = [1, 0, 2])
+    )
+    res = resources("/Cs1[/ICCBased 1 0 R]/Own/DeviceRGB")
+  doAssert res.told(r, "/Cs1") == "rgb, adjusted"
+  for _ in 1 .. 2:
+    doAssert res.told(r, "/Cs1") == "cmyk, adjusted", "kept out of date"
+
+block otherDictionary:
+  # The dictionary of the names can stand under a reference, too. `ways` leads to it by a
+  # name, by an array that uses a name, and by the operator `cs`.
+  func file(space: string): string =
+    fileOf(["<</Cs1/" & space & ">>", profile("/Alternate/Cs1"), "5"])
+
+  proc ways(): array[3, Resources] =
+    for res in result.mitems:
+      res = initResources(parsed("<</ColorSpace 1 0 R>>").dictVal)
+
+  proc check(
+      all: var array[3, Resources],
+      r: var PdfReader,
+      space: string,
+      byOperator: ColourSpace,
+  ) =
+    doAssert all[0].told(r, "/Cs1") == space
+    doAssert all[1].told(r, "[/ICCBased 2 0 R]").replace(", adjusted", "") == space
+    doAssert all[2].colourSpace(r, "Cs1") == byOperator
+
+  block otherFile:
+    var
+      a = openPdf(file("DeviceRGB"))
+      b = openPdf(file("DeviceCMYK"))
+      res = ways()
+    for _ in 1 .. 2:
+      res.check(a, "rgb", ColourSpace.csRgb)
+      res.check(b, "cmyk", ColourSpace.csCmyk)
+  block corrected:
+    var
+      r = openPdf(
+        fileOf(["<</Cs1/DeviceRGB>>", profile("/Alternate/Cs1"), "5"], [0, 2, 1])
+      )
+      res = ways()
+    for _ in 1 .. 2:
+      res.check(r, "syntax: PDF has no colour space /Cs1", ColourSpace.csUnknown)
+    doAssert r.load(PdfRef(num: 3)) == toPdf(5)
+    for _ in 1 .. 2:
+      res.check(r, "rgb", ColourSpace.csRgb)
 
 proc shades(count: int): ColorSpace =
   initIndexed(DeviceGray, count - 1, newSeq[byte](count))
@@ -284,7 +336,15 @@ block sizes:
     discard names.told(r, $i & " 0 R")
     let slots = r.spaces.entries.data.len * sizeof(r.spaces.entries.data[0])
     doAssert r.spaces.bytes >= slots + 2 * i * sizeof(SpacePlace), $i
-  r.spaces.dropOldest(0)
+  # Their memory goes with them, before the last one does.
+  let one = r.spaces.bytes div 200
+  for left in countdown(199, 0):
+    r.spaces.dropOldest(left * one)
+    let slots = r.spaces.entries.data.len * sizeof(r.spaces.entries.data[0])
+    doAssert r.spaces.order.len == left
+    doAssert r.spaces.bytes >= slots, $left & " spaces left " & $slots & " bytes"
+    for num in 1'i32 .. 200:
+      doAssert r.spaces.find(PdfRef(num: num)).isSome == (num > 200 - left)
   doAssert r.spaces.bytes == 0 and r.spaces.entries.data.len == 0
 
 block oldestGoes:
