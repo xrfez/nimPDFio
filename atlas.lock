@@ -17,12 +17,19 @@
       "url": "https://github.com/nim-lang/checksums",
       "commit": "0845c735a9746188b2257ee2cff672eb6ec26e8a",
       "version": ""
+    },
+    "nimcrypto": {
+      "dir": "$deps/nimcrypto",
+      "url": "https://github.com/cheatfate/nimcrypto",
+      "commit": "b3dbc9c4d08e58c5b7bfad6dc7ef2ee52f2f4c08",
+      "version": ""
     }
   },
   "nimcfg": [
     "############# begin Atlas config section ##########",
     "--noNimblePath",
     "--path:\"deps/checksums/src\"",
+    "--path:\"deps/nimcrypto\"",
     "--path:\"deps/nimdeflate/src\"",
     "--path:\"deps/nimjpegio/src\"",
     "############# end Atlas config section   ##########",
@@ -45,6 +52,7 @@
       "requires \"https://github.com/xrfez/nimJPEGio >= 0.1.1\"",
       "requires \"https://github.com/xrfez/nimDeflate >= 0.3.0\"",
       "requires \"https://github.com/nim-lang/checksums >= 0.2.2\"",
+      "requires \"https://github.com/cheatfate/nimcrypto >= 0.7.3\"",
       ""
     ]
   }
