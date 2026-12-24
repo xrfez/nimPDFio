@@ -4,7 +4,10 @@
 import std/[options, tables]
 import ../[limits, objects, reader]
 import ../paint/spacecache
+import ../text/font
 from ./list import VisId
+
+const NoFont* = -1'i32 ## The name leads to no font that `loadFont` can read.
 
 type
   ResourceKind* = enum ## The dictionaries of `/Resources` that are read here.
@@ -12,6 +15,7 @@ type
     rkColourSpace = "ColorSpace"
     rkObject = "XObject"
     rkMark = "Properties"
+    rkFont = "Font"
 
   ColourSpace* = enum
     ## How the operands of a colour are read.
@@ -54,11 +58,21 @@ type
   Named = object ## One of the dictionaries by name, so that many names are found fast.
     values: Table[string, PdfObject]
     holder: int32
+    id: PdfRef ## Its own number, 0 when it stands in the resources themselves.
 
   ValueBudget* = ref object
     ## Counts what is read for a page, which all its resources share.
     valuesRead: int
     colourBytes: int ## What its colour spaces took, for `maxColourBytes`.
+
+  FontKey = tuple[id: PdfRef, inPlace: bool, name: string]
+    ## A font by its own number, or by its name in the dictionary with that number.
+
+  PageFonts* = object
+    ## The fonts of a page, which all its resources share. Construct with `initPageFonts`.
+    fonts: seq[PdfFont]
+    known: Table[FontKey, int32]
+    bytesLeft: int
 
   Resources* = object
     ## A resource dictionary and what was found in it. Construct with `initResources`.
@@ -77,6 +91,7 @@ type
     under: ReadState
       ## The reader, and the state of its table, that the colour spaces and the dictionary
       ## of their names were read with.
+    fonts: Table[string, int32]
 
 func initResources*(
     dict: sink PdfDict, budget = ValueBudget(), holder = 0'i32
@@ -146,6 +161,7 @@ proc named(res: var Resources, r: var PdfReader, kind: ResourceKind): lent Named
     let found = res.budget.find(r, res.dict.getOrDefault($kind))
     if found.id.num != 0:
       named.holder = found.id.num
+      named.id = found.id
     if found.value.kind == pkDict:
       for key, value in found.value.dictVal:
         named.values[key] = value
@@ -350,3 +366,56 @@ proc mark*(res: var Resources, r: var PdfReader, name: string): var LayerMark =
     let value = res.named(r, rkMark).values.getOrDefault(name)
     res.marks[name] = LayerMark(value: value, holder: res.named(r, rkMark).holder)
   result = res.marks.mgetOrPut(name)
+
+# Fonts
+
+func initPageFonts*(limits: PdfLimits): PageFonts =
+  ## The streams of all fonts of a page together may unpack to `maxDecodedStreamBytes`.
+  PageFonts(bytesLeft: limits.maxDecodedStreamBytes)
+
+func `[]`*(fonts: PageFonts, index: int32): PdfFont {.inline.} =
+  ## A font by the index that `font` gave, but not by `NoFont`.
+  fonts.fonts[index]
+
+proc load(
+    fonts: var PageFonts, r: var PdfReader, budget: ValueBudget, value: sink PdfObject
+): int32 =
+  ## A font takes 1,024 from the page's `maxResourceValues`, then the entries of its lists.
+  ## What it does not use is handed back, also when loading it raises.
+  var valuesLeft = r.limits.maxResourceValues - budget.valuesRead
+  try:
+    fonts.fonts.add r.loadFont(value, fonts.bytesLeft, valuesLeft)
+    result = int32(fonts.fonts.high)
+  except PdfLimitError:
+    raise
+  except PdfError:
+    result = NoFont
+  finally:
+    budget.valuesRead = r.limits.maxResourceValues - valuesLeft
+
+proc findFont(
+    res: var Resources, r: var PdfReader, fonts: var PageFonts, name: string
+): int32 =
+  ## Loads a font unless another name, or the resources of another form, led to it before.
+  var found = res.find(r, rkFont, name)
+  let key: FontKey =
+    if found.id.num != 0:
+      (found.id, false, "")
+    else:
+      (res.named(r, rkFont).id, true, name)
+  if key in fonts.known:
+    result = fonts.known.getOrDefault(key)
+  else:
+    result = fonts.load(r, res.budget, move(found.value))
+    if key.id.num != 0:
+      fonts.known[key] = result
+
+proc font*(
+    res: var Resources, r: var PdfReader, fonts: var PageFonts, name: string
+): int32 =
+  ## The index in `fonts` of the font that `Tf` chooses with this name, or `NoFont`. What a
+  ## name leads to is looked up once and a font is loaded once, also one that cannot be
+  ## loaded.
+  if name notin res.fonts:
+    res.fonts[name] = res.findFont(r, fonts, name)
+  result = res.fonts.getOrDefault(name)

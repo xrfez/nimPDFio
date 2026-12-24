@@ -25,6 +25,9 @@ type
     rotation*: int ## Clockwise turn for display: 0, 90, 180 or 270 degrees.
     userUnit*: float64 ## Size of one unit in points (1/72 inch).
     resources*: PdfDict ## The page's own or inherited ones. Empty when it has none.
+    resourcesId*: PdfRef
+      ## The object that `resources` were read from, on the page or on the node that it
+      ## inherits them from. Its number is 0 when they are written in place, or absent.
     contents*: seq[PdfRef] ## The streams that together, in order, draw the page.
 
   PageNode = object ## A node of the tree, kept for what the pages below inherit.
@@ -42,6 +45,10 @@ type
       ## or of the catalog. 0 when none of them has one.
     parent: int ## Index of the node above, or -1.
     dict: PdfDict ## Only for a page that is no object of its own.
+
+  PageResources = object ## A `/Resources` that can be used, and the object it is.
+    dict: PdfDict
+    id: PdfRef
 
   PdfPages* = object ## The order of a file's pages. Construct with `readPages`.
     nodes: seq[PageNode]
@@ -272,12 +279,12 @@ func cutTo(box, bounds: PdfBox): PdfBox =
 
 # Each of these returns none for a value that cannot be used.
 
-proc readBox(r: var PdfReader, value: PdfObject): Option[PdfBox] =
+proc readBox(r: var PdfReader, found: PdfFound): Option[PdfBox] =
   ## Any two opposite corners are accepted.
   result = none(PdfBox)
-  if value.kind == pkArray and value.arrayVal.len == 4:
+  if found.value.kind == pkArray and found.value.arrayVal.len == 4:
     var sides: array[4, float64]
-    for i, side in value.arrayVal:
+    for i, side in found.value.arrayVal:
       let read = r.lookUp(side).value.number
       if read.isNone:
         return
@@ -291,28 +298,29 @@ proc readBox(r: var PdfReader, value: PdfObject): Option[PdfBox] =
     if not box.isEmpty:
       result = some(box)
 
-proc readRotation(r: var PdfReader, value: PdfObject): Option[int] =
+proc readRotation(r: var PdfReader, found: PdfFound): Option[int] =
   result = none(int)
-  let degrees = value.number
+  let degrees = found.value.number
   if degrees.isSome and degrees.get.floorMod(90.0) == 0:
     result = some(int(degrees.get.floorMod(360.0)))
 
-proc readUserUnit(r: var PdfReader, value: PdfObject): Option[float64] =
-  result = value.number.filter(
+proc readUserUnit(r: var PdfReader, found: PdfFound): Option[float64] =
+  result = found.value.number.filter(
     proc(unit: float64): bool =
       unit > 0
   )
 
-proc readResources(r: var PdfReader, value: PdfObject): Option[PdfDict] =
+proc readResources(r: var PdfReader, found: PdfFound): Option[PageResources] =
+  ## `found.id` is the last reference that led to the dictionary: the object it is.
   result =
-    if value.kind == pkDict:
-      some(value.dictVal)
+    if found.value.kind == pkDict:
+      some(PageResources(dict: found.value.dictVal, id: found.id))
     else:
-      none(PdfDict)
+      none(PageResources)
 
 type
   ReadProc[T] =
-    proc(r: var PdfReader, value: PdfObject): Option[T] {.nimcall, raises: [PdfError].}
+    proc(r: var PdfReader, found: PdfFound): Option[T] {.nimcall, raises: [PdfError].}
 
   Entry[T] = object ## How to read one entry of a page.
     key: string
@@ -321,7 +329,7 @@ type
 
 const
   Resources =
-    Entry[PdfDict](key: "Resources", read: readResources, fault: nkResourcesWrong)
+    Entry[PageResources](key: "Resources", read: readResources, fault: nkResourcesWrong)
   Rotate = Entry[int](key: "Rotate", read: readRotation, fault: nkRotateWrong)
   UserUnit = Entry[float64](key: "UserUnit", read: readUserUnit, fault: nkUserUnitWrong)
 
@@ -331,9 +339,9 @@ func box(key: string): Entry[PdfBox] =
 proc own[T](r: var PdfReader, dict: PdfDict, num: int32, entry: Entry[T]): Option[T] =
   ## Reads an entry of `dict`. One that cannot be used is noted and counts as absent.
   result = none(T)
-  let value = r.lookUp(dict.getOrDefault(entry.key)).value
-  if value.kind != pkNull:
-    result = entry.read(r, value)
+  let found = r.lookUp(dict.getOrDefault(entry.key))
+  if found.value.kind != pkNull:
+    result = entry.read(r, found)
     if result.isNone:
       r.addNote(entry.fault, num)
 
@@ -426,5 +434,8 @@ proc page*(r: var PdfReader, pages: PdfPages, i: int): PdfPage =
 
   result.rotation = r.inherited(pages, result, i, Rotate).get(0)
   result.userUnit = r.own(result.dict, num, UserUnit).get(1.0)
-  result.resources = r.inherited(pages, result, i, Resources).get(PdfDict())
+  var resources = r.inherited(pages, result, i, Resources)
+  if resources.isSome:
+    result.resourcesId = resources.get.id
+    result.resources = move(resources.get.dict)
   result.contents = r.readContents(result.dict, num)

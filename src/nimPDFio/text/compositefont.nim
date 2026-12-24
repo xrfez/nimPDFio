@@ -29,7 +29,7 @@ proc loadEncoding(
 ) =
   ## Without this map nothing tells where a code ends, so that a font without one is
   ## refused.
-  let loaded = r.loadMap(dict.getOrDefault("Encoding"))
+  let loaded = r.loadMap(state, dict.getOrDefault("Encoding"))
   if loaded.unknown.len > 0:
     raise unsupported(loaded.unknown)
   if loaded.map == nil:
@@ -41,21 +41,22 @@ proc loadEncoding(
     state.missing.incl fpEncoding
   font.encoding = loaded.map
   font.vertical = loaded.map.wmode == 1
-  let encoding = r.entry(dict, "Encoding")
-  if encoding.kind == pkStream and r.entry(encoding.streamDict, "WMode").count(1) == 1:
+  let encoding = r.entry(state, dict, "Encoding")
+  if encoding.kind == pkStream and
+      r.entry(state, encoding.streamDict, "WMode").count(1) == 1:
     font.vertical = true
 
 proc loadMetrics(
     r: var PdfReader, state: var Loading, font: var CompositeFont, dict: PdfDict
 ) =
-  let width = r.entry(dict, "DW")
+  let width = r.entry(state, dict, "DW")
   font.defaultWidth = width.number.get(Em)
   if width.kind != pkNull and width.number.isNone:
     state.missing.incl fpWidths
-  font.widths = readCidValues[1](r, state, r.entry(dict, "W"))
+  font.widths = readCidValues[1](r, state, r.entry(state, dict, "W"))
   font.defaultOriginY = 880
   font.defaultAdvance = -Em
-  let vertical = r.entry(dict, "DW2")
+  let vertical = r.entry(state, dict, "DW2")
   if vertical.kind == pkArray and vertical.arrayVal.len == 2:
     let originY = r.element(state, vertical.arrayVal[0]).number
     let advance = r.element(state, vertical.arrayVal[1]).number
@@ -66,7 +67,7 @@ proc loadMetrics(
       state.missing.incl fpWidths
   elif vertical.kind != pkNull:
     state.missing.incl fpWidths
-  font.verticals = readCidValues[3](r, state, r.entry(dict, "W2"))
+  font.verticals = readCidValues[3](r, state, r.entry(state, dict, "W2"))
 
 proc loadGlyphMap(
     r: var PdfReader, state: var Loading, font: var CompositeFont, dict: PdfDict
@@ -74,10 +75,10 @@ proc loadGlyphMap(
   ## Reads /CIDToGIDMap. Only a stream changes anything: a CID it covers has the glyph it
   ## says, every other CID is its own glyph number, as viewers draw it. Noted unless
   ## absent, null, /Identity or a non-empty stream.
-  let map = r.lookUp(dict.getOrDefault("CIDToGIDMap"))
+  let map = r.find(state, dict.getOrDefault("CIDToGIDMap"))
   var usable = map.value.kind == pkNull or map.value.name == "Identity"
   if map.value.kind == pkStream:
-    font.glyphMap = r.streamBytes(map.id).get(@[])
+    font.glyphMap = r.streamBytes(state, map.id).get(@[])
     usable = font.glyphMap.len > 0
   if not usable:
     state.missing.incl fpProgram
@@ -88,9 +89,10 @@ proc loadGlyphs(
     font: var CompositeFont,
     dict, descriptor: PdfDict,
 ) =
-  font.program = r.loadProgram(descriptor)
+  font.program = r.loadProgram(state, descriptor)
   if font.program.status == gsFound:
     font.characters = font.program.font.glyphCharacters
+    state.spendValues(font.characters.len)
     r.loadGlyphMap(state, font, dict)
   else:
     state.missing.incl fpProgram
@@ -110,6 +112,7 @@ proc loadComposite*(
   r.loadGlyphs(state, result, descendant, descriptor)
 
 func embedded*(font: CompositeFont): bool =
+  ## Whether the file holds a program for the font, also one that cannot be read.
   font.program.status != gsNotEmbedded
 
 func cid(font: CompositeFont, code: CmapCode): int =
@@ -165,6 +168,7 @@ func glyph*(font: CompositeFont, code: CmapCode): CodeGlyph =
       result = CodeGlyph(number: number, status: gsFound)
 
 func outline*(font: CompositeFont, code: CmapCode): Option[GlyphOutline] =
+  ## The shape of a code in em, that of glyph 0 for one without a glyph.
   font.program.outline(font.glyphNumber(code))
 
 func text*(font: CompositeFont, code: CmapCode): CodeText =

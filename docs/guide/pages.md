@@ -47,6 +47,7 @@ still encoded.
 | `rotation` | 0, 90, 180 or 270 degrees clockwise, own or from the nearest node above. |
 | `userUnit` | The size of one unit in points, 1 by default. The boxes are in units, not in points. |
 | `resources` | The page's own dictionary, or that of the nearest node above. It is not merged with others. |
+| `resourcesId` | The object that `resources` were read from, on the page or on that node. Its number is 0 when they are written in place, or absent. |
 | `contents` | References of the content streams in order. |
 
 A box has `left < right` and `bottom < top`, whichever corners the file names, and is cut

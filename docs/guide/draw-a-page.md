@@ -1,4 +1,4 @@
-# The lines and areas of a page
+# The lines, areas and texts of a page
 
 `drawList` in `nimPDFio/draw/interpret` runs the operators of a page's content, and of the
 form XObjects it draws, and lists what they paint, first things first. The file comes from
@@ -13,7 +13,8 @@ var r = openPdf(readFile("map.pdf"))
 let drawing = r.drawList(r.page(r.readPages, 0))
 ```
 
-This example makes its page in memory and prints each line and area:
+This example makes its page in memory and prints each line and area. The page has no
+text, whose items are read in another way, [further down](#text):
 
 ```nim
 import nimPDFio
@@ -51,7 +52,7 @@ for note in drawing.notes:
   by the matrix in force at the operator that ends it, also when a `cm` or a `Q` changed the
   matrix while it was open. `rotation` and `userUnit` of the page are not applied. The crop
   box is the clip `WholePage`.
-- An area is a `dkFill` and a line is a `dkStroke`. An operator that does both, such as `B`,
+- An area is a `dkFill`, a line is a `dkStroke` and a text is a `dkGlyphs`. An operator that does both, such as `B`,
   gives two items that share one path.
 - The width and the dashes of a style are in the units that were in force for the line. `pen`
   is the matrix from those units to the page's, without its translation.
@@ -74,6 +75,61 @@ rectangle names the next link outwards instead.
   stay in the list, with an empty `box`.
 - A clip ends with the `Q` or the form around it. One that is set in a hidden layer cuts what
   follows the layer, too.
+
+## Text
+
+Each operator that shows text gives one `dkGlyphs` item. Its `data` is the index of a run in
+`runs`, which has a range of `glyphs`, one for each code. `glyphInfo` says once for each code
+of a font what it means, how wide it is and which shape it has. This prints the text of a
+page with the place of each operator:
+
+```nim
+import nimPDFio
+import nimPDFio/reader
+import nimPDFio/doc/pages
+import nimPDFio/draw/[interpret, list]
+
+var c: Content
+c.text(10, 60, sfHelvetica, 12, "Depth")
+c.text(10, 40, sfHelvetica, 12, "1,250 m")
+var report = initPdfDocument()
+report.addPage(PageSize(width: 100, height: 100), c)
+report.finish()
+
+var r = openPdf(report.take())
+let page = r.drawList(r.page(r.readPages, 0)).list
+for item in page.items:
+  if item.kind == dkGlyphs:
+    let run = page.runs[item.data]
+    var text = ""
+    for i in run.first ..< run.first + run.count:
+      text.add page.glyphInfo[page.glyphs[i].info].facts.text.text
+    let start = page.glyphs[run.first]
+    echo text, " at ", start.x, ", ", start.y, " in ", page.fonts[run.font].name
+```
+
+- An operator is not a word or a line: a file can show a word in pieces, or a whole line at
+  once with its gaps made by numbers. The items are in the order of the page.
+- `x` and `y` of a glyph are its pen on the page. A point of the outline, which is in em,
+  comes to lie at `m` of the run applied to it, plus the pen. In a `vertical` font the
+  glyph's own origin is taken off first: `originX` of the info times `right`, and `originY`
+  times the last two numbers of `m`.
+- `mode` of the run says what is painted: `paint` and `alpha` of the item fill, and `stroke`,
+  `strokeAlpha` and `style` of the item are those of the outline.
+- The item's `box` is around the outlines, with room for their stroke. A code without an
+  outline takes its cell there, as wide as the code and from 0.25 em below the line to 1 em
+  above it. A text that nothing is painted of, such as one in mode 3 over a scanned page,
+  has an empty `box`, so that `pick` passes over it. Go through `items` to search a page.
+- `outline` is -1 when the font has no shape that can be read: a font that is not in the
+  file, and one with a CFF, Type 1 or Type 3 program. The text is there all the same. No
+  font of the computer takes its place.
+- Of a damaged glyph the outline holds what could be read, and `incomplete` is set. For a
+  code without a glyph it is the font's own sign for a missing letter, as in other programs,
+  and `substituted` is set. No note counts either.
+- The font, its size, the spacings and the mode follow `q` and `Q`. The place of the text
+  does not, and a form has one of its own.
+- A font is read once for a page, however many names and forms choose it. The entry `/Font`
+  of a dictionary that `gs` names is not read, and no note tells of it.
 
 ## Forms
 
@@ -181,8 +237,10 @@ for states in [known.states, @[true, false], @[false, true]]:
 `drawList` unpacks all of the page's own content first, and each form when it is first
 drawn. A page that passes one of these fields of `PdfLimits` raises `PdfLimitError`:
 `maxContentBytes`, `maxForms`, `maxFormDepth`, `maxStateDepth`, `maxPoolLen`,
-`maxResourceValues`, `maxColourBytes` or `maxLayerDepth`. [Its fields](../api.md#pdflimits) say
-what each bounds, and [the limits](../limits.md#the-limits) when to raise it.
+`maxDecodedStreamBytes`, `maxStringBytes`, `maxResourceValues`, `maxColourBytes` or
+`maxLayerDepth`. [Its fields](../api.md#pdflimits) say what each bounds, and
+[the limits](../limits.md#the-limits) when to raise it. The fonts of a page count together: a
+stream once for each font that names it.
 
 More than 1,024 clips within each other raise `PdfLimitError` as well. Rectangles directly
 within each other count as one.
@@ -193,16 +251,16 @@ within each other count as one.
 
 | Note | Counted | What is done |
 |---|---|---|
-| `dfText` | Each piece of text shown | Left out. |
+| `dfText` | Each operator, once, that shows text of which something is missing | Text without a usable font is left out: no `Tf`, one whose name leads to no font, or a font whose encoding cannot be read. So are the letters that stand too far away for a `float32`, or are too large. A code without a shape stays in the list without one, and is counted unless the mode paints nothing. In modes 4 to 7 the text is listed, but what follows is not clipped to it. |
 | `dfImage` | Each one placed | Left out. |
 | `dfForm` | Each form that would draw itself, directly or through others | Left out there. |
 | `dfShading` | Each one painted | Left out. |
-| `dfPattern` | Each path painted with one | The area or line with the pattern is left out. |
+| `dfPattern` | Each path or text painted with one | The area or line with the pattern is left out. A text stays, with a `paint` or a `stroke` of -1. |
 | `dfGroup` | Each transparency group drawn | Its parts are drawn one by one, like those of any form. |
 | `dfLayer` | Each part or form marked with `/OC` that names no layer among those passed | It always shows, or as the marks around it say. |
 | `dfBlendMode`, `dfSoftMask` | Each time one is set | What follows is drawn without it. |
 | `dfColourSpace` | Each time one is set that is no device space | One component is read as grey, three as RGB and four as CMYK. Any other number gives black. A tint of 1 is therefore white. |
-| `dfDamage` | Each operator | An operator takes the operands directly before it. With more before those it is carried out, with fewer or one of another kind it is left out, a mark excepted, which still opens; each is counted. Programs that show PDFs differ in both cases. An unknown operator or a `Q` or `EMC` without its beginning is left out. A path with a coordinate too large for a `float32` is left out whole, and so is one that is never painted, or not before the form that follows it. The clip such a path was to set is left out with it. A `W` or `W*` without any path sets no clip. |
+| `dfDamage` | Each operator | An operator takes the operands directly before it. With more before those it is carried out, with fewer or one of another kind it is left out, a mark excepted, which still opens; each is counted. Programs that show PDFs differ in both cases. An unknown operator or a `Q` or `EMC` without its beginning is left out. A path with a coordinate too large for a `float32` is left out whole, and so is one that is never painted, or not before the form that follows it. The clip such a path was to set is left out with it. A `W` or `W*` without any path sets no clip. Text shown outside `BT` and `ET` is listed, and so is text after a `BT` within another, or without an `ET`. A `Tr` other than 0 to 7 changes nothing. What is neither a string nor a number in the array of a `TJ` is passed over alone. A wrong digit in a hex string counts as 0, and half a code at the end of a string as a code. A stroke of text that is too wide is left out alone. |
 | `dfContent` | Each stream, and each use of a form | A stream of the page that cannot be unpacked is left out. When there is no other, its error is raised. A form that cannot be unpacked is left out. |
 
 Passed over without a note are entries that only guide a device or a printer, such as `ri`,

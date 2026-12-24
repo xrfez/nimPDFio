@@ -102,12 +102,12 @@ proc applyDifferences(
 proc loadNames(r: var PdfReader, state: var Loading, source: Source): Names =
   ## Works out the encoding: the one the font names, else that of its program, else its
   ## default, with /Differences.
-  let encoding = r.entry(source.dict, "Encoding")
+  let encoding = r.entry(state, source.dict, "Encoding")
   var baseName = encoding.name
   var differences = toPdf()
   if encoding.kind == pkDict:
-    baseName = r.entry(encoding.dictVal, "BaseEncoding").name
-    differences = r.entry(encoding.dictVal, "Differences")
+    baseName = r.entry(state, encoding.dictVal, "BaseEncoding").name
+    differences = r.entry(state, encoding.dictVal, "Differences")
   elif encoding.kind notin {pkNull, pkName}:
     state.missing.incl fpEncoding
   var base = namedEncoding(baseName)
@@ -139,8 +139,8 @@ proc readWidths(
 ): array[byte, Option[float64]] =
   ## The numbers of the /Widths `list` by code. What is missing between /FirstChar and
   ## /LastChar, or is no number, is noted.
-  let first = r.entry(font, "FirstChar").count(255)
-  let last = r.entry(font, "LastChar").count(high(int32))
+  let first = r.entry(state, font, "FirstChar").count(255)
+  let last = r.entry(state, font, "LastChar").count(high(int32))
   if first < 0:
     state.missing.incl fpWidths
   let start = if "FirstChar" in font: first else: 0
@@ -162,7 +162,7 @@ func standardWidths(font: Std14Font, names: CodeNames): array[byte, Option[float
 
 proc type3Scale(r: var PdfReader, state: var Loading, font: PdfDict): float64 =
   ## The size of one unit of a Type 3 font, in em, along the line of writing.
-  let matrix = r.entry(font, "FontMatrix")
+  let matrix = r.entry(state, font, "FontMatrix")
   result = 1 / Em
   if matrix.kind == pkArray and matrix.arrayVal.len == 6:
     let scale = r.element(state, matrix.arrayVal[0]).number
@@ -184,7 +184,7 @@ proc fillWidths(
   ## array gives way to the metrics of the standard font the name stands for, Helvetica's
   ## for any other name, which is noted. Only the numbers of /Widths are in the units of a
   ## Type 3 font: /MissingWidth and the metrics are thousandths of an em in every font.
-  let list = r.entry(source.dict, "Widths")
+  let list = r.entry(state, source.dict, "Widths")
   var widths: array[byte, Option[float64]]
   var unit = 1 / Em # of the numbers in `widths`, in em
   if list.kind == pkArray:
@@ -197,7 +197,7 @@ proc fillWidths(
     if source.embedded or not itself or source.kind == ftType3:
       state.missing.incl fpWidths
     widths = source.standard.get(Helvetica).standardWidths(names)
-  let missing = r.entry(source.descriptor, "MissingWidth")
+  let missing = r.entry(state, source.descriptor, "MissingWidth")
   if missing.kind != pkNull and missing.number.isNone:
     state.missing.incl fpWidths
   for code, facts in codes.mpairs:
@@ -209,9 +209,9 @@ proc fillWidths(
 
 # The glyphs and the text
 
-proc isSymbolic(r: var PdfReader, descriptor: PdfDict): bool =
+proc isSymbolic(r: var PdfReader, state: var Loading, descriptor: PdfDict): bool =
   ## Whether /Flags says, without contradiction, that the font has characters of its own.
-  let flags = max(0, r.entry(descriptor, "Flags").count(high(int32)))
+  let flags = max(0, r.entry(state, descriptor, "Flags").count(high(int32)))
   result = (flags and (SymbolicFlag or NonsymbolicFlag)) == SymbolicFlag
 
 proc fillGlyphs(
@@ -224,7 +224,7 @@ proc fillGlyphs(
   if source.read:
     # A guessed name does not come before the font's own table for the codes.
     let byCode =
-      r.isSymbolic(source.descriptor) or
+      r.isSymbolic(state, source.descriptor) or
       (not names.named and source.program.font.hasOnlyCodes)
     let glyphs = source.program.font.codeGlyphs(names.names, byCode)
     for code, facts in codes.mpairs:
@@ -244,7 +244,9 @@ func textOfName(name: string, zapf: bool): CodeText =
       let source = if read.unknown: tsGuessed else: tsEncoding
       result = CodeText(text: read.text, source: source)
 
-proc guessTexts(source: Source, names: CodeNames, codes: var SimpleCodes) =
+proc guessTexts(
+    state: var Loading, source: Source, names: CodeNames, codes: var SimpleCodes
+) =
   ## Fills in text that neither /ToUnicode nor the encoding gives. A name that is only
   ## likely gives it, unless the program goes by codes alone and has a name for the glyph.
   ## Without either, the glyph's name or its place in the Unicode table does.
@@ -263,6 +265,7 @@ proc guessTexts(source: Source, names: CodeNames, codes: var SimpleCodes) =
         if facts.text.source == tsNone:
           if not turned: # slow, and most fonts do not need it
             characters = source.program.font.glyphCharacters
+            state.spendValues(characters.len)
             turned = true
           if glyph < characters.len and characters[glyph] > 0:
             facts.text = CodeText(text: $Rune(characters[glyph]), source: tsGuessed)
@@ -284,7 +287,7 @@ proc fillTexts(
       facts.text = CodeText(text: text, source: tsToUnicode)
     elif code in names.stated:
       facts.text = textOfName(names.names[code], zapf)
-  source.guessTexts(names.names, codes)
+  state.guessTexts(source, names.names, codes)
 
 # The font
 
@@ -305,10 +308,10 @@ proc loadSimple*(
     standard: findStd14Font(baseFont),
   )
   if kind == ftType3:
-    let drawings = r.entry(dict, "CharProcs").kind == pkDict
+    let drawings = r.entry(state, dict, "CharProcs").kind == pkDict
     source.program.status = if drawings: gsUnsupported else: gsNotEmbedded
   else:
-    source.program = r.loadProgram(descriptor)
+    source.program = r.loadProgram(state, descriptor)
     if source.program.kind == fkCff and source.program.cff.isCid:
       # Its glyphs have no names that a code could lead to. Common viewers draw nothing.
       source.program = FontProgram(status: gsDamaged)

@@ -269,7 +269,7 @@ proc addGlyphInfo*(b: var DrawBuilder, info: sink GlyphInfo): int32 =
 proc addGlyphRun*(b: var DrawBuilder, glyphs: openArray[Glyph], run: GlyphRun): int32 =
   ## Store the glyphs of one text operator and return the index of their run.
   ## `first` and `count` of `run` are ignored and follow from `glyphs`. The font, a stroke
-  ## paint other than -1 and the info of each glyph must have been added before.
+  ## paint other than -1, the default, and the info of each glyph must have been added before.
   ## Otherwise, or for a number that is not finite, PdfValueError is raised.
   requireFinite(run.m, "a glyph transform")
   requireFinite([run.right.x, run.right.y], "a text direction")
@@ -294,7 +294,8 @@ proc addMask*(b: var DrawBuilder, mask: Mask): int32 =
   ## Store a soft mask backed by a part and return its index.
   b.list.masks.append(mask, b.maxPoolLen)
 
-func strokeOutset(style: StrokeStyle): float64 =
+func strokeOutset*(style: StrokeStyle): float64 =
+  ## How far a stroke can reach from its path, with its joins and caps.
   let
     pen = style.pen
     extent =
@@ -354,7 +355,8 @@ proc combined(b: var DrawBuilder, outer, inner: VisId): VisId =
 proc addItem*(b: var DrawBuilder, item: DrawItem) =
   ## Append a paint operation with bounds cut to its clip and any enclosing groups.
   ## Path bounds are computed from the shared path and stroke style, and item.box is ignored.
-  ## Other kinds use item.box, which may be EmptyBox.
+  ## Other kinds use item.box, which may be EmptyBox. That of glyphs has room for their
+  ## stroke, see `strokeOutset`.
   ## Expand a device-space query for hairlines before picking their geometric bounds.
   var draw = b.prepared(item)
   if b.openGroups.len > 0:

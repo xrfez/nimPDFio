@@ -126,6 +126,7 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5 and SHA-2 from checks
 - `src/nimPDFio/draw/resources.nim` looks up the names that a page's content uses.
 - `src/nimPDFio/draw/spaces.nim` turns a colour space of the file into one to convert with.
 - `src/nimPDFio/draw/scan.nim` cuts a page's content into operators and operands.
+- `src/nimPDFio/draw/textpainter.nim` turns the text operators into runs of glyphs in the list.
 - `src/nimPDFio/draw/textstate.nim` works out where each glyph of a page's text goes.
 - `src/nimPDFio/draw/visibility.nim` tells which layers each part of a page belongs to.
 - `src/nimPDFio/picture/picture.nim` draws a rectangle of a page's drawing list as pixels in memory.

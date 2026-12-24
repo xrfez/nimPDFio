@@ -59,7 +59,7 @@ proc kindOf(
     likely: FontKind,
 ): FontKind =
   ## The /Subtype when it is one of `kinds`, else `likely`, which is noted.
-  let subtype = r.entry(dict, "Subtype").name
+  let subtype = r.entry(state, dict, "Subtype").name
   result = likely
   var known = false
   for kind in kinds:
@@ -69,24 +69,24 @@ proc kindOf(
   if not known:
     state.missing.incl fpSubtype
 
-proc isComposite(r: var PdfReader, dict: PdfDict): bool =
-  let subtype = r.entry(dict, "Subtype").name
+proc isComposite(r: var PdfReader, state: var Loading, dict: PdfDict): bool =
+  let subtype = r.entry(state, dict, "Subtype").name
   result = subtype == "Type0"
   if not result and "DescendantFonts" in dict:
     result = true
     for kind in ftType1 .. ftType3:
       result = result and $kind != subtype
 
-proc descendantOf(r: var PdfReader, dict: PdfDict): PdfDict =
+proc descendantOf(r: var PdfReader, state: var Loading, dict: PdfDict): PdfDict =
   ## The one font below a composite font, empty when there is none.
-  var value = r.entry(dict, "DescendantFonts")
+  var value = r.entry(state, dict, "DescendantFonts")
   if value.kind == pkArray and value.arrayVal.len > 0:
-    value = r.lookUp(value.arrayVal[0]).value
+    value = r.find(state, value.arrayVal[0]).value
   if value.kind == pkDict: # also without the array around it
     result = value.dictVal
 
 proc simpleFont(r: var PdfReader, state: var Loading, dict: PdfDict): PdfFont =
-  let descriptor = r.dictAt(dict, "FontDescriptor")
+  let descriptor = r.dictAt(state, dict, "FontDescriptor")
   let likely =
     if "CharProcs" in dict:
       ftType3
@@ -95,9 +95,9 @@ proc simpleFont(r: var PdfReader, state: var Loading, dict: PdfDict): PdfFont =
     else:
       ftType1
   let kind = r.kindOf(state, dict, ftType1 .. ftType3, likely)
-  var name = r.entry(dict, "BaseFont").name
+  var name = r.entry(state, dict, "BaseFont").name
   if name.len == 0:
-    name = r.entry(descriptor, "FontName").name
+    name = r.entry(state, descriptor, "FontName").name
   let simple = r.loadSimple(state, kind, name, dict, descriptor)
   result = PdfFont(
     kind: kind,
@@ -109,44 +109,72 @@ proc simpleFont(r: var PdfReader, state: var Loading, dict: PdfDict): PdfFont =
   )
 
 proc compositeFont(r: var PdfReader, state: var Loading, dict: PdfDict): PdfFont =
-  let descendant = r.descendantOf(dict)
+  let descendant = r.descendantOf(state, dict)
   if descendant.len == 0:
     state.missing.incl fpWidths
-  let descriptor = r.dictAt(descendant, "FontDescriptor")
+  let descriptor = r.dictAt(state, descendant, "FontDescriptor")
   let likely =
     if "FontFile" in descriptor or "FontFile3" in descriptor: ftCidType0 else: ftCidType2
   let kind = r.kindOf(state, descendant, ftCidType0 .. ftCidType2, likely)
-  if r.entry(dict, "Subtype").name != "Type0":
+  if r.entry(state, dict, "Subtype").name != "Type0":
     state.missing.incl fpSubtype
-  var name = r.entry(dict, "BaseFont").name
+  var name = r.entry(state, dict, "BaseFont").name
   if name.len == 0:
-    name = r.entry(descendant, "BaseFont").name
+    name = r.entry(state, descendant, "BaseFont").name
   let parts = r.loadComposite(state, dict, descendant, descriptor)
   result = PdfFont(
     kind: kind, name: name, embedded: parts.embedded, composite: true, parts: parts
   )
 
-proc loadFont*(r: var PdfReader, value: sink PdfObject): PdfFont =
-  ## Loads the font that `value` is or refers to, as found under /Font in a page's
-  ## resources. Load a font once and keep it: this reads its whole font program, and the
-  ## font holds the bytes of the program from then on.
-  ##
-  ## Raises `PdfValueError` when there is no dictionary, and `PdfLimitError` when a part
-  ## exceeds a limit. A composite font whose codes cannot be told apart raises too:
-  ## `PdfUnsupportedError` for an encoding by a predefined character map other than
-  ## Identity-H and Identity-V, whose name is the `feature`, and `PdfSyntaxError` for one
-  ## that is absent or cannot be read.
+const ValuesPerFont = 1024 ## What one font takes before the entries of its lists.
+
+proc loadFont*(
+    r: var PdfReader, value: sink PdfObject, bytesLeft: var int, valuesLeft: var int
+): PdfFont =
+  ## Loads a font like the other `loadFont`, for a caller that loads many. `bytesLeft` is
+  ## what the streams of all of them together may still unpack to, and `valuesLeft` what
+  ## of `maxResourceValues` is left for them. Each font takes 1,024 first, then one for
+  ## each entry of its lists and each glyph in its table of characters, and all that an
+  ## object holds each time the font reads it through a reference. Both go down by what
+  ## this font uses, also when an error is raised. `PdfLimitError` names the limit that
+  ## does not suffice.
   let found = r.lookUp(value).value
   if found.kind != pkDict:
     raise
       newException(PdfValueError, "expected a font dictionary, found " & $found.kind)
-  var state = Loading(entriesLeft: r.limits.maxFontEntries)
-  result =
-    if r.isComposite(found.dictVal):
-      r.compositeFont(state, found.dictVal)
-    else:
-      r.simpleFont(state, found.dictVal)
+  if valuesLeft < ValuesPerFont:
+    raise limitError("maxResourceValues")
+  valuesLeft -= ValuesPerFont
+  var state = Loading(
+    entriesLeft: r.limits.maxFontEntries, bytesLeft: bytesLeft, valuesLeft: valuesLeft
+  )
+  try:
+    result =
+      if r.isComposite(state, found.dictVal):
+        r.compositeFont(state, found.dictVal)
+      else:
+        r.simpleFont(state, found.dictVal)
+  finally:
+    bytesLeft = state.bytesLeft
+    valuesLeft = state.valuesLeft
   result.missing = state.missing
+
+proc loadFont*(r: var PdfReader, value: sink PdfObject): PdfFont =
+  ## Loads the font that `value` is or refers to, as found under /Font in a page's
+  ## resources. Load a font once and keep it: this reads its whole font program, and the
+  ## font holds the bytes of the program from then on. A font loaded on its own may use the
+  ## whole of `maxDecodedStreamBytes` and `maxResourceValues`, not what a page has left.
+  ##
+  ## Raises `PdfValueError` when there is no dictionary, and `PdfLimitError` when a part
+  ## exceeds a limit, or all its streams together `maxDecodedStreamBytes`. A composite
+  ## font whose codes cannot be told apart raises too:
+  ## `PdfUnsupportedError` for an encoding by a predefined character map other than
+  ## Identity-H and Identity-V, whose name is the `feature`, and `PdfSyntaxError` for one
+  ## that is absent or cannot be read.
+  var
+    bytesLeft = r.limits.maxDecodedStreamBytes
+    valuesLeft = r.limits.maxResourceValues
+  result = r.loadFont(value, bytesLeft, valuesLeft)
 
 # Asking about a code
 

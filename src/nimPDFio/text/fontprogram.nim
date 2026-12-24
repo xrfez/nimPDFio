@@ -56,8 +56,6 @@ const
   Variants = [0xA0, 0xAD]
     ## The no-break space and the soft hyphen share the glyphs of the plain ones.
   PrivateUse = 0xE000 .. 0xF8FF
-  LastBasic = 0xFFFF
-  LastScanned = 0x3FFFF ## No later plane has characters that a font draws as text.
 
 # Reading the program
 
@@ -105,17 +103,20 @@ proc readProgram(data: seq[byte], maxGlyphs: int): FontProgram =
   except PdfSyntaxError:
     result = FontProgram(status: gsDamaged)
 
-proc loadProgram*(r: var PdfReader, descriptor: PdfDict): FontProgram =
+proc loadProgram*(
+    r: var PdfReader, state: var Loading, descriptor: PdfDict
+): FontProgram =
   ## Reads the font file of a descriptor. Neither its key nor its /Subtype counts, nor do
-  ## /Length1 to /Length3.
+  ## /Length1 to /Length3. The unpacked bytes count against the streams left in `state`.
   ##
-  ## Raises `PdfLimitError` for a program with more glyphs than `maxGlyphs`.
+  ## Raises `PdfLimitError` for a program with more glyphs than `maxGlyphs`, or when the
+  ## streams left in `state` do not suffice.
   result = FontProgram(status: gsNotEmbedded)
   for key in ProgramKeys:
     if result.status == gsNotEmbedded:
-      let file = r.lookUp(descriptor.getOrDefault(key))
+      let file = r.find(state, descriptor.getOrDefault(key))
       if file.value.kind == pkStream:
-        let data = r.streamBytes(file.id)
+        let data = r.streamBytes(state, file.id)
         result =
           if data.isSome:
             readProgram(data.get, max(0, r.limits.maxGlyphs))
@@ -272,19 +273,14 @@ func programName*(font: SfntFont, glyph: int): string =
 proc glyphCharacters*(font: SfntFont): seq[int32] =
   ## Turns the Unicode table around: the character of each glyph, 0 for a glyph without
   ## one and -1 for a glyph that several characters share. Glyphs past the end have none.
-  ## Private characters are left out, as they say nothing.
-  let last =
-    if not font.hasUnicode:
-      -1
-    elif font.hasFullUnicode:
-      LastScanned
-    else:
-      LastBasic
-  try:
-    for code in 0x20 .. last:
-      if code notin 0xD800 .. 0xDFFF and code notin PrivateUse and code notin Variants:
-        let glyph = font.glyphOf(Rune(code))
-        if glyph > 0:
+  ## Private characters are left out, as they say nothing. A table whose ranges are out of
+  ## order loses a character that `glyphOf` would still find: the walk follows the table.
+  if font.hasUnicode:
+    try:
+      for (rune, glyph) in font.characters:
+        let code = int(rune)
+        if code >= 0x20 and code notin 0xD800 .. 0xDFFF and code notin PrivateUse and
+            code notin Variants and glyph > 0:
           if glyph >= result.len:
             result.setLen(glyph + 1)
           result[glyph] =
@@ -292,5 +288,5 @@ proc glyphCharacters*(font: SfntFont): seq[int32] =
               int32(code)
             else:
               -1
-  except PdfUnsupportedError, PdfSyntaxError:
-    result = @[]
+    except PdfUnsupportedError, PdfSyntaxError:
+      result = @[]

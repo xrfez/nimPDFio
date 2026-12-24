@@ -22,9 +22,11 @@ proc parsed(r: PdfReader, data: openArray[byte]): CMap =
       if error.limit == "maxTextBytes": "maxCmapTextBytes" else: "maxCmapEntries"
     )
 
-proc load(r: var PdfReader, value: PdfObject, path: var seq[PdfRef]): LoadedMap =
+proc load(
+    r: var PdfReader, state: var Loading, value: PdfObject, path: var seq[PdfRef]
+): LoadedMap =
   ## `path` holds the maps that led here: a map among its own parents is damage.
-  let found = r.lookUp(value)
+  let found = r.find(state, value)
   result = LoadedMap(map: nil)
   if found.value.kind == pkName:
     let known = predefinedCmap(found.value.name)
@@ -36,7 +38,7 @@ proc load(r: var PdfReader, value: PdfObject, path: var seq[PdfRef]): LoadedMap 
     if path.len >= r.limits.maxReferenceHops:
       raise limitError("maxReferenceHops")
     path.add found.id
-    let data = r.streamBytes(found.id)
+    let data = r.streamBytes(state, found.id)
     if data.isSome:
       result.map = r.parsed(data.get)
     if result.map != nil:
@@ -45,7 +47,7 @@ proc load(r: var PdfReader, value: PdfObject, path: var seq[PdfRef]): LoadedMap 
       if parent.kind == pkNull and result.map.usecmap.len > 0:
         parent = toPdf(PdfName(result.map.usecmap))
       if parent.kind != pkNull:
-        let above = r.load(parent, path)
+        let above = r.load(state, parent, path)
         result.unknown = above.unknown
         aboveSound = above.sound
         if above.map != nil:
@@ -53,20 +55,20 @@ proc load(r: var PdfReader, value: PdfObject, path: var seq[PdfRef]): LoadedMap 
       # Asked last: a map can lack code spaces that the one above it has.
       result.sound = aboveSound and not result.map.repaired
 
-proc loadMap*(r: var PdfReader, value: PdfObject): LoadedMap =
+proc loadMap*(r: var PdfReader, state: var Loading, value: PdfObject): LoadedMap =
   ## Loads a map given by name or as a stream. Raises `PdfLimitError` when a map, or the
   ## chain of maps it builds on, exceeds a limit.
   var path: seq[PdfRef] = @[]
-  result = r.load(value, path)
+  result = r.load(state, value, path)
 
 proc loadToUnicode*(r: var PdfReader, state: var Loading, font: PdfDict): CMap =
   ## Loads the /ToUnicode map of a font, nil when it has none that can be used.
   let value = font.getOrDefault("ToUnicode")
   result = nil
   if value.kind != pkNull:
-    let loaded = r.loadMap(value)
+    let loaded = r.loadMap(state, value)
     # A predefined map has CIDs and no text, so one named here says nothing.
-    if r.lookUp(value).value.kind == pkStream:
+    if r.find(state, value).value.kind == pkStream:
       result = loaded.map
     if result == nil or not loaded.sound:
       state.missing.incl fpToUnicode
