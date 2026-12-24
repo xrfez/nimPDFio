@@ -80,6 +80,9 @@ echo found.id.num, ": ", found.dict.len, " entries"
 It is the dictionary that the trailer's `/Root` leads to. When `/Root` leads to no
 catalog, all objects are searched for a dictionary with `/Type /Catalog`. One whose
 `/Pages` leads to a dictionary is preferred, then the one with the highest number.
+If the search meets a wrong entry in the file's table, the file is scanned as
+[reading.md](reading.md) tells, and `/Root` is followed once more: a table that starts at
+a wrong number can hide the catalog until then.
 A file without any catalog raises `PdfSyntaxError`.
 
 ## Faults that are worked around

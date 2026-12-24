@@ -12,11 +12,14 @@ import nimPDFio/doc/[catalog, pages]
 
 const Separator = "\n\xFF\n" ## Between the bodies of objects in the fuzzer's input.
 
-func fileOf*(objects: openArray[string], trailer = "<</Root 1 0 R>>"): string =
+func fileOf*(
+    objects: openArray[string], trailer = "<</Root 1 0 R>>", first = 0
+): string =
   ## A file whose table lists the given bodies as objects 1, 2 and so on, so that the
-  ## fuzzer need not find out about offsets.
+  ## fuzzer need not find out about offsets. A `first` of 1 numbers the table wrongly:
+  ## object 1 is free in it, and each other entry leads to the object before.
   result = "%PDF-1.4\n"
-  var table = "xref\n0 " & $(objects.len + 1) & "\n0000000000 65535 f \n"
+  var table = "xref\n" & $first & " " & $(objects.len + 1) & "\n0000000000 65535 f \n"
   for i, text in objects:
     table.add align($result.len, 10, '0') & " 00000 n \n"
     result.add $(i + 1) & " 0 obj\n" & text & "\nendobj\n"
@@ -105,10 +108,13 @@ proc checkFile(file: string) =
     doAssert opened.get.notes == forgetful.get.notes
 
 proc checkPages*(input: string) {.raises: [].} =
-  ## Only a PDF error may stop the reading of the pages.
+  ## Only a PDF error may stop the reading of the pages, also when the table of the file
+  ## is numbered wrongly.
   # Comparing objects has a recursive forward declaration without an effect.
   {.cast(raises: []).}:
-    checkFile(fileOf(input.split(Separator)))
+    let objects = input.split(Separator)
+    for first in [0, 1]:
+      checkFile(fileOf(objects, first = first))
 
 when isMainModule:
   when defined(fuzzSeeds):

@@ -20,6 +20,12 @@
 ## removed own number (pages.nim:197): countIsOnlyAHint failed, note num 2 became 1
 ## removed empty Kids (pages.nim:79): kidsBesideContents failed, extra notes on /Kids[]
 ## removed realKids as node (pages.nim:100): kidsBesideContents failed, missing nkNodeContents
+## removed second look at /Root (catalog.nim:63): hiddenCatalog failed, extra nkRootWrong 1
+## removed second search (catalog.nim:60): hiddenCatalogWithoutRoot failed, no catalog
+## removed end of the search (catalog.nim:60): the search for no catalog did not end
+## removed no note without a catalog (catalog.nim:65): noCatalog failed, nkRootWrong 0
+## removed scan for a wrong entry (reader.nim:134): hiddenCatalog failed, no catalog, and
+## so did oneWrongEntry
 ##
 ## A page with /Type /Page, real /Kids and /Contents dropped those kids and added no note.
 ## Negative numbers made up for things without one: pagesUnderTrailerCatalog failed with
@@ -134,9 +140,10 @@ block catalogBesideLargeObject:
 
 block noCatalog:
   for pdf in [fileOf([]), fileOf(["null", NoPages])]:
+    var r = openPdf(pdf)
     fails(PdfSyntaxError, "no document catalog"):
-      var r = openPdf(pdf)
       discard r.catalog
+    doAssert r.notes.len == 0, $r.notes
 
 block referencesUpToLimit:
   let chain = fileOf(["2 0 R", "3 0 R", "<</Type/Catalog/Pages 3 0 R>>"])
@@ -688,6 +695,66 @@ block damagedPartsLeaveThePage:
   doAssert pages[0].mediaBox == box(0, 0, 100, 200)
   # A stream that is cut short still draws what it has.
   doAssert pages[0].contents == @[at(5)]
+
+func hidden(objects: openArray[string], trailer = "<</Root 1 0 R>>"): string =
+  ## A file whose table starts at 1 instead of 0, which hides object 1.
+  fileOf(objects, trailer, first = 1)
+
+const FivePages = [
+  Catalog,
+  "<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R 6 0 R 7 0 R]/Count 5" & Media & ">>",
+  "<</Type/Page>>",
+  "<</Type/Page>>",
+  "<</Type/Page>>",
+  "<</Type/Page>>",
+  "<</Type/Page>>",
+]
+
+block hiddenCatalog:
+  # The table lists an object 8, which the file does not have.
+  let pdf = hidden(FivePages)
+  let corrected = [note(nkRebuiltMisplaced), note(nkObjectUnreadable, 8)]
+  checkCatalog(pdf, 1, corrected)
+  doAssert pdf.nums(corrected) == @[3, 4, 5, 6, 7]
+  # Without its end the file has no whole table and no trailer.
+  let cut = pdf[0 ..< pdf.len - 200]
+  doAssert "xref" in cut and "trailer" notin cut
+  checkCatalog(cut, 1, [note(nkRebuiltUnreadable)])
+  doAssert cut.nums([note(nkRebuiltUnreadable)]) == @[3, 4, 5, 6, 7]
+
+block hiddenCatalogBesideAnother:
+  # /Root wins over the catalog that the search met first.
+  checkCatalog(
+    hidden([Catalog, NoPages, Catalog]),
+    1,
+    [note(nkRebuiltMisplaced), note(nkObjectUnreadable, 4)],
+  )
+
+block hiddenCatalogWithoutRoot:
+  # The objects that came to life are searched too.
+  checkCatalog(
+    hidden([Catalog, NoPages], "<<>>"),
+    1,
+    [note(nkRebuiltMisplaced), note(nkObjectUnreadable, 3), note(nkRootWrong, 1)],
+  )
+
+block oneWrongEntry:
+  # Each object in turn, from the catalog to the contents, stands elsewhere than its
+  # entry says.
+  let objects = [
+    Catalog, "<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox 4 0 R>>",
+    "<</Type/Page/Contents 5 0 R>>", "[0 0 100 200]",
+    "<</Length 3>>stream\n0 g\nendstream",
+  ]
+  let sound = fileOf(objects)
+  for num in 1 .. objects.len:
+    let place = align($sound.find($num & " 0 obj"), 10, '0')
+    let pdf = sound.replace(place & " 00000 n", "0000000002 00000 n")
+    doAssert pdf != sound
+    let pages = pdf.allPages([note(nkRebuiltMisplaced)])
+    doAssert pages.len == 1 and pages[0].id == at(3), $num
+    doAssert pages[0].mediaBox == box(0, 0, 100, 200), $num
+    doAssert pages[0].contents == @[at(5)], $num
 
 block fuzzSeedsPass:
   for seed in pageSeeds():
