@@ -6,9 +6,10 @@
 
 With `import nimPDFio`:
 
-- Without Nimble, the import also needs the `src` folders of nimJPEGio and checksums on the
-  path. The dependency minimums are nimDeflate 0.5.0 and nimJPEGio 0.3.0, and Nimble also
-  installs checksums, nimcrypto and nim-bearssl.
+- Without Nimble, add the `src` folders of nimDeflate, nimJPEGio and checksums, and the
+  root of the nimcrypto checkout to the import path. Version 0.1.0 needed only nimDeflate.
+  The dependency minimums are nimDeflate 0.5.0 and nimJPEGio 0.3.0. Nimble also installs
+  checksums, nimcrypto and nim-bearssl.
 - `addPdf` writes a real with every digit that reads back as the same number: `0.1 + 0.2`
   is `0.30000000000000004`, where 0.1.0 wrote `0.3`. It also writes a real above `1e12`,
   and a NUL in a name as `#00`; 0.1.0 raised `PdfValueError` for both. Round or check the
@@ -47,21 +48,23 @@ With a module imported by its own name:
 
 - Open PDF 1.x and 2.0 from bytes with `openPdf`. Read classic, stream and hybrid
   cross-reference tables, incremental revisions and compressed objects. The reader can
-  rebuild some damaged tables and records repairs in `notes`. `openPdf` refuses encrypted
-  PDFs and some damaged files with compressed objects or cross-reference streams.
+  rebuild some damaged tables and records repairs in `notes`. It refuses some damaged
+  files with compressed objects or cross-reference streams.
+- Open PDFs with standard password protection using `openPdf(data, password = "...")`.
+  The reader refuses certificate protection, unknown encryption methods and protected
+  files whose cross-reference tables cannot be read.
 - Inspect page boxes and rotation, catalog and document metadata, named destinations, layer
   trees and visibility rules, and map positions in ISO and TerraGo/OGC form.
 - Unpack Flate streams with predictors, ASCII85, ASCIIHex and RunLength streams. Use
   `decodedForImage` to get the packed bytes and parameters of a final image filter. Stream
   reading refuses LZW and external `/F` data.
-- Low-level modules can read standard password encryption dictionaries and decrypt individual
-  objects, parse CMS signature data and X.509 certificates, and verify RSA or ECDSA signatures
-  with a supplied public key. `openPdf` gives no signature verdict.
+- Low-level modules parse CMS signature data and X.509 certificates and verify RSA or
+  ECDSA signatures with a supplied public key. `openPdf` gives no signature verdict.
 - Use `nimPDFio/draw/interpret` to get page geometry, clips, layer visibility and placed
-  text as glyph runs: one `dkGlyphs` item for each text operator, in page order, with the
-  place, text, width and any available outline of each glyph. `nimPDFio/picture/picture` renders
-  supported fills and strokes and counts skipped items. The image decoders handle JPEG,
-  CCITT fax and supported JBIG2 data.
+  text as glyph runs. Each text-showing operator that yields glyphs produces one `dkGlyphs`
+  item in page order, with the place, text, width and any available outline of each glyph.
+  `nimPDFio/picture/picture` renders supported fills and strokes and counts skipped items.
+  The image decoders handle JPEG, CCITT fax and supported JBIG2 data.
 
 ### Writing
 
@@ -79,8 +82,8 @@ With a module imported by its own name:
   changes behind the original bytes of an eligible PDF. Incremental writing refuses protected
   PDFs, rebuilt tables and files whose newest table is a stream.
 - Give layers with `addLayer(name, visible, locked, parent)` and draw on each inside a
-  `Content.layer(handle)` block. A viewer that lists layers lets its user switch each one. The
-  list keeps the order of adding, with children below their parent, and may have 64 levels.
+  `Content.layer(handle)` block. Viewers can let users switch unlocked layers. The list
+  keeps the order of adding, with children below their parent, and may have 64 levels.
 
 All that is refused, by its message: [limits and errors](docs/limits.md).
 
