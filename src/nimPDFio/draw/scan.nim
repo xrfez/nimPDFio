@@ -5,7 +5,8 @@
 ## Tokens are those of `nextToken`, with two differences: a number may have any length,
 ## and a letter ends it, so that `0 0m` is a number, a number and an operator.
 
-import std/math
+import std/[algorithm, math]
+import ../[lexer, limits]
 
 const KeptOperands = 64 ## No operator read here takes more. A power of two.
 
@@ -15,25 +16,38 @@ type
   OperandKind = enum
     okNumber
     okName
+    okString
     okArray
-    okOther ## A string, a dictionary, a boolean or null.
+    okOther ## A dictionary, a boolean or null.
+    okDamagedArray ## Its end is missing, or something in it cannot be read.
     okDamaged
 
   Operand = object
     kind: OperandKind
     number: float64
-    place: Slice[int] ## A name lies here without its slash, an array with its brackets.
+    place: Slice[int]
+      ## A name lies here without its slash, a string and an array with their brackets.
 
   ContentScanner* = object
     ## Content and a position in it. The default value is empty: add the streams first.
     data: seq[byte]
     ends: seq[int] ## Where each stream of the page stops, ascending.
-    stream: int ## Index in `ends` of the stream that is being read.
     pos: int
     operands: array[KeptOperands, Operand] ## A ring that holds the last ones.
     count: int
     numbers: int ## How many of the last operands are numbers without a break.
     damaged: bool
+
+  MemberKind* = enum
+    ## What `nextMember` found.
+    mkEnd ## The array has no further member.
+    mkString
+    mkNumber
+    mkOther ## Anything else, or a string or number that cannot be read.
+
+  ArrayWalk* = object ## A position in an array operand, for `nextMember`.
+    pos, stop: int
+    number*: float64 ## The value after `mkNumber`.
 
 const
   White = {'\0', '\t', '\n', '\f', '\r', ' '}
@@ -160,20 +174,17 @@ func repeatStream*(s: var ContentScanner, place: Slice[int]) =
 
 func rewind*(s: var ContentScanner) =
   ## Goes back to the start of the content, to read it once more.
-  s.stream = 0
   s.pos = 0
 
-func streamEnd(s: var ContentScanner): int =
-  ## Where the stream that holds the current position stops.
-  while s.stream < s.ends.high and s.ends[s.stream] <= s.pos:
-    inc s.stream
-  result = s.ends[s.stream]
+func streamEnd(s: ContentScanner, pos: int): int =
+  ## Where the stream that holds `pos` stops.
+  s.ends[min(s.ends.upperBound(pos), s.ends.high)]
 
-func skipString(s: var ContentScanner): bool =
+func skipString(s: ContentScanner, pos: var int): bool =
   ## Passes over a literal string. One without an end stops with its stream and gives false.
-  let stop = s.streamEnd
+  let stop = s.streamEnd(pos)
   var
-    i = s.pos + 1
+    i = pos + 1
     depth = 1
   while i < stop and depth > 0:
     case char(s.data[i])
@@ -186,66 +197,67 @@ func skipString(s: var ContentScanner): bool =
     else:
       discard
     inc i
-  s.pos = min(i, stop)
+  pos = min(i, stop)
   result = depth == 0
 
-func skipHexString(s: var ContentScanner): bool =
-  let stop = s.streamEnd
-  var i = s.pos + 1
+func skipHexString(s: ContentScanner, pos: var int): bool =
+  let stop = s.streamEnd(pos)
+  var i = pos + 1
   while i < stop and char(s.data[i]) != '>':
     inc i
-  s.pos = min(i + 1, stop)
+  pos = min(i + 1, stop)
   result = i < stop
 
-func skipNested(s: var ContentScanner): bool =
-  ## Passes over an array or a dictionary with all it holds. An operator inside means that
-  ## its end is missing: the scan goes on at that operator, and the result is false.
+func skipOperand(s: ContentScanner, pos: var int): bool =
+  ## Passes over one operand: an array or a dictionary with all it holds. An operator
+  ## inside means that its end is missing: `pos` stays at that operator, and the result is
+  ## false.
   var
     depth = 0
     sound = true
     ignored: float64
   while true:
-    s.data.skipBlanks(s.pos)
-    if s.pos >= s.data.len:
+    s.data.skipBlanks(pos)
+    if pos >= s.data.len:
       return false
     let
-      c = char(s.data[s.pos])
-      doubled = s.data.at(s.pos + 1) == c
+      c = char(s.data[pos])
+      doubled = s.data.at(pos + 1) == c
     case c
     of '[':
       inc depth
-      inc s.pos
+      inc pos
     of ']':
       dec depth
-      inc s.pos
+      inc pos
     of '<':
       if doubled:
         inc depth
-        s.pos += 2
+        pos += 2
       else:
-        sound = s.skipHexString() and sound
+        sound = s.skipHexString(pos) and sound
     of '>':
       if doubled:
         dec depth
       else:
         sound = false
-      s.pos += 1 + ord(doubled)
+      pos += 1 + ord(doubled)
     of '(':
-      sound = s.skipString() and sound
+      sound = s.skipString(pos) and sound
     of '/':
-      inc s.pos
-      s.data.skipWord(s.pos)
+      inc pos
+      s.data.skipWord(pos)
     of ')', '{', '}':
       sound = false
-      inc s.pos
+      inc pos
     of NumberParts:
-      sound = s.data.readNumber(s.pos, ignored) and sound
+      sound = s.data.readNumber(pos, ignored) and sound
     else:
-      var stop = s.pos
+      var stop = pos
       s.data.skipWord(stop)
-      if not s.data.isValue(s.pos, stop):
+      if not s.data.isValue(pos, stop):
         return false
-      s.pos = stop
+      pos = stop
     if depth == 0:
       return sound
 
@@ -259,7 +271,7 @@ func put(
     inc s.numbers
   else:
     s.numbers = 0
-  if kind == okDamaged:
+  if kind in {okDamagedArray, okDamaged}:
     s.damaged = true
 
 func putOperand(s: var ContentScanner, c: char) =
@@ -271,17 +283,17 @@ func putOperand(s: var ContentScanner, c: char) =
     s.data.skipWord(s.pos)
     s.put(okName, first + 1 ..< s.pos)
   of '(':
-    s.put(if s.skipString(): okOther else: okDamaged)
+    let whole = s.skipString(s.pos)
+    s.put(if whole: okString else: okDamaged, first ..< s.pos)
   of '[':
-    let whole = s.skipNested()
-    s.put(if whole: okArray else: okDamaged, first ..< s.pos)
+    let whole = s.skipOperand(s.pos)
+    s.put(if whole: okArray else: okDamagedArray, first ..< s.pos)
   of '<':
-    let whole =
-      if s.data.at(first + 1) == '<':
-        s.skipNested()
-      else:
-        s.skipHexString()
-    s.put(if whole: okOther else: okDamaged)
+    if s.data.at(first + 1) == '<':
+      s.put(if s.skipOperand(s.pos): okOther else: okDamaged)
+    else:
+      let whole = s.skipHexString(s.pos)
+      s.put(if whole: okString else: okDamaged, first ..< s.pos)
   else:
     # A closing delimiter that nothing opened.
     s.damaged = true
@@ -387,6 +399,80 @@ func readNumbers*(s: ContentScanner, fromEnd: int, numbers: var seq[float32]): b
       numbers.add float32(number)
       s.data.skipBlanks(i)
 
+func readNumber*(s: ContentScanner, fromEnd: int, number: var float64): bool =
+  ## Replaces `number` by an operand, counted back from the operator, also when it does
+  ## not count in `numbers` because another kind follows it. Returns false for any other kind.
+  let found = s.operand(fromEnd)
+  result = found.kind == okNumber
+  if result:
+    number = found.number
+
+func readString(
+    s: ContentScanner, place: Slice[int], bytes: var seq[byte], limits: PdfLimits
+): bool =
+  ## Replaces `bytes` by the string at `place`. False when no string stands there, or one
+  ## that the lexer refuses.
+  var pos = 0
+  try:
+    result = s.data.toOpenArray(place.a, place.b).readStringBytes(pos, bytes, limits)
+  except PdfSyntaxError:
+    # A string without its end, or something else than a digit in a hex string.
+    bytes.setLen(0)
+    result = false
+
+func readString*(
+    s: ContentScanner, fromEnd: int, bytes: var seq[byte], limits = PdfLimits()
+): bool =
+  ## Replaces `bytes` by a string operand, counted back from the operator. Returns false
+  ## when that operand is no string or cannot be read. Reuses the memory of `bytes`.
+  ## Raises `PdfLimitError` for a string longer than `maxStringBytes`.
+  let found = s.operand(fromEnd)
+  result = found.kind == okString
+  if result:
+    result = s.readString(found.place, bytes, limits)
+  else:
+    bytes.setLen(0)
+
+func readArray*(s: ContentScanner, fromEnd: int, walk: var ArrayWalk): bool =
+  ## Starts a walk over the members of an array operand, counted back from the operator.
+  ## Returns false for any other kind. Of a damaged array, which `damaged` tells, the walk
+  ## gives what can be read.
+  let found = s.operand(fromEnd)
+  result = found.kind in {okArray, okDamagedArray}
+  walk =
+    if result:
+      ArrayWalk(pos: found.place.a + 1, stop: found.place.b + 1)
+    else:
+      ArrayWalk()
+
+func nextMember*(
+    s: ContentScanner, walk: var ArrayWalk, bytes: var seq[byte], limits = PdfLimits()
+): MemberKind =
+  ## Goes on to the next member of the array that `readArray` found, before the next call of
+  ## `nextOperator`. After `mkString` its bytes are in `bytes`, whose memory is used again,
+  ## and after `mkNumber` its value is in `walk.number`. An array or a dictionary in the
+  ## array is one `mkOther`, and so is a number longer than `maxNumberBytes`.
+  ## Raises `PdfLimitError` for a string longer than `maxStringBytes`.
+  s.data.skipBlanks(walk.pos)
+  result = mkEnd
+  if walk.pos < walk.stop:
+    let first = walk.pos
+    case char(s.data[first])
+    of ']':
+      discard # The position stays, so that each further call also gives the end.
+    of NumberParts:
+      let sound = s.data.readNumber(walk.pos, walk.number)
+      result =
+        if sound and walk.pos - first <= limits.maxNumberBytes: mkNumber else: mkOther
+    of '>':
+      # Not by `skipOperand`, which would take two for the end of a dictionary around it.
+      inc walk.pos
+      result = mkOther
+    else:
+      discard s.skipOperand(walk.pos)
+      let isString = s.readString(first ..< walk.pos, bytes, limits)
+      result = if isString: mkString else: mkOther
+
 func looksLikeContent(data: openArray[byte], first, stop: int): bool =
   ## Whether the next bytes are text, as operators are, rather than packed data.
   const Sample = 16
@@ -400,7 +486,7 @@ func skipImageData*(s: var ContentScanner): bool =
   ## Takes the first `EI` between white space with text after it, or else the first with
   ## white space and text after it. Without one the stream ends in the image: the scan
   ## goes on in the next stream, and the result is false.
-  let stop = s.streamEnd
+  let stop = s.streamEnd(s.pos)
   var
     i = s.pos
     found = -1 ## After an `EI` that directly follows the data.

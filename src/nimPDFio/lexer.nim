@@ -74,10 +74,15 @@ func hexDigit(c: char): int =
   else:
     result = -1
 
-proc addByte(text: var string, c: char, maxBytes: int, limit: string) =
+proc addByte[T: string | seq[byte]](
+    text: var T, c: char, maxBytes: int, limit: string
+) =
   if text.len >= maxBytes:
     raise limitError(limit)
-  text.add c
+  when T is string:
+    text.add c
+  else:
+    text.add byte(c)
 
 proc readName(
     data: openArray[byte], pos: var int, maxBytes: int, hasNul: var bool
@@ -96,8 +101,10 @@ proc readName(
         pos += 2
     result.addByte(c, maxBytes, "maxNameBytes")
 
-proc readHexString(data: openArray[byte], pos: var int, maxBytes: int): string =
-  result = ""
+proc readHexString[T: string | seq[byte]](
+    data: openArray[byte], pos: var int, text: var T, maxBytes: int
+) =
+  ## Appends the bytes of the string whose `<` stands before `pos`.
   var highNibble = -1
   while pos < data.len and char(data[pos]) != '>':
     let c = char(data[pos])
@@ -108,20 +115,22 @@ proc readHexString(data: openArray[byte], pos: var int, maxBytes: int): string =
       if highNibble < 0:
         highNibble = nibble
       else:
-        result.addByte(char(highNibble * 16 + nibble), maxBytes, "maxStringBytes")
+        text.addByte(char(highNibble * 16 + nibble), maxBytes, "maxStringBytes")
         highNibble = -1
     inc pos
   if pos == data.len:
     raise syntaxError(pos, "unterminated PDF hex string")
   if highNibble >= 0:
-    result.addByte(char(highNibble * 16), maxBytes, "maxStringBytes")
+    text.addByte(char(highNibble * 16), maxBytes, "maxStringBytes")
   inc pos
 
 proc skipLineEnd(data: openArray[byte], pos: var int, first: char) =
   if first == '\r' and peek(data, pos) == '\n':
     inc pos
 
-proc readEscape(data: openArray[byte], pos: var int, text: var string, maxBytes: int) =
+proc readEscape[T: string | seq[byte]](
+    data: openArray[byte], pos: var int, text: var T, maxBytes: int
+) =
   if pos == data.len:
     raise syntaxError(pos, "unterminated PDF string escape")
   let c = char(data[pos])
@@ -154,27 +163,29 @@ proc readEscape(data: openArray[byte], pos: var int, text: var string, maxBytes:
   if c notin LineEnds:
     text.addByte(decoded, maxBytes, "maxStringBytes")
 
-proc readLiteralString(data: openArray[byte], pos: var int, maxBytes: int): string =
-  result = ""
+proc readLiteralString[T: string | seq[byte]](
+    data: openArray[byte], pos: var int, text: var T, maxBytes: int
+) =
+  ## Appends the bytes of the string whose `(` stands before `pos`.
   var depth = 1
   while pos < data.len:
     let c = char(data[pos])
     inc pos
     case c
     of '\\':
-      readEscape(data, pos, result, maxBytes)
+      readEscape(data, pos, text, maxBytes)
     of LineEnds:
       skipLineEnd(data, pos, c)
-      result.addByte('\n', maxBytes, "maxStringBytes")
+      text.addByte('\n', maxBytes, "maxStringBytes")
     of ')':
       dec depth
       if depth == 0:
-        return result
-      result.addByte(c, maxBytes, "maxStringBytes")
+        return
+      text.addByte(c, maxBytes, "maxStringBytes")
     else:
       if c == '(':
         inc depth
-      result.addByte(c, maxBytes, "maxStringBytes")
+      text.addByte(c, maxBytes, "maxStringBytes")
   raise syntaxError(pos, "unterminated PDF literal string")
 
 func numberStart(data: openArray[byte], start, stop: int): int =
@@ -247,7 +258,7 @@ proc nextToken*(data: openArray[byte], pos: var int, limits = PdfLimits()): PdfT
       result.kind = tkArrayEnd
     of '(':
       result.kind = tkString
-      result.text = readLiteralString(data, cursor, limits.maxStringBytes)
+      readLiteralString(data, cursor, result.text, limits.maxStringBytes)
     of '/':
       result.kind = tkName
       result.text = readName(data, cursor, limits.maxNameBytes, result.nulInName)
@@ -257,7 +268,7 @@ proc nextToken*(data: openArray[byte], pos: var int, limits = PdfLimits()): PdfT
         inc cursor
       else:
         result.kind = tkString
-        result.text = readHexString(data, cursor, limits.maxStringBytes)
+        readHexString(data, cursor, result.text, limits.maxStringBytes)
     of '>':
       if peek(data, cursor) != '>':
         raise syntaxError(result.offset, "unexpected PDF delimiter")
@@ -273,6 +284,24 @@ proc nextToken*(data: openArray[byte], pos: var int, limits = PdfLimits()): PdfT
         result.kind = tkKeyword
         result.text = copyWord(data, result.offset, cursor)
   pos = cursor
+
+proc readStringBytes*(
+    data: openArray[byte], pos: var int, bytes: var seq[byte], limits = PdfLimits()
+): bool =
+  ## Replaces `bytes` by the string that starts at `pos`, read as `nextToken` reads it, and
+  ## advances `pos` past it. Reuses the memory of `bytes`. Returns false when no string
+  ## starts there. On syntax or limit errors `pos` stays unchanged.
+  checkOffset(data, pos)
+  var cursor = pos + 1
+  let first = peek(data, pos)
+  result = first == '(' or (first == '<' and peek(data, cursor) != '<')
+  bytes.setLen(0)
+  if result:
+    if first == '(':
+      readLiteralString(data, cursor, bytes, limits.maxStringBytes)
+    else:
+      readHexString(data, cursor, bytes, limits.maxStringBytes)
+    pos = cursor
 
 proc referenceTail*(
     data: openArray[byte], pos: var int, limits = PdfLimits()
