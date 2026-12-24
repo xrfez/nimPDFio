@@ -110,6 +110,8 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5 and SHA-2 from checks
 - `src/nimPDFio/doc/mapterrago.nim` reads a map position in TerraGo's form.
 - `src/nimPDFio/doc/mapwork.nim` bounds what reading a map position may cost.
 - `src/nimPDFio/doc/layers.nim` lists the layers of a file and tells which content shows.
+- `src/nimPDFio/doc/targets.nim` tells where a link or a bookmark leads.
+- `src/nimPDFio/doc/nametree.nim` reads the trees in which a file keeps values by name.
 - `src/nimPDFio/draw/interpret.nim` reads what a page and its forms draw into a drawing list.
 - `src/nimPDFio/draw/forms.nim` reads the forms that a page draws.
 - `src/nimPDFio/draw/painter.nim` keeps the drawing state and adds what is painted to the list.

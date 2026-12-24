@@ -46,6 +46,7 @@ type
   PdfPages* = object ## The order of a file's pages. Construct with `readPages`.
     nodes: seq[PageNode]
     leaves: seq[PageLeaf]
+    numbers: Table[PdfRef, int] ## Where each page that is an object stands first.
 
   TreeKind = enum
     tkNeither
@@ -121,6 +122,8 @@ proc addLeaf(
 ) =
   if walk.pages.leaves.len >= limits.maxPages:
     raise limitError("maxPages")
+  if id.num != 0:
+    discard walk.pages.numbers.hasKeyOrPut(id, walk.pages.leaves.len)
   walk.pages.leaves.add PageLeaf(id: id, num: num, parent: walk.current, dict: dict)
 
 proc takeKids(
@@ -240,6 +243,11 @@ proc readPages*(r: var PdfReader): PdfPages =
 func pageCount*(pages: PdfPages): int {.inline.} =
   ## Returns the number of pages found, whatever number the file claims.
   pages.leaves.len
+
+func find*(pages: PdfPages, id: PdfRef): int =
+  ## Returns the number, from 0, of the page that is object `id`, or -1 when no page is.
+  ## Of a page that is listed twice it is the first. Takes the same time for any file.
+  pages.numbers.getOrDefault(id, -1)
 
 func number(value: PdfObject): Option[float64] =
   # The lexer refuses a number too large for a `float64`.
