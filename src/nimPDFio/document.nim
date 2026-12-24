@@ -3,7 +3,7 @@
 import std/[options, strutils, tables, times, unicode]
 import ./[objects, filewriter, stdfonts, content, textstring]
 import ./images/png
-import ./write/image
+import ./write/[fontface, fontobjects, image]
 import ./fonts/[encodings, glyphnames]
 import nimDeflate/deflate
 
@@ -28,6 +28,7 @@ type
     writer: PdfWriter
     info: PdfRef
     fonts: array[StandardFont, PdfRef]
+    faces: OrderedTable[FontFace, FontUse] # Written by `finish`, in order of first use.
     states: Table[Opacity, PdfRef]
     images: Table[ImageHandle, PdfRef]
     levels: seq[PageNode]
@@ -60,7 +61,7 @@ proc initDocument(title, formattedDate: string, compressionLevel: int): PdfDocum
 proc initPdfDocument*(title = "", compressionLevel: range[0 .. 9] = 1): PdfDocument =
   ## Starts a PDF 1.7 document. Encodes a nonempty UTF-8 title as PDFDocEncoding
   ## or UTF-16BE. Malformed UTF-8 or U+001B raises `PdfValueError`.
-  ## `compressionLevel` controls how hard page content and the pixels of
+  ## `compressionLevel` controls how hard page content, font files and the pixels of
   ## `addImage`, and of the PNG files that `addPng` unpacks, are packed with Flate.
   ## Level 0 writes them as given. Level 1 is the fastest compression and the
   ## default. Higher levels take longer and usually give a smaller file.
@@ -74,7 +75,7 @@ proc initPdfDocument*(
   ## Writes the instant in UTC through seconds (`D:...Z`). The zone is not kept.
   ## An unset date, a UTC year outside 0 to 9999, or invalid title text raises
   ## `PdfValueError`.
-  ## `compressionLevel` sets how hard page content and the pixels of `addImage`,
+  ## `compressionLevel` sets how hard page content, font files and the pixels of `addImage`,
   ## and of the PNG files that `addPng` unpacks, are packed with Flate, from 0 (as
   ## given) through 1 (fastest, the default) to 9 (slowest, usually smallest).
   initDocument(title, formatPdfDate(pdfDate(creationDate)), compressionLevel)
@@ -179,14 +180,19 @@ proc fontObject(d: var PdfDocument, font: StandardFont): PdfRef =
     dict["Encoding"] = toPdf(PdfName("WinAnsiEncoding"))
   result = d.writer.add(toPdf(dict))
 
-proc fontResources(d: var PdfDocument, used: set[StandardFont]): PdfDict =
-  var fonts: PdfDict
-  for font in used:
+proc fontResources(d: var PdfDocument, page: Content): PdfDict =
+  ## Names the page's fonts, and notes which letters of the font files it shows.
+  result = PdfDict()
+  for font in page.fonts:
     if d.fonts[font].num == 0:
       d.fonts[font] = d.fontObject(font)
-    fonts[$font] = toPdf(d.fonts[font])
-  result = PdfDict()
-  result["Font"] = toPdf(fonts)
+    result[$font] = toPdf(d.fonts[font])
+  for i, face in page.faces:
+    if face notin d.faces:
+      d.faces[face] = initFontUse(face, d.writer.reserve())
+    result["F" & $(i + 1)] = toPdf(d.faces[face].id)
+  for shown in page.faceGlyphs:
+    d.faces[page.faces[shown.face]].incl shown.glyph
 
 proc imageResources(d: PdfDocument, used: openArray[ImageHandle]): PdfDict =
   result = PdfDict()
@@ -200,20 +206,16 @@ proc imageResources(d: PdfDocument, used: openArray[ImageHandle]): PdfDict =
       )
     result["Im" & $(i + 1)] = toPdf(id)
 
-proc pageResources(
-    d: var PdfDocument,
-    used: set[StandardFont],
-    states: openArray[Opacity],
-    images: openArray[ImageHandle],
-): PdfDict =
+proc pageResources(d: var PdfDocument, page: Content): PdfDict =
   # First, since it can refuse the page and the others write objects.
-  let pictures = d.imageResources(images)
+  let pictures = d.imageResources(page.images)
+  let fonts = d.fontResources(page)
   result = PdfDict()
-  if used != {}:
-    result = d.fontResources(used)
-  if states.len > 0:
+  if fonts.len > 0:
+    result["Font"] = toPdf(fonts)
+  if page.opacities.len > 0:
     var graphics: PdfDict
-    for i, state in states:
+    for i, state in page.opacities:
       var id = d.states.getOrDefault(state)
       if id.num == 0:
         var dict: PdfDict
@@ -242,7 +244,7 @@ proc packedStream(
     dict: sink PdfDict, content: sink string, compressionLevel: int, picture: bool
 ): PdfObject =
   ## A stream of `content`, packed only where that makes the file smaller.
-  ## `picture` says that the content is pixels or a mask, not a page.
+  ## `picture` says that the content is pixels or a mask, not a page or part of a font.
   var packed = ""
   if compressionLevel > 0:
     packed = newStringOfCap(streamRoom(content.len, picture))
@@ -339,9 +341,7 @@ proc writePage(
     d: var PdfDocument,
     size: PageSize,
     content: sink string,
-    used: set[StandardFont],
-    states: openArray[Opacity] = [],
-    images: openArray[ImageHandle] = [],
+    drawn: Content, # What names the resources of `content`.
 ) =
   for (name, side) in [("width", size.width), ("height", size.height)]:
     if not (side >= 1e-6 and side <= 1e12):
@@ -351,7 +351,7 @@ proc writePage(
   var page: PdfDict
   page["Type"] = toPdf(PdfName("Page"))
   page["MediaBox"] = toPdf(@[toPdf(0), toPdf(0), toPdf(size.width), toPdf(size.height)])
-  page["Resources"] = toPdf(d.pageResources(used, states, images))
+  page["Resources"] = toPdf(d.pageResources(drawn))
   let packed = packedStream(PdfDict(), content, d.compressionLevel, picture = false)
   page["Contents"] = toPdf(d.writer.add(packed))
   let id = d.writer.reserve()
@@ -369,12 +369,13 @@ proc addPage*(d: var PdfDocument, size: PageSize, content: sink string) =
   ## 0.000001 to 1e12 points raise `PdfValueError`. Adding a page after
   ## `finish` is a programming error.
   d.writer.requireOpen()
-  d.writePage(size, content, {})
+  d.writePage(size, content, Content())
 
 proc addPage*(d: var PdfDocument, size: PageSize, content: sink Content) =
   ## Writes a page immediately with exactly the fonts, opacity pairs and pictures
   ## used by `content`. Each resource is shared across pages in this document.
   ## A picture that is not in this document raises `PdfValueError`.
+  ## Of a font file the document notes the letters shown, and `finish` writes them.
   ## The content is packed at the document's compression level if the file shrinks.
   ## Finish all `saved` blocks before calling or `PdfValueError` is raised.
   ## The media box starts at (0, 0). Non-finite dimensions or dimensions outside
@@ -383,21 +384,40 @@ proc addPage*(d: var PdfDocument, size: PageSize, content: sink Content) =
   d.writer.requireOpen()
   var page = content
   let bytes = page.takeBytes()
-  d.writePage(size, bytes, page.fonts, page.opacities, page.images)
+  d.writePage(size, bytes, page)
 
 proc take*(d: var PdfDocument): string {.inline.} =
   ## Transfers pending file bytes. Store each chunk in order, including the
   ## last chunk returned after `finish`.
   d.writer.take()
 
+proc writeFont(w: var PdfWriter, font: FontFace, use: FontUse, compressionLevel: int) =
+  ## Writes a font file with the letters used, and the objects that describe it.
+  let glyphs = use.glyphs
+  let file = font.fontFile(glyphs)
+  let name = font.subsetName(file)
+  var dict = PdfDict()
+  dict["Length1"] = toPdf(file.len)
+  let
+    program = w.add(packedStream(dict, file, compressionLevel, picture = false))
+    descriptor = w.add(font.fontDescriptor(name, program))
+    descendant = w.add(font.cidFont(glyphs, name, descriptor))
+    map = packedStream(
+      PdfDict(), font.unicodeMap(glyphs), compressionLevel, picture = false
+    )
+  w.put(use.id, compositeFont(name, descendant, w.add(map)))
+
 proc finish*(d: var PdfDocument) =
-  ## Writes the remaining page tree, catalog, cross-reference table and trailer.
+  ## Writes the font files that pages use, each once with only the letters shown, then the
+  ## remaining page tree, catalog, cross-reference table and trailer.
   ## Raises `PdfValueError` for an empty document or an object offset exceeding
   ## ten digits. An offset error is final and the document cannot be completed.
   ## Only `take` may follow a successful call.
   d.writer.requireOpen()
   if d.levels.len == 0:
     raise newException(PdfValueError, "PDF document has no pages")
+  for font, use in d.faces:
+    d.writer.writeFont(font, use, d.compressionLevel)
   let catalog = d.writer.reserve()
   # Attaching a last child can grow the tree, so recheck the height each time.
   var level = 0

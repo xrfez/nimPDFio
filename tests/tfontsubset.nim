@@ -10,6 +10,9 @@
 ## empty glyf in noShapeAtAll; an empty hinting table in tables, a cut one in cutFiles.
 ## fuzzTwin found an hmtx past the end of the file ending in a RangeDefect (cutFiles), and
 ## instructions past a glyph's end that used up the bytes of the others (claimsDoNotCount).
+## Every glyph kept its width; without the check for a whole glyph, metrics fails, and with
+## the font's own count of widths left in hhea, `cutDown` finds glyphs moved. An hmtx one bearing short was copied
+## as it was; missingBearings fails when the bearing is left out.
 
 import std/[assertions, options, random, strutils]
 import nimPDFio/[geometry, limits, objects]
@@ -72,7 +75,7 @@ proc cutDown(
       doAssert shown.path.verbs.len == 0
     else:
       doAssert shown.path == font.outline(glyph).path, $glyph
-    doAssert result.font.advanceWidth(glyph) == font.advanceWidth(glyph)
+      doAssert result.font.advanceWidth(glyph) == font.advanceWidth(glyph)
 
 proc damagedOf(glyphs: openArray[string], named: varargs[uint16]): seq[uint16] =
   fontOf(glyphs).cutDown(named).damaged
@@ -120,7 +123,7 @@ block tables:
     NoLimit,
   )
   let (cut, _) = font.cutDown([1'u16])
-  for tag in ["cvt ", "prep", "hhea", "hmtx", "maxp"]:
+  for tag in ["cvt ", "prep", "hhea", "maxp"]:
     doAssert cut.bytesOf(tag) == font.bytesOf(tag), tag
   # An empty table is left out, like those a PDF does not need.
   doAssert "fpgm" notin cut.data and "post" notin cut.data and cut.os2.isNone
@@ -293,7 +296,55 @@ block missingBearings:
   doAssert font.outline(1).incomplete
   let (cut, damaged) = font.cutDown([1'u16])
   doAssert cut.shaped == @[0, 1] and damaged.len == 0
-  doAssert cut.bytesOf("hmtx") == be16(500)
+  doAssert cut.bytesOf("hmtx") == be16(500, 0, 500, 0),
+    "the width that the font reads as"
+  # Only the last bearing is missing. FreeType then finds no width for the glyph either.
+  let short = glyphFontTables([triangle, small]).with("hmtx", be16(500, 7, 600))
+  let whole = parseSfnt(fontFile(short), NoLimit).cutDown([1'u16]).font
+  doAssert whole.bytesOf("hmtx") == be16(500, 7, 600, 0)
+  doAssert whole.damagedTables.len == 0
+
+block metrics:
+  # Glyph 2 is made of 4 and 5. 3 is not used, 6 is damaged, 7 has no shape, 8 is not used.
+  let glyphs = [
+    triangle,
+    small,
+    compositeGlyph(part(4), last(5)),
+    small,
+    small,
+    small,
+    triangle[0 ..< 20],
+    "",
+    small,
+  ]
+  var widths = ""
+  for glyph in 0 .. glyphs.high:
+    widths.add be16(500 + glyph, glyph - 5)
+  let tables = glyphFontTables(glyphs).with("hmtx", widths)
+  let (cut, damaged) = parseSfnt(fontFile(tables), NoLimit).cutDown([2'u16, 7])
+  doAssert damaged.len == 0
+  doAssert cut.bytesOf("hmtx") ==
+    be16(500, -5, 0, 0, 502, -3, 0, 0, 504, -1, 505, 0, 0, 0, 507, 2, 0, 0)
+  let other = parseSfnt(fontFile(tables), NoLimit)
+  var empty: seq[uint16] = @[]
+  let hurt = parseSfnt(other.subset([6'u16], empty), NoLimit)
+  doAssert empty == @[6'u16] and
+    hurt.bytesOf("hmtx") == be16(500, -5) & be16(0, 0) & repeat('\0', 2 * 7)
+
+block sharedWidth:
+  # Glyphs 1 to 4 share the last width. 2 alone is used.
+  var tables = glyphFontTables([triangle, small, small, small, small])
+  for table in tables.mitems:
+    if table.tag == "hhea":
+      table.bytes[34 .. 35] = be16(2)
+  tables = tables.with("hmtx", be16(500, 1, 600, 2, 3, 4, 5))
+  let cut = parseSfnt(fontFile(tables), NoLimit).cutDown([2'u16]).font
+  doAssert cut.bytesOf("hmtx") == be16(500, 1, 0, 0, 600, 3, 0, 0, 0)
+  for glyph, width in [500, 0, 600, 0, 0]:
+    doAssert cut.advanceWidth(glyph) == width, $glyph
+  # The last glyph of the font is used: there is none after it to share a width.
+  let last = parseSfnt(fontFile(tables), NoLimit).cutDown([4'u16]).font
+  doAssert last.bytesOf("hmtx") == be16(500, 1, 0, 0, 0, 0, 0, 0, 600, 5)
 
 block cutFiles:
   # What the file still has of glyf is used.
@@ -308,12 +359,12 @@ block cutFiles:
   # So is half of hmtx not: it says how wide the first glyphs are.
   let widths = tables[0 .. 1] & tables[3 .. 5] & tables[2]
   let short = parseSfnt(fontFile(widths)[0 .. ^5], NoLimit).cutDown([2'u16]).font
-  doAssert short.bytesOf("hmtx") == be16(500, 0, 600, 0)
+  doAssert short.bytesOf("hmtx") == be16(500, 0, 0, 0, 600, 0)
   # The whole table lies past the end: its offset is in the third entry, at byte 52.
   var gone = file
   gone[52 .. 55] = be32(file.len + 100)
   let widthless = parseSfnt(gone, NoLimit).cutDown([1'u16]).font
-  doAssert widthless.bytesOf("hmtx") == "" and widthless.shaped == @[0, 1]
+  doAssert widthless.bytesOf("hmtx") == repeat('\0', 8) and widthless.shaped == @[0, 1]
 
 block deepChain:
   # Deeper than a call stack goes. `outline` gives nothing for a glyph nested this deep.

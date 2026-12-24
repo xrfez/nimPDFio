@@ -181,6 +181,25 @@ func glyphFontTables*(glyphs: openArray[string], long = false): seq[FontTable] =
   result.add (tag: "loca", bytes: loca)
   result.add (tag: "glyf", bytes: glyf)
 
+func charTable*(pairs: openArray[(int, int)]): string =
+  ## A Unicode table that gives characters, in ascending order, their glyphs.
+  var groups = ""
+  for (code, glyph) in pairs:
+    groups.add be32(code, code, glyph)
+  cmapTable([(3, 10, be16(12, 0) & be32(16 + groups.len, 0, pairs.len) & groups)])
+
+func triangleTables*(pairs: openArray[(int, int)]): seq[FontTable] =
+  ## A font of 260 glyphs, so that some numbers need two bytes. Glyph n is a triangle 50 + n
+  ## units high and 500 + 100 n thousandths wide. Glyph 4 has no shape, like a space.
+  var glyphs = newSeq[string](260)
+  for n, glyph in glyphs.mpairs:
+    if n != 4:
+      glyph = simpleGlyph(@[(0, 0, true), (90, 0, true), (0, 50 + n, true)])
+  result = glyphFontTables(glyphs) & (tag: "cmap", bytes: charTable(pairs))
+
+proc triangleFont*(pairs: openArray[(int, int)]): FontFace =
+  newFontFace(fontFile(triangleTables(pairs)))
+
 proc fontSeeds*(): seq[string] =
   ## Builds a corpus with each kind of table the parser reads.
   let names = nameTable(

@@ -76,7 +76,8 @@ proc checkGlyphsOf(
       doAssert after.path.verbs.len == 0 and not after.incomplete
       doAssert before.incomplete or shares, "a sound glyph was left empty"
     else:
-      doAssert after.path == before.path, "another shape"
+      # A bearing that hmtx lacks is 0 in the subset, which can move the shape.
+      doAssert after.path == before.path or before.incomplete, "another shape"
       doAssert before.incomplete or not after.incomplete
   doAssert cut.subset(glyphs) == file, "a second subset differs"
 

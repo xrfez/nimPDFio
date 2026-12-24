@@ -99,7 +99,8 @@ before `open`, since an error after the first flush leaves an incomplete PDF
 that viewers cannot open. `firstUnencodable` returns `-1` when every character
 fits, or the UTF-8 byte offset of the first that does not. Replace that
 character, for example with `<=` for `≤`, and check the replacement before
-measuring it.
+measuring it. A font file of yours writes more characters:
+see [Write text in a TrueType font](write-text-in-a-font.md).
 
 ```nim
 import nimPDFio

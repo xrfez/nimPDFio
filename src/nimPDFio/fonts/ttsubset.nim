@@ -1,7 +1,8 @@
 ## Cuts a TrueType font down to the glyphs that a document uses, for a PDF's FontFile2.
 ##
 ## Every glyph keeps its number, so text and composite glyphs refer to it as before. The
-## outlines that are not used become empty. Hinting instructions are copied unchanged.
+## outlines that are not used become empty, without a width. Hinting instructions are copied
+## unchanged.
 
 import std/[bitops, strbasics]
 import ../[limits, objects]
@@ -12,6 +13,8 @@ const
     ## In the order of the table directory, which is sorted by tag.
   AdjustmentPos = 8 ## Where head holds the number that brings the file to `FileSum`.
   LocaFormatPos = 50
+  WidthCountPos = 34
+    ## Where hhea says how many glyphs have a width of their own in hmtx.
   FileSum = 0xB1B0AFBA'u32 ## What the numbers of a whole font file add up to.
   MaxShortLoca = 2 * 0xFFFF ## The greatest offset a short loca can hold: it stores half.
   MaxPointNumbers = 0x10000 ## Points past these cannot be named by a part.
@@ -227,6 +230,34 @@ func outlineTables(
   if result.glyf.len == 0:
     result.glyf.add '\0'
 
+func metricsTable(
+    f: SfntFont, glyphs: seq[GlyphFacts]
+): tuple[hmtx: string, widthCount: int] =
+  ## Keeps the width and the bearing of each whole glyph, and gives the empty ones 0.
+  ##
+  ## Glyphs behind the last width in hmtx share it. As an empty glyph and a whole one may
+  ## share one in the font, every glyph up to the last that has a width gets its own here,
+  ## and those behind share the 0 of the glyph that follows it.
+  var widths = newSeq[int](glyphs.len)
+  var lastWide = -1
+  for glyph, fact in glyphs:
+    if fact.state == gsWhole:
+      widths[glyph] = f.advanceWidth(glyph)
+      if widths[glyph] > 0:
+        lastWide = glyph
+  let widthCount = min(glyphs.len, lastWide + 2)
+  result = (newStringOfCap(2 * (glyphs.len + widthCount)), widthCount)
+  for glyph, fact in glyphs:
+    var bearing = 0
+    if fact.state == gsWhole:
+      try:
+        bearing = f.leftSideBearing(glyph)
+      except PdfSyntaxError:
+        discard # hmtx ends before it. With 0 in its place, viewers find the last width.
+    if glyph < widthCount:
+      result.hmtx.addU16(widths[glyph])
+    result.hmtx.addU16(bearing)
+
 func checksum(bytes: string): uint32 =
   ## Adds up the big-endian numbers of 32 bits, the last one filled up with zeros.
   result = 0
@@ -271,8 +302,9 @@ func requireOutlines(f: SfntFont) =
 
 func subset*(f: SfntFont, glyphs: openArray[uint16], damaged: var seq[uint16]): string =
   ## Returns a TrueType font file with the outlines of `glyphs`, of glyph 0 and of every glyph
-  ## these are made of. All other outlines are empty, and every glyph keeps its number and its
-  ## metrics. The same glyphs in another order, or named twice, give the same bytes.
+  ## these are made of. All other glyphs are empty, with a width and a bearing of 0, and every
+  ## glyph keeps its number. A bearing that hmtx lacks is 0 in the file. The same glyphs in
+  ## another order, or named twice, give the same bytes.
   ##
   ## The file has the tables head, hhea, hmtx, maxp, loca and glyf, and cvt, fpgm and prep when
   ## the font has them, but no names and no character table. A cvt, fpgm or prep that the end
@@ -296,6 +328,7 @@ func subset*(f: SfntFont, glyphs: openArray[uint16], damaged: var seq[uint16]): 
     if fact.state == gsDamaged:
       damaged.add uint16(glyph)
   var (glyf, loca, longOffsets) = outlineTables(f.data, facts)
+  var (hmtx, widthCount) = f.metricsTable(facts)
   var tables: seq[FontTable] = @[]
   for tag in Tables:
     case tag
@@ -303,6 +336,12 @@ func subset*(f: SfntFont, glyphs: openArray[uint16], damaged: var seq[uint16]): 
       tables.add (tag, move(glyf))
     of "loca":
       tables.add (tag, move(loca))
+    of "hmtx":
+      tables.add (tag, move(hmtx))
+    of "hhea":
+      var hhea = f.data[f.tableRange(tag)]
+      hhea.putU16(WidthCountPos, widthCount)
+      tables.add (tag, hhea)
     of "head":
       var head = f.data[f.tableRange(tag)]
       head.putU32(AdjustmentPos, 0)
@@ -313,16 +352,7 @@ func subset*(f: SfntFont, glyphs: openArray[uint16], damaged: var seq[uint16]): 
       if table.len > 0 and not cut:
         tables.add (tag, f.data[table])
     else:
-      # Of these only hmtx can be cut off, or lie past the end of the file as a whole:
-      # `parseSfnt` has refused the font else.
-      let table = f.presentPart(tag).table
-      tables.add (
-        tag,
-        if table.len > 0:
-          f.data[table]
-        else:
-          "",
-      )
+      tables.add (tag, f.data[f.tableRange(tag)])
   result = sfntFile(tables)
 
 func subset*(f: SfntFont, glyphs: openArray[uint16]): string =

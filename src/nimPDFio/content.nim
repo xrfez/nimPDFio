@@ -8,7 +8,7 @@
 
 import std/[parseutils, strutils, tables]
 import ./[objects, stdfonts]
-import ./write/image
+import ./write/[fontface, image]
 
 type
   Opacity* = object ## Fill and stroke alpha values from transparent (0) to opaque (1).
@@ -18,22 +18,31 @@ type
     # Tells apart blocks that two Contents opened at the same offset.
     # Copies of a Content share it.
 
+  Mark = object # What a Content held at some moment, to go back to.
+    length, stateCount, imageCount, faceCount, glyphCount: int
+    fonts: set[StandardFont]
+
   Scope = object # An open `saved` block and what to restore if discarded.
     id: ScopeId
-    start, stateCount, imageCount: int
-    fonts: set[StandardFont]
+    before: Mark
 
   Numbered[T] = object
     # The distinct resources of one kind, numbered from 1 in order of first use.
     items: seq[T]
     numbers: Table[T, int]
 
+  FaceGlyph* = object ## A glyph that a page shows of one of its font files.
+    face*: int ## The place of the font in `faces`.
+    glyph*: uint16
+
   Content* = object
     ## A page's uncompressed operators and the fonts, opacity pairs and pictures
     ## they use.
-    ## Assignment copies the drawing and any open blocks.
+    ## Assignment copies the drawing and any open blocks, but no font file.
     stream: string
     fonts: set[StandardFont]
+    faces: Numbered[FontFace]
+    glyphs: Numbered[FaceGlyph]
     states: Numbered[Opacity]
     images: Numbered[ImageHandle]
     open: seq[Scope] # The `saved` blocks not yet left, innermost last.
@@ -81,6 +90,7 @@ const
 func `==`*(a, b: Content): bool =
   ## Compares operators, resources and open scopes independently of cache layout.
   a.stream == b.stream and a.open.len == b.open.len and a.fonts == b.fonts and
+    a.faces.items == b.faces.items and a.glyphs.items == b.glyphs.items and
     a.states.items == b.states.items and a.images.items == b.images.items
 
 func requireFinished(c: Content) =
@@ -102,8 +112,16 @@ proc takeBytes*(c: var Content): string =
   result = move(c.stream)
 
 func fonts*(c: Content): set[StandardFont] {.inline.} =
-  ## Returns the fonts selected by the stream's text operators.
+  ## Returns the standard fonts selected by the stream's text operators.
   c.fonts
+
+func faces*(c: Content): lent seq[FontFace] {.inline.} =
+  ## Borrows the distinct font files in order of first use, starting with F1.
+  c.faces.items
+
+func faceGlyphs*(c: Content): lent seq[FaceGlyph] {.inline.} =
+  ## Borrows the distinct glyphs shown of the fonts in `faces`, in order of first use.
+  c.glyphs.items
 
 func opacities*(c: Content): lent seq[Opacity] {.inline.} =
   ## Borrows the distinct opacity pairs in stream order, starting with GS1.
@@ -135,15 +153,28 @@ proc requireSaved(c: Content) =
   if c.open.len == 0:
     raise newException(PdfValueError, "change PDF graphics state inside saved")
 
-proc enter(c: var Content): ScopeId =
-  result = ScopeId()
-  c.open.add Scope(
-    id: result,
-    start: c.stream.len,
+func mark(c: Content): Mark =
+  Mark(
+    length: c.stream.len,
     stateCount: c.states.items.len,
     imageCount: c.images.items.len,
+    faceCount: c.faces.items.len,
+    glyphCount: c.glyphs.items.len,
     fonts: c.fonts,
   )
+
+proc rewind(c: var Content, before: Mark) =
+  # Takes back what was drawn since, with the resources that nothing before it used.
+  c.stream.setLen(before.length)
+  c.fonts = before.fonts
+  c.states.shrink(before.stateCount)
+  c.images.shrink(before.imageCount)
+  c.faces.shrink(before.faceCount)
+  c.glyphs.shrink(before.glyphCount)
+
+proc enter(c: var Content): ScopeId =
+  result = ScopeId()
+  c.open.add Scope(id: result, before: c.mark)
   c.stream.add "q\n"
 
 proc leave(c: var Content, id: ScopeId, keep: bool) =
@@ -156,10 +187,7 @@ proc leave(c: var Content, id: ScopeId, keep: bool) =
   if keep:
     c.stream.add "Q\n"
   else:
-    c.stream.setLen(scope.start)
-    c.fonts = scope.fonts
-    c.states.shrink(scope.stateCount)
-    c.images.shrink(scope.imageCount)
+    c.rewind(scope.before)
 
 template saved*(c: var Content, body: untyped) =
   ## Saves the current graphics state and restores it on leaving the block,
@@ -279,6 +307,51 @@ proc text*(
       c.stream.add b
     c.stream.add ") Tj ET\n"
   c.fonts.incl font
+
+proc addHexCode(dst: var string, glyph: int) =
+  # Hexadecimal, since any byte can be in a code and a literal string escapes some.
+  const Digits = "0123456789ABCDEF"
+  let start = dst.len
+  dst.setLen(start + 4)
+  for i in 0 .. 3:
+    dst[start + i] = Digits[glyph shr (12 - 4 * i) and 0xF]
+
+proc text*(c: var Content, x, y: float64, font: FontFace, size: float64, s: string) =
+  ## Draws one line of UTF-8 text in the fill colour with baseline at (x, y), in the letters
+  ## of a font file. `addPage` takes the font along, and `finish` writes it into the file
+  ## once, with only the letters used, so that every viewer shows them and the text can be
+  ## searched and copied. Two characters that the font draws with one glyph, such as the
+  ## space and U+00A0, are both copied as the lower one. An empty text draws nothing.
+  ##
+  ## Each letter stands for itself, from left to right, as `textWidth` measures it. Whether
+  ## the font may be put into documents is not judged: see `embedding`.
+  ##
+  ## Raises `PdfEncodingError` for a character that the font lacks, `PdfUnsupportedError`
+  ## for one of a script that runs from right to left or whose letters join or change
+  ## places, and `PdfValueError` for malformed UTF-8, a `FontFace` without a font, a size
+  ## outside 0.000001 to 1e12 points or a non-finite coordinate or magnitude above 1e12. On
+  ## failure `c` stays unchanged. A `saved` block that a `PdfUnsupportedError` leaves keeps
+  ## what it drew before.
+  checkSize(size)
+  let before = c.mark
+  try:
+    let face = c.faces.numberOf(font)
+    c.stream.add "BT /F"
+    c.stream.addInt face
+    c.stream.add ' '
+    c.stream.addNumber(size, "font size")
+    c.stream.add "Tf "
+    c.stream.addPoint(x, y, "the text")
+    c.stream.add "Td <"
+    for glyph in font.glyphs(s):
+      c.stream.addHexCode(glyph)
+      discard c.glyphs.numberOf(FaceGlyph(face: face - 1, glyph: uint16(glyph)))
+    c.stream.add "> Tj ET\n"
+    if s.len == 0:
+      c.rewind(before)
+  except PdfError:
+    c.rewind(before)
+    raise
 
 proc line*(c: var Content, x0, y0, x1, y1, width: float64) =
   ## Strokes a line of the given width between two points in the current stroke

@@ -8,9 +8,16 @@
 ## The default content used a thread-local value and could not run in the VM.
 ## A refused number was only "PDF operand", without saying which one it was.
 ## Re-exporting takeBytes made the internal transfer part of the facade.
+## `text` took no FontFace. Removed one at a time: refusedFontText failed without the rewind
+## after an error, without the faces or the glyphs in `rewind`, and without `checkSize`, as a
+## size below the least one was written; emptyFontText without the rewind after an empty
+## text; sameTextInAnotherFont without `faces` in `==`.
 
 import std/[assertions, strutils, unicode]
 import nimPDFio
+from nimPDFio/content import FaceGlyph, faceGlyphs
+from nimPDFio/limits import PdfUnsupportedError
+import ./fuzz/ffontsfnt
 
 block shownText:
   var c: Content
@@ -47,6 +54,109 @@ block invalidText:
     doAssertRaises PdfValueError:
       c.text(1, 2, sfCourierBold, 12, "ok" & bad)
   doAssert c == before
+
+let face = triangleFont([(ord(' '), 4), (ord('A'), 1), (ord('B'), 2), (0x1F600, 3)])
+
+block shownFontText:
+  # A code is the number of the glyph, in four digits. A copy of a font is the same font.
+  let other = triangleFont([(ord('A'), 258)])
+  var c: Content
+  c.text(12.5, 30, face, 10, "BA\u{1F600}")
+  let copied = face
+  c.text(0, 0, other, 8, "A")
+  c.text(0, 9, copied, 10, "A  ")
+  doAssert c.bytes == """
+BT /F1 10 Tf 12.5 30 Td <000200010003> Tj ET
+BT /F2 8 Tf 0 0 Td <0102> Tj ET
+BT /F1 10 Tf 0 9 Td <000100040004> Tj ET
+"""
+  doAssert c.faces == @[face, other] and c.fonts == {}
+  doAssert c.faceGlyphs ==
+    @[
+      FaceGlyph(face: 0, glyph: 2),
+      FaceGlyph(face: 0, glyph: 1),
+      FaceGlyph(face: 0, glyph: 3),
+      FaceGlyph(face: 1, glyph: 258),
+      FaceGlyph(face: 0, glyph: 4),
+    ]
+
+block refusedFontText:
+  # Each comes after a letter that is new to the page, in a font that is new or known.
+  for known in [false, true]:
+    var c: Content
+    c.text(0, 0, sfCourier, 12, "before")
+    if known:
+      c.text(0, 0, face, 12, "A")
+    let before = c
+    try:
+      c.text(1, 2, face, 9, "B€")
+      doAssert false, "accepted U+20AC"
+    except PdfEncodingError as e:
+      doAssert e.rune == Rune(0x20AC)
+    doAssert c == before
+    for (text, name) in [
+      ("Bא", "text from right to left"),
+      ("Bक", "text whose letters join or change places"),
+    ]:
+      try:
+        c.text(1, 2, face, 9, text)
+        doAssert false, "accepted " & text
+      except PdfUnsupportedError as e:
+        doAssert e.feature == name
+      doAssert c == before, text
+    for bad in ["B\xFF", "B\xED\xA0\x80"]:
+      doAssertRaises PdfValueError:
+        c.text(1, 2, face, 9, bad)
+    for text in ["", "B"]:
+      for bad in [NaN, Inf, -Inf, 0.0, -1.0, 1e-9, 1e13]:
+        doAssertRaises PdfValueError:
+          c.text(1, 2, face, bad, text)
+      for bad in [NaN, Inf, -Inf, 1e13]:
+        doAssertRaises PdfValueError:
+          c.text(bad, 2, face, 9, text)
+        doAssertRaises PdfValueError:
+          c.text(1, bad, face, 9, text)
+      doAssertRaises PdfValueError:
+        c.text(1, 2, FontFace(), 9, text)
+    doAssert c == before
+    # The font and its letters get the numbers that they would have had.
+    c.text(1, 2, face, 9, "B")
+    doAssert c.faces == @[face]
+    doAssert c.faceGlyphs[^1] == FaceGlyph(face: 0, glyph: 2)
+
+block emptyFontText:
+  var c: Content
+  c.text(1, 2, face, 9, "")
+  doAssert c == Content()
+
+block discardedFontText:
+  let other = triangleFont([(ord('A'), 1)])
+  var c: Content
+  c.text(0, 0, face, 12, "A")
+  let before = c
+  doAssertRaises PdfValueError:
+    c.saved:
+      c.text(0, 0, face, 12, "B")
+      c.text(0, 0, other, 12, "A")
+      c.line(0, 0, 1, 1, -1)
+  doAssert c == before
+  c.text(0, 0, other, 12, "A")
+  doAssert c.bytes.endsWith("BT /F2 12 Tf 0 0 Td <0001> Tj ET\n")
+  # A refused script is no PdfValueError: what the block drew before it stays.
+  var kept: Content
+  doAssertRaises PdfUnsupportedError:
+    kept.saved:
+      kept.text(0, 0, face, 12, "A")
+      kept.text(0, 0, face, 12, "Bא")
+  doAssert kept.bytes == "q\nBT /F1 12 Tf 0 0 Td <0001> Tj ET\nQ\n"
+  doAssert kept.faceGlyphs == @[FaceGlyph(face: 0, glyph: 1)]
+
+block sameTextInAnotherFont:
+  let twin = triangleFont([(ord('A'), 1)])
+  var one, other: Content
+  one.text(0, 0, face, 12, "A")
+  other.text(0, 0, twin, 12, "A")
+  doAssert one.bytes == other.bytes and one != other
 
 block ruledRow:
   var c: Content
@@ -221,6 +331,8 @@ Q
 
 static:
   doAssert not declared(takeBytes), "the facade exported takeBytes"
+  doAssert not declared(nimPDFio.faceGlyphs) and declared(nimPDFio.faces),
+    "the facade exported faceGlyphs"
   var c: Content
   doAssert c.bytes == "" and c.fonts == {} and c.opacities.len == 0
   c.saved:
