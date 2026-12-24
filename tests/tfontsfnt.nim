@@ -18,11 +18,15 @@
 ## empty. Refusing equal ends fails repeatedEnds. Checking the glyphs of codes that an earlier
 ## range answers fails answeredCodes, repeatedEnds and sharedGlyphArray. Removing the limit on
 ## different subtables fails overlappingSegments and manySubtables.
+## While there was no walk over the characters, the block characters did not compile. Taking a
+## code of two ranges twice, yielding a range whose codes are all behind it, a surrogate, a code
+## past U+10FFFF or a character without a glyph fails there, and so do an unread format that
+## counts as no characters and codes asked for behind the last glyph.
 
 import std/[assertions, options, random, strutils]
 from std/unicode import Rune
 import nimPDFio/limits
-import nimPDFio/fonts/sfnt
+import nimPDFio/fonts/[sfnt, sfntcmap]
 import ./fuzz/ffontsfnt
 
 const NoLimit = 0xFFFF
@@ -587,6 +591,60 @@ block unicodeTables:
   doAssert glyphs((0, 5, variants)) == [0, 0, 0]
   doAssert glyphs((3, 0, segments), (1, 0, cmapBytes())) == [0, 0, 0]
   doAssert parseSfnt(fontFile(requiredTables()), NoLimit).glyphOf(Rune('A')) == 0
+
+block characters:
+  proc walked(
+      subtables: varargs[tuple[platform, encoding: int, bytes: string]]
+  ): seq[(int, int)] =
+    ## The characters and glyphs of a font. Every one that a search finds must be there.
+    let font = parseSfnt(cmapFont(subtables), NoLimit)
+    for (r, glyph) in font.characters:
+      result.add (int(r), glyph)
+    if font.damagedTables.len == 0:
+      var found: seq[(int, int)] = @[]
+      for code in 0 .. 0x1F700:
+        let glyph = font.glyphOf(Rune(code))
+        if glyph != 0 and code notin 0xD800 .. 0xDFFF:
+          found.add (code, glyph)
+      doAssert result == found
+
+  func groups(ranges: varargs[(int, int, int)]): string =
+    result = be16(12, 0) & be32(16 + 12 * ranges.len, 0, ranges.len)
+    for (first, last, glyph) in ranges:
+      result.add be32(first, last, glyph)
+
+  doAssert walked((0, 3, cmapBytes())) == [(65, 1), (255, 3)]
+  doAssert walked((3, 1, cmapSegments())) ==
+    [(0x20, 1), (0x21, 2), (0x22, 3), (0x41, 3), (0x43, 2)]
+  doAssert walked((3, 1, cmapRun())) == [(0xF041, 2), (0xF043, 1)]
+  doAssert walked((3, 10, cmapGroups())) == [(0x61, 1), (0x62, 2), (0x1F600, 3)]
+  # Only the best Unicode table counts, and without one there are no characters.
+  doAssert walked((3, 1, cmapSegments()), (3, 10, cmapGroups())).len == 3
+  doAssert walked((3, 0, cmapRun()), (1, 0, cmapBytes())).len == 0
+  # Where ranges overlap, the first that ends at the code or later answers it.
+  doAssert walked((3, 10, groups((1, 3, 1), (2, 4, 0), (4, 4, 2), (3, 6, 0)))) ==
+    [(1, 1), (2, 2), (3, 3), (4, 2), (5, 2), (6, 3)]
+  # Out of order: a search finds code 40 and misses 100. The walk leaves out both, the one
+  # because its range ends below 100, the other because it gives what a search finds.
+  let mixed = groups((100, 100, 1), (20, 20, 1), (40, 40, 2), (200, 200, 3))
+  doAssert parseSfnt(cmapFont((3, 10, mixed)), NoLimit).glyphOf(Rune(40)) == 2
+  doAssert walked((3, 10, mixed)) == [(200, 3)]
+  doAssert walked((3, 10, groups((0xD7FE, 0xD800, 1), (0xDFFF, 0xE001, 1)))) ==
+    [(0xD7FE, 1), (0xD7FF, 2), (0xE000, 2), (0xE001, 3)]
+  doAssert walked((3, 10, groups((0x10FFFE, 0x110001, 1)))) ==
+    [(0x10FFFE, 1), (0x10FFFF, 2)]
+  # A few bytes can list all codes. Those behind the last glyph are not even asked for.
+  let every = cmapTable([(3, 10, groups((0, 0x10FFFF, 2)))])
+  var asked = 0'i64
+  for codes in parseCmap(every, 0 .. every.high, 4).unicodeRanges(every, 4):
+    asked += codes.b - codes.a + 1
+  doAssert asked == 2
+  try:
+    for _ in parseSfnt(cmapFont((3, 10, be16(13))), NoLimit).characters:
+      discard
+    doAssert false, "expected an unsupported format"
+  except PdfUnsupportedError as error:
+    doAssert error.feature == "cmap format 13"
 
 block chosenTables:
   let font = parseSfnt(

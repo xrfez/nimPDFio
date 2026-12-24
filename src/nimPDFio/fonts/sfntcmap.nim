@@ -169,6 +169,46 @@ func unicodeGlyph*(cmap: Cmap, data: string, code: int64): int64 =
   ## Finds the glyph of a Unicode character as `glyph` does, in the best Unicode table.
   cmap.glyph(data, cmap.unicode, code)
 
+iterator statedRanges(data: string, subtable: Subtable, glyphCount: int): Slice[int64] =
+  ## Yields the ranges of codes that a subtable lists, as they stand there.
+  let table = subtable.bytes
+  case subtable.format
+  of 0:
+    yield 0'i64 .. 255'i64
+  of 4:
+    for i in 0 ..< segmentCount(data, table):
+      let segment = segmentAt(data, table, i)
+      yield int64(segment.first) .. int64(segment.last)
+  of 6:
+    let first = int64(u16At(data, table, 6))
+    yield first .. first + u16At(data, table, 8) - 1
+  of 12:
+    for i in 0 ..< u32At(data, table, 12):
+      let first = u32At(data, table, 16 + 12 * i)
+      # The glyphs rise with the codes. A few bytes can list a million codes behind the last
+      # glyph.
+      let fitting = glyphCount - u32At(data, table, 24 + 12 * i)
+      yield first .. min(u32At(data, table, 20 + 12 * i), first + fitting - 1)
+  else:
+    raise unsupported("cmap format " & $subtable.format)
+
+iterator unicodeRanges*(cmap: Cmap, data: string, glyphCount: int): Slice[int64] =
+  ## Yields the ranges of codes in the best Unicode table, in ascending order and none twice.
+  ## A code in them can still have no glyph, or one past the font's `glyphCount`. When the
+  ## table is out of order, a range that ends before an earlier one does is left out, though
+  ## `unicodeGlyph` may find its codes.
+  ##
+  ## Raises `PdfUnsupportedError` as `glyph` does.
+  if cmap.unicode in cmap:
+    var next = 0'i64 # A search stops at the first range that ends at the code or later.
+    for stated in statedRanges(
+      data, cmap.subtables.getOrDefault(cmap.unicode), glyphCount
+    ):
+      let first = max(next, stated.a)
+      if first <= stated.b:
+        yield first .. stated.b
+      next = max(next, stated.b + 1)
+
 func bytesFit(data: string, table: Slice[int], glyphCount: int): bool =
   ## Format 0 stores a glyph in one byte, so none can pass a font of more than 255 glyphs.
   result = true
