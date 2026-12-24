@@ -1,9 +1,10 @@
 ## Writes a PDF one page at a time from drawing operations or raw streams.
 
-import std/[options, tables, times]
+import std/[options, strutils, tables, times, unicode]
 import ./[objects, filewriter, stdfonts, content, textstring]
 import ./images/png
 import ./write/image
+import ./fonts/[encodings, glyphnames]
 import nimDeflate/deflate
 
 const
@@ -106,16 +107,83 @@ proc appendChild(d: var PdfDocument, level: int, child: PdfRef, count: int): Pdf
   d.levels[level].count += count
   result = d.levels[level].id
 
+proc toUnicode(chars: seq[string]): string {.compileTime.} =
+  result =
+    "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n" &
+    "/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n" &
+    "1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
+  # A block may hold 100 entries.
+  for first in countup(0, chars.high, 100):
+    let last = min(first + 99, chars.high)
+    result.add $(last - first + 1) & " beginbfchar\n"
+    for i in first .. last:
+      result.add chars[i]
+    result.add "endbfchar\n"
+  result.add "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n"
+
+proc cmapEntries(encoding: SimpleEncoding): seq[string] {.compileTime.} =
+  result = @[]
+  for code in byte(32) .. byte.high:
+    let name = encoding.glyphName(code)
+    if name.isSome:
+      let text = glyphText(name.get, encoding == SimpleEncoding.ZapfDingbats).text
+      result.add "<" & toHex(code) & "> <" & toHex(int(text.runeAt(0)), 4) & ">\n"
+
+proc glyphNames(
+    encoding: SimpleEncoding, first, last: int
+): seq[string] {.compileTime.} =
+  result = @[]
+  for code in first .. last:
+    let name = encoding.glyphName(byte(code))
+    doAssert name.isSome, $encoding & " has no glyph at " & $code
+    result.add name.get
+
+const
+  # Poppler's list omits these codes, so both it and MuPDF leave the signs blank
+  # unless the font object names them. The names are the encoding's, not typed here.
+  SymbolNamed = 160 .. 160
+  DingbatNamed = 128 .. 141
+  SymbolCmap = toUnicode(cmapEntries(SimpleEncoding.Symbol))
+  DingbatsCmap = toUnicode(cmapEntries(SimpleEncoding.ZapfDingbats))
+  SymbolNames = glyphNames(SimpleEncoding.Symbol, SymbolNamed.a, SymbolNamed.b)
+  DingbatNames = glyphNames(SimpleEncoding.ZapfDingbats, DingbatNamed.a, DingbatNamed.b)
+
+proc addNamedEncoding(dict: var PdfDict, first: int, names: openArray[string]) =
+  var differences = @[toPdf(int64(first))]
+  for name in names:
+    differences.add toPdf(PdfName(name))
+  var encoding: PdfDict
+  encoding["Type"] = toPdf(PdfName("Encoding"))
+  encoding["Differences"] = toPdf(differences)
+  dict["Encoding"] = toPdf(encoding)
+
+proc addToUnicode(d: var PdfDocument, dict: var PdfDict, cmap: string) =
+  # MuPDF copies ZapfDingbats as its codes without this, and Poppler drops Symbol's euro.
+  dict["ToUnicode"] = toPdf(d.writer.add(toPdf(PdfDict(), cmap)))
+
+proc fontObject(d: var PdfDocument, font: StandardFont): PdfRef =
+  var dict: PdfDict
+  dict["Type"] = toPdf(PdfName("Font"))
+  dict["Subtype"] = toPdf(PdfName("Type1"))
+  dict["BaseFont"] = toPdf(PdfName($font))
+  # Widths stay off these two: the standard wants FirstChar, LastChar, Widths and
+  # a descriptor together, or none of them.
+  case font
+  of sfSymbol:
+    addNamedEncoding(dict, SymbolNamed.a, SymbolNames)
+    d.addToUnicode(dict, SymbolCmap)
+  of sfZapfDingbats:
+    addNamedEncoding(dict, DingbatNamed.a, DingbatNames)
+    d.addToUnicode(dict, DingbatsCmap)
+  else:
+    dict["Encoding"] = toPdf(PdfName("WinAnsiEncoding"))
+  result = d.writer.add(toPdf(dict))
+
 proc fontResources(d: var PdfDocument, used: set[StandardFont]): PdfDict =
   var fonts: PdfDict
   for font in used:
     if d.fonts[font].num == 0:
-      var dict: PdfDict
-      dict["Type"] = toPdf(PdfName("Font"))
-      dict["Subtype"] = toPdf(PdfName("Type1"))
-      dict["BaseFont"] = toPdf(PdfName($font))
-      dict["Encoding"] = toPdf(PdfName("WinAnsiEncoding"))
-      d.fonts[font] = d.writer.add(toPdf(dict))
+      d.fonts[font] = d.fontObject(font)
     fonts[$font] = toPdf(d.fonts[font])
   result = PdfDict()
   result["Font"] = toPdf(fonts)

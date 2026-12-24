@@ -273,7 +273,7 @@ proc text*(
     c.stream.add "Tf "
     c.stream.addPoint(x, y, "the text")
     c.stream.add "Td ("
-    for b in font.winAnsiBytes(s):
+    for b in font.encodedBytes(s):
       if b in {'(', ')', '\\'}:
         c.stream.add '\\'
       c.stream.add b
