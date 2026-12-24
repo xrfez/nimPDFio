@@ -171,10 +171,17 @@ Import `nimPDFio/filters` to unpack page content, a font file or any other strea
 or an XObject, and undoes all of its filters.
 
 ```nim
-import nimPDFio/[filters, lexer, objects, reader]
+import nimPDFio
+import nimPDFio/[filters, lexer, reader]
 
-var r = openPdf(readFile("report.pdf"))
-let content = r.decoded(PdfRef(num: 4))
+var made = initPdfDocument()
+made.addPage(PageSize(width: 612, height: 792), "0 0 m 100 100 l S")
+made.finish()
+
+var r = openPdf(made.take())
+let pages = r.resolve(r.resolve(r.trailer["Root"]).dictVal["Pages"])
+let page = r.resolve(pages.dictVal["Kids"].arrayVal[0])
+let content = r.decoded(page.dictVal["Contents"].refVal)
 var pos = 0
 echo nextToken(content, pos).kind
 ```

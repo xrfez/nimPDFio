@@ -38,6 +38,7 @@ const Sides = [
   ("nimPDFio/serialize", Writing),
   ("nimPDFio/stdfonts", Writing),
   ("nimPDFio/read/", Reading),
+  ("nimPDFio/filters", Reading),
   ("nimPDFio/lexer", Reading),
   ("nimPDFio/parser", Reading),
   ("nimPDFio/reader", Reading),
