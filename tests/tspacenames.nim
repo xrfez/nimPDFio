@@ -108,7 +108,7 @@ block shortNames:
     check(name, name & "[/Indexed 5]", "unsupported Indexed")
 
 block kindsNotRead:
-  for kind in ["Indexed", "Separation", "DeviceN", "Pattern"]:
+  for kind in ["Indexed", "DeviceN", "Pattern"]:
     checkEachWay("[/" & kind & " 5]", "unsupported " & kind)
   # Only a pattern needs nothing but its name, which no resource can take.
   checkEachWay("/Pattern", "unsupported Pattern")

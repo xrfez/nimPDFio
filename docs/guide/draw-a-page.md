@@ -189,6 +189,7 @@ drawn. These limits of `PdfLimits` raise `PdfLimitError` when a page passes them
 | `maxStateDepth` | How many states are saved at a time, by `q` and by each form that is being drawn |
 | `maxPoolLen` | Items, points, styles and other entries of the list, each counted alone |
 | `maxResourceValues` | What is read to look up the names in the content, with what the forms and the layer rules refer to |
+| `maxColourBytes` | What the functions of colour spaces take, packed or unpacked, with what the spaces that are kept hold. `drawList` does not read these spaces yet, only `readSpace` of `nimPDFio/draw/spaces` does |
 | `maxLayerDepth` | How deep a layer rule nests its expressions |
 
 More than 1,024 clips within each other raise `PdfLimitError` as well. Rectangles directly

@@ -1361,6 +1361,10 @@ PdfLimits = object
   maxResourceValues*: int = 10000000 ## Values read to look up the names in a page's content, and for its forms and
                                      ## layer rules. An object counts each time it is read, with all it holds. A colour
                                      ## space that was kept counts once, when it is read, not when it is found.
+  maxColourBytes*: int = 67108864 ## Memory for the colour spaces of one page: the streams of their functions, each
+                                  ## as long as it is packed or unpacked, whichever is more, and what the spaces that
+                                  ## are kept hold beside a fixed size, such as names and functions. A space counts
+                                  ## when it is read, not when it is found.
   maxPoolLen*: int = 20000000 ## Entries in each list of a page's drawing: its items, points, styles and so on.
   maxLayers*: int = 100000
   maxLayerDepth*: int = 64 ## Nesting of the layer panel, of visibility expressions and of form XObjects

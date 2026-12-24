@@ -56,8 +56,9 @@ type
     holder: int32
 
   ValueBudget* = ref object
-    ## Counts the values read for a page, which all its resources share.
+    ## Counts what is read for a page, which all its resources share.
     valuesRead: int
+    colourBytes: int ## What its colour spaces took, for `maxColourBytes`.
 
   Resources* = object
     ## A resource dictionary and what was found in it. Construct with `initResources`.
@@ -101,17 +102,29 @@ func valueCount(value: PdfObject): int =
   else:
     discard
 
-proc find*(budget: ValueBudget, r: var PdfReader, value: PdfObject): PdfFound =
+proc find*(budget: ValueBudget, r: var PdfReader, value: sink PdfObject): PdfFound =
   ## The value itself, or what it refers to. Many names can lead to the same large
   ## object, which is copied each time, so the limit is on the sum.
-  result = PdfFound(value: value)
   if value.kind == pkRef:
     result = r.lookUp(value)
     budget.valuesRead += valueCount(result.value)
     if budget.valuesRead > r.limits.maxResourceValues:
       raise limitError("maxResourceValues")
+  else:
+    result = PdfFound(value: value)
 
-proc follow*(res: Resources, r: var PdfReader, value: PdfObject): PdfObject =
+proc takeColour*(budget: ValueBudget, r: PdfReader, bytes: Natural) =
+  ## Counts memory for the colour spaces of the page. Raises `PdfLimitError` past
+  ## `maxColourBytes`.
+  budget.colourBytes += bytes
+  if budget.colourBytes > r.limits.maxColourBytes:
+    raise limitError("maxColourBytes")
+
+func budget*(res: Resources): ValueBudget {.inline.} =
+  ## What counts the values read for the page of these resources.
+  res.budget
+
+proc follow*(res: Resources, r: var PdfReader, value: sink PdfObject): PdfObject =
   ## The value itself, or what it refers to: null when that is nothing, damaged or a
   ## circle of references. What is read counts towards `maxResourceValues`.
   res.budget.find(r, value).value
