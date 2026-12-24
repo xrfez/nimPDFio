@@ -16,8 +16,13 @@
 ## `criticalExtensions`; damaged and repeated ones, an algorithm told in two ways: `damaged`;
 ## SHA-1 and both places of MD5: `hashes`; the size of an RSA key: `keys`; a method, a mask or a
 ## key that is not known: `unknown`; leaving out what cannot be read, and naming it: `unreadable`.
+## Removing the signer's missing-key doubt makes `signerPublicKey` fail.
+## Removing the default doubt from either type makes `unanswered` or `unfilledLink` fail.
+## Leaving the doubts unset in a completed answer makes `endsAtTrusted` fail.
 
-import std/[assertions, enumutils, options, random, sequtils, strutils, tables, times]
+import
+  std/
+    [assertions, base64, enumutils, options, random, sequtils, strutils, tables, times]
 import nimPDFio/[limits, objects]
 import nimPDFio/crypto/[chain, x509]
 import ./fuzz/fsignchain
@@ -370,7 +375,65 @@ block unknown:
   doAssert mask.find([], named("rsaRoot")).way[0].doubts ==
     {tdUnknownAlgorithm, tdDamaged}
 
+block signerPublicKey:
+  # OpenSSL test certificates. The RSA root signed the Ed25519 signer's certificate.
+  let root = decode(
+    "MIIDDjCCAfagAwIBAgIBATANBgkqhkiG9w0BAQsFADAYMRYwFAYDVQQDDA1UZXN0IFJTQSBSb290" &
+      "MB4XDTI2MTIyNDExNDQwMloXDTM2MTIyMTExNDQwMlowGDEWMBQGA1UEAwwNVGVzdCBSU0EgUm9v" &
+      "dDCCASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBAMQDPFNSqTnft49cAlR+nYZBxw9oqQKI" &
+      "rm00jOuTavEK8xHw8hqsf53b9N+Qh8DTO9NQNMLg+kicWVu3Xe5my5m38sgDfrqClD5OjgocthSv" &
+      "rY8KO67yI+cjeznoIAWw2EG9XnEFZ9HwzQ8ivjX6BLd0LWJmHpnbGrmB2boTo0/BcMfmyJLbZwqU" &
+      "0UNs+9pAU+FZ+wUDpHuX9tLovjB012n/iIFIYQi3UBrCj26COxTIJkzRFkh/0X3mQbfvfSewYTqs" &
+      "yQag56hKgxC8uE49V9w4ycLUYfI0NmIDepyyuK6TLrMD5g4GjdCiv5insx8xjvb4o+rHP0CYLS99" &
+      "JIN9+YkCAwEAAaNjMGEwHQYDVR0OBBYEFHvSd4Ubq/gM5SlqTL/mpwzuEmQFMB8GA1UdIwQYMBaA" &
+      "FHvSd4Ubq/gM5SlqTL/mpwzuEmQFMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgIEMA0G" &
+      "CSqGSIb3DQEBCwUAA4IBAQBEOsh1uP7YEtmo+ikIjEJr1xOjz1XOsQhWN4653A6Jnb4lXxomMCgm" &
+      "TKEaDQV/EH4uBxEczhknzqgN3RxZWs2DbKOg5fXIYdso+0h7BHZdHzqXX2Ohx1sGgDVdtV5VRA6m" &
+      "Kh+uD3ylAgKXtaW0ONkPvDhTpEV3PuihEJqJHtMqIx9Htah0ONwe28AaTXyxwfraFrpSHBUkEhDV" &
+      "ZkXEuKza4ONGtQ5pBL0umH2ytBWAWJ9W3Z9CsEq2wGbOJs9zL7WTsYyklcNYIuhqYdMEgy1re3kd" &
+      "4VfkxXrZVnYefy0i3FzEjK2nxEUBBn1lYeQS9jo8zRFBkKV85aZAJt9t+J7q"
+  )
+  let signer = decode(
+    "MIIBrzCBmAIBAjANBgkqhkiG9w0BAQsFADAYMRYwFAYDVQQDDA1UZXN0IFJTQSBSb290MB4XDTI2" &
+      "MTIyNDExNDQwMloXDTM2MTIyMTExNDQwMlowHjEcMBoGA1UEAwwTVGVzdCBFZDI1NTE5IFNpZ25l" &
+      "cjAqMAUGAytlcAMhAAwDvf9/C6OmsC2DDQRp3eTQS5rzCHLq9b9DHDt38XdfMA0GCSqGSIb3DQEB" &
+      "CwUAA4IBAQA5ndrxzfldqCCwUhciQCvXATBsucOvbawhkNcpdqd9uv+mpM2C9sSkghAyyQQhWC7g" &
+      "r0qSceUF9feD92ll4G8//mZHPSiFTrDVtyWLcZZjc49ENkpWIQOOeF1QWUZx212SVdBIcqHnr1jC" &
+      "CDKopiPkogV8HCKqCGT13lYpgbg4JT0CGLEWy9tlM25xjuZESz7j+Fw/630LXwTV5ufbOzCF+85J" &
+      "4w6jrjEMFoZCrt7JaEaP2A8Po99O2GslIsoSmTYrVxmeF7Ab2/YKM7WJI4vntUaqkkZNwppjdKci" &
+      "I9xRDBUTei1QwQNonJPya+c6PauWgrnbopbRA6ch154zWQ27"
+  )
+  let found = signer.find([], [root])
+  doAssert found.shown("", "root") == "signer-UnknownKey root!"
+
+  let damaged = changed("signer") do(parts: var CertificateParts):
+    parts.key = tlv(0x30, Null)
+  let listed = damaged.find([], [damaged])
+  doAssert listed.shown("", "signer") == "signer!-UnknownKey"
+
 # What is handed over
+
+block unanswered:
+  var answer: Trust
+  doAssertRaises PdfSyntaxError:
+    answer = "odd".find([], [])
+  doAssert answer.doubts == {tdNoWay}, "a failed assignment leaves the default doubt"
+  doAssert Trust().doubts == {tdNoWay}
+  doAssert default(Trust).doubts == {tdNoWay}
+  answer = Certificates["signer"].find(named("mid"), named("root"))
+  let previous = answer
+  doAssertRaises PdfSyntaxError:
+    answer = "odd".find([], [])
+  doAssert answer.doubts == previous.doubts and answer.way.len == previous.way.len
+
+block unfilledLink:
+  var empty: TrustLink
+  doAssert empty.doubts == {tdNoWay}, "an unfilled link has a default doubt"
+  doAssert TrustLink().doubts == {tdNoWay}
+  doAssert default(TrustLink).doubts == {tdNoWay}
+  let t = Certificates["signer"].find(named("mid"), named("root"))
+  let link = t.way[0]
+  doAssert link.doubts == {}
 
 block unreadable:
   let (mid, root) = (Certificates["mid"], Certificates["root"])

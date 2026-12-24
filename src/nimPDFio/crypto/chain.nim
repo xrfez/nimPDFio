@@ -15,7 +15,8 @@ type
   TrustDoubt* = enum
     ## Why a certificate, or the way as a whole, should not be believed. `$` gives a text to
     ## show. The gravest come first: see `findTrust` for what the order decides.
-    tdNoWay = "no way leads to a trusted certificate" ## Of the whole way.
+    tdNoWay = "no way leads to a trusted certificate"
+      ## Of the whole way or an unfilled link.
     tdSearchCut = "the search ended at its limit, so a better way may have been missed"
       ## Of the whole way.
     tdSignature =
@@ -23,9 +24,7 @@ type
       ## The way ends here for that reason.
     tdUnknownAlgorithm =
       "it is signed by a method that is not known here, so its signature was not checked"
-    tdUnknownKey =
-      "its key is of a kind or size not known here, so what it signed was not checked"
-      ## Only of an issuer.
+    tdUnknownKey = "its key could not be read, so what it signed was not checked"
     tdMd5 = "it is signed with MD5, which is too weak, so its signature was not checked"
     tdSha1 = "it is signed with SHA-1, which is too weak"
     tdWeakKey = "its RSA key has fewer than 2,048 bits, which is too weak"
@@ -53,14 +52,14 @@ type
     place*: CertificatePlace
       ## Among the `trusted` when it is one of them, wherever else it is too.
     certificate*: Certificate
-    doubts*: set[TrustDoubt]
+    assessedDoubts: Option[set[TrustDoubt]]
+      ## Absent until this certificate has been assessed.
 
   Trust* = object ## What `findTrust` found.
     way*: seq[TrustLink]
       ## From the signer's certificate to the trusted one, each issued by the next. With
       ## `tdNoWay` it ends where no issuer could be found.
-    doubts*: set[TrustDoubt]
-      ## Those of all links, and of the way as a whole. Empty when the signer can be trusted.
+    assessedDoubts: Option[set[TrustDoubt]] ## Absent until the way has been assessed.
     unreadable*: seq[CertificatePlace]
       ## The certificates that are too damaged to be read. They were left out.
 
@@ -101,6 +100,15 @@ const
     "1.3.6.1.5.5.7.3.36", # Signing documents, by ISO and the IETF.
     "1.2.840.113583.1.1.5", # Signing documents, by Adobe.
   ]
+
+func doubts*(link: TrustLink): set[TrustDoubt] {.inline.} =
+  ## Doubts about this certificate. An unfilled link has `{tdNoWay}`.
+  link.assessedDoubts.get({tdNoWay})
+
+func doubts*(trust: Trust): set[TrustDoubt] {.inline.} =
+  ## Doubts about the links and the way as a whole. Empty when the signer can be trusted.
+  ## An unfilled answer has `{tdNoWay}`.
+  trust.assessedDoubts.get({tdNoWay})
 
 template bytes(s: string): openArray[byte] =
   s.toOpenArrayByte(0, s.high)
@@ -210,13 +218,16 @@ func commonDoubts(c: Candidate, at: Time): set[TrustDoubt] =
   if not c.isTrusted:
     result = result + c.strengthDoubts
 
-func signerDoubts(c: Certificate): set[TrustDoubt] =
+func signerDoubts(c: Candidate): set[TrustDoubt] =
   result = {}
-  if c.keyUsage.isSome:
-    if c.keyUsage.get * {kuDigitalSignature, kuNonRepudiation} == {}:
+  if c.key.isNone:
+    result.incl tdUnknownKey
+  let certificate = c.certificate
+  if certificate.keyUsage.isSome:
+    if certificate.keyUsage.get * {kuDigitalSignature, kuNonRepudiation} == {}:
       result.incl tdNotForDocuments
-  if c.extendedKeyUsage.isSome:
-    if not c.extendedKeyUsage.get.anyIt(it in SigningPurposes):
+  if certificate.extendedKeyUsage.isSome:
+    if not certificate.extendedKeyUsage.get.anyIt(it in SigningPurposes):
       result.incl tdNotForDocuments
 
 func issuerDoubts(c: Candidate, below: int): set[TrustDoubt] =
@@ -384,7 +395,7 @@ proc findWay(
   ## of all. `last` is its end among the steps, or that of the longest way if none does.
   let c = search.candidates[signer]
   var first = Step(candidate: signer, previous: -1, length: 1)
-  first.count(c.commonDoubts(at) + c.certificate.signerDoubts)
+  first.count(c.commonDoubts(at) + c.signerDoubts)
   var waiting = [first].toHeapQueue
   var found = 1
   # By certificate. To come to one again only helps with fewer below it, so circles end.
@@ -414,19 +425,21 @@ func toTrust(search: Search, steps: seq[Step], last: int): Trust =
   while at >= 0:
     let c = search.candidates[steps[at].candidate]
     result.way.add TrustLink(
-      place: c.place, certificate: c.certificate, doubts: steps[at].doubts
+      place: c.place, certificate: c.certificate, assessedDoubts: some(steps[at].doubts)
     )
     at = steps[at].previous
   result.way.reverse()
+  var doubts: set[TrustDoubt] = {}
   let ending = search.candidates[steps[last].candidate]
   if not ending.isTrusted:
-    result.doubts.incl tdNoWay
+    doubts.incl tdNoWay
     if ending.wrongSignature:
-      result.way[^1].doubts.incl tdSignature
+      result.way[^1].assessedDoubts.get.incl tdSignature
   for link in result.way:
-    result.doubts = result.doubts + link.doubts
-  if search.cut and result.doubts != {}:
-    result.doubts.incl tdSearchCut
+    doubts = doubts + link.doubts
+  if search.cut and doubts != {}:
+    doubts.incl tdSearchCut
+  result.assessedDoubts = some(doubts)
 
 proc findTrust*(
     signer: string,
@@ -450,8 +463,8 @@ proc findTrust*(
   ## shortest. When there is no way, the longest that was found is given: its last certificate is
   ## the one whose issuer is missing.
   ##
-  ## Not told: what the key of an issuer is for beside signing certificates, and whether
-  ## `readPublicKey` can read the signer's key.
+  ## If the signer's key cannot be read, it has `tdUnknownKey` even when its certificate is listed.
+  ## The only key usage checked for an issuer is certificate signing.
   ##
   ## Tries at most `maxTries` issuers, and so checks no more signatures than that. Past it the
   ## answer has `tdSearchCut`, unless a way without a doubt was found.
