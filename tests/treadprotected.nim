@@ -1,0 +1,720 @@
+## Opens files protected by a password, built here around encryption dictionaries that qpdf
+## wrote, and reads everything a file can give: strings, streams, what lies in an object
+## stream, and what is never encrypted. Before `openPdf` took a password, no block compiled,
+## and every file was refused as "encryption".
+##
+## Each of these was removed alone, and the block named failed:
+## objects of /Encrypt and /ID left clear, following each reference in them: `everyPartByReference`;
+## /ID of another kind or too short: `withoutId`; cross-reference streams left clear, by /Type
+## and by their place: `objectStreamsAndStreamTables`, and nothing but these:
+## `tableWithoutItsStream`; reading nothing out of an object stream before the key is known:
+## `nothingIsKeptFromBeforeTheKey`; /Contents beside a /ByteRange, only that, and a null
+## /ByteRange: `signature`; /Type by reference: `metadata`; /Crypt alone, in an array, by
+## reference, its /Name, /DP, and passing it over afterwards: `ownCryptFilter`, `identity`;
+## the notes on data, the dictionary and the password: `cutAndDamagedData`,
+## `mendedDictionary`, `passwords`; the kinds of /CF and its filters: `unusableCryptFilters`;
+## the kind of /Encrypt, opened unprotected, which raised again, and a direct null, which is
+## no note: `unusableDictionary`; both limits: `manyCryptFilters`, `manyFiltersOfOneStream`;
+## an /Encrypt that only an older trailer has: `newestTrailerDecides`; the note that an update
+## added /Encrypt, which was missing: `newestTrailerDecides`; the check that the older table
+## stands before the newest, so a linearized layout was noted: `newestTrailerDecides`; the
+## check that the older trailer has no /Encrypt, so both trailers were noted:
+## `newestTrailerDecides`.
+
+import std/[assertions, options, strutils]
+import nimPDFio/[filters, limits, objects, reader]
+import nimPDFio/crypto/standard
+import ./cryptsamples
+
+type
+  Lock = object ## Encrypts as the file of one of the samples does.
+    key: FileKey
+    cipher: CryptMethod
+
+  Body = tuple[num: int, text: string] ## An object, from its value to before `endobj`.
+
+const
+  Head = "%PDF-1.7\n"
+  Iv = default(array[16, byte])
+  Names = [
+    "rc40", "rc40r3", "rc128", "rc128v4", "rc128empty", "aes128", "aes256r5", "aes256",
+    "aes256empty",
+  ]
+  Hello = "BT (Hello) Tj ET"
+  DictNum = 9 ## The object of the /Encrypt dictionary in the files that have one.
+
+# Making protected files.
+
+proc lockOf(name: string): Lock =
+  let d = dict(sample(name).encrypt)
+  proc text(key: string): string =
+    if key in d:
+      result = d[key].strVal
+
+  let params = EncryptParams(
+    v: 2,
+    r: int(d["R"].intVal),
+    keyBits: (if d["V"].intVal == 4: 128 else: int(d["Length"].intVal)),
+    p: int32(d["P"].intVal),
+    o: text("O"),
+    u: text("U"),
+    oe: text("OE"),
+    ue: text("UE"),
+    perms: text("Perms"),
+    id0: FileId,
+    encryptMetadata: "EncryptMetadata" notin d,
+  )
+  result = Lock(
+    key: params.fileKey(if "empty" in name: "" else: "user").get,
+    cipher:
+      if name.startsWith("rc"):
+        cmRc4
+      elif name.startsWith("aes128"):
+        cmAesV2
+      else:
+        cmAesV3,
+  )
+
+proc encrypted(l: Lock, num: int, plain: string, gen = 0): string =
+  l.key.encrypt(
+    l.cipher, int32(num), uint16(gen), plain.toOpenArrayByte(0, plain.high), Iv
+  )
+
+proc hexText(bytes: string): string =
+  "<" & bytes.toHex & ">"
+
+proc text(l: Lock, num: int, plain: string, gen = 0): string =
+  ## A string of object `num`, as it stands in the file.
+  l.encrypted(num, plain, gen).hexText
+
+proc stream(data: string, entries = ""): string =
+  "<<" & entries & "/Length " & $data.len & ">>\nstream\n" & data & "\nendstream"
+
+proc stream(l: Lock, num: int, plain: string, entries = ""): string =
+  stream(l.encrypted(num, plain), entries)
+
+proc encryptOf(name: string, changes: varargs[(string, string)]): string =
+  ## The dictionary of a sample, with the text of some values replaced.
+  result = sample(name).encrypt
+  for (old, new) in changes:
+    doAssert old in result, old
+    result = result.replace(old, new)
+
+const Id = "/ID[<" & FileId.toHex & "><" & FileId.toHex & ">]"
+
+proc closed(
+    bodies: openArray[Body], entries: string, gen = 0, before = Head, prev = -1
+): string =
+  ## Adds these objects, a classic table and a trailer to `before`.
+  result = before
+  var table = "xref\n"
+  for (num, text) in bodies:
+    table.add $num & " 1\n" & align($result.len, 10, '0') & " " & align($gen, 5, '0') &
+      " n \n"
+    result.add $num & " " & $gen & " obj\n" & text & "\nendobj\n"
+  let start = result.len
+  result.add table & "trailer\n<<" & entries
+  if prev >= 0:
+    result.add "/Prev " & $prev
+  result.add ">>\nstartxref\n" & $start & "\n%%EOF\n"
+
+proc protected(name: string, bodies: openArray[Body]): string =
+  ## These objects, and object 9 for the /Encrypt dictionary.
+  closed(@bodies & @[(DictNum, sample(name).encrypt)], "/Encrypt 9 0 R" & Id)
+
+proc withTableBefore(first: string): string =
+  ## Appends a table with no /Encrypt, and points the last startxref at the table already in
+  ## `first`. That table stands before the one its /Prev leads to, as in a linearized file.
+  const Marker = "PREVPLACE"
+  doAssert Marker in first
+  let newest = first.rfind("xref\n", last = first.rfind("startxref") - 1)
+  result = closed(newSeq[Body](), "", before = first)
+  let older = result.rfind("xref\n", last = result.rfind("startxref") - 1)
+  result = result.replace(Marker, align($older, Marker.len, '0'))
+  let mark = result.rfind("startxref\n")
+  let numberAt = mark + "startxref\n".len
+  let lineEnd = result.find('\n', numberAt)
+  result = result[0 ..< numberAt] & $newest & result[lineEnd .. ^1]
+
+proc packedRow(kind, place, detail: int): string =
+  char(kind) & char(place shr 8) & char(place and 0xff) & char(detail)
+
+const
+  TableNum = 20
+  PackNum = 10
+
+proc withStreamTable(
+    bodies: openArray[Body],
+    packed: openArray[int],
+    entries: string,
+    kind = "/Type/XRef",
+): string =
+  ## A file whose table is stream 20. The objects `packed` lie in object stream 10.
+  result = Head
+  var rows, index = ""
+  for (num, text) in bodies:
+    rows.add packedRow(1, result.len, 0)
+    index.add $num & " 1 "
+    result.add $num & " 0 obj\n" & text & "\nendobj\n"
+  for i, num in packed:
+    rows.add packedRow(2, PackNum, i)
+    index.add $num & " 1 "
+  let start = result.len
+  rows.add packedRow(1, start, 0)
+  index.add $TableNum & " 1"
+  result.add $TableNum & " 0 obj\n" &
+    stream(rows, kind & "/Size 21/W[1 2 1]/Index[" & index & "]" & entries) &
+    "\nendobj\nstartxref\n" & $start & "\n%%EOF\n"
+
+proc objectStream(l: Lock, values: openArray[Body]): Body =
+  var pairs, all = ""
+  for (num, text) in values:
+    pairs.add $num & " " & $all.len & " "
+    all.add text & "\n"
+  let entries = "/Type/ObjStm/N " & $values.len & "/First " & $pairs.len
+  result = (PackNum, l.stream(PackNum, pairs & all, entries))
+
+# Reading them.
+
+proc at(num: int, gen = 0): PdfRef =
+  PdfRef(num: int32(num), gen: uint16(gen))
+
+proc note(what: PdfNoteKind, num = 0): PdfNote =
+  PdfNote(what: what, num: int32(num))
+
+proc bytesOf(r: var PdfReader, num: int): string =
+  for b in r.decoded(at(num)):
+    result.add char(b)
+
+template refusedAs(expected: string, body: untyped) =
+  try:
+    discard body
+    doAssert false, "not refused"
+  except PdfUnsupportedError as error:
+    doAssert error.feature == expected, error.feature
+
+template raises(kind: typedesc, message: string, body: untyped) =
+  try:
+    discard body
+    doAssert false, "nothing raised"
+  except kind as error:
+    doAssert message in error.msg, error.msg
+
+block everythingIsClear:
+  # Every method, each password, strings at each depth, and whatever the cache holds.
+  for name in Names:
+    let l = lockOf(name)
+    let pdf = name.protected(
+      {
+        2:
+          "<</Title " & l.text(2, Title) & "/Deep[[" & l.text(2, "one") & "]<</K " &
+          l.text(2, "two") & ">>]/Plain 5/Name/A>>",
+        3: l.text(3, "alone"),
+        5: l.stream(5, Hello, "/Note " & l.text(5, "beside")),
+        6: l.stream(6, Hello.toHex & ">", "/Filter/ASCIIHexDecode"),
+      }
+    )
+    let passwords =
+      if "empty" in name:
+        @["", "owner"]
+      elif name == "rc40r3":
+        @["user"]
+      else:
+        @["user", "owner"]
+    for password in passwords:
+      for cached in [0, 1_000_000]:
+        var r = openPdf(pdf, PdfLimits(maxCachedBytes: cached), password)
+        for pass in 1 .. 2:
+          doAssert r.load(at(2)) ==
+            parsed("<</Title(" & Title & ")/Deep[[(one)]<</K(two)>>]/Plain 5/Name/A>>"),
+            name
+          doAssert r.lookUp(toPdf(at(3))).value == toPdf("alone")
+          let page = r.load(at(5))
+          doAssert page.streamData == Hello and
+            page.streamDict["Note"] == toPdf("beside")
+          doAssert r.bytesOf(5) == Hello
+          doAssert r.bytesOf(6) == Hello
+        doAssert r.notes.len == 0, name & ": " & $r.notes
+
+block numberAndGeneration:
+  # The key of RC4 and AES-128 holds both.
+  for name in ["rc128", "aes128"]:
+    let l = lockOf(name)
+    let entries = "/Encrypt" & sample(name).encrypt & Id
+    let pdf = closed({3: l.text(3, "seven", gen = 7)}, entries, gen = 7)
+    var r = openPdf(pdf, password = "user")
+    doAssert r.load(at(3, 7)) == toPdf("seven")
+    doAssert r.load(at(3)).kind == pkNull
+
+block passwords:
+  let l = lockOf("aes256")
+  let pdf = protected("aes256", {2: l.text(2, Title)})
+  raises(PdfPasswordError, "the password does not open the PDF file"):
+    openPdf(pdf, password = "nobody")
+  raises(PdfPasswordError, "the PDF file needs a password"):
+    openPdf(pdf)
+  # The empty password opens it, whatever was given.
+  let open = lockOf("rc128empty")
+  var r =
+    openPdf(protected("rc128empty", {2: open.text(2, Title)}), password = "nobody")
+  doAssert r.load(at(2)) == toPdf(Title)
+  doAssert r.notes == @[note(nkPasswordUnneeded)]
+
+block objectStreamsAndStreamTables:
+  # What lies in an object stream has no encryption of its own, nor has the table, whatever
+  # its /Type says.
+  for name in ["rc128", "aes128", "aes256"]:
+    let l = lockOf(name)
+    let entries = "/Encrypt" & sample(name).encrypt & Id
+    for kind in ["/Type/XRef", ""]:
+      let pdf = withStreamTable(
+        [
+          (2, l.text(2, Title)),
+          l.objectStream({7: "<</Title(packed)>>", 8: "[(eight)(five5)]"}),
+        ],
+        [7, 8],
+        entries,
+        kind,
+      )
+      var r = openPdf(pdf, password = "user")
+      doAssert r.load(at(2)) == toPdf(Title)
+      doAssert r.load(at(7)) == parsed("<</Title(packed)>>")
+      doAssert r.load(at(8)) == parsed("[(eight)(five5)]")
+      let table = r.load(at(TableNum))
+      doAssert table.streamDict["ID"].arrayVal[0] == toPdf(FileId), name & kind
+      doAssert table.streamDict["Encrypt"] == toPdf(dict(sample(name).encrypt))
+      doAssert table.streamData.startsWith(packedRow(1, Head.len, 0)), name & kind
+      doAssert r.notes == (
+        if kind.len > 0:
+          @[]
+        else:
+          @[note(nkTableType, TableNum)]
+      ), $r.notes
+
+block tableWithoutItsStream:
+  # /W alone makes no table of a stream.
+  let l = lockOf("aes128")
+  var r = openPdf(
+    protected("aes128", {5: l.stream(5, Hello, "/W " & l.text(5, "wide"))}),
+    password = "user",
+  )
+  let loaded = r.load(at(5))
+  doAssert loaded.streamData == Hello and loaded.streamDict["W"] == toPdf("wide")
+
+block metadata:
+  # /EncryptMetadata false: that stream is clear, also with its /Type by reference.
+  for name in ["aes128clear", "aes256clear"]:
+    let l = lockOf(name)
+    var r = openPdf(
+      name.protected(
+        {
+          4: stream(Metadata, "/Type/Metadata/Note " & l.text(4, "beside")),
+          5: l.stream(5, Hello),
+          6: stream(Metadata, "/Type 7 0 R"),
+          7: "/Metadata",
+        }
+      ),
+      password = "user",
+    )
+    doAssert r.load(at(4)).streamData == Metadata
+    doAssert r.load(at(4)).streamDict["Note"] == toPdf("beside")
+    doAssert r.load(at(5)).streamData == Hello
+    doAssert r.load(at(6)).streamData == Metadata
+    doAssert r.notes.len == 0, $r.notes
+
+block identity:
+  # /Identity for the strings or for the streams leaves these as they stand.
+  let l = lockOf("aes256")
+  let strings = encryptOf("aes256", ("/StrF /StdCF", "/StrF /Identity"))
+  var r = openPdf(
+    closed(
+      {2: "(plain)", 5: l.stream(5, Hello), DictNum: strings}, "/Encrypt 9 0 R" & Id
+    ),
+    password = "user",
+  )
+  doAssert r.load(at(2)) == toPdf("plain")
+  doAssert r.load(at(5)).streamData == Hello
+  let streams = encryptOf("aes256", ("/StmF /StdCF", "/StmF /Identity"))
+  r = openPdf(
+    closed(
+      {
+        2: l.text(2, Title),
+        5: stream(Hello),
+        6: l.stream(6, Hello, "/Filter/Crypt/DecodeParms<</Name/StdCF>>"),
+      },
+      "/Encrypt" & streams & Id,
+    ),
+    password = "user",
+  )
+  doAssert r.load(at(2)) == toPdf(Title)
+  doAssert r.load(at(5)).streamData == Hello
+  # The filter that names a method counts before /StmF, and the one who unpacks passes it over.
+  doAssert r.load(at(6)).streamData == Hello
+  doAssert r.bytesOf(6) == Hello
+  doAssert r.notes.len == 0, $r.notes
+
+block ownCryptFilter:
+  # A stream's own /Crypt filter that names /Identity, or nothing, leaves its data clear.
+  let l = lockOf("aes128")
+  let digits = Hello.toHex & ">"
+  var r = openPdf(
+    protected(
+      "aes128",
+      {
+        2: stream(Hello, "/Filter/Crypt"),
+        3: stream(
+          digits, "/Filter[/Crypt/ASCIIHexDecode]/DecodeParms[<</Name/Identity>>null]"
+        ),
+        4: l.stream(
+          4, digits, "/Filter[/Crypt/ASCIIHexDecode]/DecodeParms[<</Name/StdCF>>null]"
+        ),
+        # The same as in 3, each part by reference, with the short key.
+        5: stream(digits, "/Filter 11 0 R/DP 13 0 R"),
+        11: "[12 0 R/ASCIIHexDecode]",
+        12: "/Crypt",
+        13: "[14 0 R null]",
+        14: "<</Name 15 0 R>>",
+        15: "/Identity",
+        # One dictionary for the only filter, by reference.
+        6: l.stream(6, Hello, "/Filter 12 0 R/DecodeParms 16 0 R"),
+        16: "<</Name/StdCF>>",
+        7: l.stream(7, Hello, "/Filter/Crypt/DP 16 0 R"),
+      },
+    ),
+    password = "user",
+  )
+  for num in 2 .. 7:
+    doAssert r.bytesOf(num) == Hello, $num
+  doAssert r.notes.len == 0, $r.notes
+  # Without protection only /Identity is known.
+  var plain =
+    openPdf(closed({2: stream(Hello, "/Filter/Crypt/DecodeParms<</Name/StdCF>>")}, ""))
+  refusedAs("StdCF", plain.decoded(at(2)))
+
+block unknownMethodOfOneStream:
+  let l = lockOf("aes128")
+  let encrypt = encryptOf("aes128", ("/CF <<", "/CF << /New<</CFM/AESV9>>"))
+  let bodies: seq[Body] = @{
+    2: l.text(2, Title),
+    5: stream(Hello, "/Filter/Crypt/DecodeParms<</Name/New>>"),
+    6: stream(Hello, "/Filter/Crypt/DecodeParms<</Name/Gone>>"),
+  }
+  var r = openPdf(closed(bodies, "/Encrypt" & encrypt & Id), password = "user")
+  refusedAs("/CFM /AESV9", r.load(at(5)))
+  doAssert r.load(at(2)) == toPdf(Title)
+  doAssert r.notes.len == 0
+  # A filter that /CF lacks is a wrong entry of the stream, not of the file.
+  discard r.load(at(6))
+  doAssert note(nkCryptEntry, 6) in r.notes
+
+block attachments:
+  # /EFF names the filter of embedded files.
+  let encrypt = encryptOf("aes128", ("/StmF /StdCF", "/StmF /StdCF/EFF/Identity"))
+  let l = lockOf("aes128")
+  var r = openPdf(
+    closed(
+      {5: l.stream(5, Hello), 6: stream(Hello, "/Type/EmbeddedFile")},
+      "/Encrypt" & encrypt & Id,
+    ),
+    password = "user",
+  )
+  doAssert r.load(at(5)).streamData == Hello
+  doAssert r.load(at(6)).streamData == Hello
+
+block everyPartByReference:
+  # /Encrypt, its entries, /CF, its filter and /CFM, /ID and its halves. Loaded by their
+  # numbers, none of them is decrypted.
+  let l = lockOf("aes128")
+  let owner = dict(sample("aes128").encrypt)["O"].strVal
+  let encrypt = encryptOf(
+    "aes128",
+    ("<" & owner.toHex.toLowerAscii & ">", "11 0 R"),
+    ("/CF << /StdCF << /AuthEvent /DocOpen /CFM /AESV2 /Length 16 >> >>", "/CF 12 0 R"),
+  )
+  let pdf = closed(
+    {
+      2: l.text(2, Title),
+      5: l.stream(5, Hello),
+      8: "9 0 R",
+      DictNum: encrypt,
+      11: owner.hexText,
+      12: "<</StdCF 13 0 R>>",
+      13: "<</CFM 14 0 R/Note(clear)>>",
+      14: "/AESV2",
+      15: "[16 0 R 17 0 R]",
+      16: FileId.hexText,
+      17: "(second)",
+    },
+    "/Encrypt 8 0 R/ID 15 0 R",
+  )
+  var r = openPdf(pdf, password = "user")
+  doAssert r.load(at(2)) == toPdf(Title)
+  doAssert r.load(at(5)).streamData == Hello
+  doAssert r.load(at(DictNum)).dictVal["U"] == dict(sample("aes128").encrypt)["U"]
+  doAssert r.load(at(11)) == toPdf(owner)
+  doAssert r.load(at(13)).dictVal["Note"] == toPdf("clear")
+  doAssert r.load(at(16)) == toPdf(FileId)
+  doAssert r.load(at(17)) == toPdf("second")
+  doAssert r.notes.len == 0, $r.notes
+
+block withoutId:
+  # Without an /ID the first half is empty, which only AES-256 does not mind.
+  let new = lockOf("aes256")
+  for id in ["", "/ID 5", "/ID[]", "/ID[1 2]"]:
+    let bodies: seq[Body] = @{2: new.text(2, Title), 9: sample("aes256").encrypt}
+    var r = openPdf(closed(bodies, "/Encrypt 9 0 R" & id), password = "user")
+    doAssert r.load(at(2)) == toPdf(Title)
+    doAssertRaises PdfPasswordError:
+      discard openPdf(
+        closed({9: sample("aes128").encrypt}, "/Encrypt 9 0 R" & id), password = "user"
+      )
+
+block nothingIsKeptFromBeforeTheKey:
+  # /ID leads into an object stream, which cannot be read before the file is open. It must
+  # not stay unreadable.
+  let l = lockOf("aes256")
+  let pdf = withStreamTable(
+    [l.objectStream({7: "[(a)(b)]", 8: "(eight)"})],
+    [7, 8],
+    "/Encrypt" & sample("aes256").encrypt & "/ID 7 0 R",
+  )
+  var r = openPdf(pdf, password = "user")
+  doAssert r.load(at(8)) == toPdf("eight")
+  doAssert r.notes.len == 0, $r.notes
+
+block cutAndDamagedData:
+  let l = lockOf("aes128")
+  let whole = l.encrypted(5, Hello.repeat(3))
+  let cut = whole[0 ..< 50]
+  # A last block that ends with no padding: what comes before it is encrypted alone.
+  let damaged = l.encrypted(6, 'x'.repeat(32))[0 ..< 48]
+  let pdf = protected(
+    "aes128",
+    {
+      2: "<</Empty()/Short(five5)/Whole " & l.text(2, "whole") & ">>",
+      3: l.encrypted(3, 'y'.repeat(16))[0 ..< 32].hexText,
+      4: "()",
+      5: stream(cut),
+      6: stream(damaged),
+      7: stream(""),
+    },
+  )
+  var r = openPdf(pdf, password = "user")
+  doAssert r.load(at(4)) == toPdf("")
+  doAssert r.load(at(7)).streamData == ""
+  doAssert r.notes.len == 0
+  doAssert r.load(at(2)) == parsed("<</Empty()/Short()/Whole(whole)>>")
+  doAssert r.notes == @[note(nkCryptCut, 2)]
+  doAssert r.load(at(3)) == toPdf('y'.repeat(16))
+  doAssert r.notes[1 ..^ 1] == @[note(nkCryptDamaged, 3)]
+  doAssert r.load(at(5)).streamData == Hello.repeat(3)[0 ..< 32]
+  doAssert r.notes[2 ..^ 1] == @[note(nkCryptCut, 5)]
+  doAssert r.load(at(6)).streamData == 'x'.repeat(32)
+  doAssert r.notes[3 ..^ 1] == @[note(nkCryptDamaged, 6)]
+  # Loading again, and unpacking, say it once.
+  discard r.load(at(2))
+  discard r.decoded(at(6))
+  doAssert r.notes.len == 4
+
+block signature:
+  # /Contents beside a /ByteRange is what the signature leaves out: it is not encrypted.
+  let l = lockOf("aes256")
+  let sig = "/Contents<0123456789>/Reason " & l.text(2, "seen")
+  let pdf = protected(
+    "aes256",
+    {
+      2: "<</V<</ByteRange[0 1 2 3]" & sig & ">>/Contents " & l.text(2, "note") & ">>",
+      3: "<</ByteRange null/Contents " & l.text(3, "text") & ">>",
+    },
+  )
+  var r = openPdf(pdf, password = "user")
+  let field = r.load(at(2)).dictVal
+  doAssert field["V"].dictVal["Contents"] == toPdf(hex"0123456789")
+  doAssert field["V"].dictVal["Reason"] == toPdf("seen")
+  doAssert field["Contents"] == toPdf("note")
+  doAssert r.load(at(3)).dictVal["Contents"] == toPdf("text")
+  doAssert r.notes.len == 0, $r.notes
+
+block refusedByName:
+  for (change, feature) in {
+    ("/Standard", "/Adobe.PubSec"): "/Filter /Adobe.PubSec",
+    ("/AESV2", "/AESV9"): "/CFM /AESV9",
+    ("/V 4", "/V 3"): "/V 3",
+  }:
+    refusedAs(feature):
+      openPdf(
+        closed({DictNum: encryptOf("aes128", change)}, "/Encrypt 9 0 R" & Id),
+        password = "user",
+      )
+
+block unusableDictionary:
+  let l = lockOf("aes256")
+  proc fileWith(value: string): string =
+    withStreamTable(
+      [
+        (2, "(two)"),
+        (4, "null"),
+        (9, "9 0 R"),
+        l.objectStream({7: sample("aes256").encrypt}),
+      ],
+      [7],
+      "/Encrypt " & value & Id,
+    )
+
+  # What the file says is no dictionary: a number, a string, null, none at all.
+  for (value, num) in {"5": 0, "2 0 R": 2, "4 0 R": 4, "77 0 R": 77}:
+    var r = openPdf(fileWith(value), password = "user")
+    doAssert not r.isProtected, value
+    doAssert r.load(at(2)) == toPdf("two"), value
+    doAssert r.notes == @[note(nkCryptAbsent, num)], value & ": " & $r.notes
+  # What cannot be read says nothing: a circle, and a dictionary in an object stream.
+  for (value, message) in {"9 0 R": "circle", "7 0 R": "object stream"}:
+    raises(PdfSyntaxError, message):
+      openPdf(fileWith(value), password = "user")
+  var plain = openPdf(closed({2: "(two)"}, "/Encrypt null"))
+  doAssert plain.load(at(2)) == toPdf("two")
+  doAssert plain.notes.len == 0, $plain.notes
+  let broken = encryptOf("aes256", ("/O <", "/O 5 /Ignore <"))
+  raises(PdfSyntaxError, "/O is not a string"):
+    openPdf(closed({DictNum: broken}, "/Encrypt 9 0 R" & Id), password = "user")
+
+block dictionaryNotAtItsPlace:
+  # A wrong entry for the /Encrypt dictionary never makes the file unprotected.
+  let l = lockOf("aes128")
+  let pdf = protected("aes128", {2: l.text(2, Title)})
+  for num in [DictNum, 2]:
+    # A classic table is corrected as in any file, and then the password counts.
+    let place = pdf.find($num & " 0 obj")
+    let entry = align($place, 10, '0') & " 00000 n"
+    doAssert pdf.count(entry) == 1
+    let moved = pdf.replace(entry, align($(place + 3), 10, '0') & " 00000 n")
+    var r = openPdf(moved, password = "user")
+    doAssert r.isProtected
+    doAssert r.load(at(2)) == toPdf(Title)
+    doAssert r.notes == @[note(nkRebuiltMisplaced)], $r.notes
+    doAssertRaises PdfPasswordError:
+      discard openPdf(moved, password = "wrong")
+  # No scan finds a dictionary without its header, and none is made of a table stream.
+  let streamed = withStreamTable(
+    [(2, l.text(2, Title)), (DictNum, sample("aes128").encrypt)],
+    [],
+    "/Encrypt 9 0 R" & Id,
+  )
+  for damaged in [pdf, streamed]:
+    raises(PdfSyntaxError, "expected"):
+      openPdf(damaged.replace("9 0 obj", "9 0 xbj"), password = "user")
+
+block manyCryptFilters:
+  # Each could lead to one large object.
+  var listed = ""
+  for i in 1 .. 9:
+    listed.add "/F" & $i & " 12 0 R"
+  let encrypt = encryptOf("aes128", ("/CF <<", "/CF <<" & listed))
+  let pdf = closed({12: "<</CFM/AESV2>>"}, "/Encrypt" & encrypt & Id)
+  raises(PdfLimitError, "maxFilters"):
+    openPdf(pdf, password = "user")
+  discard openPdf(pdf, PdfLimits(maxFilters: 10), "user")
+
+block unusableCryptFilters:
+  # The usual method stands in, for the whole file and for one stream.
+  let l = lockOf("aes128")
+  const Filters = "/CF << /StdCF << /AuthEvent /DocOpen /CFM /AESV2 /Length 16 >> >>"
+  for value in ["/CF 5", "/CF<</StdCF 5>>", "/CF<</StdCF<</CFM 5>>>>"]:
+    let encrypt = encryptOf("aes128", (Filters, value))
+    var r = openPdf(
+      closed({2: l.text(2, Title)}, "/Encrypt" & encrypt & Id), password = "user"
+    )
+    doAssert r.load(at(2)) == toPdf(Title)
+    doAssert r.notes == @[note(nkCryptEntry)], $r.notes
+
+block manyFiltersOfOneStream:
+  # `decoded` refuses the stream. Loading it follows no more references than that.
+  let l = lockOf("aes128")
+  let filters = "/Filter[" & "/ASCIIHexDecode ".repeat(8) & "7 0 R]"
+  var r = openPdf(
+    protected("aes128", {5: l.stream(5, Hello, filters), 7: "]"}), password = "user"
+  )
+  doAssert r.load(at(5)).streamData == Hello
+  doAssert r.notes.len == 0, $r.notes
+
+block mendedDictionary:
+  # The note has the number of the dictionary, or 0 when it stands in the trailer.
+  let l = lockOf("aes128")
+  let encrypt = encryptOf("aes128", ("/R 4", ""))
+  for (value, num) in {"8 0 R": DictNum, encrypt: 0}:
+    var r = openPdf(
+      closed(
+        {2: l.text(2, Title), 8: "9 0 R", DictNum: encrypt}, "/Encrypt " & value & Id
+      ),
+      password = "user",
+    )
+    doAssert r.notes == @[note(nkCryptEntry, num)]
+    doAssert r.load(at(2)) == toPdf(Title)
+
+block wrongLength:
+  # Mended first, as in any file, and then decrypted.
+  let l = lockOf("aes128")
+  let data = l.encrypted(5, Hello)
+  for length in ["3", "9999", "(x)"]:
+    var r = openPdf(
+      protected(
+        "aes128", {5: "<</Length " & length & ">>\nstream\n" & data & "\nendstream"}
+      ),
+      password = "user",
+    )
+    doAssert r.load(at(5)).streamData == Hello
+    let what = if length == "(x)": nkLengthMissing else: nkLengthWrong
+    doAssert r.notes == @[note(what, 5)], $r.notes
+
+block placesAreEncrypted:
+  let l = lockOf("aes128")
+  let pdf = protected("aes128", {5: l.stream(5, Hello)})
+  var r = openPdf(pdf, password = "user")
+  doAssert r.bytes == pdf
+  doAssert r.bytes[r.streamPlace(at(5))] == l.encrypted(5, Hello)
+
+block newestTrailerDecides:
+  let l = lockOf("aes128")
+  let entries = "/Encrypt 9 0 R" & Id
+  # Only the older one has /Encrypt: refused, as nothing says what it still covers.
+  let old = protected("aes128", {2: l.text(2, Title)})
+  let table = old.rfind("xref\n", last = old.rfind("startxref") - 1)
+  refusedAs("encryption"):
+    openPdf(closed({3: "(new)"}, Id, before = old, prev = table), password = "user")
+  # Only the newest has it, and its table stands behind the older one: an update added it.
+  let plain = closed({2: l.text(2, Title), DictNum: sample("aes128").encrypt}, "")
+  let first = plain.rfind("xref\n", last = plain.rfind("startxref") - 1)
+  var r = openPdf(
+    closed({3: l.text(3, "new")}, entries, before = plain, prev = first),
+    password = "user",
+  )
+  doAssert r.load(at(2)) == toPdf(Title)
+  doAssert r.load(at(3)) == toPdf("new")
+  doAssert r.notes == @[note(nkCryptAdded)], $r.notes
+  # Both have it: no note that an update added the lock.
+  var both = openPdf(
+    closed({3: l.text(3, "new")}, entries, before = old, prev = table),
+    password = "user",
+  )
+  doAssert both.load(at(2)) == toPdf(Title)
+  doAssert note(nkCryptAdded) notin both.notes, $both.notes
+  # The newest table stands before the one /Prev leads to: one writing, as qpdf linearizes.
+  const Marker = "PREVPLACE"
+  let early = closed(
+    {2: l.text(2, Title), DictNum: sample("aes128").encrypt},
+    entries & "/Prev " & Marker,
+  )
+  var linear = openPdf(withTableBefore(early), password = "user")
+  doAssert linear.load(at(2)) == toPdf(Title)
+  doAssert linear.notes.len == 0, $linear.notes
+  # An update of that file names its first table, which had the lock from the start.
+  let front = early.rfind("xref\n", last = early.rfind("startxref") - 1)
+  var updated = openPdf(
+    closed(
+      {3: l.text(3, "new")}, entries, before = withTableBefore(early), prev = front
+    ),
+    password = "user",
+  )
+  doAssert updated.load(at(2)) == toPdf(Title)
+  doAssert updated.load(at(3)) == toPdf("new")
+  doAssert updated.notes.len == 0, $updated.notes

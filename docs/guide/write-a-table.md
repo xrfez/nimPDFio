@@ -1,11 +1,12 @@
 # Write a table to a PDF file
 
-Clone nimPDFio and the two packages it uses, nimDeflate and nimJPEGio, into one
-folder, as the README shows. Save the program below as `squares.nim` in an empty
-folder and run:
+Clone nimPDFio and the four packages it uses, nimDeflate, nimJPEGio,
+[checksums](https://github.com/nim-lang/checksums) and
+[nimcrypto](https://github.com/cheatfate/nimcrypto), into one folder. Save the program
+below as `squares.nim` in an empty folder and run:
 
 ```sh
-nim c -r --path:<clones>/nimPDFio/src --path:<clones>/nimDeflate/src --path:<clones>/nimJPEGio/src squares.nim
+nim c -r --path:<clones>/nimPDFio/src --path:<clones>/nimDeflate/src --path:<clones>/nimJPEGio/src --path:<clones>/checksums/src --path:<clones>/nimcrypto squares.nim
 ```
 
 Replace `<clones>` with the path of the folder that holds the clones. That command

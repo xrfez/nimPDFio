@@ -42,7 +42,8 @@ proc decodedForImage*(r: var PdfReader, at: PdfRef): StreamData =
   ## and the note names the stream.
   ##
   ## A `Crypt` filter named `Identity`, or with no name, changes nothing and is passed over.
-  ## Any other name raises `PdfUnsupportedError`, whose `feature` is that name.
+  ## Any other name raises `PdfUnsupportedError`, whose `feature` is that name. In a
+  ## protected file every such filter is passed over, as `load` has decrypted the data.
   ##
   ## Raises `PdfUnsupportedError`, whose `feature` names it, for `LZWDecode`, an unknown
   ## filter or predictor, an image filter before another filter, and `/F`, data in another

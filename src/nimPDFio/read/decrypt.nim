@@ -258,7 +258,7 @@ func choose(c: FileCipher, filter: PdfObject, missing: Choice): Choice =
   elif filter.isName("Identity"):
     result = Unencrypted
   elif c.version >= 4 and filter.kind == pkName and string(filter.nameVal) in c.filters:
-    result = c.methodNamed(c.filters[string(filter.nameVal)])
+    result = c.methodNamed(c.filters.getOrDefault(string(filter.nameVal)))
   else:
     result = (c.usualMethod, {cnFilter})
 

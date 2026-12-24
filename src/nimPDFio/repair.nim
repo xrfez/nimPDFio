@@ -385,6 +385,29 @@ proc chooseTrailer(s: Scanner, data: string, notes: var seq[PdfNote]): PdfDict =
     if last.isCatalog:
       result["Root"] = toPdf(PdfRef(num: last.num, gen: last.gen))
 
+proc rebuild(data: string, limits: PdfLimits, isLockKnown: bool): XrefTable =
+  ## `rebuildXref`, which refuses a protected file. With `isLockKnown` it does not: a table
+  ## that could be read says where /Encrypt and /ID are, and the scan needs no key.
+  let base = max(0, headerPosition(data))
+  var s = scan(data, base, limits)
+  if s.missedLength(data):
+    # A stream can hold what looks like its end. Its length, now known, says where to go.
+    s = scan(data, base, limits, move(s.numbers))
+  if s.hasXrefStream:
+    refuse("cross-reference stream")
+  if s.hasObjectStream:
+    refuse("object stream")
+  if s.isEncrypted and not isLockKnown:
+    refuse("encryption")
+  result = XrefTable(base: base, tables: move(s.tables))
+  result.superseded = s.objects.keepLast(base)
+  result.trailer = s.chooseTrailer(data, result.notes)
+  result.entries = newSeqOfCap[XrefEntry](s.objects.len)
+  for found in s.objects:
+    result.entries.add XrefEntry(
+      num: found.num, inUse: true, gen: int64(found.gen), offset: found.start - base
+    )
+
 proc rebuildXref*(data: string, limits = PdfLimits()): XrefTable =
   ## Builds the table of a file from what stands in it, without its own tables. The last
   ## object of a number wins, and no object is free. `entries` is empty when the file
@@ -403,25 +426,7 @@ proc rebuildXref*(data: string, limits = PdfLimits()): XrefTable =
   ## not. A file encrypted for certificates that lost its trailer is not recognised, and
   ## its strings come back as stored. Raises `PdfLimitError` for an object number above
   ## `maxObjects`.
-  let base = max(0, headerPosition(data))
-  var s = scan(data, base, limits)
-  if s.missedLength(data):
-    # A stream can hold what looks like its end. Its length, now known, says where to go.
-    s = scan(data, base, limits, move(s.numbers))
-  if s.hasXrefStream:
-    refuse("cross-reference stream")
-  if s.hasObjectStream:
-    refuse("object stream")
-  if s.isEncrypted:
-    refuse("encryption")
-  result = XrefTable(base: base, tables: move(s.tables))
-  result.superseded = s.objects.keepLast(base)
-  result.trailer = s.chooseTrailer(data, result.notes)
-  result.entries = newSeqOfCap[XrefEntry](s.objects.len)
-  for found in s.objects:
-    result.entries.add XrefEntry(
-      num: found.num, inUse: true, gen: int64(found.gen), offset: found.start - base
-    )
+  rebuild(data, limits, isLockKnown = false)
 
 proc correct*(table: var XrefTable, data: string, limits = PdfLimits()): bool =
   ## Corrects the entries of a table that was read from `data`, by a scan of the file.
@@ -429,10 +434,11 @@ proc correct*(table: var XrefTable, data: string, limits = PdfLimits()): bool =
   ## object. An object that is free or absent comes to life if an entry of another number
   ## leads to it, as in a table that starts at a wrong number. All others stay.
   ## Returns false when nothing was corrected, which includes every file that
-  ## `rebuildXref` refuses.
+  ## `rebuildXref` refuses, except a protected one whose newest trailer names its /Encrypt.
   var found = XrefTable()
   try:
-    found = rebuildXref(data, limits)
+    let isLockKnown = table.trailer.getOrDefault("Encrypt").kind != pkNull
+    found = rebuild(data, limits, isLockKnown)
   except PdfUnsupportedError, PdfLimitError:
     discard # The table that could be read is all there is.
   var corrected: seq[XrefEntry] = @[]

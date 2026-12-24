@@ -5,11 +5,13 @@
 ### Read a file
 
 Each of these messages starts with `unsupported PDF feature: ` and comes with a
-`PdfUnsupportedError`, whose `feature` is the name.
+`PdfUnsupportedError`, whose `feature` is the name. For a protection that is not known the
+message starts with `unsupported PDF encryption: ` instead.
 
 | The message names | The file has | What helps |
 |---|---|---|
-| `encryption` | Encryption, even if it opens without asking for a password | Remove the protection with another program: `qpdf --password=... --decrypt in.pdf out.pdf`. |
+| `encryption` | A protected file whose tables are lost, or an older lock that an update dropped | For lost tables, remove the protection with another program: `qpdf --password=... --decrypt in.pdf out.pdf`. After a dropped lock the older texts stay unreadable in its output as well. |
+| `/Filter /Adobe.PubSec`, for example | Protection by certificates, or another kind that is not known | A program that holds the certificate can remove it. `qpdf --decrypt` refuses such a file. |
 | `cross-reference stream` or `object stream` | Compressed objects, and a damaged table that says where they are | Another program may mend it, such as `mutool clean in.pdf out.pdf`. |
 | `LZWDecode` | Data packed with LZW | Leave the stream out if possible, or repack it. |
 | such as `FooDecode` or `predictor 7` | A filter or predictor that this library does not know | The same. |
@@ -45,12 +47,13 @@ the whole reading.
 |---|---|---|---|
 | `PdfSyntaxError` | The bytes are no PDF, or the data you asked for is too damaged to use. `no PDF header in the first 1024 bytes at byte 0` | The file. Or the program, when it passed a path or a web page. | Look for `%PDF-` in the first bytes. When `offset` gives a location, it counts bytes from 0 in the input. `-1` means no byte location, as in `composite font without a usable /Encoding`. |
 | `PdfLimitError` | Something is larger or nested deeper than allowed. `PDF limit exceeded: maxPages` | A limit. The file is unusually large, or made to exhaust the reader. | `limit` is the name. If it is a field in [the table below](#the-limits) and you trust the file, raise that field; else refuse the file. |
-| `PdfUnsupportedError` | The file or font uses an unsupported feature. Examples are `unsupported PDF feature: encryption` and `unsupported font feature: GBK-EUC-H`, a predefined font encoding. | Nobody's. The file may be sound. | `feature` is the name to show to a user. The tables above say what helps. |
+| `PdfUnsupportedError` | The file or font uses an unsupported feature. Examples are `unsupported PDF feature: encryption` and `unsupported font feature: GBK-EUC-H`, a predefined font encoding. | Nobody's. The file may be sound. | `feature` is the name to show to a user. The tables above say what helps with the common ones. |
 | `PdfValueError` | A value cannot be written, or a call does not fit the drawing. `PDF red component outside 0.0..1.0: 255.0` | The program, or the text, font, picture or object it passed. | Correct the value that the message names; for an object out of a file, ask its `kind` first. |
 
 - `PdfEncodingError` is a `PdfValueError` for a character that the font lacks, which is in `rune`.
-- `PdfPasswordError` comes with `the PDF file needs a password` or `the password does not
-  open the PDF file`.
+- `PdfPasswordError` comes when a password does not open a protected file, or none was given
+  and the empty one does not. It comes with `the PDF file needs a password` or `the password
+  does not open the PDF file`.
 - A page number that does not exist raises plain `PdfError`: `no page 1 (from 0) among 1 PDF pages`.
 - `dict["Title"]` raises Nim's `KeyError` for a missing key: `missing PDF dictionary key: Title`.
   It is no `PdfError`. Use `getOrDefault`, which gives null, or ask with `"Title" in dict`.

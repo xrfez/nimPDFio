@@ -122,6 +122,8 @@ proc startExample(example: Example, dir: string): Process =
     "--path:" & Root / "deps" / "checksums" / "src",
     "--path:" & Root / "deps" / "nimdeflate" / "src",
     "--path:" & Root / "deps" / "nimjpegio" / "src",
+    "--path:" & Root / "deps" / "checksums" / "src",
+    "--path:" & Root / "deps" / "nimcrypto",
     "--nimcache:" & dir / "cache",
     "--outdir:" & dir,
     "--parallelBuild:1",
