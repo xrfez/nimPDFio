@@ -3,6 +3,8 @@
 ##
 ## A `FontFace` is read whole when it is made. After that only a text or a size is refused.
 
+include ../buildmode
+
 import std/[algorithm, atomics, options, sequtils, strutils]
 from std/unicode import Rune, `==`, fastRuneAt, size, validateUtf8
 import ../[limits, objects, stdfonts]

@@ -1,6 +1,8 @@
 ## JPEG pictures (PDF's DCTDecode) as PDF image samples, decoded by `nimJPEGio`:
 ## 8 bits, baseline, extended or progressive Huffman coding.
 
+include ../buildmode
+
 import std/options
 import nimJPEGio
 import ../[limits, objects]
