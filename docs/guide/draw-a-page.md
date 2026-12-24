@@ -47,8 +47,10 @@ for note in drawing.notes:
 
 ## What the list holds
 
-- Coordinates are in the page's own units, the same as those of `cropBox`. `rotation` and
-  `userUnit` of the page are not applied. The crop box is the clip `WholePage`.
+- Coordinates are in the page's own units, the same as those of `cropBox`. A path is placed
+  by the matrix in force at the operator that ends it, also when a `cm` or a `Q` changed the
+  matrix while it was open. `rotation` and `userUnit` of the page are not applied. The crop
+  box is the clip `WholePage`.
 - An area is a `dkFill` and a line is a `dkStroke`. An operator that does both, such as `B`,
   gives two items that share one path.
 - The width and the dashes of a style are in the units that were in force for the line. `pen`

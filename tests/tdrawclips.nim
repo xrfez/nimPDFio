@@ -13,6 +13,8 @@
 ## refusedPaths: the clip of a path that is left out
 ## neverPainted: the clip of a path that a form or the end of the content cuts off
 ## deepChains: the depth, at 1,024 and past it
+## whereItEnds: the path was placed by the matrix in force at its first operator, so a `cm`
+## before `n` kept 10,10 to 30,30; the lone point was taken without the matrix
 
 import std/[assertions, sequtils, strformat, strutils]
 import nimPDFio/[geometry, limits, reader]
@@ -117,7 +119,7 @@ block ruleOfItsOwn:
 
 block whereWStands:
   check("W 10 10 40 40 re n", ["rect 10 10 50 50"])
-  check("10 10 40 40 re W 2 0 0 2 0 0 cm n", ["rect 10 10 50 50"])
+  check("10 10 40 40 re W 2 0 0 2 0 0 cm n", ["rect 20 20 100 100"])
   # A path that goes on after `W` clips with all of it.
   check("10 10 80 80 re W 30 30 40 40 re n", ["path: " & NestedPath], paths = 2)
   check(
@@ -290,6 +292,58 @@ block neverPainted:
     doAssert within.told == "1 damaged operators", path & " told " & within.told
     for d in [before, within]:
       doAssert d.list.items.allIt(it.clip == WholePage), path
+
+block whereItEnds:
+  # Each operator that ends a path, with and without `W`, places the rectangle by the
+  # matrix then in force. A `cm` before the path is built does not.
+  for (operator, item) in [
+    ("n", 0),
+    ("S", 1),
+    ("s", 1),
+    ("f", 1),
+    ("F", 1),
+    ("f*", 1),
+    ("B", 2),
+    ("B*", 2),
+    ("b", 2),
+    ("b*", 2),
+  ]:
+    let paths = if operator == "n": 1 else: 2
+    check("10 10 20 20 re 2 0 0 2 0 0 cm " & operator, [], paths = paths, item = item)
+    for rule in ["W", "W*"]:
+      check(
+        "10 10 20 20 re " & rule & " 2 0 0 2 0 0 cm " & operator,
+        ["rect 20 20 60 60"],
+        paths = paths,
+        item = item,
+      )
+  # `q` with `cm`, and `Q`, between the first point and the end.
+  check("10 10 20 20 re W q 2 0 0 2 0 0 cm Q n", ["rect 10 10 30 30"])
+  check("q 2 0 0 2 0 0 cm 10 10 20 20 re W Q n", ["rect 10 10 30 30"])
+  # `n` inside `q` sets the clip under the scaled matrix; `Q` puts that clip back.
+  let inside = drawn(["10 10 20 20 re W q 2 0 0 2 0 0 cm n 0 0 5 5 re f Q" & Page])
+  doAssert inside.clips(0) == @["rect 20 20 60 60"], $inside.clips(0)
+  doAssert inside.list.items[1].clip == WholePage
+  # A lone point is placed there too, and refused when that is out of reach.
+  const
+    Huge = "1" & '0'.repeat(39)
+    Tiny = "0." & '0'.repeat(38) & "1"
+  check(&"q {Huge} 0 0 1 0 0 cm 10 10 m W Q n", ["nothing"])
+  check(
+    &"10 10 m W {Huge} 0 0 1 0 0 cm n {Tiny} 0 0 1 0 0 cm",
+    [],
+    notes = "1 damaged operators",
+  )
+  # A form's matrix is in force from its start, and gone at its end.
+  let formed = page(
+    "/F0 Do 0 0 10 10 re f",
+    form("10 10 10 10 re 1 0 0 1 5 0 cm f", "/BBox[0 0 200 200]/Matrix[2 0 0 2 0 0]"),
+    "null",
+  )
+  doAssert formed.text[0] == "fill 0,0,0: 30 20 m 50 20 l 50 40 l 30 40 l h",
+    formed.text[0]
+  doAssert formed.text[1] == "fill 0,0,0: 0 0 m 10 0 l 10 10 l 0 10 l h", formed.text[1]
+  doAssert formed.list.items[1].clip == WholePage
 
 block deepChains:
   func nested(count: int): string =

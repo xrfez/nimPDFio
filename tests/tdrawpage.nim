@@ -17,6 +17,11 @@
 ## numbersLikeTheLexer: a double minus, a missing digit, a sign or point too many
 ## operandRule: the count in `run` ignored a name, and `deviceRedefined` noted a key:
 ## `9 /DeviceRGB cs`, a bare `BMC` and `/DefaultRGB` null then passed
+## whereThePathEnds, nothingToUndo: each point was placed by the matrix in force at its own
+## operator, so those written before a `cm` or a `Q` stayed where they were
+## refusedWhereItEnds: the refused path stayed in the builder and led the next one
+## limits: an open path counted no points, so one that never ends had no limit
+## sameNumbers: the numbers of the content were rounded before the matrix
 
 import std/[assertions, random, sequtils, strformat, strutils]
 import nimPDFio/[content, document, geometry, lexer, limits, objects, reader]
@@ -355,6 +360,10 @@ block limits:
   doAssert drawn([Line, Line], PdfLimits(maxContentBytes: 2 * Line.len)).text.len == 2
   limited("maxPoolLen"):
     discard drawn([Line.repeat(9)], PdfLimits(maxPoolLen: 8))
+  # A path that never ends counts, too.
+  limited("maxPoolLen"):
+    discard drawn(["0 0 m " & "1 1 l ".repeat(19)], PdfLimits(maxPoolLen: 8))
+  doAssert drawn(["0 0 m " & "1 1 l ".repeat(7)], PdfLimits(maxPoolLen: 8)).damage == 1
   limited("maxPoolLen"):
     discard drawn(["[1]0 d [2]0 d [3]0 d"], PdfLimits(maxPoolLen: 2))
   limited("maxPoolLen"):
@@ -594,6 +603,156 @@ block operandRule:
       "255,0,255",
       "cmyk caller " & value,
     )
+
+block whereThePathEnds:
+  # The matrix at the operator that ends the path places every point, including those
+  # written before a `cm`. Placed at its own operator, the first rectangle stayed at 10,10.
+  const
+    Moved = "20 20 m 60 20 l 60 60 l 20 60 l h"
+    At = "10 10 20 20 re 2 0 0 2 0 0 cm "
+  check(At & "f", ["fill 0,0,0: " & Moved])
+  check(At & "F", ["fill 0,0,0: " & Moved])
+  check(At & "f*", ["fill* 0,0,0: " & Moved])
+  check(At & "S", ["stroke 0,0,0: " & Moved])
+  check(At & "s", ["stroke 0,0,0: " & Moved])
+  check(At & "B", ["fill 0,0,0: " & Moved, "stroke 0,0,0: " & Moved])
+  check(At & "B*", ["fill* 0,0,0: " & Moved, "stroke 0,0,0: " & Moved])
+  check(At & "b", ["fill 0,0,0: " & Moved, "stroke 0,0,0: " & Moved])
+  check(At & "b*", ["fill* 0,0,0: " & Moved, "stroke 0,0,0: " & Moved])
+  check(At & "n", [])
+  check("10 10 20 20 re W 2 0 0 2 0 0 cm f", ["fill 0,0,0: " & Moved])
+  check("10 10 20 20 re W* 2 0 0 2 0 0 cm S", ["stroke 0,0,0: " & Moved])
+  # Points written before the change and points written after it.
+  check(
+    "10 10 10 10 re 2 0 0 2 0 0 cm 30 30 10 10 re f",
+    ["fill 0,0,0: 20 20 m 40 20 l 40 40 l 20 40 l h 60 60 m 80 60 l 80 80 l 60 80 l h"],
+  )
+  check(
+    "10 10 m 30 10 l 1 0 0 1 0 40 cm 30 30 l 10 30 l h f",
+    ["fill 0,0,0: 10 50 m 30 50 l 30 70 l 10 70 l h"],
+  )
+  # A point noted by `m` is not in the path yet, and a close returns to it.
+  check(
+    "10 10 m 2 0 0 2 0 0 cm 30 10 l 30 30 l 10 30 l h f",
+    ["fill 0,0,0: 20 20 m 60 20 l 60 60 l 20 60 l h"],
+  )
+  check(
+    "10 10 m 30 10 l 2 0 0 2 0 0 cm 30 30 l h f",
+    ["fill 0,0,0: 20 20 m 60 20 l 60 60 l h"],
+  )
+  check(
+    "10 10 m 20 20 l 30 30 m 2 0 0 2 0 0 cm 40 40 l f",
+    ["fill 0,0,0: 20 20 m 40 40 l 60 60 m 80 80 l"],
+  )
+  check(
+    "10 10 m 20 12 30 14 40 16 c 2 0 0 2 0 0 cm 5 6 7 8 v f",
+    ["fill 0,0,0: 20 20 m 40 24 60 28 80 32 c 80 32 10 12 14 16 c"],
+  )
+  # Width 2 under a scale of 2 is 4 on the page, so the ink runs from 18,18 to 62,62.
+  let stroke = drawn(["2 w 10 10 20 20 re 2 0 0 2 0 0 cm S"])
+  doAssert stroke.text == @["stroke 0,0,0: " & Moved], $stroke.text
+  doAssert stroke.style == "2 0 0 10 [] 0 2 0 0 2", stroke.style
+  # `q` with `cm`, then `Q` before the path ends, puts the points back.
+  check(
+    "10 10 20 20 re q 2 0 0 2 0 0 cm Q f",
+    ["fill 0,0,0: 10 10 m 30 10 l 30 30 l 10 30 l h"],
+  )
+  check("10 10 20 20 re q 2 0 0 2 0 0 cm f Q", ["fill 0,0,0: " & Moved])
+  check(
+    "q 2 0 0 2 0 0 cm 10 10 20 20 re Q f",
+    ["fill 0,0,0: 10 10 m 30 10 l 30 30 l 10 30 l h"],
+  )
+  check(
+    "10 10 m q 2 0 0 2 0 0 cm 30 10 l Q 30 30 l 10 30 l h f",
+    ["fill 0,0,0: 10 10 m 30 10 l 30 30 l 10 30 l h"],
+  )
+  # A turn, not only a scale. (10, 20) and (30, 40) go to (-15, 16) and (-35, 36).
+  check("10 20 m 30 40 l 0 1 -1 0 5 6 cm f", ["fill 0,0,0: -15 16 m -35 36 l"])
+  # No matrix change inside the path: a coordinate a float32 barely holds stays exact.
+  let kept = drawn(["1000000.5 2000000.25 m 1000001.5 2000000.25 l S"])
+  let again = drawn(["1000000.5 2000000.25 m 1 0 0 1 0 0 cm 1000001.5 2000000.25 l S"])
+  doAssert kept.list.points(PathId(0)) == again.list.points(PathId(0))
+  doAssert kept.list.points(PathId(0))[0] == Point(x: 1000000.5'f32, y: 2000000.25'f32)
+
+block nothingToUndo:
+  # A matrix that has no area, or is too large, counts only when the path ends under it.
+  const
+    Upright = "fill 0,0,0: 10 10 m 30 10 l 30 30 l 10 30 l h"
+    Huge = "1" & '0'.repeat(39)
+  check("q 0 0 0 0 5 6 cm 10 10 20 20 re Q f", [Upright])
+  check(
+    "1 0 0 0 0 0 cm 10 20 30 40 re 0 1 -1 0 0 0 cm f",
+    ["fill 0,0,0: -20 0 m -20 0 l -60 0 l -60 0 l h"],
+  )
+  check("q 0 0 0 0 5 6 cm Q", [])
+  for content in [
+    "0 0 0 0 5 6 cm 10 10 20 20 re 2 0 0 2 0 0 cm f", "10 10 20 20 re 0 0 0 0 5 6 cm f"
+  ]:
+    check(content, ["fill 0,0,0: 5 6 m 5 6 l 5 6 l 5 6 l h"])
+  check(&"q {Huge} 0 0 {Huge} 0 0 cm 10 10 20 20 re Q f", [Upright])
+  check(&"10 10 20 20 re q {Huge} 0 0 1 0 0 cm Q f", [Upright])
+  # Points far away and close together keep the distance between them.
+  check(
+    "10 10 80 80 re q 0.01 0 0 0.01 -50000 -40000 cm Q f",
+    ["fill 0,0,0: 10 10 m 90 10 l 90 90 l 10 90 l h"],
+  )
+  check(
+    "q 0.01 0 0 0.01 -50000 -40000 cm 10 10 80 80 re Q f",
+    ["fill 0,0,0: 10 10 m 90 10 l 90 90 l 10 90 l h"],
+  )
+
+block refusedWhereItEnds:
+  # The matrix that ends the path takes it out of reach. It is left out whole and told
+  # once, and nothing of it goes over to the next path.
+  const Huge = "1" & '0'.repeat(39)
+  for operator in ["S", "s", "f", "F", "f*", "B", "B*", "b", "b*", "W n", "W* f"]:
+    for path in ["10 10 20 20 re", "0 0 m 1 1 2 2 3 3 c"]:
+      let d = drawn([&"q {path} {Huge} 0 0 1 0 0 cm {operator} Q 1 2 m 3 4 l S"])
+      doAssert d.text == @["stroke 0,0,0: 1 2 m 3 4 l"], operator & " gave " & $d.text
+      doAssert d.list.pathCount == 1, operator & " kept " & $d.list.pathCount
+      doAssert d.damage == 1, operator & " told " & $d.notes
+
+block sameNumbers:
+  # Without a change inside the path, each point is the matrix applied to the numbers
+  # of the content, rounded once.
+  const
+    X = 5_000_000.3
+    Y = 4_999_999.7
+  for m in [
+    IdentityMatrix,
+    [0.01, 0.0, 0.0, 0.01, -49_990.0, -49_980.0],
+    [0.6, 0.8, -0.8, 0.6, 1_000_000.1, -7_000_000.2],
+    [1.0, 0.3, 0.7, 1.0, 0.0, 0.0],
+  ]:
+    let
+      matrix = m.mapIt($it).join(" ")
+      d = drawn(
+        [
+          &"{matrix} cm {X} {Y} 7.1 9.3 re {X} {Y} m 1.1 2.2 {Y} {X} 3.3 4.4 c " &
+            &"5.5 {X} 6.6 {Y} v {X} 7.7 8.8 {Y} y h {Y} {X} l f"
+        ]
+      )
+    var expected: seq[Point] = @[]
+    for (x, y) in [
+      (X, Y),
+      (X + 7.1, Y),
+      (X + 7.1, Y + 9.3),
+      (X, Y + 9.3), # re
+      (X, Y),
+      (1.1, 2.2),
+      (Y, X),
+      (3.3, 4.4), # m, c
+      (3.3, 4.4),
+      (5.5, X),
+      (6.6, Y), # v
+      (X, 7.7),
+      (8.8, Y),
+      (8.8, Y), # y
+      (X, Y),
+      (Y, X), # l after h
+    ]:
+      expected.add m.apply(x, y)
+    doAssert d.list.points(PathId(0)).toSeq == expected, matrix
 
 block fuzzSeeds:
   for seed in drawSeeds():

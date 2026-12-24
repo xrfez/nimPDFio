@@ -51,10 +51,12 @@ type
 
   Subpath = enum
     spNone ## No current point.
-    spMoved ## A starting point that is not in the builder yet.
+    spMoved ## A starting point that is not in the path yet.
     spOpen
     spClosed ## The current point is the start of the subpath just closed.
-    spRefused ## A point was refused, so the whole path is left out.
+
+  UserPoint = tuple[x, y: float64]
+    ## A point as the content wrote it. The matrix has not placed it on the page yet.
 
   ClipRule* = enum
     ## How the path under construction clips what follows it.
@@ -69,8 +71,10 @@ type
     saved: seq[GraphicsState]
     floor: int ## How many of `saved` belong to content around the one that is running.
     subpath: Subpath
-    start, current: Point
-    hasSegments: bool ## The builder holds a part of the path.
+    start, current: UserPoint
+    verbs: seq[PathVerb] ## Of the open path. It goes to the builder when it ends.
+    points: seq[UserPoint] ## Of the open path. Both are emptied and used again.
+    maxPoints: int ## How many `points` may hold.
     clipRule*: ClipRule ## Set by `W` and `W*`, carried out once the path is painted.
     dashes: seq[seq[float32]]
     dashIds: Table[seq[float32], int32]
@@ -89,6 +93,7 @@ func initPainter*(page: Box, marks: sink Visibility, limits: PdfLimits): Painter
   Painter(
     builder: initDrawBuilder(page, maxPoolLen = poolLen),
     marks: marks,
+    maxPoints: poolLen,
     dashes: @[newSeq[float32]()],
   )
 
@@ -98,53 +103,85 @@ proc tell*(p: var Painter, feature: DrawFeature) {.inline.} =
 
 # Path construction
 
+proc addPoint(p: var Painter, point: UserPoint) {.inline.} =
+  # The builder counts the points only once the path ends, which it may never do.
+  if p.points.len >= p.maxPoints:
+    raise limitError("maxPoolLen")
+  p.points.add point
+
 proc startSegment(p: var Painter): bool =
-  ## Makes the builder ready for a segment. False means there is no point to draw from.
+  ## Makes the path ready for a segment. False means there is no point to draw from.
   # A point no segment follows never gets here, so it cannot widen the path's bounds.
   if p.subpath in {spMoved, spClosed}:
-    p.builder.moveTo(p.start)
-    p.hasSegments = true
+    p.verbs.add pvMove
+    p.addPoint(p.start)
     p.subpath = spOpen
   result = p.subpath == spOpen
 
-proc move(p: var Painter, to: Point) =
-  ## Only notes the point. The builder checks it when a segment starts there.
+proc move(p: var Painter, to: UserPoint) =
+  ## Only notes the point. It joins the path when a segment starts there.
   p.start = to
   p.current = to
   p.subpath = spMoved
 
-proc line(p: var Painter, to: Point): bool =
+proc line(p: var Painter, to: UserPoint): bool =
   result = p.startSegment()
   if result:
-    p.builder.lineTo(to)
+    p.verbs.add pvLine
+    p.addPoint(to)
     p.current = to
 
-proc curve(p: var Painter, a, c, to: Point): bool =
+proc curve(p: var Painter, a, c, to: UserPoint): bool =
   result = p.startSegment()
   if result:
-    p.builder.cubicTo(a, c, to)
+    p.verbs.add pvCubic
+    p.addPoint(a)
+    p.addPoint(c)
+    p.addPoint(to)
     p.current = to
 
 proc close(p: var Painter): bool =
   ## Closing twice is common, as in `re h`, and changes nothing.
   result = p.subpath == spClosed or p.startSegment()
   if p.subpath == spOpen:
-    p.builder.closePath()
+    p.verbs.add pvClose
     p.current = p.start
     p.subpath = spClosed
 
 proc rectangle(p: var Painter, x, y, width, height: float64) =
-  let m = p.state.matrix
-  p.move(m.apply(x, y))
-  discard p.line(m.apply(x + width, y))
-  discard p.line(m.apply(x + width, y + height))
-  discard p.line(m.apply(x, y + height))
+  p.move((x, y))
+  discard p.line((x + width, y))
+  discard p.line((x + width, y + height))
+  discard p.line((x, y + height))
   discard p.close()
 
-proc dropPath(p: var Painter) =
-  p.builder.dropPath()
-  p.hasSegments = false
+proc clearPath(p: var Painter) =
+  ## Leaves no path open. The room it took serves the next one.
+  p.verbs.setLen(0)
+  p.points.setLen(0)
   p.subpath = spNone
+
+proc placePath(p: var Painter) =
+  ## Hands the open path to the builder, with each point where the matrix now in force
+  ## puts it. PdfValueError when that is too far away for the list.
+  let m = p.state.matrix
+  var first = 0 # Of the points that belong to the verb.
+  template placed(i: int): Point =
+    m.apply(p.points[first + i].x, p.points[first + i].y)
+
+  for verb in p.verbs:
+    case verb
+    of pvMove:
+      p.builder.moveTo(placed(0))
+      first += 1
+    of pvLine:
+      p.builder.lineTo(placed(0))
+      first += 1
+    of pvCubic:
+      p.builder.cubicTo(placed(0), placed(1), placed(2))
+      first += 3
+    of pvClose:
+      p.builder.closePath()
 
 proc extendPath*(
     p: var Painter, s: ContentScanner, operator: OperatorCode, needed: int
@@ -153,31 +190,25 @@ proc extendPath*(
   template n(i: int): float64 =
     s.number(needed - i)
 
-  template at(i: int): Point =
-    p.state.matrix.apply(n(i), n(i + 1))
+  template at(i: int): UserPoint =
+    (n(i), n(i + 1))
 
   result = true
-  if p.subpath != spRefused:
-    try:
-      case operator
-      of op"m":
-        p.move(at(0))
-      of op"l":
-        result = p.line(at(0))
-      of op"c":
-        result = p.curve(at(0), at(2), at(4))
-      of op"v":
-        result = p.curve(p.current, at(0), at(2))
-      of op"y":
-        result = p.curve(at(0), at(2), at(2))
-      of op"re":
-        p.rectangle(n(0), n(1), n(2), n(3))
-      else:
-        result = p.close()
-    except PdfValueError:
-      p.dropPath()
-      p.subpath = spRefused
-      result = false
+  case operator
+  of op"m":
+    p.move(at(0))
+  of op"l":
+    result = p.line(at(0))
+  of op"c":
+    result = p.curve(at(0), at(2), at(4))
+  of op"v":
+    result = p.curve(p.current, at(0), at(2))
+  of op"y":
+    result = p.curve(at(0), at(2), at(2))
+  of op"re":
+    p.rectangle(n(0), n(1), n(2), n(3))
+  else:
+    result = p.close()
 
 # Colours
 
@@ -516,7 +547,7 @@ proc clipWithoutSegments(p: var Painter): bool =
   ## Clips with a path that draws nothing. False when there is not even a point.
   result = p.subpath != spNone
   if p.subpath == spMoved:
-    p.clipToBox(box([p.start]))
+    p.clipToBox(box([p.state.matrix.apply(p.start.x, p.start.y)]))
 
 proc paintPath*(p: var Painter, how: Painting): bool =
   ## Ends the path. A clip it sets holds from here on, not for what the path paints.
@@ -526,22 +557,22 @@ proc paintPath*(p: var Painter, how: Painting): bool =
   try:
     if how.close and p.subpath in {spMoved, spOpen}:
       discard p.close()
-    if p.hasSegments:
+    if p.verbs.len > 0:
+      p.placePath()
       p.usePath(how)
     elif p.clipRule != crNone:
       result = p.clipWithoutSegments()
   except PdfValueError:
     p.builder.dropPath()
     result = false
-  p.hasSegments = false
+  p.clearPath()
   p.clipRule = crNone
-  p.subpath = spNone
 
 proc leavePath(p: var Painter) =
   ## Leaves out a path that is never painted, and the clip it was to set.
-  if p.hasSegments or p.clipRule != crNone:
+  if p.verbs.len > 0 or p.clipRule != crNone:
     p.tell(dfDamage)
-  p.dropPath()
+  p.clearPath()
   p.clipRule = crNone
 
 # Forms
@@ -550,12 +581,8 @@ proc clipTo*(p: var Painter, box: PdfBox) =
   ## Clips with a rectangle in the units in force, however it lies on the page. No path
   ## may be under construction. One with a corner too far away is left out and told.
   p.clipRule = crNonZero
-  try:
-    p.rectangle(box.left, box.bottom, box.right - box.left, box.top - box.bottom)
-    discard p.paintPath(Painting())
-  except PdfValueError:
-    p.dropPath()
-    p.clipRule = crNone
+  p.rectangle(box.left, box.bottom, box.right - box.left, box.top - box.bottom)
+  if not p.paintPath(Painting()):
     p.tell(dfDamage)
 
 proc beginForm*(p: var Painter, limits: PdfLimits): int =
