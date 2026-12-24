@@ -2,51 +2,68 @@
 
 import ./[lexer, limits, objects]
 
+type
+  Entry = tuple[key: string, value: PdfObject]
+
+  Work = object ## What the parts of one object share while it is read.
+    nulInName: bool ## Whether a name so far is spelled with `#00`.
+    entries: seq[Entry]
+      ## Those of all dictionaries that are still open, the innermost last. Collected
+      ## here, each dictionary is allocated once, at the size it needs.
+
 proc parseValue(
   data: openArray[byte],
   pos: var int,
-  token: sink PdfToken,
+  token: var PdfToken,
   depth: int,
   limits: PdfLimits,
-  nulInName: var bool,
+  work: var Work,
 ): PdfObject {.gcsafe, raises: [PdfSyntaxError, PdfLimitError].}
 
 proc parseArray(
-    data: openArray[byte],
-    pos: var int,
-    depth: int,
-    limits: PdfLimits,
-    nulInName: var bool,
+    data: openArray[byte], pos: var int, depth: int, limits: PdfLimits, work: var Work
 ): PdfObject =
   var values: seq[PdfObject] = @[]
-  var token = nextToken(data, pos, limits)
-  while token.kind != tkArrayEnd:
-    values.add parseValue(data, pos, token, depth, limits, nulInName)
-    token = nextToken(data, pos, limits)
+  var isOpen = true
+  while isOpen:
+    var token = nextToken(data, pos, limits)
+    if token.kind == tkArrayEnd:
+      isOpen = false
+    else:
+      values.add parseValue(data, pos, token, depth, limits, work)
   result = PdfObject(kind: pkArray, arrayVal: values)
 
+proc takeFrom(work: var Work, first: int): seq[Entry] =
+  ## Takes the entries of the innermost dictionary, which start at `first`.
+  result = newSeqOfCap[Entry](work.entries.len - first)
+  for i in first ..< work.entries.len:
+    result.add move(work.entries[i])
+  work.entries.setLen(first)
+
 proc parseDict(
-    data: openArray[byte],
-    pos: var int,
-    depth: int,
-    limits: PdfLimits,
-    nulInName: var bool,
+    data: openArray[byte], pos: var int, depth: int, limits: PdfLimits, work: var Work
 ): PdfObject =
-  var entries: seq[tuple[key: string, value: PdfObject]] = @[]
-  var key = nextToken(data, pos, limits)
-  while key.kind != tkDictEnd:
-    if key.kind != tkName:
+  const UsualEntries = 8 # Enough for most, and freed with `work`.
+  if work.entries.capacity == 0:
+    work.entries = newSeqOfCap[Entry](UsualEntries)
+  let first = work.entries.len
+  var isOpen = true
+  while isOpen:
+    var key = nextToken(data, pos, limits)
+    if key.kind == tkDictEnd:
+      isOpen = false
+    elif key.kind != tkName:
       raise syntaxError(key.offset, "expected a PDF dictionary name")
-    if entries.len >= limits.maxDictEntries:
+    elif work.entries.len - first >= limits.maxDictEntries:
       raise limitError("maxDictEntries")
-    nulInName = nulInName or key.nulInName
-    let token = nextToken(data, pos, limits)
-    # Parsed first: an error inside a half-built pair would leak its key.
-    let value = parseValue(data, pos, token, depth, limits, nulInName)
-    entries.add (key.text, value)
-    key = nextToken(data, pos, limits)
+    else:
+      work.nulInName = work.nulInName or key.nulInName
+      var token = nextToken(data, pos, limits)
+      # Parsed first: an error inside a half-built pair would leak its key.
+      let value = parseValue(data, pos, token, depth, limits, work)
+      work.entries.add (move(key.text), value)
   # Inserting the pairs one at a time would scan all earlier keys for each.
-  result = toPdf(initPdfDict(entries))
+  result = toPdf(initPdfDict(work.takeFrom(first)))
 
 func isNegative(number: PdfToken): bool =
   # Only the field that belongs to the token's kind is set.
@@ -68,9 +85,11 @@ proc parseNumber(
     data: openArray[byte], pos: var int, token: PdfToken, limits: PdfLimits
 ): PdfObject =
   # A reference starts with an integer, even one too large for int64.
-  var generation = PdfToken()
-  if token.kind == tkInteger or token.beyondInt64:
-    generation = referenceTail(data, pos, limits)
+  let generation =
+    if token.kind == tkInteger or token.beyondInt64:
+      referenceTail(data, pos, limits)
+    else:
+      PdfToken()
   if generation.kind != tkEof:
     result = toReference(token, generation)
   elif token.kind == tkInteger:
@@ -81,19 +100,20 @@ proc parseNumber(
 proc parseValue(
     data: openArray[byte],
     pos: var int,
-    token: sink PdfToken,
+    token: var PdfToken,
     depth: int,
     limits: PdfLimits,
-    nulInName: var bool,
+    work: var Work,
 ): PdfObject =
+  ## Reads the value that starts with `token`, and takes the text out of it.
   case token.kind
   of tkInteger, tkReal:
     result = parseNumber(data, pos, token, limits)
   of tkName:
-    nulInName = nulInName or token.nulInName
-    result = PdfObject(kind: pkName, nameVal: PdfName(token.text))
+    work.nulInName = work.nulInName or token.nulInName
+    result = PdfObject(kind: pkName, nameVal: PdfName(move(token.text)))
   of tkString:
-    result = PdfObject(kind: pkString, strVal: token.text)
+    result = PdfObject(kind: pkString, strVal: move(token.text))
   of tkKeyword:
     case token.text
     of "null":
@@ -108,9 +128,9 @@ proc parseValue(
     if depth >= min(limits.maxDepth, MaxPdfDepth):
       raise limitError("maxDepth")
     if token.kind == tkArrayStart:
-      result = parseArray(data, pos, depth + 1, limits, nulInName)
+      result = parseArray(data, pos, depth + 1, limits, work)
     else:
-      result = parseDict(data, pos, depth + 1, limits, nulInName)
+      result = parseDict(data, pos, depth + 1, limits, work)
   else:
     raise syntaxError(token.offset, "expected a PDF object")
 
@@ -119,10 +139,12 @@ proc parseObject*(
 ): PdfObject =
   ## As `parseObject` below, and sets `nulInName` to whether a name in the object is
   ## spelled with `#00`, which the standard forbids. Such a name is kept with its zero byte.
-  var cursor = pos
   nulInName = false
-  let token = nextToken(data, cursor, limits)
-  result = parseValue(data, cursor, token, 0, limits, nulInName)
+  var cursor = pos
+  var work = Work()
+  var token = nextToken(data, cursor, limits)
+  result = parseValue(data, cursor, token, 0, limits, work)
+  nulInName = work.nulInName
   pos = cursor
 
 proc parseObject*(

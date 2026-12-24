@@ -5,6 +5,9 @@
 ## making a reference of a number that no object can have, or reading an integer outside int64 as
 ## anything but a real.
 ## Dropping the mark of a dictionary key or of a name value fails namesWithZeroByte.
+## Counting the entries of the outer dictionaries for the limit, or leaving those of an inner one
+## in the common list, fails nestedDictionaries. Room for eight entries in every dictionary fails
+## smallDictionariesTakeLittle.
 ## Parsing a value inside the pair that already holds its key leaks the key on an error.
 
 import std/[assertions, strutils, times]
@@ -207,6 +210,30 @@ proc numberedKeys(count: int): string =
   for i in 1 .. count:
     result.add "/K" & $i & " " & $i
   result.add ">>"
+
+block nestedDictionaries:
+  # Entries are collected in one list for all dictionaries that are still open.
+  let outer = parse("<</A 1/B<</A 2/C[<</D 3>> <<>>]/A 4>>/E 5>>").dictVal
+  doAssert outer.len == 3 and outer["A"] == toPdf(1) and outer["E"] == toPdf(5)
+  let inner = outer["B"].dictVal
+  doAssert inner.len == 2 and inner["A"] == toPdf(4)
+  doAssert inner["C"].arrayVal[0].dictVal["D"] == toPdf(3)
+  doAssert inner["C"].arrayVal[1].dictVal.len == 0
+  # The limit is for one dictionary, not for those around it.
+  let options = PdfLimits(maxDictEntries: 2)
+  doAssert parse("<</A 0/B<</C 1/D 2>>>>", options).dictVal["B"].dictVal.len == 2
+  limitIs("<</A 0/B<</C 1/D 2/E 3>>>>", options, "maxDictEntries")
+
+block smallDictionariesTakeLittle:
+  # Room for more entries than there are would multiply the memory of a hostile file.
+  const Count = 10_000
+  for (one, bound) in {"<<>>": 100, "<</A 1>>": 250}:
+    let input = "[" & one.repeat(Count) & "]"
+    let before = getOccupiedMem()
+    let parsed = parse(input)
+    let each = (getOccupiedMem() - before) div Count
+    doAssert parsed.arrayVal.len == Count
+    doAssert each < bound, one & " takes " & $each & " bytes"
 
 block manyDictionaryKeys:
   let ordinary = parse(numberedKeys(5_000)).dictVal

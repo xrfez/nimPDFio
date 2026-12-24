@@ -28,6 +28,11 @@ type
       ## True for a name token spelled with `#00`, which the standard forbids. The zero
       ## byte is in `text`.
 
+  CharClass = enum
+    ccRegular
+    ccHash ## `#`, which starts an escape in a name.
+    ccEnd ## White space or a delimiter, which end a word.
+
 const
   # The vertical tab is a regular character (ISO 32000-1, 7.2.2, table 1).
   White = {'\0', '\t', '\n', '\f', '\r', ' '}
@@ -35,6 +40,14 @@ const
   Digits = {'0' .. '9'}
   NumberStart = Digits + {'+', '-', '.'}
   LineEnds = {'\r', '\n'}
+
+func classify(): array[char, CharClass] =
+  result = default(array[char, CharClass])
+  for c in White + Delimiters:
+    result[c] = ccEnd
+  result['#'] = ccHash
+
+const Classes = classify() # Looking up each byte of a word costs less than a set.
 
 func peek(data: openArray[byte], pos: int): char {.inline.} =
   if pos < data.len:
@@ -46,7 +59,7 @@ proc checkOffset(data: openArray[byte], pos: int) =
   if pos < 0 or pos > data.len:
     raise syntaxError(pos, "invalid PDF input offset")
 
-proc skipTrivia(data: openArray[byte], pos: var int) =
+proc skipTrivia(data: openArray[byte], pos: var int) {.inline.} =
   while pos < data.len:
     case char(data[pos])
     of White:
@@ -60,8 +73,11 @@ proc skipTrivia(data: openArray[byte], pos: var int) =
 
 func wordEnd(data: openArray[byte], start: int): int =
   result = start
-  while peek(data, result) notin White + Delimiters:
+  while Classes[peek(data, result)] != ccEnd:
     inc result
+
+func copyWord(data: openArray[byte], start, stop: int): string =
+  substr(data.toOpenArrayChar(start, stop - 1))
 
 func hexDigit(c: char): int =
   case c
@@ -87,7 +103,14 @@ proc addByte[T: string | seq[byte]](
 proc readName(
     data: openArray[byte], pos: var int, maxBytes: int, hasNul: var bool
 ): string =
-  result = ""
+  # Up to its first `#` a name is copied in one step, and most names have none.
+  var plainEnd = pos
+  while Classes[peek(data, plainEnd)] == ccRegular:
+    inc plainEnd
+  if plainEnd - pos > maxBytes:
+    raise limitError("maxNameBytes")
+  result = copyWord(data, pos, plainEnd)
+  pos = plainEnd
   while peek(data, pos) notin White + Delimiters:
     var c = char(data[pos])
     inc pos
@@ -213,14 +236,8 @@ func numberKind(data: openArray[byte], start, stop: int): PdfTokenKind =
   elif hasWhole and i == stop:
     result = tkInteger
 
-func copyWord(data: openArray[byte], start, stop: int): string =
-  result = newString(stop - start)
-  for i in start ..< stop:
-    result[i - start] = char(data[i])
-
-proc readNumber(data: openArray[byte], start, stop: int, maxBytes: int): PdfToken =
-  if stop - start > maxBytes:
-    raise limitError("maxNumberBytes")
+proc readLongNumber(data: openArray[byte], start, stop: int): PdfToken =
+  ## Reads a number of any kind and length.
   let kind = numberKind(data, start, stop)
   if kind notin {tkInteger, tkReal}:
     raise syntaxError(start, "invalid PDF number")
@@ -240,6 +257,36 @@ proc readNumber(data: openArray[byte], start, stop: int, maxBytes: int): PdfToke
     if abs(result.realVal) == Inf:
       raise syntaxError(start, "PDF real out of range")
 
+func readShortInteger(data: openArray[byte], start, stop: int, value: var int64): bool =
+  ## Reads an integer of up to 18 digits, which always fits. Returns false, and leaves
+  ## `value` alone, for any other word.
+  const MaxDigits = 18
+  var i = start
+  if peek(data, i) in {'+', '-'}:
+    inc i
+  result = stop - i in 1 .. MaxDigits
+  var sum = 0'i64
+  while result and i < stop:
+    let c = char(data[i])
+    result = c in Digits
+    sum = sum * 10 + (ord(c) - ord('0'))
+    inc i
+  if result:
+    value =
+      if char(data[start]) == '-':
+        -sum
+      else:
+        sum
+
+proc readNumber(data: openArray[byte], stop: int, maxBytes: int, token: var PdfToken) =
+  ## Reads the number from `token.offset` up to `stop` into `token`.
+  if stop - token.offset > maxBytes:
+    raise limitError("maxNumberBytes")
+  if readShortInteger(data, token.offset, stop, token.intVal):
+    token.kind = tkInteger
+  else:
+    token = readLongNumber(data, token.offset, stop)
+
 proc nextToken*(data: openArray[byte], pos: var int, limits = PdfLimits()): PdfToken =
   ## Reads a token at or after pos, skipping white space and comments.
   ## Advances pos past the token or to EOF. On syntax or limit errors pos stays unchanged.
@@ -247,7 +294,7 @@ proc nextToken*(data: openArray[byte], pos: var int, limits = PdfLimits()): PdfT
   checkOffset(data, pos)
   var cursor = pos
   skipTrivia(data, cursor)
-  result = PdfToken(offset: cursor)
+  result.offset = cursor
   if cursor < data.len:
     let c = char(data[cursor])
     inc cursor
@@ -279,7 +326,7 @@ proc nextToken*(data: openArray[byte], pos: var int, limits = PdfLimits()): PdfT
     else:
       cursor = wordEnd(data, cursor)
       if c in NumberStart:
-        result = readNumber(data, result.offset, cursor, limits.maxNumberBytes)
+        readNumber(data, cursor, limits.maxNumberBytes, result)
       else:
         result.kind = tkKeyword
         result.text = copyWord(data, result.offset, cursor)
@@ -314,9 +361,11 @@ proc referenceTail*(
   var start = pos
   skipTrivia(data, start)
   let stop = wordEnd(data, start)
-  if numberKind(data, start, stop) == tkInteger:
-    var marker = stop
-    skipTrivia(data, marker)
-    if peek(data, marker) == 'R' and peek(data, marker + 1) in White + Delimiters:
-      result = readNumber(data, start, stop, limits.maxNumberBytes)
+  var marker = stop
+  skipTrivia(data, marker)
+  # The R is looked for first, as most numbers are followed by none.
+  if peek(data, marker) == 'R' and peek(data, marker + 1) in White + Delimiters:
+    if numberKind(data, start, stop) == tkInteger:
+      result = PdfToken(offset: start)
+      readNumber(data, stop, limits.maxNumberBytes, result)
       pos = marker + 1
