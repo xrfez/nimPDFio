@@ -679,8 +679,9 @@ func isStrictAlone(value: DerValue, data: openArray[byte], kind: DerTag): bool =
   else:
     result = kind notin Holders and value.isStrictPlain(data, kind)
 
-func comesFirst(data: openArray[byte], a, b: Slice[int]): bool =
-  ## Whether the bytes of `a` sort before those of `b`, or are the same.
+func comesFirst*(data: openArray[byte], a, b: Slice[int]): bool =
+  ## Whether the bytes of `a` sort before those of `b`, or are the same: the order of the values
+  ## in a SET OF. Both ranges must lie inside `data`, and an empty one comes first.
   let size = min(a.len, b.len)
   var i = 0
   while i < size and data[a.a + i] == data[b.a + i]:

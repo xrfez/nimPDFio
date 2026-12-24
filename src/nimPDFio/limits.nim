@@ -54,6 +54,10 @@ type
       ## Mappings and code space ranges in one character map.
     maxCmapTextBytes*: int = 16 * 1024 * 1024
       ## UTF-8 bytes of all texts in one character map.
+    maxSigners*: int = 100 ## Signers in the data of one signature.
+    maxCertificates*: int = 100 ## Certificates in the data of one signature.
+    maxAttributes*: int = 1000
+      ## Attributes of all signers in the data of one signature together, signed or not.
     maxCachedBytes*: int = 64 * 1024 * 1024
       ## Approximate memory for parsed objects and unpacked object streams that a reader
       ## keeps. Exceeding it raises no error: the reader parses the objects and unpacks the
