@@ -20,16 +20,16 @@ const
   # The flags of a point of a simple glyph.
   OnCurve = 0x01
   XShort* = 0x02 ## x takes one byte, and `XSame` is its sign.
-  YShort* = 0x04
+  YShort* = 0x04 ## y takes one byte, and `YSame` is its sign.
   Repeat* = 0x08 ## The next byte says how many more points have these flags.
   XSame* = 0x10 ## Without `XShort`: x is the one before, and takes no byte.
-  YSame* = 0x20
+  YSame* = 0x20 ## Without `YShort`: y is the one before, and takes no byte.
   HeaderSize* = 10 ## The contour count and the glyph's box.
   # The flags of a part of a composite glyph.
   ArgsAreWords = 0x0001
   ArgsAreOffsets* = 0x0002 ## Else they are points to lay on one another.
   HaveScale = 0x0008
-  MoreParts* = 0x0020
+  MoreParts* = 0x0020 ## Another part follows this one.
   HaveXyScale = 0x0040
   HaveMatrix = 0x0080
   HaveInstructions* = 0x0100 ## The glyph has instructions after its last part.
@@ -56,7 +56,8 @@ type
     longOffsets: bool
 
   Part* = object ## One glyph inside a composite glyph.
-    flags*, glyph*: int
+    flags*: int ## Which fields follow and how the part is placed, as the font has them.
+    glyph*: int ## The number of the glyph that is the part.
     arg1*, arg2*: int
       ## An offset, or a point of the glyph so far and the point of this part to lay on it.
     xx, xy, yx, yy: float64 ## x becomes xx x + xy y, y becomes yx x + yy y.
