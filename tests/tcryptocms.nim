@@ -17,9 +17,11 @@
 ## algorithm, its parameters, another hash: `algorithms`; parameters of a digest algorithm:
 ## `digestAlgorithms`; the three limits: `limits`.
 
-import std/[assertions, options, os, osproc, sequtils, strutils, tempfiles, times]
+import
+  std/[assertions, options, os, osproc, random, sequtils, strutils, tempfiles, times]
 import nimPDFio/[limits, objects]
 import nimPDFio/crypto/[cms, der]
+import ./fuzz/fsigncms
 import ./makecms
 
 template bytes(s: string): openArray[byte] =
@@ -495,6 +497,20 @@ block limits:
   limited("maxAttributes", sound.parsed(PdfLimits(maxAttributes: 2)))
   doAssert sound.parsed(PdfLimits(maxAttributes: 3)).signers.len == 1
   limited("maxDepth", sound.parsed(PdfLimits(maxDepth: 7)))
+
+block fuzzTwin:
+  # The checks of the fuzz target: whole seeds, cut ones and ones with changed bytes.
+  var rng = initRand(23)
+  for seed in cmsSeeds():
+    doAssert seed.parsed.signers.allIt(it.faults - {cfAttributesNotDer} == {})
+    checkCms(seed)
+    for size in 0 ..< seed.len:
+      checkCms(seed.substr(0, size - 1))
+    for _ in 1 .. 2000:
+      var changed = seed
+      for _ in 0 .. rng.rand(2):
+        changed[rng.rand(changed.high)] = rng.rand(char)
+      checkCms(changed)
 
 # What openssl shows
 
