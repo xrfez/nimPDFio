@@ -70,7 +70,6 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5 and SHA-2 from checks
 
 - `src/nimPDFio/serialize.nim` turns a PDF object into file bytes.
 - `src/nimPDFio/filewriter.nim` writes indirect objects and the cross-reference table.
-- `src/nimPDFio/stdfonts.nim` measures and encodes text for the standard Courier fonts.
 - `src/nimPDFio/write/fontface.nim` reads TrueType font files and measures text in them.
 - `src/nimPDFio/stdfonts.nim` measures and encodes text for the 14 standard fonts.
 - `src/nimPDFio/write/image.nim` describes pictures as PDF image objects and names them by handles.
