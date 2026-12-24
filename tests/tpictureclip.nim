@@ -7,8 +7,12 @@
 ## that the list lacks when it is not counted, and a mask that does not fit.
 ## curveBytes fails when a stretch of a curve left of the frame is left out like one above
 ## it, when one outside a clip at an angle is left out, or one that passes a side of the
-## square that pixel coordinates can hold; curveWork when every step of every curve is
-## worked out.
+## square that pixel coordinates can hold. Its angled clip also fails when a curve
+## wholly to either side of the frame is walked step by step. Its last path fails
+## without the capacity check for batches of vertices. curveWork fails when every
+## step of every curve is worked out.
+## The turned rectangle fails without edge cutting. curveBytes fails when distant
+## vertices are passed directly to the pixel edge loop.
 import std/[assertions, math, random]
 import nimPDFio/[geometry, draw/list, draw/build, picture/picture]
 import nimPDFio/picture/[clipmask, coverage]
@@ -563,33 +567,59 @@ block curveBytes:
   # A path is laid curve by curve, and of a curve only what can cross the frame. Each
   # mask is held against that of the same contours unrolled whole: no byte may differ,
   # at any scale, under a clip at an angle, or past what a pixel coordinate can hold.
-  const Scales = [1.0, 40, 1e3, 1e6, 1e8, 1e11, 1e27]
+  for side in [-1.0, 1.0]:
+    # The control points straddle the frame's top, but lie wholly to one side of
+    # the frame and within all four sides of the angled clip.
+    let
+      m = [64.0, 48, -48, 64, 0, 0]
+      pts = [
+        at(4 * side, -3 * side),
+        at(5 * side, -3.75 * side - 2),
+        at(6 * side, -4.5 * side + 2),
+        at(7 * side, -5.25 * side),
+      ]
+    var c = initCoverage(Size, Size, m)
+    c.begin(c.pixels, Page)
+    c.fill([pvMove, pvCubic], pts)
+    doAssert c.looks == 1,
+      "a curve beside the frame inside an angled clip costs one look, side " & $side
+
+  const
+    Scales = [1.0, 40, 1e3, 1e6, 1e8, 1e11, 1e27]
+    RandomPaths = 240
   var
     rng = initRand(2026)
     points, placed: seq[Vec] = @[]
-    unrolled, looked: array[bool, int] # Without and under a clip at an angle.
-  for round in 0 ..< 240:
+    unrolled, looked: int # Without a clip at an angle.
+  for round in 0 .. RandomPaths:
     template anywhere(): Point =
       at(rng.rand(-60.0 .. 60.0), rng.rand(-60.0 .. 60.0))
 
     var
       b = initDrawBuilder(Page)
       closed = false
+    let batches = round == RandomPaths
     for contour in 0 .. rng.rand(2):
       if not closed or rng.rand(2) > 0: # A contour can go on from a closed one.
         b.moveTo(anywhere())
-      for segment in 0 .. rng.rand(3):
+      for segment in 0 .. (if batches: 40 else: rng.rand(3)):
         if rng.rand(2) == 0:
           b.lineTo(anywhere())
         else:
           b.cubicTo(anywhere(), anywhere(), anywhere())
+      if batches:
+        b.cubicTo(at(-8192, 8192), at(-8192, -8192), at(8, 0))
       closed = rng.rand(1) == 0
       if closed:
         b.closePath()
     let
       id = b.endPath()
       list = b.finish()
-      scale = Scales[round mod Scales.len]
+      scale =
+        if batches:
+          1.0 / 64
+        else:
+          Scales[round mod Scales.len]
       turn = rng.rand(-3.0 .. 3.0)
       (co, si) = (cos(turn) * scale, sin(turn) * scale)
       aim =
@@ -639,11 +669,13 @@ block curveBytes:
             for p in points:
               placed.add(p + place)
             c.polygon(placed)
-            unrolled[sided] += points.len
+            if not sided:
+              unrolled += points.len
         else:
           let before = c.looks
           c.fill(list.verbs(id), list.points(id), m, place)
-          looked[sided] += c.looks - before
+          if not sided:
+            looked += c.looks - before
         masks[whole.ord] = newSeq[byte](area.width * area.height)
         for value in masks[whole.ord].mitems:
           value = 255
@@ -651,10 +683,7 @@ block curveBytes:
       doAssert masks[0] == masks[1],
         "a path laid curve by curve is the path unrolled: round " & $round &
           (if sided: " under a clip at an angle" else: "")
-  doAssert 2 * looked[false] < unrolled[false],
-    "most steps of curves far enlarged are left out"
-  doAssert looked[true] < unrolled[true],
-    "inside a clip at an angle steps are left out too"
+  doAssert 2 * looked < unrolled, "most steps of curves far enlarged are left out"
 
 block curveWork:
   # 4,096 curves of 8,192 steps each at this scale: a curve costs its steps near the

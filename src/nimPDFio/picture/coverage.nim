@@ -69,6 +69,7 @@ const Far = float64(1'i64 shl 33)
 
 const
   Few = 16 ## A stretch of so few steps is laid without a look at where it lies.
+  BatchSize = 32 ## Vertices held before laying the edges of lines and short curves.
   Slack = 1.0
     ## Pixels by which a stretch has to clear a side of the frame, for the rounding of
     ## its points. `SlackShare` of the largest coordinate comes on top.
@@ -360,9 +361,10 @@ proc edge*(c: var Coverage, a, b: Vec) {.inline.} =
     c.distant(a, b)
 
 func corner(c: Coverage, p: Vec): Corner {.inline.} =
-  result = Corner(p: p, near: p.isNear)
+  result.near = p.isNear
   if result.near:
     result.at = p.spot(c.origin)
+  result.p = p
 
 proc join(c: var Coverage, a, b: Corner) {.inline.} =
   # Add the boundary between two vertices. Neighbours share one, so each is rounded
@@ -374,13 +376,26 @@ proc join(c: var Coverage, a, b: Corner) {.inline.} =
   else:
     c.distant(a.p, b.p)
 
+proc edges(c: var Coverage, start: Vec, points: openArray[Vec]) {.noinline.} =
+  # Keep the edge loop separate from the work that produces the vertices.
+  if c.sided:
+    var prev = start
+    for p in points:
+      c.edge(prev, p)
+      prev = p
+  else:
+    var prev = c.corner(start)
+    for p in points:
+      let next = c.corner(p)
+      if prev.near and next.near:
+        c.line(prev.at, next.at)
+      else:
+        c.distant(prev.p, next.p)
+      prev = next
+
 proc polygon*(c: var Coverage, points: openArray[Vec]) =
   ## Add a contour, including the implicit closing edge of an open fill.
-  var prev = c.corner(points[^1])
-  for p in points:
-    let next = c.corner(p)
-    c.join(prev, next)
-    prev = next
+  c.edges(points[^1], points)
 
 func initWindow(c: Coverage, place: Vec): Window =
   # The frame lies at `low` for a vertex that `spot` rounds to zero. A stretch is
@@ -466,38 +481,39 @@ proc fill*(
     place = Vec(),
 ) =
   ## Add every contour of a path that `m`, without its translation, and then the offset
-  ## `place` put on the picture's pixels. An open contour is closed. Each boundary is
-  ## laid as it is made and nothing of the path is kept. Of a curve only the steps that
-  ## can cross the item's frame are worked out, once it takes more than a few. A limit
-  ## on the steps of a path, raising before the work is done, would be the other way
-  ## to bound it: it is not built, as it would refuse a picture that this one draws.
-  let w = c.initWindow(place)
+  ## `place` put on the picture's pixels. An open contour is closed. Lines and short
+  ## curves are laid in batches of at most 32 vertices. Longer curves are laid directly,
+  ## leaving out stretches beyond the top, bottom or right of the frame and laying
+  ## one edge for a stretch left of it, where the clip permits.
   var
+    vertices {.noinit.}: array[BatchSize, Vec]
+    used = 0
     k = 0
     count = 0 # Vertices of the contour so far.
-    origin, tip: Vec # Its first and its latest vertex, before `place` is added.
-    first, last: Corner
+    first, tip: Vec # Its first and its latest vertex, before `place` is added.
+
+  template flush() =
+    # The next batch starts at the end of this one.
+    c.edges(vertices[0], vertices.toOpenArray(1, used - 1))
+    vertices[0] = vertices[used - 1]
+    used = 1
+
   template lay(v: Vec) =
-    # Make `v` the next vertex of the contour.
-    let
-      vertex = v
-      next = c.corner(vertex + place)
+    let vertex = v
+    if used == vertices.len:
+      flush()
     if count == 0:
-      origin = vertex
-      first = next
-    else:
-      c.join(last, next)
+      first = vertex
+    vertices[used] = vertex + place
     tip = vertex
-    last = next
+    inc used
     inc count
 
   template close() =
-    # Add the closing boundary, which an open contour has as well, and stand on the
-    # first vertex again.
+    # Keep the first vertex so the path can continue after a close.
     if count > 1:
-      c.join(last, first)
-      tip = origin
-      last = first
+      lay(first)
+      flush()
       count = 1
 
   for verb in verbs:
@@ -505,6 +521,7 @@ proc fill*(
     of pvMove:
       close()
       count = 0
+      used = 0
       lay(m.pixel(pts[k]))
       inc k
     of pvLine:
@@ -521,14 +538,20 @@ proc fill*(
         steps = q.stepCount
       if steps < 2:
         lay(q[3])
+      elif steps <= Few:
+        c.looks += steps + int(count > 0)
+        for i in 1 ..< steps:
+          lay(q.point(i, steps))
+        lay(q[3])
       else:
         # A contour that begins with a curve begins at the end of its first step.
         let done = if count == 0: 1 else: 0
         if done == 1:
           lay(q.point(1, steps))
-        c.stretch(w, q, steps, done, steps)
+        flush()
+        c.stretch(c.initWindow(place), q, steps, done, steps)
         tip = q[3]
-        last = c.corner(tip + place)
+        vertices[0] = tip + place
         inc count
       k += 3
     of pvClose:
