@@ -1,8 +1,10 @@
 ## Misspelling a proc in the README or adding a broken example under docs/ fails this test.
-## A nonzero exit, a fragment syntax error, and missing or stale index entries also fail it.
+## A nonzero exit, a fragment that does not compile, and missing or stale index entries
+## also fail it.
 ## Nonstandard fence lines, unfenced indented code, unclosed blocks, and a guide with no Nim
 ## example fail. Treating an indented list closer as an opener skipped the next Nim block.
-## A `nim fragment` block is checked for syntax. Full Nim blocks are compiled and run.
+## A `nim fragment` block is a whole program that is compiled and never run, so it may
+## name a file of the reader's. Full Nim blocks are compiled and run.
 ## Without the leading blank lines, the compiler reports the temporary file's line.
 
 import
@@ -89,12 +91,7 @@ proc startExample(example: Example, dir: string): Process =
     "--parallelBuild:1",
   ]
   if example.fragment:
-    let check = dir / "check.nim"
-    writeFile(
-      check,
-      "import std/macros\nstatic: discard parseStmt(staticRead(\"example.nim\"))\n",
-    )
-    args = @["check"] & args & @[check]
+    args = @["check"] & args & @[source]
   else:
     args = @["c", "-r"] & args & @[source]
   result = startProcess(
@@ -208,14 +205,17 @@ block compiler_line:
   let scratch = createTempDir("nimPDFio-line-", "")
   defer:
     removeDir(scratch)
-  let example = Example(page: "page.md", line: 12, code: "discard nosuch()\n")
-  let child = startExample(example, scratch)
-  defer:
-    child.close()
-  let output = child.outputStream.readAll()
-  let code = child.waitForExit()
-  doAssert code != 0 and "example.nim(13," in output,
-    "compiler line was not the page line:\n" & output
+  # A fragment is compiled too: one that is only parsed exits with 0 here.
+  for fragment in [false, true]:
+    let example =
+      Example(page: "page.md", line: 12, code: "discard nosuch()\n", fragment: fragment)
+    let child = startExample(example, scratch / $fragment)
+    defer:
+      child.close()
+    let output = child.outputStream.readAll()
+    let code = child.waitForExit()
+    doAssert code != 0 and "example.nim(13," in output,
+      "compiler line was not the page line, fragment " & $fragment & ":\n" & output
 
 block documentation:
   let started = epochTime()

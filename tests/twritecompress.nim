@@ -1,14 +1,14 @@
-## Page content is packed where that makes the file smaller. Before it was, the
-## first block failed with "page is not packed". Removing `packed.len > 0` wrote
+## Page content is packed where that makes the file smaller. Before it was,
+## everyPageUnpacks failed with "page is not packed". Removing `packed.len > 0` wrote
 ## empty streams at level 0; removing `+ FilterEntry.len` packed a page that the
 ## filter entry made larger; removing the whole size test packed noise; keeping
-## the unpacked page alive failed the last block. Ignoring decimal length
+## the unpacked page alive failed packedPageLeaves. Ignoring decimal length
 ## widths kept the one-byte saving in lengthDigits from packing. Capping
 ## compression at 7 made level 8 fail with the distinct-level fixture.
-## Asking for the longest stored result for a page failed pageAsksForOneBlock
-## with "page asked for 70016".
+## Asking for the longest stored result for a page failed packedPageLeaves
+## with "peak of 10371264 bytes for a page of 4600000".
 
-import std/[assertions, importutils, strutils]
+import std/[assertions, strutils]
 import nimPDFio
 import nimDeflate/[inflate, deflate]
 
@@ -58,6 +58,24 @@ proc written(pages: openArray[string], level: range[0 .. 9]): string =
     doc.addPage(Sheet, page)
   doc.finish()
   result = doc.take()
+
+when declared(getOccupiedMem):
+  proc addLargePage() =
+    var doc = initPdfDocument()
+    var page = repeat("12.5 40 m 90.25 41 l S\n", 200_000)
+    let size = page.len
+    let used = getOccupiedMem()
+    doc.addPage(Sheet, move(page))
+    doAssert getOccupiedMem() < used - size div 2, "unpacked page kept"
+    when declared(getMaxMem):
+      # The page, its packed form and one stored block. A second copy gives 2.2 times.
+      let peak = getMaxMem() - (used - size)
+      doAssert peak < size + size div 2,
+        "peak of " & $peak & " bytes for a page of " & $size
+
+  # First, on a fresh heap: the peak is that of the whole program.
+  block packedPageLeaves:
+    addLargePage()
 
 block everyPageUnpacks:
   for count in [1, 3000]:
@@ -125,32 +143,3 @@ block sameBytes:
   # Pinned, so that every platform must give these very bytes.
   let pinned = (pdf.len, adler32(pdf.bytesOf))
   doAssert pinned == (1364, 3538033225'u32), "other bytes: " & $pinned
-
-block pageAsksForOneBlock:
-  # A page reserves one stored block, not a second copy of its bytes.
-  privateAccess(PdfDocument)
-  const Bytes = 70_000
-  var doc = initPdfDocument()
-  doc.addPage(Sheet, newString(Bytes))
-  doAssert doc.packRoom[1] == min(Bytes, 65535) + 11,
-    "page asked for " & $doc.packRoom[1]
-  var drawn: Content
-  while drawn.bytes.len <= 65535:
-    drawn.line(0, 0, 1, 1, 1)
-  let drawnBytes = drawn.bytes.len
-  var fromContent = initPdfDocument()
-  fromContent.addPage(Sheet, drawn)
-  doAssert fromContent.packRoom[1] == min(drawnBytes, 65535) + 11,
-    "content page asked for " & $fromContent.packRoom[1]
-
-when declared(getOccupiedMem):
-  proc addLargePage() =
-    var doc = initPdfDocument()
-    var page = repeat("12.5 40 m 90.25 41 l S\n", 200_000)
-    let size = page.len
-    let used = getOccupiedMem()
-    doc.addPage(Sheet, move(page))
-    doAssert getOccupiedMem() < used - size div 2, "unpacked page kept"
-
-  block packedPageLeaves:
-    addLargePage()

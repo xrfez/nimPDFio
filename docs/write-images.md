@@ -39,12 +39,15 @@ let pdf = doc.take()
 `addJpeg` takes the bytes of a JPEG file and stores them unchanged, so the
 picture loses nothing and is not packed again. The handle does not carry the
 width or the height. Read them with `jpegInfo` of `nimPDFio/images/dct` before
-the bytes are given away:
+the bytes are given away. This example reads a file of yours, so the tests
+compile it and do not run it:
 
 ```nim fragment
+import nimPDFio
 import nimPDFio/images/dct
 
-let photo = readFile("photo.jpg")
+var doc = initPdfDocument()
+var photo = readFile("photo.jpg")
 let info = jpegInfo(photo.toOpenArrayByte(0, photo.high))
 let handle = doc.addJpeg(move(photo))
 ```

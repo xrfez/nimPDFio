@@ -30,7 +30,6 @@ type
     images: Table[ImageHandle, PdfRef]
     levels: seq[PageNode]
     compressionLevel: int
-    packRoom: array[2, int] # Room asked for the two streams packed last.
 
 proc pdfDate(date: DateTime): PdfDate =
   if not date.isInitialized:
@@ -160,34 +159,31 @@ proc pageResources(
     result["XObject"] = toPdf(pictures)
 
 func streamRoom(bytes: int, picture: bool): int =
-  ## Bytes set aside before packing. A page asks for one stored block, so a long
-  ## report does not reserve a second copy of every page. Pixels and a mask ask
-  ## for every stored block: growing would copy what is packed so far, and a
-  ## large picture that packs badly took twice the memory.
+  ## Bytes set aside for the packed form of `bytes` bytes. A page asks for one
+  ## stored block at most: it packs to a fraction, and a page longer than a block
+  ## would reserve a second copy of itself for nothing. Pixels and a mask ask for
+  ## the longest result, every block stored: they may pack badly, and a string
+  ## that grows holds its old bytes and its new ones at once.
   if picture:
     bytes + 5 * (bytes div 65535 + 1) + 6
   else:
     min(bytes, 65535) + 11
 
-proc noteRoom(d: var PdfDocument, room: int) =
-  d.packRoom[0] = d.packRoom[1]
-  d.packRoom[1] = room
-
 proc packedStream(
     dict: sink PdfDict, content: sink string, compressionLevel: int, picture: bool
-): tuple[obj: PdfObject, room: int] =
+): PdfObject =
   ## A stream of `content`, packed only where that makes the file smaller.
+  ## `picture` says that the content is pixels or a mask, not a page.
   var packed = ""
   if compressionLevel > 0:
-    result.room = streamRoom(content.len, picture)
-    packed = newStringOfCap(result.room)
+    packed = newStringOfCap(streamRoom(content.len, picture))
     packed.addDeflate(content.toOpenArrayByte(0, content.high), compressionLevel)
   if packed.len > 0 and
       packed.len + ($packed.len).len + FilterEntry.len < content.len + ($content.len).len:
     dict["Filter"] = toPdf(PdfName("FlateDecode"))
-    result.obj = toPdf(dict, packed)
+    result = toPdf(dict, packed)
   else:
-    result.obj = toPdf(dict, content)
+    result = toPdf(dict, content)
 
 proc register(d: var PdfDocument, picture: PdfRef): ImageHandle =
   result = nextImageHandle()
@@ -231,13 +227,12 @@ proc addImage*(
   checkPixels(width, height, channels, pixels.len, alpha.len)
   var dict = imageDict(width, height, channels)
   if alpha.len > 0:
-    let mask =
-      packedStream(imageDict(width, height, 1), alpha, d.compressionLevel, true)
-    d.noteRoom(mask.room)
-    dict["SMask"] = toPdf(d.writer.add(mask.obj))
-  let packed = packedStream(dict, pixels, d.compressionLevel, true)
-  d.noteRoom(packed.room)
-  result = d.register(d.writer.add(packed.obj))
+    let mask = packedStream(
+      imageDict(width, height, 1), alpha, d.compressionLevel, picture = true
+    )
+    dict["SMask"] = toPdf(d.writer.add(mask))
+  let packed = packedStream(dict, pixels, d.compressionLevel, picture = true)
+  result = d.register(d.writer.add(packed))
 
 proc writePage(
     d: var PdfDocument,
@@ -256,9 +251,8 @@ proc writePage(
   page["Type"] = toPdf(PdfName("Page"))
   page["MediaBox"] = toPdf(@[toPdf(0), toPdf(0), toPdf(size.width), toPdf(size.height)])
   page["Resources"] = toPdf(d.pageResources(used, states, images))
-  let packed = packedStream(PdfDict(), content, d.compressionLevel, false)
-  d.noteRoom(packed.room)
-  page["Contents"] = toPdf(d.writer.add(packed.obj))
+  let packed = packedStream(PdfDict(), content, d.compressionLevel, picture = false)
+  page["Contents"] = toPdf(d.writer.add(packed))
   let id = d.writer.reserve()
   page["Parent"] = toPdf(d.appendChild(0, id, 1))
   d.writer.put(id, toPdf(page))

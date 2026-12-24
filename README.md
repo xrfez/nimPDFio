@@ -13,7 +13,7 @@ layers, georeferenced maps, and page drawing.
 
 It needs Nim 2.4.2 or newer. Name it in your package's nimble file:
 
-```nim fragment
+```text
 requires "https://github.com/xrfez/nimPDFio >= 0.1.0"
 ```
 
