@@ -3,8 +3,9 @@
 ## the text is read back from the operators.
 ##
 ## The first byte is the width. A byte below 6 starts a run of another font, size or colour.
-## 255 takes the byte behind it as it is, 254 stands for a letter that no font here has, and
-## any other byte for a character of the `Alphabet`.
+## 255 takes the byte behind it as it is, 254 stands for a letter that no font here has, 253
+## for an acute accent written as a character of its own (U+0301), which only the font file
+## has, and any other byte for a character of the `Alphabet`.
 ##
 ## Build and run it with `nim fuzz fwritelayout`.
 ##
@@ -41,9 +42,13 @@ func isInk(r: Rune): bool =
 func isHyphen(r: Rune): bool =
   r.toUTF8 in ["-", "\u2010", "\u2013", "\u2014"]
 
+func isAccent(r: Rune): bool =
+  ## A mark that is written behind its letter: an accent, or a voicing mark of Japanese.
+  r.isCombining or r.toUTF8 in ["\u3099", "\u309A"]
+
 proc layoutFace*(): FontFace {.raises: [PdfError].} =
-  ## A font with the characters a, b, c, 1, blank, no-break space, hyphen, slash and two
-  ## dashes.
+  ## A font with the characters a, b, c, 1, blank, no-break space, hyphen, slash, two dashes
+  ## and the acute accent that is written behind its letter (U+0301).
   newFontFace(
     fontFile(
       triangleTables(
@@ -56,6 +61,7 @@ proc layoutFace*(): FontFace {.raises: [PdfError].} =
           (0x62, 1),
           (0x63, 7),
           (0xA0, 4),
+          (0x301, 10),
           (0x2013, 6),
           (0x2014, 8),
         ]
@@ -96,11 +102,14 @@ func paragraphs(runs: openArray[TextRun]): seq[seq[Letter]] =
 
 func endsAfterHyphen(p: seq[Letter], stop: int): bool =
   ## Whether a line may end at `stop` because a hyphen or dash stands before it: one between
-  ## two letters, or one that a soft hyphen follows.
+  ## two letters, or one that a soft hyphen follows. The letter before it may carry accents.
   result = false
   if p[stop - 1].r.isHyphen:
+    var letter = stop - 2
+    while letter >= 0 and p[letter].r.isAccent:
+      dec letter
     result =
-      p[stop].r == Soft or (stop >= 2 and p[stop - 2].r.isAlpha and p[stop].r.isAlpha)
+      p[stop].r == Soft or (letter >= 0 and p[letter].r.isAlpha and p[stop].r.isAlpha)
 
 func endsAtSoft(p: seq[Letter], first, stop: int): bool =
   ## Whether a line may end at `stop` because of a soft hyphen, which needs a word before it.
@@ -320,6 +329,8 @@ proc runsOf*(data: openArray[byte], face: FontFace): seq[TextRun] =
       result.add textRun("", face, 11)
     of 5:
       result.add textRun("", face, 20, grey(0.5))
+    of 253:
+      result[^1].text.add "\u0301"
     of 254:
       result[^1].text.add "\u05D0"
     of 255:
@@ -350,12 +361,14 @@ when isMainModule:
     import std/[os, syncio]
     let corpus = paramStr(1)
     createDir(corpus)
-    # Alphabet: 20 a, 21 b, 22 c, 23 blank, 26 hyphen, 30 soft hyphen, 35 LF. 1 is bold.
+    # Alphabet: 20 a, 21 b, 22 c, 23 blank, 26 hyphen, 30 soft hyphen, 35 LF. 1 is bold,
+    # 4 the font file, 253 an accent.
     for i, seed in [
       @[80'u8, 20, 21, 23, 20, 21, 1, 22, 26, 20, 21, 23, 22, 22],
       @[40'u8, 4, 20, 21, 30, 21, 5, 20, 23, 23, 21, 31, 22],
       @[60'u8, 20, 34, 35, 21, 35, 3, 27, 21, 27, 20, 33, 21],
-      @[200'u8, 19, 255, 0xC3, 255, 0xA9, 20, 254],
+      @[200'u8, 20, 255, 0xC3, 255, 0xA9, 21, 254],
+      @[120'u8, 4, 20, 253, 26, 21, 20, 23, 21, 253, 253, 26, 20, 5, 21, 26, 253, 20],
     ]:
       writeFile(corpus / ("layout-" & $i), seed)
   else:

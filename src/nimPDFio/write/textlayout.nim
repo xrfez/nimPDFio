@@ -7,7 +7,7 @@
 ## a zero-width space where a line may end. No letter is ever shrunk or cut.
 
 import std/[options, strutils]
-from std/unicode import Rune, `==`, fastRuneAt, isAlpha, runeOffset
+from std/unicode import Rune, `==`, fastRuneAt, isAlpha, isCombining, runeOffset
 import ../[content, objects, stdfonts]
 import ./fontface
 
@@ -57,7 +57,10 @@ type
 
   Splitter = object # What is known of the text so far, also from the runs before.
     atoms: seq[Atom]
-    before, last: Rune ## The two characters read last, 0 at the start of the text.
+    last: Rune ## The character read last, 0 at the start of the text.
+    before: Rune
+      ## The character before `last`. Where accents stand there, it is the one that carries
+      ## them: the `e` of an é that is written as `e` and U+0301.
 
 const
   Hair = 0.001 ## Points that text may pass the width by, since sums are rounded.
@@ -161,6 +164,11 @@ func isHyphen(r: Rune): bool =
   ## that never does, and the figure dash (U+2012) stands between digits.
   int(r) in [ord('-'), 0x2010, 0x2013, 0x2014]
 
+func isAccent(r: Rune): bool =
+  ## Whether the character is written behind a letter as a part of it: a combining
+  ## diacritical mark, as in an é of two characters, or a voicing mark of Japanese.
+  r.isCombining or int(r) in [0x3099, 0x309A]
+
 func addInk(s: var Splitter, run: TextRun, number, first, stop: int) =
   if stop > first:
     s.atoms.add Atom(
@@ -175,7 +183,8 @@ func breaksBefore(s: Splitter, r: Rune, kind: AtomKind): bool =
   ## Whether a line may break before the character because a hyphen or dash stands before
   ## it: only between two letters, as in `well-known`. So `19,-`, `10–12`, `2024-12-24` and
   ## `-5` stay whole, and so does a word with a character that no rule here names, such as
-  ## a no-break space. A soft hyphen behind a hyphen breaks there and shows no second one.
+  ## a no-break space. The letter before the hyphen may carry accents that are characters of
+  ## their own. A soft hyphen behind a hyphen breaks there and shows no second one.
   if not s.last.isHyphen:
     result = false
   elif kind == akHyphen:
@@ -218,7 +227,8 @@ func split(s: var Splitter, run: TextRun, number: int) =
     of akLineEnd:
       if not (s.last == Rune('\r') and r == Rune('\n')): # CR LF ends one line.
         s.atoms.add Atom(kind: akLineEnd, run: number)
-    s.before = s.last
+    if not s.last.isAccent: # An accent goes with the character before it.
+      s.before = s.last
     s.last = r
   s.addInk(run, number, inkStart, run.text.len)
 
@@ -311,9 +321,14 @@ proc wrapped*(runs: openArray[TextRun], width: float64): seq[TextLine] =
   ## - Inside a word a line breaks in three places only: after a hyphen or dash (`-`, U+2010,
   ##   U+2013, U+2014) between two letters, as in `well-known`; at a zero-width space
   ##   (U+200B); and at a soft hyphen (U+00AD), which shows a hyphen only there.
-  ## - So `19,-`, `10–12`, `2024-12-24` and `km/h` stay whole, and a web address breaks at
-  ##   no slash or dot. Put a zero-width space where such a word may break: wider than the
-  ##   line, it is refused.
+  ## - A letter may carry accents written behind it as characters of their own, as in file
+  ##   names from macOS: U+0300 to U+036F, the four smaller blocks of such marks, and the
+  ##   voicing marks of Japanese (U+3099, U+309A). Any other character beside the hyphen
+  ##   keeps the word whole: a digit, an apostrophe, a quote, a bracket, a joiner (U+200C,
+  ##   U+200D), a variation selector, an accent on the hyphen itself.
+  ## - So `19,-`, `10–12`, `2024-12-24`, `A4-size` and `km/h` stay whole, and a web address
+  ##   breaks at no slash or dot. Put a zero-width space where such a word may break, as in
+  ##   `"https://\u200Bexample.org/\u200Binvoice"`: wider than the line, it is refused.
   ## - A no-break space (U+00A0, U+202F, U+2007) is no blank, and a no-break hyphen (U+2011)
   ##   no hyphen: no line breaks at them, in a font that has them.
   ## - CR LF, CR, LF, U+2028 and U+2029 end a line. One at the end of the text is followed by
