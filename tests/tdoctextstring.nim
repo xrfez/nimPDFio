@@ -15,6 +15,8 @@
 ## and the year 0 did not. formatPdfDate writes the year 0, which parse refuses.
 ## Removing a mark an ISO date needs, or the length that a year
 ## such as 19100 needs behind it, breaks otherSpellings or invalidDates.
+## A date that ends before yearEnd's scan, such as 191, first raised IndexDefect
+## ("index out of bounds"). Removing the length check before that skipWhile brings it back.
 import std/[assertions, options, random, strutils, unicode]
 import nimPDFio/[limits, objects, textstring]
 import ./fuzz/fdoctext
@@ -312,6 +314,33 @@ block otherSpellings:
   # Fourteen digits are a date of 1910, whatever program wrote them.
   time.year = 1910
   doAssert parsePdfDate("19100315123045") == time
+
+block cutDates:
+  # Every prefix of each form: a date or PdfSyntaxError, never a Defect.
+  let forms = [
+    "191", "D:191", "191 ", "1910", "191 0", "D:1910", "  191", "\0D:191",
+    "D:191000315123045+01'00'", "D:19100 0315123045+01'00'",
+    "D:19100031512304 5+01'00'", "191000315123045", "19100 0315123045",
+    "D:20240229150607Z", "D:20240229150607+05'30'", "D:20240229150607+05:30",
+    "D:20240229150607+05", "D:20240229150607Z00'00'", "20240229150607",
+    "2024-03-15T12:30:45.999+01:00", "2024-03-15 12:30:45.999Z00'00'",
+    "2024-03-15T12:30:45+01:00", " D:2024-03-15T12:30", "2024-03",
+  ]
+  for form in forms:
+    for n in 0 .. form.len:
+      let text = form[0 ..< n]
+      try:
+        discard parsePdfDate(text)
+      except PdfSyntaxError:
+        discard
+      except Defect as error:
+        doAssert false,
+          "date " & text.escape & " raised " & $error.name & ": " & error.msg
+  doAssert parsePdfDate("1910") == PdfDate(year: 1910)
+  doAssert parsePdfDate("D:1910") == PdfDate(year: 1910)
+  for text in ["191", "D:191", "191 ", "191 0", "  191", "\0D:191"]:
+    doAssertRaises PdfSyntaxError:
+      discard parsePdfDate(text)
 
 block invalidDates:
   for value in [

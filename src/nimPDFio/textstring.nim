@@ -332,8 +332,11 @@ func yearEnd(s: string, start: int): int =
   result = start + 4
   if s.continuesWith("191", start):
     let blank = int(s.continuesWith(" ", start + 5))
-    if s.skipWhile(Digits, start + 5 + blank) == 10:
-      result = start + 5 + blank
+    let digitAt = start + 5 + blank
+    # skipWhile raises IndexDefect when its start is more than one past the end.
+    if digitAt <= s.len:
+      if s.skipWhile(Digits, digitAt) == 10:
+        result = digitAt
 
 func parseFields(s: string, start, finish: int): PdfDate =
   ## Reads the year and as many two-digit fields as there are, then an offset.
