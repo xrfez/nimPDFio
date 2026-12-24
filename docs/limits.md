@@ -5,11 +5,13 @@
 ### Read a file
 
 Each of these messages starts with `unsupported PDF feature: ` and comes with a
-`PdfUnsupportedError`, whose `feature` is the name.
+`PdfUnsupportedError`, whose `feature` is the name. For a protection that is not known the
+message starts with `unsupported PDF encryption: ` instead.
 
 | The message names | The file has | What helps |
 |---|---|---|
-| `encryption` | A protected file whose tables are lost, or an older lock that an update dropped. Protection by certificates is refused under the filter's name | Remove the protection with another program: `qpdf --password=... --decrypt in.pdf out.pdf`. |
+| `encryption` | A protected file whose tables are lost, or an older lock that an update dropped | For lost tables, remove the protection with another program: `qpdf --password=... --decrypt in.pdf out.pdf`. After a dropped lock the older texts stay unreadable in its output as well. |
+| `/Filter /Adobe.PubSec`, for example | Protection by certificates, or another kind that is not known | A program that holds the certificate can remove it. `qpdf --decrypt` refuses such a file. |
 | `cross-reference stream` or `object stream` | Compressed objects, and a damaged table that says where they are | Another program may mend it, such as `mutool clean in.pdf out.pdf`. |
 | `LZWDecode` | Data packed with LZW | Leave the stream out if possible, or repack it. |
 | such as `FooDecode` or `predictor 7` | A filter or predictor that this library does not know | The same. |

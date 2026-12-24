@@ -1887,11 +1887,11 @@ Opens a file from its bytes and takes ownership of them. Reads the header, the c
 
 A protected file opens with its user's or its owner's `password`, in UTF-8, and what is loaded from it is clear. These stay as stored, as a protected file never encrypts them: the `/Encrypt` dictionary and `/ID`, a cross-reference stream, the `/Contents` of a signature, and what the file says is clear, such as its metadata or a stream with the `Crypt` filter `Identity`. The empty password is tried as well; when only that one fits, `notes` says so. What the owner allows is not enforced.
 
-An `/Encrypt` that leads to no dictionary is noted, and the file is read as unprotected. An update that added `/Encrypt` is noted when an older trailer has none and its table stands before the newest. A linearized file is not that case: the table the chain names first stands before the one it leads to.
+An `/Encrypt` that leads to a value which is no dictionary, or to no object, is noted, and the file is read as unprotected. An update that added `/Encrypt` is noted: a table without it stands before the table whose `/Prev` names it. The two tables of a linearized file are no such update, as the named one stands behind.
 
 If these cannot be read or exceed a limit, the whole file is scanned for its objects and its trailer, and `notes` says so. The last object of a number counts, and an object that an update freed is there again. Up to 1,024 bytes may precede the header. Offsets in the file count from the header, while the `offset` of a `PdfSyntaxError` counts from the start of `data`. Raises the first error, a `PdfSyntaxError` or `PdfLimitError`, when the scan finds no object, and `PdfLimitError` for an object number above `maxObjects`. Raises `PdfUnsupportedError` for a damaged file that is protected or has cross-reference streams or object streams.
 
-For a protected file, raises `PdfPasswordError` when neither password fits, `PdfUnsupportedError` for a protection that is not known, whose `feature` names it, and for an `/Encrypt` that only an older trailer has, `PdfSyntaxError` for one that is too damaged to try a password, and `PdfLimitError` for more than `maxFilters` crypt filters.
+For a protected file, raises `PdfPasswordError` when neither password fits, `PdfUnsupportedError` for a protection that is not known, whose `feature` names it, and for an `/Encrypt` that only an older trailer has, `PdfSyntaxError` for one that is too damaged to try a password or that leads to an object which cannot be read, and `PdfLimitError` for more than `maxFilters` crypt filters.
 
 Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError.
 

@@ -525,7 +525,8 @@ block rebuilt:
 block protected:
   refused(PdfUnsupportedError, "encryption"):
     discard initPdfUpdate(openPdf(oldFile(Sized & "/Encrypt 5 0 R").text))
-  # `openPdf` lets no such file through, so the entry is put into the open one.
+  # A file opened with its password is refused as well. The entry is put into an open
+  # file here, which needs no sample of a protected one.
   privateAccess(PdfReader)
   var r = openPdf(oldFile().text)
   r.table.trailer["Encrypt"] = toPdf(Info)

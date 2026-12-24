@@ -465,10 +465,10 @@ proc readXref*(data: string, limits = PdfLimits()): XrefTable =
   ## it says. Also raises `PdfUnsupportedError`, as for an `/Encrypt` that only an older
   ## trailer has, and `PdfLimitError`, for which the entries of all streams together count
   ## against `maxObjects`, and their unpacked bytes against `maxDecodedStreamBytes`.
-  ## Notes `nkCryptAdded` when the newest trailer has `/Encrypt`, an older one has none, and
-  ## that older table stands before the newest: an update added the protection. A linearized
-  ## file is one writing, so it is not noted: the table the chain names first stands before
-  ## the one `/Prev` leads to.
+  ## Notes `nkCryptAdded` when the newest trailer has `/Encrypt` and a table without it stands
+  ## before the table whose `/Prev` names it, as an update stands behind what it updates: an
+  ## update added the protection. The two tables of a linearized file are one writing, the
+  ## named one behind the one that names it, so they are not noted, updated or not.
   result = XrefTable(base: findHeader(data))
   var next = filePosition(data, result.base, result.readStart(data, limits))
   result.start = next
@@ -480,7 +480,7 @@ proc readXref*(data: string, limits = PdfLimits()): XrefTable =
     let place = next
     let trailer = result.readSection(data, next, int32(2 * visited.len), limits)
     if not addedCrypt and visited.len > 0 and result.trailer.isProtected and
-        not trailer.isProtected and place < result.start:
+        not trailer.isProtected and place < visited[^1]:
       result.notes.add PdfNote(what: nkCryptAdded)
       addedCrypt = true
     visited.add next

@@ -549,9 +549,8 @@ block refusedByName:
 
 block unusableDictionary:
   let l = lockOf("aes256")
-  for value in ["5", "2 0 R", "4 0 R", "77 0 R", "9 0 R", "7 0 R"]:
-    # A number, a string, null, none at all, a circle, and one in an object stream.
-    let pdf = withStreamTable(
+  proc fileWith(value: string): string =
+    withStreamTable(
       [
         (2, "(two)"),
         (4, "null"),
@@ -561,31 +560,49 @@ block unusableDictionary:
       [7],
       "/Encrypt " & value & Id,
     )
-    var r = openPdf(pdf, password = "user")
+
+  # What the file says is no dictionary: a number, a string, null, none at all.
+  for (value, num) in {"5": 0, "2 0 R": 2, "4 0 R": 4, "77 0 R": 77}:
+    var r = openPdf(fileWith(value), password = "user")
     doAssert not r.isProtected, value
     doAssert r.load(at(2)) == toPdf("two"), value
-    let num =
-      if value == "5":
-        0
-      elif value == "2 0 R":
-        2
-      elif value == "4 0 R":
-        4
-      elif value == "77 0 R":
-        77
-      elif value == "9 0 R":
-        9
-      else:
-        7
-    doAssert note(nkCryptAbsent, num) in r.notes, value & ": " & $r.notes
-    if value == "9 0 R":
-      doAssert note(nkObjectUnreadable, num) in r.notes, value & ": " & $r.notes
+    doAssert r.notes == @[note(nkCryptAbsent, num)], value & ": " & $r.notes
+  # What cannot be read says nothing: a circle, and a dictionary in an object stream.
+  for (value, message) in {"9 0 R": "circle", "7 0 R": "object stream"}:
+    raises(PdfSyntaxError, message):
+      openPdf(fileWith(value), password = "user")
   var plain = openPdf(closed({2: "(two)"}, "/Encrypt null"))
   doAssert plain.load(at(2)) == toPdf("two")
   doAssert plain.notes.len == 0, $plain.notes
   let broken = encryptOf("aes256", ("/O <", "/O 5 /Ignore <"))
   raises(PdfSyntaxError, "/O is not a string"):
     openPdf(closed({DictNum: broken}, "/Encrypt 9 0 R" & Id), password = "user")
+
+block dictionaryNotAtItsPlace:
+  # A wrong entry for the /Encrypt dictionary never makes the file unprotected.
+  let l = lockOf("aes128")
+  let pdf = protected("aes128", {2: l.text(2, Title)})
+  for num in [DictNum, 2]:
+    # A classic table is corrected as in any file, and then the password counts.
+    let place = pdf.find($num & " 0 obj")
+    let entry = align($place, 10, '0') & " 00000 n"
+    doAssert pdf.count(entry) == 1
+    let moved = pdf.replace(entry, align($(place + 3), 10, '0') & " 00000 n")
+    var r = openPdf(moved, password = "user")
+    doAssert r.isProtected
+    doAssert r.load(at(2)) == toPdf(Title)
+    doAssert r.notes == @[note(nkRebuiltMisplaced)], $r.notes
+    doAssertRaises PdfPasswordError:
+      discard openPdf(moved, password = "wrong")
+  # No scan finds a dictionary without its header, and none is made of a table stream.
+  let streamed = withStreamTable(
+    [(2, l.text(2, Title)), (DictNum, sample("aes128").encrypt)],
+    [],
+    "/Encrypt 9 0 R" & Id,
+  )
+  for damaged in [pdf, streamed]:
+    raises(PdfSyntaxError, "expected"):
+      openPdf(damaged.replace("9 0 obj", "9 0 xbj"), password = "user")
 
 block manyCryptFilters:
   # Each could lead to one large object.
@@ -690,3 +707,14 @@ block newestTrailerDecides:
   var linear = openPdf(withTableBefore(early), password = "user")
   doAssert linear.load(at(2)) == toPdf(Title)
   doAssert linear.notes.len == 0, $linear.notes
+  # An update of that file names its first table, which had the lock from the start.
+  let front = early.rfind("xref\n", last = early.rfind("startxref") - 1)
+  var updated = openPdf(
+    closed(
+      {3: l.text(3, "new")}, entries, before = withTableBefore(early), prev = front
+    ),
+    password = "user",
+  )
+  doAssert updated.load(at(2)) == toPdf(Title)
+  doAssert updated.load(at(3)) == toPdf("new")
+  doAssert updated.notes.len == 0, $updated.notes

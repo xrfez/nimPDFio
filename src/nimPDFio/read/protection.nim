@@ -2,8 +2,8 @@
 ## never encrypts.
 ##
 ## `reader` needs this and so cannot be imported here. The procs that look something up in
-## the file are generic for that reason: `R` is `PdfReader`, with its `lookUp`, `limits` and
-## `addNote`.
+## the file are generic for that reason: `R` is `PdfReader`, with its `lookUp`, `findLock`,
+## `limits` and `addNote`.
 
 import std/[options, sequtils, sets]
 import ../[limits, objects, xref]
@@ -78,10 +78,11 @@ proc openProtection*[R](
 ): Option[Protection] =
   ## Opens a file whose trailer has these values for /Encrypt and /ID. Notes what was mended,
   ## with the number of the /Encrypt dictionary, and a password that was not needed. When
-  ## `encrypt` leads to no dictionary, notes that and returns none: the file is read as
-  ## unprotected. Raises like `initFileCipher`.
-  mixin addNote, limits, lookUp
-  let found = r.lookUp(encrypt)
+  ## `encrypt` leads to a value that is no dictionary, notes that and returns none: the file
+  ## is read as unprotected. Raises like `initFileCipher`, and `PdfSyntaxError` when
+  ## `encrypt` leads to an object that cannot be read.
+  mixin addNote, findLock, limits, lookUp
+  let found = r.findLock(encrypt)
   if found.value.kind == pkDict:
     var protection = Protection()
     if found.id.num > 0:
