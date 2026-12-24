@@ -8,7 +8,7 @@
 ## an empty array, one that starts with no name, a value of another kind, an unknown kind:
 ## `nothingOfUse`; the names passed on the way: `loops`; the limit, and the first name that does
 ## not count: `hops`. Of a colour profile: a stream and nothing else, and an array that ends
-## after the name: `profileOfNoUse`; an alternate that is a device space: `profileOfNoUse`;
+## after the name: `profileOfNoUse`; an alternate of a kind that can stand in: `profileOfNoUse`;
 ## `/N` behind a reference, and the word that the space is approximated: `profileParts`.
 
 import std/[assertions, random, sequtils, strutils]
@@ -95,7 +95,7 @@ block aliases:
   check("/S0", "/S0/S1/S1/DeviceRGB", "rgb, adjusted")
   check("/S0", "/S0/S1/S1/S2/S2[/DeviceCMYK]", "cmyk, adjusted")
   check("/S0", "/S0 8 0 R/S1 9 0 R", "gray, adjusted", ["/S1", "/DeviceGray"])
-  check("/S0", "/S0/S1/S1[/Lab<<>>]", "unsupported Lab")
+  check("/S0", "/S0/S1/S1[/Indexed 5]", "unsupported Indexed")
 
 block shortNames:
   for (name, expected) in {"/G": "gray", "/RGB": "rgb", "/CMYK": "cmyk"}:
@@ -105,12 +105,10 @@ block shortNames:
     # As a resource, the name is one like any other.
     check(name, name & "/DeviceRGB", "rgb")
     check(name, name & "[/DeviceCMYK]", "cmyk")
-    check(name, name & "[/Lab<<>>]", "unsupported Lab")
+    check(name, name & "[/Indexed 5]", "unsupported Indexed")
 
 block kindsNotRead:
-  for kind in [
-    "CalGray", "CalRGB", "Lab", "Indexed", "Separation", "DeviceN", "Pattern"
-  ]:
+  for kind in ["Indexed", "Separation", "DeviceN", "Pattern"]:
     checkEachWay("[/" & kind & " 5]", "unsupported " & kind)
   # Only a pattern needs nothing but its name, which no resource can take.
   checkEachWay("/Pattern", "unsupported Pattern")
@@ -250,10 +248,10 @@ block profileAlternate:
 
 block profileOfNoUse:
   const
-    NoSpace = "syntax: PDF colour profile has no usable /N and no device space instead"
+    NoSpace = "syntax: PDF colour profile has no usable /N and no usable /Alternate"
     NoStream = "syntax: PDF colour space /ICCBased has no stream"
   for alternate in [
-    "[/Lab<<>>]", "/Pattern", "[/Pattern/DeviceRGB]", "/S0", "[/ICCBased 8 0 R]",
+    "[/Indexed 5]", "/Pattern", "[/Pattern/DeviceRGB]", "/S0", "[/ICCBased 8 0 R]",
     "[/ICCBased 9 0 R]", "/S9",
   ]:
     check(
