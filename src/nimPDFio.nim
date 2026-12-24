@@ -5,7 +5,7 @@
 ## `openPdf` starts reading, `initPdfDocument` starts writing.
 
 import nimPDFio/[objects, serialize, filewriter, document, stdfonts, content]
-import nimPDFio/write/[fontface, image]
+import nimPDFio/write/[fontface, image, layer]
 import nimPDFio/[filters, limits, mapposition, reader]
 import nimPDFio/doc/[catalog, info, layers, mapread, pages, targets]
 
@@ -15,6 +15,7 @@ export content except addFaceName, takeBytes, faceGlyphs, FaceGlyph
 export stdfonts except checkSize, encodedBytes
 export fontface except characterOf, glyphs, parsed, rankedGlyphs
 export image.ImageHandle
+export layer.LayerHandle
 export limits except limitError, syntaxError
 export reader except addNote, keepSpace, memoryBytes, spaces
 export catalog, filters, info, layers, mapposition, mapread, pages, targets

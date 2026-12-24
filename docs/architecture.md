@@ -94,6 +94,7 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5 and SHA-2 from checks
 - `src/nimPDFio/write/fontobjects.nim` describes the letters used of a font file as PDF font objects.
 - `src/nimPDFio/stdfonts.nim` measures and encodes text for the 14 standard fonts.
 - `src/nimPDFio/write/image.nim` describes pictures as PDF image objects and names them by handles.
+- `src/nimPDFio/write/layer.nim` describes layers as optional content groups, names them by handles and orders their list.
 - `src/nimPDFio/content.nim` builds the drawing operators of a page.
 - `src/nimPDFio/document.nim` writes a document page by page.
 

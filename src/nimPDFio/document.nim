@@ -3,7 +3,7 @@
 import std/[algorithm, options, sequtils, strutils, tables, times, unicode]
 import ./[objects, filewriter, stdfonts, content, textstring]
 import ./images/png
-import ./write/[fontface, fontobjects, image]
+import ./write/[fontface, fontobjects, image, layer]
 import ./fonts/[encodings, glyphnames]
 import nimDeflate/deflate
 
@@ -38,6 +38,7 @@ type
     faces: OrderedTable[FontFace, RankUses] # Written by `finish`, in order of first use.
     states: Table[Opacity, PdfRef]
     images: Table[ImageHandle, PdfRef]
+    layers: DocumentLayers # Listed by `finish`.
     levels: seq[PageNode]
     compressionLevel: int
 
@@ -256,9 +257,23 @@ proc imageResources(d: PdfDocument, used: openArray[ImageHandle]): PdfDict =
       )
     result["Im" & $(i + 1)] = toPdf(id)
 
+proc layerResources(d: PdfDocument, used: openArray[LayerHandle]): PdfDict =
+  var entries = newSeqOfCap[(string, PdfObject)](used.len)
+  for i, handle in used:
+    let group = d.layers.group(handle)
+    if group.num == 0:
+      raise newException(
+        PdfValueError,
+        "PDF page draws on a layer that is not in this document: layer " & $(i + 1) &
+          " of the page",
+      )
+    entries.add ("L" & $(i + 1), toPdf(group))
+  result = initPdfDict(entries)
+
 proc pageResources(d: var PdfDocument, page: Content): PdfDict =
-  # First, since it can refuse the page and the others write objects.
+  # First, since these can refuse the page and the others write objects.
   let pictures = d.imageResources(page.images)
+  let layers = d.layerResources(page.layers)
   let fonts = d.fontResources(page)
   result = PdfDict()
   if fonts.len > 0:
@@ -278,6 +293,8 @@ proc pageResources(d: var PdfDocument, page: Content): PdfDict =
     result["ExtGState"] = toPdf(graphics)
   if pictures.len > 0:
     result["XObject"] = toPdf(pictures)
+  if layers.len > 0:
+    result["Properties"] = toPdf(layers)
 
 func streamRoom(bytes: int, picture: bool): int =
   ## Bytes set aside for the packed form of `bytes` bytes. A page asks for one
@@ -387,6 +404,33 @@ proc addPng*(
       info.width, info.height, image.channels, move(image.pixels), move(image.alpha)
     )
 
+proc addLayer*(
+    d: var PdfDocument,
+    name: string,
+    visible = true,
+    locked = false,
+    parent = LayerHandle(),
+): LayerHandle =
+  ## Writes a layer into the document at once and returns the handle that
+  ## `Content.layer` draws on it by. A viewer that lists layers shows them in the order
+  ## of adding, each below its `parent`, and lets its user switch them. A layer that no
+  ## page uses is listed too. `name` is UTF-8 in any language, may be empty, and need
+  ## not differ from other names.
+  ##
+  ## `visible` and `locked` say how the file opens: whether the layer shows, and whether
+  ## a viewer should keep its user from switching it.
+  ##
+  ## `parent` only sorts the list. A hidden parent does not hide the layers below it:
+  ## what they draw shows unless it is drawn inside the parent's `layer` block too.
+  ##
+  ## Raises `PdfValueError` before anything is written for a parent of another document,
+  ## a layer more than 64 levels deep in the list, and a name that is malformed UTF-8 or
+  ## holds U+001B. Adding a layer after `finish` is a programming error.
+  d.writer.requireOpen()
+  let layer = d.layers.initLayer(visible, locked, parent)
+  let group = d.writer.add(layerGroup(name))
+  result = d.layers.add(layer, group)
+
 proc writePage(
     d: var PdfDocument,
     size: PageSize,
@@ -414,7 +458,7 @@ proc addPage*(d: var PdfDocument, size: PageSize, content: sink string) =
   ## It is given unpacked: the document packs it at its compression level when
   ## that makes the file smaller.
   ## The page has no resources, so `content` can use only operators that need
-  ## none; text, opacity and pictures need a Content.
+  ## none; text, opacity, pictures and layers need a Content.
   ## The media box starts at (0, 0). Non-finite dimensions or dimensions outside
   ## 0.000001 to 1e12 points raise `PdfValueError`. Adding a page after
   ## `finish` is a programming error.
@@ -422,12 +466,12 @@ proc addPage*(d: var PdfDocument, size: PageSize, content: sink string) =
   d.writePage(size, content, Content())
 
 proc addPage*(d: var PdfDocument, size: PageSize, content: sink Content) =
-  ## Writes a page immediately with exactly the fonts, opacity pairs and pictures
-  ## used by `content`. Each resource is shared across pages in this document.
-  ## A picture that is not in this document raises `PdfValueError`.
+  ## Writes a page immediately with exactly the fonts, opacity pairs, pictures and
+  ## layers used by `content`. Each resource is shared across pages in this document.
+  ## A picture or layer that is not in this document raises `PdfValueError`.
   ## Of a font file the document notes the letters shown, and `finish` writes them.
   ## The content is packed at the document's compression level if the file shrinks.
-  ## Finish all `saved` blocks before calling or `PdfValueError` is raised.
+  ## Finish all `saved` and `layer` blocks before calling or `PdfValueError` is raised.
   ## The media box starts at (0, 0). Non-finite dimensions or dimensions outside
   ## 0.000001 to 1e12 points raise `PdfValueError`. Adding after `finish` is a
   ## programming error. A last use of `content` transfers its bytes to the writer.
@@ -469,7 +513,7 @@ proc writeFont(
 
 proc finish*(d: var PdfDocument) =
   ## Writes the font files that pages use, each once with only the letters shown, then the
-  ## remaining page tree, catalog, cross-reference table and trailer.
+  ## list of layers, the remaining page tree, catalog, cross-reference table and trailer.
   ## Raises `PdfValueError` for an empty document or an object offset exceeding
   ## ten digits. An offset error is final and the document cannot be completed.
   ## Only `take` may follow a successful call.
@@ -491,5 +535,9 @@ proc finish*(d: var PdfDocument) =
   var dict: PdfDict
   dict["Type"] = toPdf(PdfName("Catalog"))
   dict["Pages"] = toPdf(root.id)
+  if d.layers.len > 0:
+    # The order is an object of its own, so that its levels do not add to the catalog's.
+    let order = d.writer.add(d.layers.order)
+    dict["OCProperties"] = d.layers.properties(order)
   d.writer.put(catalog, toPdf(dict))
   d.writer.finish(catalog, d.info)

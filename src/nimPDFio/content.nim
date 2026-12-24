@@ -4,11 +4,12 @@
 ## for the scale and turn numbers of `transform` and `rotate`, which keep every digit.
 ## Invalid operands or drawing order raise `PdfValueError` without changing
 ## the path or content. The message names the number that was refused, and counts
-## dashes and polyline points from 1. Use `saved` around changes to the graphics state.
+## dashes and polyline points from 1. Use `saved` around changes to the graphics state,
+## and `layer` around what a viewer can show and hide.
 
 import std/[math, parseutils, strutils, tables]
 import ./[objects, stdfonts]
-import ./write/[fontface, image]
+import ./write/[fontface, image, layer]
 
 type
   Opacity* = object ## Fill and stroke alpha values from transparent (0) to opaque (1).
@@ -19,11 +20,17 @@ type
     # Copies of a Content share it.
 
   Mark = object # What a Content held at some moment, to go back to.
-    length, stateCount, imageCount, faceCount, glyphCount: int
+    length, stateCount, imageCount, layerCount, faceCount, glyphCount: int
     fonts: set[StandardFont]
 
-  Scope = object # An open `saved` block and what to restore if discarded.
+  ScopeKind = enum # The template that opened a block.
+    skSaved = "saved"
+    skLayer = "layer"
+
+  Scope = object # An open block and what to restore if discarded.
     id: ScopeId
+    kind: ScopeKind
+    inSaved: bool # Whether it is a `saved` block or stands in one.
     before: Mark
 
   Numbered[T] = object
@@ -38,8 +45,8 @@ type
       ## The place of the character among those that the font draws with this glyph.
 
   Content* = object
-    ## A page's uncompressed operators and the fonts, opacity pairs and pictures
-    ## they use.
+    ## A page's uncompressed operators and the fonts, opacity pairs, pictures and
+    ## layers they use.
     ## Assignment copies the drawing and any open blocks, but no font file.
     stream: string
     fonts: set[StandardFont]
@@ -47,7 +54,8 @@ type
     glyphs: Numbered[FaceGlyph]
     states: Numbered[Opacity]
     images: Numbered[ImageHandle]
-    open: seq[Scope] # The `saved` blocks not yet left, innermost last.
+    layers: Numbered[LayerHandle]
+    open: seq[Scope] # The blocks not yet left, innermost last.
 
   PdfPath* = object
     ## Reusable geometry. Start with `moveTo` or `rect` before drawing a segment.
@@ -93,23 +101,26 @@ func `==`*(a, b: Content): bool =
   ## Compares operators, resources and open scopes independently of cache layout.
   a.stream == b.stream and a.open.len == b.open.len and a.fonts == b.fonts and
     a.faces.items == b.faces.items and a.glyphs.items == b.glyphs.items and
-    a.states.items == b.states.items and a.images.items == b.images.items
+    a.states.items == b.states.items and a.images.items == b.images.items and
+    a.layers.items == b.layers.items
 
 func requireFinished(c: Content) =
   if c.open.len != 0:
     raise newException(
-      PdfValueError, "unfinished PDF graphics state: a saved block is still open"
+      PdfValueError,
+      "unfinished PDF graphics state: a " & $c.open[^1].kind & " block is still open",
     )
 
 func bytes*(c: Content): lent string {.inline.} =
   ## Borrows the uncompressed PDF content stream. Raises `PdfValueError`
-  ## inside a `saved` block, where the stream is incomplete.
+  ## inside a `saved` or `layer` block, where the stream is incomplete.
   c.requireFinished()
   c.stream
 
 proc takeBytes*(c: var Content): string =
   ## Moves the uncompressed PDF content stream out of `c` without a copy.
-  ## The resources it uses stay listed. Raises `PdfValueError` inside a `saved` block.
+  ## The resources it uses stay listed. Raises `PdfValueError` inside a `saved` or
+  ## `layer` block.
   c.requireFinished()
   result = move(c.stream)
 
@@ -143,6 +154,10 @@ func images*(c: Content): lent seq[ImageHandle] {.inline.} =
   ## Borrows the distinct pictures in order of first use, starting with Im1.
   c.images.items
 
+func layers*(c: Content): lent seq[LayerHandle] {.inline.} =
+  ## Borrows the distinct layers in order of first use, starting with L1.
+  c.layers.items
+
 proc numberOf[T](resources: var Numbered[T], item: T): int =
   result = resources.numbers.mgetOrPut(item, resources.items.len + 1)
   if result > resources.items.len:
@@ -162,7 +177,7 @@ template appendTo(dst: var string, body: untyped) =
     raise
 
 proc requireSaved(c: Content) =
-  if c.open.len == 0:
+  if c.open.len == 0 or not c.open[^1].inSaved:
     raise newException(PdfValueError, "change PDF graphics state inside saved")
 
 func mark(c: Content): Mark =
@@ -170,6 +185,7 @@ func mark(c: Content): Mark =
     length: c.stream.len,
     stateCount: c.states.items.len,
     imageCount: c.images.items.len,
+    layerCount: c.layers.items.len,
     faceCount: c.faces.items.len,
     glyphCount: c.glyphs.items.len,
     fonts: c.fonts,
@@ -181,25 +197,49 @@ proc rewind(c: var Content, before: Mark) =
   c.fonts = before.fonts
   c.states.shrink(before.stateCount)
   c.images.shrink(before.imageCount)
+  c.layers.shrink(before.layerCount)
   c.faces.shrink(before.faceCount)
   c.glyphs.shrink(before.glyphCount)
 
-proc enter(c: var Content): ScopeId =
+proc enter(c: var Content, kind: ScopeKind): ScopeId =
   result = ScopeId()
-  c.open.add Scope(id: result, before: c.mark)
+  let inSaved = kind == skSaved or (c.open.len > 0 and c.open[^1].inSaved)
+  c.open.add Scope(id: result, kind: kind, inSaved: inSaved, before: c.mark)
+
+proc enterSaved(c: var Content): ScopeId =
+  result = c.enter(skSaved)
   c.stream.add "q\n"
 
-proc leave(c: var Content, id: ScopeId, keep: bool) =
+proc enterLayer(c: var Content, handle: LayerHandle): ScopeId =
+  result = c.enter(skLayer)
+  c.stream.add "/OC /L"
+  c.stream.addInt(c.layers.numberOf(handle))
+  c.stream.add " BDC\n"
+
+proc leave(c: var Content, id: ScopeId, kind: ScopeKind, keep: bool) =
   if c.open.len == 0 or c.open[^1].id != id:
     raise newException(
       PdfValueError,
-      "the target of saved changed inside the block: it ended on another Content than it began on",
+      "the target of " & $kind &
+        " changed inside the block: it ended on another Content than it began on",
     )
   let scope = c.open.pop()
   if keep:
-    c.stream.add "Q\n"
+    c.stream.add(if kind == skSaved: "Q\n" else: "EMC\n")
   else:
     c.rewind(scope.before)
+
+template leaving(c: var Content, entered: ScopeId, kind: ScopeKind, body: untyped) =
+  # Runs the body of a block just entered, and leaves the block however that ends.
+  let id = entered
+  var keep = true
+  try:
+    body
+  except PdfValueError:
+    keep = false
+    raise
+  finally:
+    leave(c, id, kind, keep)
 
 template saved*(c: var Content, body: untyped) =
   ## Saves the current graphics state and restores it on leaving the block,
@@ -211,15 +251,23 @@ template saved*(c: var Content, body: untyped) =
   ## the original unfinished. A copy made inside the block has the same block
   ## open, so ending on the copy succeeds and leaves the original unfinished.
   ## The exit error takes precedence over an exception from the body.
-  let id = enter(c)
-  var keep = true
-  try:
-    body
-  except PdfValueError:
-    keep = false
-    raise
-  finally:
-    leave(c, id, keep)
+  leaving(c, enterSaved(c), skSaved, body)
+
+template layer*(c: var Content, handle: LayerHandle, body: untyped) =
+  ## Puts what the block draws on a layer of the document, from `addLayer`. In a block
+  ## within another it shows only while both layers do, whichever is the parent in the
+  ## list. The same layer may be used again, on any page and inside itself.
+  ##
+  ## The block only marks what is drawn and saves no graphics state. A colour, clip or
+  ## transform set in it stays in force behind it, up to the end of the `saved` block
+  ## around both, and takes effect while the layer is hidden too. Those calls need a
+  ## `saved` block here as elsewhere.
+  ##
+  ## The block is left, or discarded with all it drew, as `saved` is, and `c` is worked
+  ## out as there. The handle is checked by `addPage`, which knows the document.
+  ## A variable called `layer` hides this template: Nim then says that the block has no
+  ## type.
+  leaving(c, enterLayer(c, handle), skLayer, body)
 
 proc refuse(name: string, n, low, high: float64) {.noinline, noreturn.} =
   raise newException(

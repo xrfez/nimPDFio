@@ -10,6 +10,7 @@ For people and for coding agents. Start here, read the one page your task needs.
 | get the lines, areas and texts of a page, to draw it yourself | [guide/draw-a-page.md](guide/draw-a-page.md) |
 | write a multi-page table | [guide/write-a-table.md](guide/write-a-table.md) |
 | put pictures on a page | [guide/write-images.md](guide/write-images.md) |
+| write layers that a viewer can switch | [guide/write-layers.md](guide/write-layers.md) |
 | draw a plot: lines, shapes, colours, clipping | [guide/write-shapes.md](guide/write-shapes.md) |
 | write text in a TrueType font | [guide/write-text-in-a-font.md](guide/write-text-in-a-font.md) |
 | read the title, author, dates, language and version of a file | [guide/reading.md](guide/reading.md#what-a-file-says-about-itself) |

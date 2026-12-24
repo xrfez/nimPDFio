@@ -20,7 +20,7 @@ Fill and stroke alpha values from transparent (0) to opaque (1).
 Content = object
 ```
 
-A page's uncompressed operators and the fonts, opacity pairs and pictures they use. Assignment copies the drawing and any open blocks, but no font file.
+A page's uncompressed operators and the fonts, opacity pairs, pictures and layers they use. Assignment copies the drawing and any open blocks, but no font file.
 
 ### `PdfPath`
 
@@ -117,6 +117,14 @@ func images(c: Content): lent seq[ImageHandle]
 
 Raises nothing.
 
+### `layers`
+
+```text
+func layers(c: Content): lent seq[LayerHandle]
+```
+
+Raises nothing.
+
 ### `saved`
 
 ```text
@@ -124,6 +132,18 @@ template saved(c: var Content; body: untyped)
 ```
 
 Saves the current graphics state and restores it on leaving the block, however it is left. A `PdfValueError` leaving it discards the whole block. After `return`, `break` or any other exception, what was drawn stays. `c` is worked out on entering and on leaving, as in every call inside the block. Keep that expression on the same `Content` throughout. A target missing the matching open block raises `PdfValueError` and leaves the original unfinished. A copy made inside the block has the same block open, so ending on the copy succeeds and leaves the original unfinished. The exit error takes precedence over an exception from the body.
+
+### `layer`
+
+```text
+template layer(c: var Content; handle: LayerHandle; body: untyped)
+```
+
+Puts what the block draws on a layer of the document, from `addLayer`. In a block within another it shows only while both layers do, whichever is the parent in the list. The same layer may be used again, on any page and inside itself.
+
+The block only marks what is drawn and saves no graphics state. A colour, clip or transform set in it stays in force behind it, up to the end of the `saved` block around both, and takes effect while the layer is hidden too. Those calls need a `saved` block here as elsewhere.
+
+The block is left, or discarded with all it drew, as `saved` is, and `c` is worked out as there. The handle is checked by `addPage`, which knows the document. A variable called `layer` hides this template: Nim then says that the block has no type.
 
 ### `text`
 
@@ -1057,13 +1077,30 @@ Raises `PdfValueError` before anything is written when the bytes are no PNG file
 
 Raises: Exception, PdfLimitError, PdfUnsupportedError, PdfValueError, ValueError.
 
+### `addLayer`
+
+```text
+proc addLayer(d: var PdfDocument; name: string; visible = true; locked = false;
+              parent = LayerHandle()): LayerHandle
+```
+
+Writes a layer into the document at once and returns the handle that `Content.layer` draws on it by. A viewer that lists layers shows them in the order of adding, each below its `parent`, and lets its user switch them. A layer that no page uses is listed too. `name` is UTF-8 in any language, may be empty, and need not differ from other names.
+
+`visible` and `locked` say how the file opens: whether the layer shows, and whether a viewer should keep its user from switching it.
+
+`parent` only sorts the list. A hidden parent does not hide the layers below it: what they draw shows unless it is drawn inside the parent's `layer` block too.
+
+Raises `PdfValueError` before anything is written for a parent of another document, a layer more than 64 levels deep in the list, and a name that is malformed UTF-8 or holds U+001B. Adding a layer after `finish` is a programming error.
+
+Raises: Exception, PdfValueError, ValueError.
+
 ### `addPage`
 
 ```text
 proc addPage(d: var PdfDocument; size: PageSize; content: sink string)
 ```
 
-Writes a page and its content immediately. `content` holds PDF content operators such as `0 0 m 72 72 l S`, not text to show, and is not checked. It is given unpacked: the document packs it at its compression level when that makes the file smaller. The page has no resources, so `content` can use only operators that need none; text, opacity and pictures need a Content. The media box starts at (0, 0). Non-finite dimensions or dimensions outside 0.000001 to 1e12 points raise `PdfValueError`. Adding a page after `finish` is a programming error.
+Writes a page and its content immediately. `content` holds PDF content operators such as `0 0 m 72 72 l S`, not text to show, and is not checked. It is given unpacked: the document packs it at its compression level when that makes the file smaller. The page has no resources, so `content` can use only operators that need none; text, opacity, pictures and layers need a Content. The media box starts at (0, 0). Non-finite dimensions or dimensions outside 0.000001 to 1e12 points raise `PdfValueError`. Adding a page after `finish` is a programming error.
 
 Raises: Exception, KeyError, PdfValueError, ValueError.
 
@@ -1073,7 +1110,7 @@ Raises: Exception, KeyError, PdfValueError, ValueError.
 proc addPage(d: var PdfDocument; size: PageSize; content: sink Content)
 ```
 
-Writes a page immediately with exactly the fonts, opacity pairs and pictures used by `content`. Each resource is shared across pages in this document. A picture that is not in this document raises `PdfValueError`. Of a font file the document notes the letters shown, and `finish` writes them. The content is packed at the document's compression level if the file shrinks. Finish all `saved` blocks before calling or `PdfValueError` is raised. The media box starts at (0, 0). Non-finite dimensions or dimensions outside 0.000001 to 1e12 points raise `PdfValueError`. Adding after `finish` is a programming error. A last use of `content` transfers its bytes to the writer.
+Writes a page immediately with exactly the fonts, opacity pairs, pictures and layers used by `content`. Each resource is shared across pages in this document. A picture or layer that is not in this document raises `PdfValueError`. Of a font file the document notes the letters shown, and `finish` writes them. The content is packed at the document's compression level if the file shrinks. Finish all `saved` and `layer` blocks before calling or `PdfValueError` is raised. The media box starts at (0, 0). Non-finite dimensions or dimensions outside 0.000001 to 1e12 points raise `PdfValueError`. Adding after `finish` is a programming error. A last use of `content` transfers its bytes to the writer.
 
 Raises: Exception, KeyError, PdfValueError, ValueError.
 
@@ -1093,7 +1130,7 @@ Raises nothing.
 proc finish(d: var PdfDocument)
 ```
 
-Writes the font files that pages use, each once with only the letters shown, then the remaining page tree, catalog, cross-reference table and trailer. Raises `PdfValueError` for an empty document or an object offset exceeding ten digits. An offset error is final and the document cannot be completed. Only `take` may follow a successful call.
+Writes the font files that pages use, each once with only the letters shown, then the list of layers, the remaining page tree, catalog, cross-reference table and trailer. Raises `PdfValueError` for an empty document or an object offset exceeding ten digits. An offset error is final and the document cannot be completed. Only `take` may follow a successful call.
 
 Raises: Exception, PdfSyntaxError, PdfUnsupportedError, PdfValueError, ValueError.
 
@@ -2181,6 +2218,16 @@ ImageHandle = object
 ```
 
 Stands for one picture of one document, from `addJpeg`, `addPng` or `addImage`. A plain value to copy, compare and hand to other threads. The default value stands for no picture.
+
+## nimPDFio/write/layer
+
+### `LayerHandle`
+
+```text
+LayerHandle = object
+```
+
+Stands for one layer of one document, from `addLayer`. A plain value to copy, compare and hand to other threads. The default value stands for no layer.
 
 ## nimPDFio/xref
 
