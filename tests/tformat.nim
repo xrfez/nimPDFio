@@ -6,10 +6,12 @@ import std/[os, osproc, strutils]
 
 proc main*() =
   if findExe("nph").len == 0:
-    # CI installs nph on Linux only; one platform is enough for a check of the text.
-    doAssert defined(windows),
+    # CI installs nph on Linux only; x86-64 Linux is enough for a check of the text. nph 0.7.0 has
+    # no program for arm64 (contrib/devcontainer on a computer with an Apple processor).
+    doAssert not (defined(linux) and defined(amd64)),
       "nph is not installed (install nph 0.7.0 from " &
-        "https://github.com/arnetheduck/nph/releases/tag/v0.7.0)"
+        "https://github.com/arnetheduck/nph/releases/tag/v0.7.0, " &
+        "or run the tests in contrib/devcontainer, which has it)"
     echo "nph is not installed: formatting not checked here"
     return
   let root = currentSourcePath().parentDir.parentDir

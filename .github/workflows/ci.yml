@@ -96,3 +96,19 @@ jobs:
           if grep -l '^## Runs alone' tests/t*.nim >/dev/null 2>&1; then
             nim c -r --hints:off tests/tester.nim --no-display --only-timing --timeout:900
           fi
+
+  container:                           # contrib/devcontainer works for someone who just cloned this
+    if: ${{ !github.event.repository.private }}   # free on public repositories only
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t nimpdfio-dev contrib/devcontainer
+      # On a copy that belongs to the image's own user, as in an editor.
+      - name: Tests inside it
+        run: |
+          docker run -d --init --name dev nimpdfio-dev sleep infinity
+          docker exec -u 0 dev mkdir /work
+          docker cp "$GITHUB_WORKSPACE/." dev:/work
+          docker exec -u 0 dev chown -R dev:dev /work
+          docker exec -e CI=true -w /work dev bash -c "nim depsSync && nim test"

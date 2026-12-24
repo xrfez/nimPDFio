@@ -144,8 +144,12 @@ order, including a final call after `finish`.
 
 ## Tests and documentation
 
+To build nimPDFio and run its tests without installing Nim locally, use the
+[development container](contrib/devcontainer/README.md) with Docker or an
+editor that supports dev containers.
+
 The formatting test requires [nph 0.7.0](https://github.com/arnetheduck/nph) on
-your `PATH`; on Windows it is skipped when `nph` is missing.
+your `PATH`. Without `nph` it fails on x86-64 Linux and is skipped everywhere else.
 
 A fresh clone needs the Atlas tool (`atlas`) before `nim test`. Fetch the
 packages in `atlas.lock`, as CI does when that file lists any:
@@ -154,18 +158,12 @@ packages in `atlas.lock`, as CI does when that file lists any:
 atlas rep atlas.lock
 ```
 
-From the repository root, `nim test` without a name runs everything. Pass a
-test name to run that test alone. The following command runs the formatting
-test.
+From the repository root:
 
 ```sh
-nim test tformat
-```
-
-This command generates the HTML documentation in `htmldocs/`.
-
-```sh
-nim docs
+nim test          # everything
+nim test tformat  # one test, here the formatting
+nim docs          # the HTML documentation, into htmldocs/
 ```
 
 ## Licence
