@@ -23,12 +23,11 @@ program subtracts from it to move down the rows.
 import nimPDFio
 
 const
-  Letter = PageSize(width: 612, height: 792)
   Left = 48.0  # the table's left and right edges
-  Right = Letter.width - 48
+  Right = PageLetter.width - 48
   NumberRight = 270.0  # right edge of the first column
   SquareRight = Right - 12
-  Top = Letter.height - 52  # top of the shaded header
+  Top = PageLetter.height - 52  # top of the shaded header
   HeaderRule = Top - 26
   FirstRow = HeaderRule - 17  # baseline of the first row
   RowStep = 25.0  # from one baseline down to the next
@@ -68,7 +67,7 @@ proc writeSquares(path: string) =
       c.line(Left, y - 8, Right, y - 8, 0.5)
 
     c.rightText(Right, Footer, sfCourier, "Page " & $page & " of " & $PageCount)
-    report.addPage(Letter, c)
+    report.addPage(PageLetter, c)
     output.write(report.take())
     output.flushFile()
 

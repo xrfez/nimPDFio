@@ -18,7 +18,7 @@ let total = "1 234 µm"
 c.text(540 - font.textWidth(14, total), 660, font, 14, total) # Ends at x = 540.
 
 var doc = initPdfDocument()
-doc.addPage(PageSize(width: 612, height: 792), c)
+doc.addPage(PageLetter, c)
 doc.finish()
 writeFile("sizes.pdf", doc.take())
 ```

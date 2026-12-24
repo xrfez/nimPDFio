@@ -34,6 +34,8 @@
 ## glyphs of the further ranks in the font file (sharedGlyphAlone); taking back the glyphs of
 ## a discarded block (discardedSharedGlyph). Without the lookup of a rank that the document
 ## has, `finish` misses the object that an earlier letter reserved (fontObjects).
+## Page sizes had no names. Returning `size` unchanged from `landscape` failed lyingPageSizes;
+## A4 written as 595 by 842 points failed namedPageSizes.
 
 import std/[assertions, importutils, macros, strutils, times]
 from std/unicode import Rune, toUTF8
@@ -896,3 +898,30 @@ block fontPagesFromThreads:
     result = fileOf(pages, 1)
 
   doAssert drawn(threaded = true) == drawn(threaded = false)
+
+block namedPageSizes:
+  for (size, width, height) in [
+    (PageA0, 841.0, 1189.0),
+    (PageA1, 594.0, 841.0),
+    (PageA2, 420.0, 594.0),
+    (PageA3, 297.0, 420.0),
+    (PageA4, 210.0, 297.0),
+    (PageA5, 148.0, 210.0),
+    (PageA6, 105.0, 148.0),
+    (PageB4, 250.0, 353.0),
+    (PageB5, 176.0, 250.0),
+    (PageLetter, 215.9, 279.4),
+    (PageLegal, 215.9, 355.6),
+    (PageTabloid, 279.4, 431.8),
+  ]:
+    doAssert abs(size.width / 72 * 25.4 - width) < 1e-9 and
+      abs(size.height / 72 * 25.4 - height) < 1e-9, $size
+
+block lyingPageSizes:
+  const Lying = landscape(PageA4)
+  doAssert Lying == PageSize(width: PageA4.height, height: PageA4.width)
+  doAssert landscape(Lying) == Lying
+  doAssert landscape(PageSize(width: 5, height: 5)) == PageSize(width: 5, height: 5)
+  # A side that is no number must still reach `addPage`, which refuses it.
+  let odd = landscape(PageSize(width: NaN, height: 5))
+  doAssert odd.width != odd.width and odd.height == 5

@@ -21,7 +21,7 @@ c.saved:
     c.polyline([(-5.0, 10.0), (80.0, 90.0), (205.0, 40.0)])
   c.stroke(frame)
 var doc = initPdfDocument()
-doc.addPage(PageSize(width: 612, height: 792), c)
+doc.addPage(PageLetter, c)
 doc.finish()
 let pdf = doc.take()
 ```

@@ -19,8 +19,8 @@ no file. It prints the size of every page as a viewer shows it:
 import nimPDFio
 
 var made = initPdfDocument(title = "Report")
-made.addPage(PageSize(width: 612, height: 792), "")
-made.addPage(PageSize(width: 842, height: 595), "")
+made.addPage(PageLetter, "")
+made.addPage(landscape(PageA4), "")
 made.finish()
 
 var r = openPdf(made.take())
@@ -65,7 +65,7 @@ This example, too, makes its page in memory:
 import nimPDFio
 
 var made = initPdfDocument(title = "Report")
-made.addPage(PageSize(width: 612, height: 792), "")
+made.addPage(PageLetter, "")
 made.finish()
 
 var r = openPdf(made.take())
