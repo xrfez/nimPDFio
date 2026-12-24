@@ -356,8 +356,8 @@ proc decodeStencil*(
     raw: sink RawImage, decode: openArray[float64], maxPixels: Natural
 ): DecodedImage =
   ## Returns an image mask as `alpha` alone: where to paint with the current colour. That is
-  ## where the samples are 0, or where they are 1 when `decode` starts with a number above
-  ## 0.5. The rest of `decode` does not count. When its first number is not finite, it is not
+  ## where the samples are 0, or where they are 1 when `decode` starts with 0.9 or more, as
+  ## Poppler has it. The rest of `decode` does not count. When its first number is not finite, it is not
   ## used and `mends` tells it.
   ##
   ## Raises `PdfValueError` when `raw` has more than one component of one bit, a side of it is
@@ -371,7 +371,7 @@ proc decodeStencil*(
   let used = decode.isUsable(1)
   if decode.len > 0 and not used:
     mends.incl imDecode
-  let painted = byte(used and decode[0] > 0.5)
+  let painted = byte(used and decode[0] >= 0.9)
   result = DecodedImage(
     width: raw.width,
     height: raw.height,

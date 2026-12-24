@@ -211,9 +211,10 @@ block indexed:
 
 block stencils:
   # The samples are 0, 1, 0 and 1.
-  for decode in [@[], @[0.0, 1], @[0.3, 0.7], @[0.5], @[0.0]]: # M half tones for .3 .7
+  for decode in [@[], @[0.0, 1], @[0.3, 0.7], @[0.6, 0.4], @[0.89], @[0.0]]:
+    # M half tones for .3 .7 and .6 .4
     stencil(decode).check("", "FF 00 FF 00")
-  for decode in [@[1.0, 0], @[1.0], @[1.0, 1], @[0.6, 0.4], @[1.0, NaN]]:
+  for decode in [@[1.0, 0], @[1.0], @[1.0, 1], @[0.9, 0.1], @[1.0, NaN]]:
     stencil(decode).check("", "00 FF 00 FF") # M all painted for [1 1]
   stencil([NaN, 0]).check("", "FF 00 FF 00", {imDecode})
   stencil([Inf]).check("", "FF 00 FF 00", {imDecode})
