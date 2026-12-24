@@ -2,10 +2,7 @@
 ## range and valid UTF-8, or a `PdfError`, and that a map is sound only when it holds
 ## `begincmap` and `endcmap`.
 ##
-## Build with Clang, --noMain:on, --panics:on, -d:noSignalHandler, -d:useMalloc,
-## and -fsanitize=fuzzer,address,undefined in both --passC and --passL.
-## For seed generation, use a normal Nim C build with -d:fuzzSeeds.
-## Run the seed generator with a corpus directory.
+## Build and run it with `nim fuzz fcmap`.
 
 import std/[assertions, options, unicode]
 import nimPDFio/fonts/cmap

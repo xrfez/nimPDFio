@@ -6,10 +6,7 @@
 ## the depth, the interlacing, width, height and the lengths of palette and tRNS,
 ## then those two and the filtered rows, which are packed here.
 ##
-## Build with Clang, --noMain:on, --panics:on, -d:noSignalHandler, -d:useMalloc,
-## and -fsanitize=fuzzer,address,undefined in both --passC and --passL.
-## For seed generation, use a normal Nim C build with -d:fuzzSeeds.
-## Run the seed generator with a corpus directory.
+## Build and run it with `nim fuzz fpng`.
 
 import std/[assertions, strutils]
 import nimPDFio

@@ -4,10 +4,7 @@
 ## dictionary is the function; `n 0 R` stands for the object at place n, counted from 1. A
 ## dictionary with /Length is a stream.
 ##
-## Build with Clang, --noMain:on, --panics:on, -d:noSignalHandler, -d:useMalloc,
-## and -fsanitize=fuzzer,address,undefined in both --passC and --passL.
-## For seed generation, use a normal Nim C build with -d:fuzzSeeds.
-## Run the seed generator with a corpus directory.
+## Build and run it with `nim fuzz fpaintfunction`.
 
 import std/[assertions, math]
 import nimPDFio/[limits, objects, parser]

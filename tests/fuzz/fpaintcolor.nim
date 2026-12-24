@@ -3,10 +3,7 @@
 ## The input is read from its start as the parts of a colour space, then as the numbers and the
 ## bytes of colours. Past its end every byte is 0.
 ##
-## Build with Clang, --noMain:on, --panics:on, -d:noSignalHandler, -d:useMalloc,
-## and -fsanitize=fuzzer,address,undefined in both --passC and --passL.
-## For seed generation, use a normal Nim C build with -d:fuzzSeeds.
-## Run the seed generator with a corpus directory.
+## Build and run it with `nim fuzz fpaintcolor`.
 
 import std/assertions
 import nimPDFio/[limits, objects, parser]

@@ -1,9 +1,6 @@
 ## Checks that every glyph name gives valid UTF-8, and that empty text is marked unknown.
 ##
-## Build with Clang, --noMain:on, --panics:on, -d:noSignalHandler, -d:useMalloc,
-## and -fsanitize=fuzzer,address,undefined in both --passC and --passL.
-## For seed generation, use a normal Nim C build with -d:fuzzSeeds.
-## Run the seed generator with a corpus directory.
+## Build and run it with `nim fuzz fglyphname`.
 
 import std/[assertions, unicode]
 import nimPDFio/fonts/glyphnames

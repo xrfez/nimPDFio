@@ -1,9 +1,6 @@
 ## Checks PDF text string and PDF date round trips on arbitrary input.
 ##
-## Build with Clang, --noMain:on, --panics:on, -d:noSignalHandler, -d:useMalloc,
-## and -fsanitize=fuzzer,address,undefined in both --passC and --passL.
-## For seed generation, use a normal Nim C build with -d:fuzzSeeds.
-## Run the seed generator with a corpus directory.
+## Build and run it with `nim fuzz fdoctext`.
 
 import std/[assertions, sequtils, unicode]
 import nimPDFio/[limits, objects, textstring]
