@@ -59,6 +59,7 @@ const Sides = [
   ("nimPDFio/paint/", Reading),
   ("nimPDFio/text/", Reading),
   ("nimPDFio/edit/", Edit),
+  ("nimPDFio/crypto/chain", Optional),
   ("nimPDFio/crypto/pubkey", Optional),
   ("nimPDFio/crypto/x509", Optional),
 ]

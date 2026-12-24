@@ -40,6 +40,8 @@
 ## Raw pages have no resources. qpdf and the blue ticket check that page.
 ## Six certificates, beside what openssl says of them: each fact that is compared failed when
 ## the reader gave another one, such as a path one longer or a key usage beside the right one.
+## Signers that openssl believes or not: it caught names compared by their bytes, only the first
+## issuer of a name tried, and each date, right, hash and key that was not looked at.
 ## Not asking a program what it is fails with another one first in PATH: Xpdf's
 ## pdftotext, or a qpdf that only exits 99. Not asking fontconfig fails with a
 ## FONTCONFIG_FILE that has DejaVu and no URW fonts: ZapfDingbats is blank in
@@ -53,10 +55,10 @@ import
   ]
 from std/unicode import Rune, runes, `$`, `==`
 import nimPDFio
-import nimPDFio/crypto/[cms, x509]
+import nimPDFio/crypto/[chain, cms, x509]
 import nimPDFio/images/jbig2
 import nimPDFio/fonts/[cff, cffsubset, sfnt]
-import ./fuzz/[ffontsfnt, fpng]
+import ./fuzz/[ffontsfnt, fpng, fsignchain]
 import ./makex509 except name
 from ./timagejbig2generic import jbig2Page
 from ./fuzz/ffontcff import cffFont
@@ -955,6 +957,108 @@ proc checkLayers(dir: string, programs: Table[string, string]) =
         )
         picture.pixel(10, 10, [0, 0, 255])
 
+proc checkTrust(openssl, dir: string) =
+  ## Whether openssl believes a signer exactly when `findTrust` has no doubt.
+  const
+    Now = 1_800_000_000 # In January 2027.
+    Listed = "-partial_chain" # A listed certificate that is no root ends the way too.
+    Strong = "-auth_level 2" # Refuses weak hashes and keys.
+    Mail = "-purpose smimesign"
+    Long = "link0 link1 link2 link3 link4 link5 link6 link7"
+  let path = dir / "chain-"
+
+  proc write(name: string, certificates: seq[string]) =
+    var pem = ""
+    for der in certificates:
+      pem.add "-----BEGIN CERTIFICATE-----\n" & encodeMime(der) &
+        "\n-----END CERTIFICATE-----\n"
+    writeFile(path & name, pem)
+
+  proc compare(signer, others, trusted: string, options = "", at = Now) =
+    proc named(names: string): seq[string] =
+      for name in names.splitWhitespace:
+        result.add Certificates[name]
+
+    let found =
+      findTrust(Certificates[signer], others.named, trusted.named, fromUnix(at))
+    write("signer", signer.named)
+    write("trusted", trusted.named)
+    var command = @[
+      openssl,
+      "verify",
+      "-no-CApath",
+      "-no-CAstore",
+      "-attime",
+      $at,
+      "-CAfile",
+      path & "trusted",
+    ]
+    command.add options.splitWhitespace
+    if others.len > 0:
+      write("others", others.named)
+      command.add ["-untrusted", path & "others"]
+    command.add path & "signer"
+    let (output, status) = execCmdEx(quoteShellCommand(command))
+    doAssert (status == 0) == (found.doubts == {}),
+      signer & " | " & others & " | " & trusted & ": " & $found.doubts & "\n" & output
+
+  # The way.
+  compare("signer", "mid", "root")
+  compare("signerTwo", "two one", "root")
+  compare("signerTwo", "one two", "root")
+  compare("signerTwo", "loopA one midTwin two mid", "rootTwin root")
+  compare("signerTwo", "two", "root")
+  compare("signerLoop", "loopA loopB loopC", "root")
+  # openssl tries one issuer of a name alone, so the one that leads out stands first.
+  compare("signerLoop", "loopOut loopA loopB loopC", "root")
+  compare("signerLong", Long, "root")
+  compare("lone", "", "lone")
+  compare("lone", "", "root")
+  compare("signer", "mid", "signer", Listed)
+  compare("signer", "", "mid", Listed)
+  compare("signer", "midTwin", "root")
+  compare("signer", "midExpired mid", "root")
+  # Names.
+  for signer in ["Printable", "Bmp", "Teletex", "Upper", "Blanks", "OtherName"]:
+    compare("signer" & signer, "mid", "root")
+  compare("signerInnerBlanks", "one", "root")
+  # Dates. In the last second openssl calls a certificate expired already.
+  for at in [Now - 1, Now, Now + 999, Now + 1001]:
+    compare("signerShort", "mid", "root", at = at)
+    compare("signer", "midShort", "root", at = at)
+    compare("signer", "mid", "rootShort", at = at)
+  compare("signerBackwards", "mid", "root")
+  # Rights.
+  for mid in [
+    "midNoBasic", "midOldVersion", "midNotCa", "midNoSign", "midNoUsage", "midCritical"
+  ]:
+    compare("signer", mid, "root")
+  for root in [
+    "rootOldVersion", "rootNoBasic", "rootNotCa", "rootNoSign", "rootLast",
+    "rootCritical", "rootExpired",
+  ]:
+    compare("signer", "mid", root)
+  compare("signerInnerBlanks", "oneLast", "root")
+  compare("signerTwo", "two oneLast", "root")
+  compare("signerOneSelf", "oneSelf oneLast", "root")
+  compare("signerUnderSelf", "twoUnderSelf oneSelf oneLast", "root")
+  for signer in ["Critical", "Uncritical", "Damaged"]:
+    compare("signer" & signer, "mid", "root")
+  for signer in [
+    "KeyEncipherment", "NonRepudiation", "DigitalSignature", "CertSign", "NoUsage",
+    "Email", "Code", "Server", "ServerEmail",
+  ]:
+    compare("signer" & signer, "mid", "root", Mail)
+  # Hashes and keys.
+  for signer in ["Sha256", "Sha384", "Sha512", "Pss", "Sha1", "Md5"]:
+    compare("signer" & signer, "", "rsaRoot", Strong)
+  compare("signer", "midSha1", "rsaRoot", Strong)
+  compare("signer", "midMd5", "rsaRoot", Strong)
+  compare("signerSha256", "", "rsaRootSha1", Strong)
+  compare("signerSha256", "", "rsaRootMd5", Strong)
+  compare("signer2048", "mid", "root", Strong)
+  compare("signerBy1024", "mid1024", "root", Strong)
+
 proc checkDocuments() =
   let dir = createTempDir("pdf-", "")
   defer:
@@ -967,6 +1071,7 @@ proc checkDocuments() =
   let programs = findPrograms()
   if programs["openssl"].len > 0:
     checkCertificates(programs["openssl"], dir)
+    checkTrust(programs["openssl"], dir)
   checkNamedSigns(dir, programs)
   checkLayers(dir, programs)
   checkFonts(dir, programs)
