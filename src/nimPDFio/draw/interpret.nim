@@ -1,5 +1,5 @@
 ## Reads what a page draws: runs the operators of its content and of the forms in it, and
-## lists the lines, areas and texts they paint, each with the layers that show it.
+## lists the lines, areas, texts and images they paint, each with the layers that show it.
 
 include ../buildmode
 
@@ -141,13 +141,27 @@ proc drawForm(
     result = not form.faulty
 
 proc placeObject(
-    p: var Interpreter, r: var PdfReader, layers: PdfLayers, res: var Resources
+    p: var Interpreter,
+    r: var PdfReader,
+    layers: PdfLayers,
+    placed: var PlacedObject,
+    res: var Resources,
 ): bool =
-  ## Carries out `Do` for the name in `p.name`.
-  let placed = res.placed(r, p.name)
+  ## Carries out `Do` with the resource it names.
   case placed.kind
   of xkImage:
-    p.painter.tell(dfImage)
+    if p.painter.state.matrix.inverse.isSome:
+      if placed.image.isSome:
+        let rule =
+          if placed.mark.value.kind == pkNull:
+            Always
+          else:
+            p.ruleOf(r, layers, placed.mark)
+        p.painter.marks.open(p.painter.builder, rule)
+        p.painter.addImage(placed.image.get)
+        discard p.painter.marks.close()
+      else:
+        p.painter.tell(dfImage)
     result = true
   of xkForm:
     result = p.drawForm(r, layers, placed.id, res)
@@ -310,7 +324,8 @@ proc perform(
     if result:
       p.painter.tell(dfShading)
   of op"Do":
-    result = s.readName(1, p.name) and p.placeObject(r, layers, res)
+    result =
+      s.readName(1, p.name) and p.placeObject(r, layers, res.placed(r, p.name), res)
   of op"BI":
     p.section.inImage = true
   of op"ID":
@@ -431,8 +446,9 @@ proc pageResources(
     forms.share(page.resourcesId, result)
 
 proc drawList*(r: var PdfReader, page: PdfPage, layers = PdfLayers()): PageDrawing =
-  ## Lists the lines, areas and texts of a page in the order they are painted, with those
-  ## of the forms it draws. `page` must come from the same reader.
+  ## Lists the lines, areas, texts and image placements of a page in paint order,
+  ## including those of its forms. Image stream data stays in the file.
+  ## `page` must come from the same reader.
   ##
   ## `layers` says which layer each `LayerId` in the rules of the list means. Read them
   ## once with `layers(r)` and pass them for all pages of the file. `list.shown` then

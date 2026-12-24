@@ -181,13 +181,15 @@ block formsOfLayers:
     let want =
       [on[0] and on[1], on[0] and on[1] and on[2], on[0], on[0] and on[2], true, true]
     doAssert d.seen(on) == toSeq(0 .. 5).filterIt(want[it]).join(""), $on
-  # An image is left out as a whole, whatever its layer is.
+  # An image's own layer applies only to that image.
   var r = open(
     ["/P Do" & L],
     "<</XObject<</P 11 0 R>>>>",
     ["<</Subtype/Image/OC 8 0 R/Length 0>>stream\n\nendstream"],
   )
-  doAssert r.draw.told == "1 images"
+  let im = r.draw
+  doAssert im.told == ""
+  doAssert im.seen(true) == "01" and im.seen(false) == "1"
 
 block rulesInCircles:
   var r = open(

@@ -218,9 +218,8 @@ block passedOver:
   for content in [
     "BT /F1 9 Tf 1 0 0 1 5 5 Tm (a\\)b(c) S \\\\) Tj [(d]) -20 <65>] TJ (e) ' 1 2 (f) \" ET",
     "0.5 Tc 1 Tw 90 Tz 9 TL 1 Tr 2 Ts 1 2 Td 1 2 TD T* /Perceptual ri 1 i",
-    "/S0 sh /Picture Do /Drawing Do",
-    "/OC /L0 BDC /Span <</A[1<</B(>>)>>]>> BDC EMC EMC", "/T MP /T /P DP /T BMC EMC",
-    "BX what 1 2 ever EX", "% 9 9 m 5 5 l S\n",
+    "/S0 sh /Drawing Do", "/OC /L0 BDC /Span <</A[1<</B(>>)>>]>> BDC EMC EMC",
+    "/T MP /T /P DP /T BMC EMC", "BX what 1 2 ever EX", "% 9 9 m 5 5 l S\n",
     "BI /W 2 /H 1 /CS /G /BPC 8 ID \x01\x02 EI",
     "BI /W 9 ID S EI\x01 S EI \xFF 1 1 m 2 2 l S\nEI", "BI /F /AHx ID 0102>EI",
     "BI ID xEI 9 9 m 8 8 l S\nEI",
@@ -235,7 +234,7 @@ block toldOnce:
   const Line = " 0 G 1 2 m 3 4 l S "
   for (content, notes) in [
     ("BT (a) Tj [(b) 5] TJ (c) ' 1 2 (d) \" 5 5 Td ET", "4 text"),
-    ("/Picture Do /Picture Do BI ID x EI", "3 images"),
+    ("/Picture Do /Picture Do BI ID x EI", "1 images"),
     ("/Drawing Do", ""),
     ("0 0 5 5 re W n 0 0 5 5 re W* f", ""),
     ("/S0 sh /S0 sh", "2 shadings"),
@@ -259,7 +258,10 @@ block toldOnce:
     doAssert missing(content) == notes, content & " gave " & missing(content)
     # The rest of the page is drawn all the same.
     if "\x01" notin content:
-      doAssert drawn([content & Line]).text[^1].endsWith(": 1 2 m 3 4 l"), content
+      let list = drawn([content & Line]).list
+      let last = list.items[^1]
+      doAssert last.kind == dkStroke and list.text(PathId(last.data)) == "1 2 m 3 4 l",
+        content
 
 block damagedOperators:
   const

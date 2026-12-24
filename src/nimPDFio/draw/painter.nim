@@ -623,7 +623,39 @@ proc addText*(
     )
   )
 
-# Forms
+# Images and forms
+
+func imageBounds(m: Matrix): Box =
+  ## Bound the transformed unit square in the range of the list's page coordinates.
+  func edge(x: float64): float32 =
+    float32(clamp(x, -MaxCoordinate.float64, MaxCoordinate.float64))
+
+  Box(
+    x0: edge(m[4] + min(0.0, m[0]) + min(0.0, m[2])),
+    y0: edge(m[5] + min(0.0, m[1]) + min(0.0, m[3])),
+    x1: edge(m[4] + max(0.0, m[0]) + max(0.0, m[2])),
+    y1: edge(m[5] + max(0.0, m[1]) + max(0.0, m[3])),
+  )
+
+proc addImage*(p: var Painter, image: DrawImage) =
+  ## Place an image with the current clip, visibility, and invertible transform.
+  let m = p.state.matrix
+  let source = p.builder.addSource(image)
+  p.builder.addItem(
+    DrawItem(
+      kind: dkImage,
+      box: m.imageBounds,
+      alpha: p.state.fillAlpha,
+      vis: p.marks.current,
+      clip: p.state.clip,
+      paint:
+        if image.isStencil and not p.state.fill.patterned:
+          p.paintOf(p.state.fill)
+        else:
+          Unset,
+      data: p.builder.addImage(ImagePlace(image: source, m: m)),
+    )
+  )
 
 proc clipTo*(p: var Painter, box: PdfBox) =
   ## Clips with a rectangle in the units in force, however it lies on the page. No path

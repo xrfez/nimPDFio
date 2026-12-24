@@ -1,4 +1,4 @@
-# The lines, areas and texts of a page
+# The lines, areas, texts and images of a page
 
 `drawList` in `nimPDFio/draw/interpret` runs the operators of a page's content, and of the
 form XObjects it draws, and lists what they paint, first things first. The file comes from
@@ -13,8 +13,9 @@ var r = openPdf(readFile("map.pdf"))
 let drawing = r.drawList(r.page(r.readPages, 0))
 ```
 
-This example makes its page in memory and prints each line and area. The page has no
-text, whose items are read in another way, [further down](#text):
+This example makes its page in memory and prints each line and area. The `data` of only these
+two kinds is a `PathId`. [Images](#images) and [texts](#text) are read in other ways, told
+further down:
 
 ```nim
 import nimPDFio
@@ -37,11 +38,12 @@ var r = openPdf(report.take())
 let drawing = r.drawList(r.page(r.readPages, 0))
 let page = drawing.list
 for item in page.items:
-  let path = PathId(item.data)
-  echo item.kind, " in ", page.paints[item.paint].rgb, ", ",
-    page.points(path).len, " points"
-  if item.kind == dkStroke:
-    echo "  ", page.styles[item.style].width, " wide"
+  if item.kind in {dkFill, dkStroke}:
+    let path = PathId(item.data)
+    echo item.kind, " in ", page.paints[item.paint].rgb, ", ",
+      page.points(path).len, " points"
+    if item.kind == dkStroke:
+      echo "  ", page.styles[item.style].width, " wide"
 for note in drawing.notes:
   echo "missing: ", note.count, " ", note.feature
 ```
@@ -52,13 +54,83 @@ for note in drawing.notes:
   by the matrix in force at the operator that ends it, also when a `cm` or a `Q` changed the
   matrix while it was open. `rotation` and `userUnit` of the page are not applied. The crop
   box is the clip `WholePage`.
-- An area is a `dkFill`, a line is a `dkStroke` and a text is a `dkGlyphs`. An operator that does both, such as `B`,
-  gives two items that share one path.
+- An area is a `dkFill`, a line is a `dkStroke`, text is `dkGlyphs`, and an image XObject
+  gives a `dkImage`. An operator that fills and strokes, such as `B`, gives two items
+  that share one path.
 - The width and the dashes of a style are in the units that were in force for the line. `pen`
   is the matrix from those units to the page's, without its translation.
 - Equal styles, colours and visibility rules are stored once.
 - Colours are RGB with 8 bits each. CMYK is converted as the standard says for devices without
   a profile: red is 1 - min(1, cyan + black), and so on for the others.
+
+## Images
+
+The `data` of a `dkImage` item is the index of its placement in `images`. The placement has
+a matrix `m`, which says where the image lies on the page, and the index `image` of its
+source in `sources`, which says what the image is. An image drawn many times has many
+placements and one source. This makes a page with an image of two pixels, reads it back,
+and prints the place, the size and what the data is:
+
+```nim
+import std/options
+import nimPDFio
+import nimPDFio/[geometry, reader]
+import nimPDFio/doc/pages
+import nimPDFio/draw/[interpret, list]
+import nimPDFio/images/dct
+
+var report = initPdfDocument()
+let twoPixels = report.addImage(2, 1, 3, "\xFF\x00\x00" & "\x00\x00\xFF")
+var c: Content
+c.image(twoPixels, 10, 20, 80, 40)
+report.addPage(PageSize(width: 100, height: 100), c)
+report.finish()
+
+var r = openPdf(report.take())
+let page = r.drawList(r.page(r.readPages, 0)).list
+for item in page.items:
+  if item.kind == dkImage:
+    let place = page.images[item.data]
+    let source = page.sources[place.image]
+    echo "top left ", place.m.apply(0, 1), ", bottom right ", place.m.apply(1, 0)
+    if source.isStencil and item.paint >= 0:
+      echo "a stencil in ", page.paints[item.paint].rgb
+    let stream = r.decodedForImage(source.id)
+    if stream.imageFilter == some(fkDct):
+      let info = jpegInfo(stream.data)
+      echo "a JPEG file of ", info.width, " by ", info.height, " pixels"
+    elif stream.imageFilter.isSome:
+      echo "packed with ", stream.imageFilter.get
+    else:
+      echo source.width, " by ", source.height, " pixels, ", stream.data.len,
+        " bytes of samples"
+```
+
+- `m` maps a square with sides of 1 to the page, and the image fills that square. Its top
+  row lies at y = 1 and its left column at x = 0. The upper left corner of the pixel in
+  column `i` and row `j`, both counted from 0, is `m.apply(i / width, 1 - j / height)`.
+- The list holds no data of an image. `decodedForImage` reads it by the `id` of the source.
+  For a JPEG, `imageFilter` is `fkDct` and `data` is the JPEG file, still packed. When
+  `imageFilter` is none, `data` is plain samples, the top row first. How many bits and
+  which colours they are stands in the image's dictionary, `r.load(source.id).streamDict`,
+  under `/BitsPerComponent`, `/ColorSpace` and `/Decode`. `resolve` follows a value that
+  is a reference.
+  [The data of a stream](reading.md#the-data-of-a-stream) lists the other filters.
+- A `width` or `height` of 0 means that the dictionary gives no usable one. A JPEG file
+  knows its own size, and `jpegInfo` of `nimPDFio/images/dct` reads it. Plain samples do
+  not say how wide or high the image is.
+- `isStencil` means that the samples are no colours: each says whether its pixel is painted.
+  The colour is `paints[item.paint]`. A `paint` of -1 means that the stencil is painted with
+  a pattern, which the list does not hold and no note counts. For an image that is no
+  stencil `paint` is always -1.
+- `alpha` of the item is the opacity for the whole image. The masks of the image itself,
+  `/SMask` and `/Mask` in its dictionary, are not in the list yet, and no note tells of
+  them. The `alpha` given to `addImage` is such a mask.
+- `isSmooth` means that the file asks for smooth steps between the pixels when the image is
+  enlarged.
+- An image whose matrix has no inverse, such as one without any width on the page, is left
+  out without a note. `picture` does not paint images yet and counts them in
+  `skipped[dkImage]`.
 
 ## Clips
 
@@ -224,9 +296,9 @@ for states in [known.states, @[true, false], @[false, true]]:
   echo states, " shows ", count, " of ", drawing.list.items.len
 ```
 
-- What marked content (`/OC /Name BDC` up to `EMC`) or a form with an `/OC` entry holds has the
-  rule of that entry. Within several of them it shows when all of them do. Everything else has
-  the rule `Always`.
+- Marked content (`/OC /Name BDC` up to `EMC`), forms and images can have an `/OC` rule.
+  A drawing item shows when its own rule and all enclosing rules allow it. An item with
+  no applicable rule has the rule `Always`.
 - A mark is independent of `q` and `Q`. It goes on from one stream of the page to the next and
   may stay open at the end. A mark opened in a form ends with the form at the latest, and an
   `EMC` in the form does not end a mark around it.
@@ -252,12 +324,12 @@ within each other count as one.
 | Note | Counted | What is done |
 |---|---|---|
 | `dfText` | Each operator, once, that shows text of which something is missing | Text without a usable font is left out: no `Tf`, one whose name leads to no font, or a font whose encoding cannot be read. So are the letters that stand too far away for a `float32`, or are too large. A code without a shape stays in the list without one, and is counted unless the mode paints nothing. In modes 4 to 7 the text is listed, but what follows is not clipped to it. |
-| `dfImage` | Each one placed | Left out. |
+| `dfImage` | Each inline image and each image placement with a dimension greater than 2,147,483,647 | Left out. |
 | `dfForm` | Each form that would draw itself, directly or through others | Left out there. |
 | `dfShading` | Each one painted | Left out. |
 | `dfPattern` | Each path or text painted with one | The area or line with the pattern is left out. A text stays, with a `paint` or a `stroke` of -1. |
 | `dfGroup` | Each transparency group drawn | Its parts are drawn one by one, like those of any form. |
-| `dfLayer` | Each part or form marked with `/OC` that names no layer among those passed | It always shows, or as the marks around it say. |
+| `dfLayer` | Each part, form or image marked with `/OC` that names no layer among those passed | It always shows, or as the marks around it say. |
 | `dfBlendMode`, `dfSoftMask` | Each time one is set | What follows is drawn without it. |
 | `dfColourSpace` | Each time one is set that is no device space | One component is read as grey, three as RGB and four as CMYK. Any other number gives black. A tint of 1 is therefore white. |
 | `dfDamage` | Each operator | An operator takes the operands directly before it. With more before those it is carried out, with fewer or one of another kind it is left out, a mark excepted, which still opens; each is counted. Programs that show PDFs differ in both cases. An unknown operator or a `Q` or `EMC` without its beginning is left out. A path with a coordinate too large for a `float32` is left out whole, and so is one that is never painted, or not before the form that follows it. The clip such a path was to set is left out with it. A `W` or `W*` without any path sets no clip. Text shown outside `BT` and `ET` is listed, and so is text after a `BT` within another, or without an `ET`. A `Tr` other than 0 to 7 changes nothing. What is neither a string nor a number in the array of a `TJ` is passed over alone. A wrong digit in a hex string counts as 0, and half a code at the end of a string as a code. A stroke of text that is too wide is left out alone. |
