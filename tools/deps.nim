@@ -27,6 +27,10 @@
 ## lock entry) is reused by the same `add` when its origin is the same URL and
 ## it has no local changes; anything else there is refused, untouched.
 ##
+## Submodules are fetched only in a clone that this run of `sync` or `add` has just
+## made. In a folder that was there before, where your own work may be, both leave them
+## as they are; `check` names each one that is missing or at another commit.
+##
 ## Paths written to `nim.cfg` and the lock always use `/`, on every OS: Nim
 ## reads `\` in a quoted `nim.cfg` string as an escape and stops parsing.
 ##
@@ -548,8 +552,26 @@ proc status(c: Ctx) =
         line.add "  [dirty]"
     echo line
 
+proc fetchSubmodules(dir: string, run: proc(args: varargs[string])) =
+  ## Fetches the submodules of a clone this run has just made, with `run` calling git.
+  ## Not for a folder that was there before: git would overwrite files of the user's.
+  if fileExists(dir / ".gitmodules"):
+    run("-C", dir, "submodule", "update", "--init", "--recursive")
+
+proc submoduleProblems(dir: string): seq[string] =
+  ## The submodules git marks as missing (-) or at another commit (+), a line each; git's
+  ## own message when it cannot tell. Changes nothing.
+  if fileExists(dir / ".gitmodules"):
+    let (output, code) = git("-C", dir, "submodule", "status", "--recursive")
+    if code != 0:
+      result.add output
+    else:
+      result = output.splitLines.filterIt(it.startsWith('-') or it.startsWith('+'))
+
 proc sync(c: Ctx) =
   ## Puts every unmounted entry at its locked commit. Never discards local changes.
+  ## Fetches submodules only in a clone it has just made; those of a checkout that was
+  ## there stay as they are, even when its commit moves (`check` names what is off).
   for key, item in c.lock["items"]:
     let dir = item.dirOf
     let abs = c.root / dir
@@ -557,7 +579,8 @@ proc sync(c: Ctx) =
     if c.isMounted(dir):
       echo "skip  ", key, ": ", dir, " is a bind mount (the real repository)"
       continue
-    if not dirExists(abs / ".git") and not fileExists(abs / ".git"):
+    let fresh = not dirExists(abs / ".git") and not fileExists(abs / ".git")
+    if fresh:
       if dirExists(abs) and toSeq(walkDir(abs)).len > 0:
         fail dir & " exists, is not empty and is not a git checkout; move it away first"
       echo "clone ", key, " -> ", dir
@@ -567,12 +590,15 @@ proc sync(c: Ctx) =
     let head = gitOrFail("-C", abs, "rev-parse", "HEAD")
     if head == commit:
       echo "ok    ", key
-      continue
-    if git("-C", abs, "status", "--porcelain").output.len > 0:
-      fail dir &
-        " has local changes and is not at the locked commit; commit or move them first"
-    discard gitOrFail("-C", abs, "checkout", "-q", "--detach", commit)
-    echo "moved ", key, " ", head[0 ..< 10], " -> ", commit[0 ..< 10]
+    else:
+      if git("-C", abs, "status", "--porcelain").output.len > 0:
+        fail dir &
+          " has local changes and is not at the locked commit; commit or move them first"
+      discard gitOrFail("-C", abs, "checkout", "-q", "--detach", commit)
+      echo "moved ", key, " ", head[0 ..< 10], " -> ", commit[0 ..< 10]
+    if fresh:
+      fetchSubmodules(abs) do(args: varargs[string]):
+        discard gitOrFail(args)
 
 proc nimbleCopyCurrent(c: Ctx): bool =
   let f = c.ownNimble
@@ -601,6 +627,11 @@ proc check(c: Ctx): bool =
     let dir = item.dirOf
     if not c.pathLines.anyIt(dir in it):
       echo "entry ", key, " (", dir, ") has no --path line"
+      result = false
+    for problem in submoduleProblems(c.root / dir):
+      echo dir,
+        ": submodule missing or not at the package's commit: ", problem, " (fix: move ",
+        dir, " aside and run `nim depsSync`, or run your own `git submodule update`)"
       result = false
   if not c.nimbleCopyCurrent:
     echo "the lock's nimbleFile.content is stale (fix: deps regen)"
@@ -668,6 +699,7 @@ proc add(c: var Ctx, url, gitRef, dirArg, pathArg: string, dry: bool) =
     step("clone", "-q", url, tmp)
     if gitRef.len > 0:
       step("-C", tmp, "checkout", "-q", "--detach", gitRef)
+    fetchSubmodules(tmp, step)
     moveDir(tmp, abs)
   if reused and gitRef.len > 0:
     discard gitOrFail("-C", abs, "checkout", "-q", "--detach", gitRef)
