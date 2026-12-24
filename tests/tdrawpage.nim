@@ -15,8 +15,8 @@
 ## toldOnce: each feature's count, `ID` without `BI`, wrong blend modes and masks, null
 ## entries, objects that are neither image nor form
 ## numbersLikeTheLexer: a double minus, a missing digit, a sign or point too many
-## redefinedDevice: `g`, `rg`, `k` and `cs` when that device space is redefined
-## surplusOperands: too many operands of `d`, `sc`, `scn` and `gs`
+## operandRule: the count in `run` ignored a name, and `deviceRedefined` noted a key:
+## `9 /DeviceRGB cs`, a bare `BMC` and `/DefaultRGB` null then passed
 
 import std/[assertions, random, sequtils, strformat, strutils]
 import nimPDFio/[content, document, geometry, lexer, limits, objects, reader]
@@ -441,48 +441,160 @@ block numbersLikeTheLexer:
   doAssert scanned("1" & '0'.repeat(30) & " S") == "1e+30 "
   doAssert scanned("0." & '0'.repeat(400) & "1 S") == "0.0 "
 
-block redefinedDevice:
-  # A redefined device space is still painted as the device colour, and told only when
-  # that space is set.
+block operandRule:
+  # One count for every operator. A /Default* key is not read, so it is no note.
   const
-    Cal = "/CalRGB<</WhitePoint[0.9505 1 1.089]/Gamma[1.8 1.8 1.8]>>"
-    All =
-      "<</ColorSpace<</DefaultGray[/CalGray<</WhitePoint[1 1 1]>>]/DefaultRGB[" & Cal &
-      "]/DefaultCMYK[/Lab<</WhitePoint[1 1 1]>>]/Same/DeviceRGB>>>>"
-    OnlyRgb = "<</ColorSpace<</DefaultRGB[" & Cal & "]>>>>"
-  proc told(content, resources: string): string =
-    drawn([content], resources = resources).notes
-      .mapIt($it.count & " " & $it.feature)
-      .join(", ")
+    Fill = " 10 10 80 80 re f"
+    Rect = "10 10 m 90 10 l 90 90 l 10 90 l h"
+    Stroke = " 10 50.5 m 90 50.5 l S"
+    Line = "10 50.5 m 90 50.5 l"
+    States = "<</ExtGState<</A<</LW 20>>/B<</LW 40>>>>>>"
+    Solid = "1 0 0 10 [] 0 1 0 0 1"
+    Red = "fill 255,0,0: " & Rect
 
-  doAssert drawn(["1 0 0 rg 0 0 m 1 1 l f"], resources = All).text ==
-    @["fill 255,0,0: 0 0 m 1 1 l"]
-  doAssert told("1 0 0 rg 0 0 m 1 1 l f", All) == "1 colour spaces"
-  doAssert told("1 0 0 RG 0 0 m 1 1 l S", All) == "1 colour spaces"
-  doAssert told("0.5 g 0 0 m 1 1 l f", All) == "1 colour spaces"
-  doAssert told("1 G 0 0 m 1 1 l S", All) == "1 colour spaces"
-  doAssert told("0 1 0 0 k 0 0 m 1 1 l f", All) == "1 colour spaces"
-  doAssert told("0 1 0 0 K 0 0 m 1 1 l S", All) == "1 colour spaces"
-  doAssert told("/DeviceRGB cs 1 0 0 sc 0 0 m 1 1 l f", All) == "1 colour spaces"
-  doAssert told("/Same CS 0 0 1 SC 0 0 m 1 1 l S", All) == "1 colour spaces"
-  # The key alone, or the wrong operator, is not a note.
-  doAssert told("0 0 m 1 1 l f", All) == ""
-  doAssert told("1 g 0 0 m 1 1 l f", OnlyRgb) == ""
-  doAssert told("/DeviceGray cs 1 sc 0 0 m 1 1 l f", OnlyRgb) == ""
-  doAssert drawn(["1 0 0 rg 0 0 m 1 1 l f"]).notes.len == 0
+  proc fillRow(content, colour: string, faults: int) =
+    check(content & Fill, ["fill " & colour & ": " & Rect], faults)
 
-block surplusOperands:
-  const Line = " 0 0 m 1 1 l S"
-  let dashed = drawn(["9 [2 1] 0 d" & Line])
-  doAssert dashed.text == @["stroke 0,0,0: 0 0 m 1 1 l"], $dashed.text
-  doAssert dashed.damage == 1, $dashed.notes
-  doAssert dashed.style == "1 0 0 10 [2 1] 0 1 0 0 1", dashed.style
-  let widened = drawn(["1 /Pen gs" & Line])
-  doAssert widened.damage == 1, $widened.notes
-  doAssert widened.style == "3 1 2 4 [2 1] 0.5 1 0 0 1", widened.style
-  check("0.2 0.4 1 sc 0 0 m 1 1 l f", ["fill 255,255,255: 0 0 m 1 1 l"], 1)
-  check("/DeviceRGB cs 9 1 0 0 scn 0 0 m 1 1 l f", ["fill 255,0,0: 0 0 m 1 1 l"], 1)
+  proc strokeRow(content, colour: string, faults: int) =
+    check(content & Stroke, ["stroke " & colour & ": " & Line], faults)
+
+  fillRow("0 0 1 rg g", "0,0,255", 1)
+  fillRow("0 0 1 rg 0.2 0.8 g", "204,204,204", 1)
+  fillRow("0 0 1 rg 1 0 rg", "0,0,255", 1)
+  fillRow("0 0 1 rg 0.2 0.4 0.6 0.8 rg", "102,153,204", 1)
+  fillRow("0 0 1 rg 0 1 1 k", "0,0,255", 1)
+  fillRow("0 0 1 rg 1 0 1 0 0 k", "255,0,255", 1)
+  fillRow("0.5 g sc", "128,128,128", 1)
+  fillRow("0.5 g 0.2 0.8 sc", "204,204,204", 1)
+  fillRow("0 0 1 rg 1 0 scn", "0,0,255", 1)
+  fillRow("0 0 1 rg 0.2 0.4 0.6 0.8 scn", "102,153,204", 1)
+  fillRow("0 0 1 rg cs", "0,0,255", 1)
+  fillRow("9 /DeviceRGB cs 1 0 0 sc", "255,0,0", 1)
+  strokeRow("0 0 1 RG G", "0,0,255", 1)
+  strokeRow("0 0 1 RG 0.2 0.8 G", "204,204,204", 1)
+  strokeRow("0 0 1 RG 1 0 RG", "0,0,255", 1)
+  strokeRow("0 0 1 RG 0.2 0.4 0.6 0.8 RG", "102,153,204", 1)
+  strokeRow("0 0 1 RG 0 1 1 K", "0,0,255", 1)
+  strokeRow("0 0 1 RG 1 0 1 0 0 K", "255,0,255", 1)
+  strokeRow("0.5 G SC", "128,128,128", 1)
+  strokeRow("0.5 G 0.2 0.8 SC", "204,204,204", 1)
+  strokeRow("0 0 1 RG 1 0 SCN", "0,0,255", 1)
+  strokeRow("0 0 1 RG 0.2 0.4 0.6 0.8 SCN", "102,153,204", 1)
+  strokeRow("0 0 1 RG CS", "0,0,255", 1)
+  strokeRow("9 /DeviceRGB CS 1 0 0 SC", "255,0,0", 1)
+  # A pattern name and its tint are the operands, not a surplus.
   check("/Hatch CS 1 0 0 /P0 SCN 0 0 m 1 1 l B", ["fill 0,0,0: 0 0 m 1 1 l"])
+
+  proc styled(content, want: string, faults: int, resources = "") =
+    let used = if resources.len == 0: DrawResources else: resources
+    let d = drawn([content & Stroke], resources = used)
+    doAssert d.text == @["stroke 0,0,0: " & Line], content & " " & $d.text
+    doAssert d.style == want, content & " style " & d.style
+    doAssert d.damage == faults, content & " " & $d.notes
+
+  styled("[10 10] 0 d [20 20] d", "1 0 0 10 [10 10] 0 1 0 0 1", 1)
+  styled("9 [20 20] 0 d", "1 0 0 10 [20 20] 0 1 0 0 1", 1)
+  styled("[20 20] 0 20 d", Solid, 1)
+  styled("/B gs gs", "40 0 0 10 [] 0 1 0 0 1", 1, States)
+  styled("1 /A gs", "20 0 0 10 [] 0 1 0 0 1", 1, States)
+  styled("/A 1 gs", Solid, 1, States)
+  styled("20 w w", "20 0 0 10 [] 0 1 0 0 1", 1)
+  styled("20 40 w", "40 0 0 10 [] 0 1 0 0 1", 1)
+  check("10 10 80 re f", [], 1)
+  check("0 10 10 80 80 re f", ["fill 0,0,0: " & Rect], 1)
+
+  proc placed(content, formContent, resources, entries: string): PageDrawing =
+    let body =
+      "<</Subtype/Form" & entries & "/Length " & $formContent.len & ">>stream\n" &
+      formContent & "\nendstream"
+    var r = openPdf(pageFile([content], resources, [body]))
+    result = r.drawList(r.page(r.readPages, 0))
+
+  let drawnForm =
+    placed("9 /F0 Do", Fill[1 .. ^1], "<</XObject<</F0 8 0 R>>>>", "/BBox[0 0 100 100]")
+  doAssert drawnForm.text == @["fill 0,0,0: " & Rect], $drawnForm.text
+  doAssert drawnForm.damage == 1, $drawnForm.notes
+  let marked = drawn(["9 /T BMC" & Fill & " EMC"])
+  doAssert marked.text == @["fill 0,0,0: " & Rect], $marked.text
+  doAssert marked.damage == 1, $marked.notes
+  let bare = drawn(["BMC" & Fill & " EMC"])
+  doAssert bare.text == @["fill 0,0,0: " & Rect], $bare.text
+  doAssert bare.damage == 1, $bare.notes
+  # The same count, reached from inside a form.
+  let inForm = placed(
+    "/F0 Do",
+    "0 0 1 rg 0.2 0.8 g" & Fill,
+    "<</XObject<</F0 8 0 R>>>>",
+    "/BBox[0 0 100 100]",
+  )
+  doAssert inForm.text == @["fill 204,204,204: " & Rect], $inForm.text
+  doAssert inForm.damage == 1, $inForm.notes
+
+  proc quiet(content, resources, colour: string) =
+    let d = drawn([content & Fill], resources = resources)
+    doAssert d.text == @["fill " & colour & ": " & Rect], resources & " " & $d.text
+    doAssert d.notes.len == 0, resources & " " & $d.notes
+
+  proc quietForm(content, entries, pageRes, colour, where: string) =
+    let d = placed("/F0 Do", content & Fill, pageRes, entries)
+    doAssert d.text == @["fill " & colour & ": " & Rect], where & " " & $d.text
+    doAssert d.notes.len == 0, where & " " & $d.notes
+
+  const Cal = "[/CalRGB<</WhitePoint[1 1 1]>>]"
+  for value in ["null", "5", "[]", "[/DeviceRGB]", "/DeviceGray", Cal]:
+    let key = "<</ColorSpace<</DefaultRGB " & value & ">>>>"
+    quiet("1 0 0 rg", key, "255,0,0")
+    quietForm(
+      "1 0 0 rg",
+      "/BBox[0 0 100 100]/Resources" & key,
+      "<</XObject<</F0 8 0 R>>>>",
+      "255,0,0",
+      "own " & value,
+    )
+    quietForm(
+      "1 0 0 rg",
+      "/BBox[0 0 100 100]",
+      "<</ColorSpace<</DefaultRGB " & value & ">>/XObject<</F0 8 0 R>>>>",
+      "255,0,0",
+      "caller " & value,
+    )
+  const
+    Grey = "[/CalGray<</WhitePoint[1 1 1]>>]"
+    Lab = "[/Lab<</WhitePoint[1 1 1]>>]"
+  for value in ["null", Grey]:
+    let key = "<</ColorSpace<</DefaultGray " & value & ">>>>"
+    quiet("0.5 g", key, "128,128,128")
+    quietForm(
+      "0.5 g",
+      "/BBox[0 0 100 100]/Resources" & key,
+      "<</XObject<</F0 8 0 R>>>>",
+      "128,128,128",
+      "grey own " & value,
+    )
+    quietForm(
+      "0.5 g",
+      "/BBox[0 0 100 100]",
+      "<</ColorSpace<</DefaultGray " & value & ">>/XObject<</F0 8 0 R>>>>",
+      "128,128,128",
+      "grey caller " & value,
+    )
+  for value in ["/DeviceRGB", Lab]:
+    let key = "<</ColorSpace<</DefaultCMYK " & value & ">>>>"
+    quiet("0 1 0 0 k", key, "255,0,255")
+    quietForm(
+      "0 1 0 0 k",
+      "/BBox[0 0 100 100]/Resources" & key,
+      "<</XObject<</F0 8 0 R>>>>",
+      "255,0,255",
+      "cmyk own " & value,
+    )
+    quietForm(
+      "0 1 0 0 k",
+      "/BBox[0 0 100 100]",
+      "<</ColorSpace<</DefaultCMYK " & value & ">>/XObject<</F0 8 0 R>>>>",
+      "255,0,255",
+      "cmyk caller " & value,
+    )
 
 block fuzzSeeds:
   for seed in drawSeeds():

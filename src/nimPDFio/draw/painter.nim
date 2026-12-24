@@ -239,7 +239,7 @@ proc selectSpace*(
   if result:
     let space = res.colourSpace(r, p.name)
     colour.setSpace(space)
-    if space == csOther or res.deviceRedefined(r, space):
+    if space == csOther:
       p.tell(dfColourSpace)
     result = space != csUnknown
 

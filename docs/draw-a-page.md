@@ -184,10 +184,11 @@ drawn. These limits of `PdfLimits` raise `PdfLimitError` when a page passes them
 | `dfGroup` | Each transparency group drawn | Its parts are drawn one by one, like those of any form. |
 | `dfLayer` | Each part or form marked with `/OC` that names no layer among those passed | It always shows, or as the marks around it say. |
 | `dfBlendMode`, `dfSoftMask` | Each time one is set | What follows is drawn without it. |
-| `dfColourSpace` | Each time one is set that is no device space, and each time `g`, `rg` or `k` (their capitals too) or `cs` sets a device space that `/DefaultGray`, `/DefaultRGB` or `/DefaultCMYK` redefines | One component is read as grey, three as RGB and four as CMYK. Any other number gives black. A tint of 1 is therefore white. The device colour is still what is painted. |
-| `dfDamage` | Each operator | An operator with wrong operands, an unknown one or a `Q` or `EMC` without its beginning is left out. Of too many operands the last ones are used. A path with a coordinate too large for a `float32` is left out whole, and so is one that is never painted, or not before the form that follows it. |
+| `dfColourSpace` | Each time one is set that is no device space | One component is read as grey, three as RGB and four as CMYK. Any other number gives black. A tint of 1 is therefore white. |
+| `dfDamage` | Each operator | An operator takes the operands directly before it. With more before those it is carried out, with fewer or one of another kind it is left out, a mark excepted, which still opens; each is counted. Programs that show PDFs differ in both cases. An unknown operator or a `Q` or `EMC` without its beginning is left out. A path with a coordinate too large for a `float32` is left out whole, and so is one that is never painted, or not before the form that follows it. |
 | `dfContent` | Each stream, and each use of a form | A stream of the page that cannot be unpacked is left out. When there is no other, its error is raised. A form that cannot be unpacked is left out. |
 
 Passed over without a note are entries that only guide a device or a printer, such as `ri`,
-`i`, overprint and halftones. `/DefaultGray`, `/DefaultRGB` and `/DefaultCMYK` are noted only
-when an operator then sets that device space.
+`i`, overprint and halftones. `/DefaultGray`, `/DefaultRGB` and `/DefaultCMYK` are not read:
+`g`, `rg`, `k` and the device spaces are drawn as the device's colours, also in a file that
+redefines them, and no note tells of it.

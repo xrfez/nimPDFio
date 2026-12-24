@@ -67,10 +67,6 @@ type
     spaces: Table[string, ColourSpace]
     objects: Table[string, PlacedObject]
     marks: Table[string, LayerMark]
-    defaultsRead: bool ## `/DefaultGray`, `/DefaultRGB` and `/DefaultCMYK`, once.
-    defaultGrey: bool
-    defaultRgb: bool
-    defaultCmyk: bool
 
 func initResources*(
     dict: sink PdfDict, budget = ValueBudget(), holder = 0'i32
@@ -246,29 +242,6 @@ proc readSpace(res: var Resources, r: var PdfReader, value: PdfObject): ColourSp
       result = spaceNamed(family.nameVal)
       if result == csUnknown:
         result = csOther
-
-proc defaultKeys(res: var Resources, r: var PdfReader): tuple[grey, rgb, cmyk: bool] =
-  ## Which device spaces this dictionary redefines. The lent lookup ends before the caller
-  ## stores the flags.
-  let spaces = res.named(r, rkColourSpace)
-  result.grey = "DefaultGray" in spaces.values
-  result.rgb = "DefaultRGB" in spaces.values
-  result.cmyk = "DefaultCMYK" in spaces.values
-
-proc deviceRedefined*(res: var Resources, r: var PdfReader, space: ColourSpace): bool =
-  ## Whether `space` is a device space this dictionary redefines. The keys are read once.
-  if not res.defaultsRead:
-    let found = res.defaultKeys(r)
-    res.defaultGrey = found.grey
-    res.defaultRgb = found.rgb
-    res.defaultCmyk = found.cmyk
-    res.defaultsRead = true
-  result =
-    case space
-    of csGrey: res.defaultGrey
-    of csRgb: res.defaultRgb
-    of csCmyk: res.defaultCmyk
-    else: false
 
 proc colourSpace*(res: var Resources, r: var PdfReader, name: string): ColourSpace =
   ## The colour space that `cs` or `CS` selects with this name.

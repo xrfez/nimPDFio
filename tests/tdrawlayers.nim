@@ -1,7 +1,8 @@
 ## Before marks were read, every item had the rule `Always`, and `marks` failed.
 ## Each guard was then removed alone, and the block named here failed:
 ##
-## marks: the tag /OC, the `EMC` of other tags, a mark whose operands are no names
+## marks: the tag /OC, the `EMC` of other tags, a mark whose operands are no names,
+## and one with too few, which still opens
 ## asVisible: each operation of a rule, rules that are joined
 ## acrossStates, leftOpen: marks apart from `q` and `Q`, `EMC` that stops at the form, the
 ## marks a form leaves open, and an `EMC` too many
@@ -94,7 +95,9 @@ block marks:
   ]:
     let d = drawn("/OC /A BDC " & other & L & "EMC" & L & "EMC" & L)
     doAssert d.seen(false) == "2" and d.seen(true) == "012", other
-    doAssert d.told == "", other & " told " & d.told
+    # A mark with too few operands still opens, and the count tells of it.
+    let want = if other in ["/A BDC", "BDC"]: "1 damaged operators" else: ""
+    doAssert d.told == want, other & " told " & d.told
 
 const Kinds = [
   "8 0 R", "<</Type/OCMD/OCGs 9 0 R>>", "<</Type/OCMD/OCGs[8 0 R 9 0 R 10 0 R]>>",

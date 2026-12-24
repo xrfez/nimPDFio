@@ -6,7 +6,8 @@
 ## stateOfItsOwn: the state restored, `Q` that stops at the form, `BX` and `BI` of their own
 ## pathsCut: a path left open before a form and at its end
 ## ownResources, sharedResources: whose names count, and one dictionary read once
-## callerResources: a form without resources used the page's /Box, so the square was black
+## callerResources: a form without resources used the page's /Box, so the square was black;
+## two callers whose /G, /L and /C differ
 ## faultyEntries: each entry of the wrong kind
 ## drawsItself: the form that is running
 ## unreadableForm: the content that cannot be unpacked
@@ -17,7 +18,7 @@
 
 import std/[assertions, sequtils, strformat, strutils]
 import nimPDFio/[limits, reader]
-import nimPDFio/doc/pages
+import nimPDFio/doc/[layers, pages]
 import nimPDFio/draw/[interpret, list]
 import ./fuzz/fdrawpage
 
@@ -221,6 +222,49 @@ block callerResources:
     ],
   )
     .check([], "1 damaged operators")
+  # Two callers of one bare form, whose /G, /L and /C differ.
+  proc widthOf(d: PageDrawing, item: int): string =
+    &"{d.list.styles[d.list.items[item].style].width:g}"
+
+  let bare = "/G gs 0 0 m 5 0 l S /C cs 1 sc 0 0 1 1 re f /OC /L BDC 2 2 m 3 3 l S EMC"
+  var r = openPdf(
+    pageFile(
+      ["/F0 Do /F1 Do"],
+      "<</XObject<</F0 8 0 R/F1 9 0 R>>>>",
+      [
+        form(
+          "/In Do",
+          Whole & "/Resources<</ExtGState<</G<</LW 4>>>>/ColorSpace<</C/DeviceGray>>" &
+            "/Properties<</L 11 0 R>>/XObject<</In 10 0 R>>>>",
+        ),
+        form(
+          "/In Do",
+          Whole & "/Resources<</ExtGState<</G<</LW 9>>>>/ColorSpace<</C/DeviceRGB>>" &
+            "/Properties<</L 12 0 R>>/XObject<</In 10 0 R>>>>",
+        ),
+        form(bare),
+        "<</Type/OCG/Name(a)>>",
+        "<</Type/OCG/Name(b)>>",
+      ],
+      "/OCProperties<</OCGs[11 0 R 12 0 R]/D<<>>>>",
+    )
+  )
+  let d = r.drawList(r.page(r.readPages, 0), r.layers)
+  const
+    Stroke = "stroke 0,0,0: 0 0 m 5 0 l"
+    Marked = "stroke 0,0,0: 2 2 m 3 3 l"
+    White = "fill 255,255,255: 0 0 m 1 0 l 1 1 l 0 1 l h"
+    Dark = "fill 0,0,0: 0 0 m 1 0 l 1 1 l 0 1 l h"
+  d.check([Stroke, White, Marked, Stroke, Dark, Marked], "1 damaged operators")
+  doAssert widthOf(d, 0) == "4" and widthOf(d, 3) == "9"
+  proc seen(on: varargs[bool]): string =
+    let shown = d.list.shown(on)
+    for i, item in d.list.items:
+      if shown[item.vis.int]:
+        result.add $i
+
+  doAssert seen(true, false) == "01234", seen(true, false)
+  doAssert seen(false, true) == "01345", seen(false, true)
 
 block sharedResources:
   # Reading the 1,000 states again for each form would take over 100,000 values.
@@ -336,8 +380,8 @@ block redefinedOnAForm:
     Page = "/ColorSpace<</DefaultRGB[/CalRGB<</WhitePoint[1 1 1]>>]>>"
     Set = "1 0 0 rg 0 0 m 1 1 l f"
     Red = "fill 255,0,0: 0 0 m 1 1 l"
-  page("/F0 Do", [form(Set, Whole & Cal)]).check([Red], "1 colour spaces")
-  page("/F0 Do", [form(Set)], more = Page).check([Red], "1 colour spaces")
+  page("/F0 Do", [form(Set, Whole & Cal)]).check([Red])
+  page("/F0 Do", [form(Set)], more = Page).check([Red])
   page("/F0 Do", [form(Set, Whole & "/Resources<<>>")], more = Page).check([Red])
 
 block drawnAMillionTimes:

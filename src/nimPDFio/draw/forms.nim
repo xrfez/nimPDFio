@@ -12,7 +12,7 @@ type
     matrix*: Matrix
     box*: Option[PdfBox] ## The clip, in the units of the content.
     resources*: ref Resources
-      ## Nil when the form has no `/Resources`. Names are then the caller's, at each
+      ## Nil when the form has no usable `/Resources`. Names are then the caller's, at each
       ## drawing, and are not kept here.
     content*: ContentScanner
     mark*: LayerMark ## Its value is null for a form that belongs to no layer.

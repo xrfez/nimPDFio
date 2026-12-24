@@ -192,6 +192,17 @@ func numbersNeeded(operator: OperatorCode): int =
   else:
     -1
 
+func operandsNeeded(operator: OperatorCode): int =
+  ## How many operands an operator takes, of whatever kind, or -1 for one whose number
+  ## depends on the colour space or that is not carried out.
+  case operator
+  of op"d", op"BDC", op"DP":
+    2
+  of op"gs", op"cs", op"CS", op"Do", op"sh", op"BMC", op"MP", op"ri", op"i":
+    1
+  else:
+    numbersNeeded(operator)
+
 proc perform(
     p: var Interpreter,
     r: var PdfReader,
@@ -205,10 +216,6 @@ proc perform(
   ## standard's list. False means that it was left out, or a part of it.
   template n(i: int): float64 =
     s.number(needed - i)
-
-  template noteDevice(space: ColourSpace) =
-    if res.deviceRedefined(r, space):
-      p.painter.tell(dfColourSpace)
 
   result = true
   case operator
@@ -231,13 +238,9 @@ proc perform(
     result =
       s.numbers >= 1 and s.readNumbers(2, p.painter.lengths) and
       p.painter.setDash(s.number(1), r.limits)
-    if result and s.count != 2:
-      result = false
   of op"gs":
     result =
       s.readName(1, p.name) and p.painter.apply(res.stateChange(r, p.name), r.limits)
-    if result and s.count != 1:
-      result = false
   of op"ri", op"i":
     discard # Hints for the device.
   # Paths
@@ -250,22 +253,16 @@ proc perform(
   # Colours
   of op"g":
     p.painter.state.fill.setDevice(csGrey, s, needed)
-    noteDevice(csGrey)
   of op"G":
     p.painter.state.stroke.setDevice(csGrey, s, needed)
-    noteDevice(csGrey)
   of op"rg":
     p.painter.state.fill.setDevice(csRgb, s, needed)
-    noteDevice(csRgb)
   of op"RG":
     p.painter.state.stroke.setDevice(csRgb, s, needed)
-    noteDevice(csRgb)
   of op"k":
     p.painter.state.fill.setDevice(csCmyk, s, needed)
-    noteDevice(csCmyk)
   of op"K":
     p.painter.state.stroke.setDevice(csCmyk, s, needed)
-    noteDevice(csCmyk)
   of op"cs":
     result = p.painter.selectSpace(r, res, s, p.painter.state.fill)
   of op"CS":
@@ -330,9 +327,11 @@ proc run(
   ## Carries out the operators of `s`, whose names are those of `res`.
   var operator = s.nextOperator()
   while operator != NoOperator:
-    let needed = numbersNeeded(operator)
-    # Of too many operands the last count, as in common viewers.
-    var sound = not s.damaged and (needed < 0 or s.count == needed)
+    let
+      needed = numbersNeeded(operator)
+      operands = operandsNeeded(operator)
+    # Of too many operands the last ones count, and dfDamage tells of them.
+    var sound = not s.damaged and (operands < 0 or s.count == operands)
     if s.numbers < needed or not p.perform(r, layers, res, s, operator, needed):
       sound = false
     if not sound:
