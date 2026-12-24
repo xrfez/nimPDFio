@@ -52,6 +52,8 @@ or names a file that is gone.
 - `src/nimPDFio/codecs/predictor.nim` undoes TIFF and PNG prediction.
 - `src/nimPDFio/images/raw.nim` defines a decoded picture as PDF image samples.
 - `src/nimPDFio/images/dct.nim` decodes JPEG pictures with the nimJPEGio package.
+- `src/nimPDFio/images/ccitt.nim` decodes CCITT fax pictures, Group 3 and Group 4.
+- `src/nimPDFio/images/ccitttables.nim` holds the code words of fax coding and the tables to find them.
 - `src/nimPDFio/draw/list.nim` defines a page as a list of drawing items in paint order.
 - `src/nimPDFio/draw/build.nim` builds that list.
 
