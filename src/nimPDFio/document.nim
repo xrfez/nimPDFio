@@ -12,7 +12,11 @@ const
   FilterEntry = "/Filter/FlateDecode" # What a packed stream adds to its dictionary.
 
 type
-  PageSize* = object ## Page dimensions in points (1/72 inch).
+  PageSize* = object
+    ## Page dimensions in points (1/72 inch). A page of any side above 0 is written,
+    ## within the 0.000001 to 1e12 points that `addPage` takes. The format's older
+    ## rule and Acrobat stop at 200 inches (14,400 points, 5,080 mm) a side; other
+    ## viewers show larger pages.
     width*, height*: float64
 
   PageNode = object
@@ -37,8 +41,21 @@ type
     levels: seq[PageNode]
     compressionLevel: int
 
-func millimetres(width, height: float64): PageSize =
-  PageSize(width: width * 72 / 25.4, height: height * 72 / 25.4)
+func mm*(value: float64): float64 {.inline.} =
+  ## `value` millimetres in points, for places and lengths on a page.
+  value * 72 / 25.4
+
+func inch*(value: float64): float64 {.inline.} =
+  ## `value` inches in points, for places and lengths on a page.
+  value * 72
+
+func millimetres*(width, height: float64): PageSize =
+  ## The page size of `width` by `height` millimetres.
+  PageSize(width: mm(width), height: mm(height))
+
+func inches*(width, height: float64): PageSize =
+  ## The page size of `width` by `height` inches.
+  PageSize(width: inch(width), height: inch(height))
 
 const
   PageA0* = millimetres(841, 1189) ## ISO 216 A0, upright, as are all the named sizes.

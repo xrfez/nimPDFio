@@ -18,6 +18,8 @@
 ## There was no turn by an angle. Removed one at a time: the table of quarter turns failed
 ## quarterTurns; the rule for tiny angles failed tinyTurns; the checks of the angle and of
 ## the point failed refusedTurns.
+## A turn point too far away was refused as "transform tx" and "transform ty". Removing the
+## check of either shift failed farTurns.
 
 import std/[assertions, strutils, unicode]
 import nimPDFio
@@ -428,6 +430,18 @@ block quarterTurns:
     doAssert turned(degrees) == "q\n" & written & " 0 0 cm\nQ\n", turned(degrees)
   doAssert turned(90, 10, 20) == "q\n0 1 -1 0 30 10 cm\nQ\n"
   doAssert turned(180, 10, 20) == "q\n-1 0 0 -1 20 40 cm\nQ\n"
+
+block farTurns:
+  # The turn point is in range, but the shift it asks for is past 1e12.
+  var c: Content
+  c.saved:
+    for (x, y, named) in [(1e12, 0.0, "turn shift x"), (0.0, 1e12, "turn shift y")]:
+      try:
+        c.rotate(180, x, y)
+        doAssert false, "accepted " & named
+      except PdfValueError as e:
+        doAssert named in e.msg, e.msg
+  doAssert c.bytes == "q\nQ\n"
 
 block turnedPoints:
   const

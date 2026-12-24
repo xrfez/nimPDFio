@@ -38,6 +38,7 @@
 ## has, `finish` misses the object that an earlier letter reserved (fontObjects).
 ## Page sizes had no names. Returning `size` unchanged from `landscape` failed lyingPageSizes;
 ## A4 written as 595 by 842 points failed namedPageSizes.
+## Sizes in a unit of one's own: `inch` giving 72.27 points failed pageUnits.
 
 import std/[assertions, importutils, macros, strutils, times]
 from std/unicode import Rune, toUTF8
@@ -930,6 +931,35 @@ block namedPageSizes:
   ]:
     doAssert abs(size.width / 72 * 25.4 - width) < 1e-9 and
       abs(size.height / 72 * 25.4 - height) < 1e-9, $size
+
+block pageUnits:
+  # 25.4 mm are an inch, and an inch is 72 points.
+  doAssert mm(25.4) == 72.0 and mm(0) == 0.0 and mm(-50.8) == -144.0
+  doAssert inch(1) == 72.0 and inch(8.5) == 612.0 and inch(-2) == -144.0
+  doAssert inches(8.5, 11) == PageSize(width: 612, height: 792)
+  doAssert inches(200, 1) == PageSize(width: 14400, height: 72)
+  doAssert millimetres(25.4, 5080) == PageSize(width: 72, height: 14400)
+  let strip = millimetres(2000, 900)
+  doAssert abs(strip.width - 5669.291338582677) < 1e-9, $strip
+  doAssert abs(strip.height - 2551.181102362205) < 1e-9, $strip
+
+  var d = initPdfDocument()
+  for (size, side) in [
+    (millimetres(0, 900), "width"),
+    (millimetres(2000, -1), "height"),
+    (millimetres(NaN, 900), "width"),
+    (inches(1, 0), "height"),
+    (inches(-1, 1), "width"),
+    (inches(1, NaN), "height"),
+  ]:
+    try:
+      d.addPage(size, "")
+      doAssert false, "accepted " & $size
+    except PdfValueError as e:
+      doAssert e.msg.startsWith("PDF page " & side & " outside"), e.msg
+  d.addPage(strip, "")
+  d.finish()
+  doAssert "/MediaBox[0 0 5669.29" in d.take()
 
 block lyingPageSizes:
   const Lying = landscape(PageA4)
