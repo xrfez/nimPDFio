@@ -1,150 +1,92 @@
 ## The line at the foot of a report's pages, with the number of the page and of all pages.
 ##
-## The number of all pages is known only at the end. A page is written long before, so it
-## holds just its own part of the line, as "Page 2", and draws a form for the rest, as
-## " of 5". All pages share that form, and it is written last. Where the two parts meet has
-## to be settled without knowing how wide the form will be: it is taken as wide as with one
-## digit, and nearer to the middle of the page if eight digits would otherwise leave it.
+## The number of all pages is known only at the end, and where a centred or right-aligned
+## line starts depends on it. So a page that names it draws a form of its own for the whole
+## line, and the forms are written last. Any other line goes straight onto its page.
 
-import std/[options, parseutils, sequtils, strutils]
+import std/[options, parseutils, strutils]
 import ../[content, document, objects]
 import ./[image, reporttheme, textlayout]
 
-const
-  PlacedDigits = 1 # Reports of up to nine pages are the most common ones.
-  MostDigits = 8
-    # A file ends before its offsets pass ten digits, and a page takes more than 100 bytes.
+const MostDigits = 8
+  # A file ends before its offsets pass ten digits, and a page takes more than 100 bytes.
 
-type
-  PartKind = enum
-    pkText
-    pkPage
-    pkPages
+type ReportFooter* = object
+  ## The line of one report, checked. The default value draws nothing.
+  text: string # As the caller gave it.
+  namesTotal: bool # Whether `$pages` is in it.
+  look: TextRun # The font, size and colour, without text.
+  align: TextAlign
+  size: PageSize
+  left, right, baseline: float64
+  forms: seq[ImageHandle]
+    # Of the pages from the first on, when the line names the total.
 
-  Part = object
-    kind: PartKind
-    text: string # Of `pkText`.
-
-  ReportFooter* = object
-    ## The line of one report, checked and measured. The default value draws nothing.
-    own: seq[Part] # What differs from page to page: text and `pkPage`.
-    shared: seq[Part] # What the form shows: text and `pkPages`.
-    sharedFirst: bool # Whether `shared` stands to the left of `own`.
-    look: TextRun # The font, size and colour, without text.
-    align: TextAlign
-    left, right, pageWidth, baseline: float64
-    digitWidth: float64 # Of the widest digit.
-    line: TextLine # An empty one, for the room above and below the baseline.
-    form: ImageHandle # Reserved by the first page that draws it.
-
-func parse(text: string): seq[Part] =
-  result = @[]
-  var literal = ""
+func filled(text, page, pages: string): string =
+  ## The line with its numbers put in.
+  result = ""
   var i = 0
   while i < text.len:
     if text[i] != '$':
-      literal.add text[i]
+      result.add text[i]
       inc i
     elif text.continuesWith("$$", i):
-      literal.add '$'
+      result.add '$'
       i += 2
     else:
       var name = ""
       i += 1 + text.parseWhile(name, IdentChars, i + 1)
-      if name notin ["page", "pages"]:
+      case name
+      of "page":
+        result.add page
+      of "pages":
+        result.add pages
+      else:
         raise newException(
           PdfValueError,
           "report footer has \"$" & name &
             "\": it takes $page, $pages, and $$ for a dollar",
         )
-      if literal.len > 0:
-        result.add Part(kind: pkText, text: move(literal))
-        literal = ""
-      result.add Part(kind: if name == "page": pkPage else: pkPages)
-  if literal.len > 0:
-    result.add Part(kind: pkText, text: literal)
 
-func split(footer: var ReportFooter, parts: seq[Part]) =
-  ## Shares the line out between the pages and the form, which is one piece of it.
-  var
-    firstPage, firstPages = parts.len
-    lastPage, lastPages = -1
-  for i, part in parts:
-    case part.kind
-    of pkText:
-      discard
-    of pkPage:
-      firstPage = min(firstPage, i)
-      lastPage = i
-    of pkPages:
-      firstPages = min(firstPages, i)
-      lastPages = i
-  if lastPages < 0:
-    footer.own = parts
-  elif lastPage < firstPages:
-    footer.own = parts[0 .. lastPage]
-    footer.shared = parts[lastPage + 1 .. ^1]
-  elif lastPages < firstPage:
-    footer.shared = parts[0 ..< firstPage]
-    footer.own = parts[firstPage .. ^1]
-    footer.sharedFirst = true
-  else:
-    raise newException(
-      PdfValueError,
-      "report footer mixes $page and $pages: every $page has to stand on the same side " &
-        "of every $pages",
-    )
-
-func filled(parts: openArray[Part], number: string): string =
-  ## The text of `own` or of `shared`, each of which has one number only.
-  result = ""
-  for part in parts:
-    result.add(if part.kind == pkText: part.text else: number)
-
-func widthOf(footer: ReportFooter, parts: openArray[Part], digits: int): float64 =
-  ## The width that no number of `digits` digits passes.
-  result = 0.0
-  for part in parts:
-    if part.kind == pkText:
-      result += footer.look.textWidth(part.text)
-    else:
-      result += float64(digits) * footer.digitWidth
-
-proc show(footer: ReportFooter, c: var Content, x, y: float64, text: string) =
-  if text.len > 0:
-    var run = footer.look
-    run.text = text
-    c.saved:
-      c.setFill(run.color.get)
-      c.show(x, y, run)
+proc show(footer: ReportFooter, c: var Content, text: string) =
+  let
+    width = footer.look.textWidth(text)
+    wanted =
+      case footer.align
+      of taLeft:
+        footer.left
+      of taRight:
+        footer.right - width
+      of taCentre:
+        (footer.left + footer.right - width) / 2
+    # A line wider than the room between the side margins stays on the page.
+    x = max(0.0, min(wanted, footer.size.width - width))
+  var run = footer.look
+  run.text = text
+  c.saved:
+    c.setFill(run.color.get)
+    c.show(x, footer.baseline, run)
 
 proc requireShowable(footer: ReportFooter) =
-  ## Raises for a size, colour, font or character that no page could take.
-  const Digits = "0123456789"
+  ## Raises for a size, colour, font or character that no page could take, and for a line
+  ## that some numbers would make wider than the page.
+  var widest = 0.0
   try:
     var trial = Content()
-    for parts in [footer.own, footer.shared]:
-      footer.show(trial, 0, 0, parts.filled(Digits))
+    for digit in '0' .. '9':
+      let number = repeat(digit, MostDigits)
+      let text = footer.text.filled(number, number)
+      footer.show(trial, text)
+      widest = max(widest, footer.look.textWidth(text))
   except PdfError as error:
     error.msg = "report footer: " & error.msg
     raise
-
-proc requireRoom(footer: ReportFooter, bottom: float64) =
-  let
-    own = footer.widthOf(footer.own, MostDigits)
-    shared = footer.widthOf(footer.shared, MostDigits)
-  if not (own + shared <= footer.pageWidth):
+  if not (widest <= footer.size.width):
     raise newException(
       PdfValueError,
-      "report footer needs " & shownPoints(own + shared) & " points, with " & $MostDigits &
-        " digits for each number, the page is " & shownPoints(footer.pageWidth) & " wide",
-    )
-  if not (footer.line.height <= bottom):
-    raise newException(
-      PdfValueError,
-      "report footer needs " & shownPoints(footer.line.height) &
-        " points, the bottom margin has " & shownPoints(bottom) &
-        ": footer = \"\" leaves it out",
+      "report footer needs " & shownPoints(widest) & " points, with " & $MostDigits &
+        " digits for each number, the page is " & shownPoints(footer.size.width) &
+        " wide",
     )
 
 proc initReportFooter*(text: string, theme: ReportTheme, size: PageSize): ReportFooter =
@@ -154,92 +96,43 @@ proc initReportFooter*(text: string, theme: ReportTheme, size: PageSize): Report
   if text.len > 0:
     let edges = edges(size, theme)
     result = ReportFooter(
+      text: text,
+      namesTotal: text.filled("", "") != text.filled("", "1"),
       look: TextRun(
         font: theme.bodyFont, size: theme.footerSize, color: some(theme.footerColor)
       ),
       align: theme.footerAlign,
+      size: size,
       left: edges.left,
       right: edges.right,
-      pageWidth: size.width,
     )
-    result.split(parse(text))
     result.requireShowable()
-    if result.shared.len > 0 or result.own.anyIt(it.kind == pkPage):
-      for digit in '0' .. '9':
-        result.digitWidth = max(result.digitWidth, result.look.textWidth($digit))
-    result.line = wrapped([result.look], size.width)[0]
-    result.requireRoom(edges.bottom)
-    result.baseline = (edges.bottom - result.line.height) / 2 + result.line.below
-
-func seam(footer: ReportFooter, ownWidth: float64): float64 =
-  ## The x where the page's own part and the form meet.
-  let
-    placed = footer.widthOf(footer.shared, PlacedDigits)
-    widest = footer.widthOf(footer.shared, MostDigits)
-  var before, after, least, most: float64
-  if footer.sharedFirst:
-    (before, after) = (placed, ownWidth)
-    (least, most) = (widest, footer.pageWidth - ownWidth)
-  else:
-    (before, after) = (ownWidth, placed)
-    (least, most) = (ownWidth, footer.pageWidth - widest)
-  let wanted =
-    case footer.align
-    of taLeft:
-      footer.left + before
-    of taRight:
-      footer.right - after
-    of taCentre:
-      (footer.left + footer.right + before - after) / 2
-  result = max(least, min(wanted, most))
-
-proc drawShared(
-    footer: var ReportFooter, document: var PdfDocument, page: var Content, x: float64
-) =
-  if footer.shared.len > 0:
-    if footer.form == ImageHandle():
-      footer.form = document.reserveForm()
-    page.image(footer.form, x, footer.baseline, 1, 1)
+    let line = wrapped([result.look], size.width)[0] # For its room above and below.
+    if not (line.height <= edges.bottom):
+      raise newException(
+        PdfValueError,
+        "report footer needs " & shownPoints(line.height) &
+          " points, the bottom margin has " & shownPoints(edges.bottom) &
+          ": footer = \"\" leaves it out",
+      )
+    result.baseline = (edges.bottom - line.height) / 2 + line.below
 
 proc draw*(
     footer: var ReportFooter, document: var PdfDocument, page: var Content, number: int
 ) =
   ## Draws the line on the page `number`. It cannot fail outside an open scope.
-  if footer.own.len + footer.shared.len > 0:
-    let
-      own = footer.own.filled($number)
-      ownWidth = footer.look.textWidth(own)
-      seam = footer.seam(ownWidth)
-    # From left to right, since some viewers copy text in the order of the stream.
-    if footer.sharedFirst:
-      footer.drawShared(document, page, seam)
-      footer.show(page, seam, footer.baseline, own)
-    else:
-      footer.show(page, seam - ownWidth, footer.baseline, own)
-      footer.drawShared(document, page, seam)
+  if footer.namesTotal:
+    # A page that the document refused comes again, and has its form already.
+    if footer.forms.len < number:
+      footer.forms.add document.reserveForm()
+    page.image(footer.forms[number - 1], 0, 0, 1, 1)
+  elif footer.text.len > 0:
+    footer.show(page, footer.text.filled($number, ""))
 
 proc writeTotal*(footer: var ReportFooter, document: var PdfDocument, pages: int) =
-  ## Writes the form with the number of all pages, if a page has drawn it.
-  if footer.form != ImageHandle():
-    let
-      text = footer.shared.filled($pages)
-      width = footer.look.textWidth(text)
-      start =
-        if footer.sharedFirst:
-          -width
-        else:
-          0.0
-      spare = footer.look.size # For letters that reach out of their own width or height.
-    var drawing = Content()
-    footer.show(drawing, start, 0, text)
-    document.putForm(
-      footer.form,
-      [
-        start - spare,
-        -footer.line.below - spare,
-        start + width + spare,
-        footer.line.above + spare,
-      ],
-      drawing,
-    )
-    footer.form = ImageHandle()
+  ## Writes the lines that wait for the number of all pages.
+  for i, form in footer.forms:
+    var line = Content()
+    footer.show(line, footer.text.filled($(i + 1), $pages))
+    document.putForm(form, footer.size, line)
+  footer.forms.setLen(0)

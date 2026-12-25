@@ -1,17 +1,14 @@
 ## The line with the page number at the foot of a report's pages, read from the content
-## streams and from the form that they share, and by pdftotext where it is installed.
-## Without reportfooter.nim none of this compiled.
+## streams and from the forms that hold it, and by pdftotext where it is installed.
 ##
-## Removed one at a time: the check of a name behind a `$`, and that of `$page` on both sides
-## of `$pages`, failed refusedText, and so did the trial of the text at the start. The check
-## of the height failed refusedLook, that of the width widerThanThePage. Without either
-## limit of the place where the two parts meet staysOnThePage failed. A form reserved for
-## each page, or written without having been drawn, failed whatTheLineSays, as did an empty
-## text and a form for a line without a total. Drawing or checking an empty line failed
-## defaultAndNone and refusedLook, asking for digits without a number refusedLook too.
-## Measuring by the 0 alone failed digitsOfAFontFile. Moving a page before its pictures are
-## looked up, or keeping the form after it was written, failed refusedPage. Exporting the
-## two doors from nimPDFio failed the first check.
+## Removed one at a time: the check of a name behind a `$` failed refusedText, and so did the
+## name of the footer in an error. The check of the height and the trial of the colour failed
+## refusedLook, that of the width widerThanThePage, and measuring by the 0 alone
+## digitsOfAFontFile. Without either limit of its place a line left the page in staysOnThePage.
+## A form for a line without `$pages`, or for `$$pages`, failed whatTheLineSays, drawing an
+## empty line defaultAndNone. Forms kept after they were written, or a second one for a page
+## that the document refused, failed refusedPage. Exporting the two doors from nimPDFio failed
+## the first check.
 
 import std/[assertions, options, os, osproc, sequtils, strutils, tempfiles]
 import nimPDFio
@@ -31,7 +28,6 @@ type
   Page = object
     texts: seq[Text] # In stream order, with that of the form where the page draws it.
     form: PdfRef # Absent when it draws none.
-    box: array[4, float64] # Of the form, on the page.
 
 func number(o: PdfObject): float64 =
   if o.kind == pkInt:
@@ -39,14 +35,9 @@ func number(o: PdfObject): float64 =
   else:
     o.realVal
 
-proc texts(
-    scan: var ContentScanner,
-    cm: var array[6, float64],
-    drawn: var string,
-    before: var int,
-): seq[Text] =
-  ## The texts of a stream, the last object that it draws, with its matrix, and the number
-  ## of texts before it.
+proc texts(scan: var ContentScanner, drawn: var string): seq[Text] =
+  ## The texts of a stream, and the name of the last object that it draws, at its own size
+  ## and place.
   result = @[]
   var
     at = Text()
@@ -64,11 +55,9 @@ proc texts(
       at.text = bytes.mapIt(char(it)).join
       result.add at
     of op"cm":
-      for i in 0 .. 5:
-        cm[i] = scan.number(6 - i)
+      doAssert toSeq(1 .. 6).mapIt(scan.number(it)) == [0.0, 0, 1, 0, 0, 1]
     of op"Do":
       doAssert scan.readName(1, drawn)
-      before = result.len
     else:
       discard
     oper = scan.nextOperator()
@@ -81,55 +70,34 @@ proc shown(pdf: string): seq[Page] =
     let source = reader.page(pages, i)
     var
       scan: ContentScanner
-      cm: array[6, float64]
       drawn = ""
-      before = 0
     for stream in source.contents:
       scan.addStream(reader.decoded(stream))
-    var page = Page()
-    page.texts = scan.texts(cm, drawn, before)
+    var page = Page(texts: scan.texts(drawn))
     if drawn.len > 0:
       page.form = source.resources["XObject"].dictVal[drawn].refVal
       let form = reader.load(page.form).streamDict
-      doAssert form["Subtype"].nameVal == PdfName("Form") and
-        cm[0 .. 3] == [1.0, 0, 0, 1]
-      for side in 0 .. 3:
-        page.box[side] = cm[4 + side mod 2] + form["BBox"].arrayVal[side].number
+      doAssert form["Subtype"].nameVal == PdfName("Form")
+      let box = form["BBox"].arrayVal.mapIt(it.number)
+      doAssert box == source.dict["MediaBox"].arrayVal.mapIt(it.number)
       var
         inner: ContentScanner
-        noCm: array[6, float64]
         nothing = ""
-        none = 0
       inner.addStream(reader.decoded(page.form))
-      for text in inner.texts(noCm, nothing, none):
-        var moved = text
-        moved.x += cm[4]
-        moved.y += cm[5]
-        page.texts.insert(moved, before)
+      page.texts.add inner.texts(nothing)
       doAssert nothing == ""
     result.add page
 
 func near(a, b: float64): bool =
   abs(a - b) < 0.00001
 
-func width(text: Text): float64 =
-  sfHelvetica.textWidth(text.size, text.text)
+func line(page: Page): Text =
+  ## The foot of a page that has no other text.
+  doAssert page.texts.len == 1
+  page.texts[0]
 
-func line(page: Page): string =
-  ## What a reader sees of a page without other text. Its parts touch one another.
-  result = ""
-  for i in 0 .. page.texts.high:
-    doAssert page.texts[i].text.len > 0, "an empty text"
-    if i > 0:
-      let last = page.texts[i - 1]
-      doAssert near(last.x + last.width, page.texts[i].x) and last.y == page.texts[i].y
-    result.add page.texts[i].text
-
-func start(page: Page): float64 =
-  page.texts[0].x
-
-func stop(page: Page): float64 =
-  page.texts[^1].x + page.texts[^1].width
+func stop(line: Text): float64 =
+  line.x + sfHelvetica.textWidth(line.size, line.text)
 
 proc drawnByHand(
     pages: int, footer: string, theme = ReportTheme(), size = PageA4
@@ -161,16 +129,18 @@ block whatTheLineSays:
     ("$pages pages", "@ pages"),
     ("No. $page, p. $page", "No. #, p. #"),
     ("$page of $pages ($pages in all)", "# of @ (@ in all)"),
+    ("Page $page of $pages / Seite $page von $pages", "Page # of @ / Seite # von @"),
     ("Ridge Ltd, $$1 a page", "Ridge Ltd, $1 a page"),
     ("$$page $page$$$pages", "$page #$@"),
+    ("$$pages: $page", "$pages: #"),
   ]:
     for count in [1, 9, 10, 100]:
       let pages = drawnByHand(count, footer).shown
       doAssert pages.len == count
       for i, page in pages:
         doAssert (page.form != PdfRef()) == ("@" in says), "a form without a total"
-        doAssert page.line == says.multiReplace(("#", $(i + 1)), ("@", $count)),
-          page.line
+        doAssert page.line.text == says.multiReplace(("#", $(i + 1)), ("@", $count)),
+          page.line.text
 
 block defaultAndNone:
   var r = initReport(PageA4)
@@ -184,74 +154,58 @@ block defaultAndNone:
   for page in drawnByHand(2, "").shown:
     doAssert page.texts.len == 0 and page.form == PdfRef()
 
-block atTheRight:
-  let edge = initReport(PageA4).right
-  var place = -1.0
-  for (count, further) in [(1, 0), (9, 0), (10, 1), (100, 2), (1_000, 3)]:
-    let pages = drawnByHand(count, "Page $page of $pages").shown
-    for page in pages:
-      doAssert near(page.stop, edge + 4.448 * float64(further)), $count
-      # The total stands at one place in every report, with its box around it.
-      place = max(place, page.texts[1].x)
-      doAssert near(page.texts[1].x, place)
-      doAssert page.box[0] < place and page.box[2] > page.stop
-  for count in [9, 10]:
-    for page in drawnByHand(count, "Page $page").shown:
-      doAssert near(page.stop, edge)
-    for page in drawnByHand(count, "$pages pages, this is $page").shown:
-      doAssert near(page.stop, edge)
-      doAssert page.box[0] < page.start and page.box[2] > page.texts[0].x
-
-block centredAndLeft:
-  for footer in ["Page $page of $pages", "$pages pages, this is $page", "Page $page"]:
-    for (count, digits) in [(9, 0.0), (10, 1.0)]:
-      let off =
-        if "$pages" in footer:
-          digits * 4.448 / 2
-        else:
-          0.0
-      let theme =
-        ReportTheme(footerAlign: taCentre, left: some(100.0), right: some(40.0))
-      for page in drawnByHand(count, footer, theme).shown:
-        let middle = (page.start + page.stop) / 2
-        doAssert near(abs(middle - (PageA4.width + 60) / 2), off), footer
-  let theme = ReportTheme(footerAlign: taLeft, left: some(50.0))
-  for page in drawnByHand(10, "Page $page of $pages", theme).shown:
-    doAssert near(page.start, 50)
+block whereTheLineStands:
+  # The text of these pages is 100 points from the left and 40 from the right.
+  let right = PageA4.width - 40
+  for footer in [
+    "Page $page", "Page $page of $pages", "$pages pages, this is $page",
+    "Page $page of $pages / Seite $page von $pages",
+  ]:
+    for align in TextAlign:
+      let theme = ReportTheme(footerAlign: align, left: some(100.0), right: some(40.0))
+      for count in [1, 9, 10, 12, 100, 1_000]:
+        for page in drawnByHand(count, footer, theme).shown:
+          let line = page.line
+          case align
+          of taLeft:
+            doAssert near(line.x, 100), line.text
+          of taRight:
+            doAssert near(line.stop, right), line.text
+          of taCentre:
+            doAssert near(line.x - 100, right - line.stop), line.text
 
 block heightInTheMargin:
   # The line takes 8 points above its baseline and 32/11 below it.
   for (size, bottom) in [(PageA4, 80.157480), (PageA6, 52.0), (PageA6, 11.0)]:
     let theme = ReportTheme(bottom: some(bottom))
     let page = drawnByHand(1, "$page/$pages", theme, size).shown[0]
-    let y = page.texts[0].y
+    let y = page.line.y
     doAssert near(y - 32 / 11, bottom - (y + 8)), $y
-    doAssert page.box[1] < y - 32 / 11 and page.box[3] > y + 8
 
 block staysOnThePage:
-  # Room for eight digits of the total, whatever the margins are.
+  # Whatever the margins are.
   let size = PageSize(width: 200, height: 200)
-  let digits = 8 * 4.448
-  var theme = ReportTheme(left: some(0.0), right: some(0.0))
-  for page in drawnByHand(10, "$page of $pages", theme, size).shown:
-    doAssert near(page.texts[1].x + sfHelvetica.textWidth(8, " of ") + digits, 200)
-  theme.footerAlign = taLeft
-  for page in drawnByHand(10, "$pages: $page", theme, size).shown:
-    doAssert near(page.texts[1].x, digits + sfHelvetica.textWidth(8, ": "))
-  # The page's own part stays on it too.
-  theme.left = some(170.0)
-  for page in drawnByHand(10, "$pages pages, this is $page", theme, size).shown:
-    doAssert near(page.stop, 200)
-  theme = ReportTheme(left: some(0.0), right: some(170.0))
-  for page in drawnByHand(10, "Page $page of $pages", theme, size).shown:
-    doAssert near(page.start, 0)
+  for footer in ["Report, page $page", "Report, page $page of $pages"]:
+    var theme = ReportTheme(left: some(0.0), right: some(170.0))
+    for page in drawnByHand(10, footer, theme, size).shown:
+      doAssert near(page.line.x, 0)
+    theme = ReportTheme(left: some(170.0), right: some(0.0), footerAlign: taLeft)
+    for page in drawnByHand(10, footer, theme, size).shown:
+      doAssert near(page.line.stop, 200)
+
+block straightOntoThePage:
+  # A line without the number of all pages, right behind what the page holds.
+  let pdf = drawnByHand(1, "Page $page", size = PageA6)
+  doAssert " l S Q\nq\n0.36 0.41 0.46 rg\n" &
+    "BT /Helvetica 8 Tf 244.285795 23.454545 Td (Page 1) Tj ET\nQ\n" in pdf
+  doAssert "/XObject" notin pdf
 
 block sizeAndColour:
   let theme = ReportTheme(footerSize: 12, footerColor: rgb(0.1, 0.2, 0.3))
   let pdf = drawnByHand(2, "$page of $pages", theme)
   for page in pdf.shown:
     doAssert page.texts.allIt(it.size == 12)
-  doAssert pdf.count("0.1 0.2 0.3 rg") == 3, "two pages and the form"
+  doAssert pdf.count("0.1 0.2 0.3 rg") == 2
 
 block refusedText:
   for (footer, message) in [
@@ -262,8 +216,6 @@ block refusedText:
     ("Page $pagevon", "has \"$pagevon\""),
     ("Page $", "has \"$\""),
     ("5 $ a page", "has \"$\""),
-    ("$page of $pages, $page", "report footer mixes $page and $pages"),
-    ("$pages, $page, $pages", "report footer mixes $page and $pages"),
     ("Page $page \u6F22", "report footer: "),
     ("Page $page\nof $pages", "report footer: "),
     ("$page of \xFF $pages", "report footer: "),
@@ -305,10 +257,9 @@ block widerThanThePage:
       theme = theme,
       footer = "Page $page of $pages",
     )
-  let page = drawnByHand(
-    1, "Page $page of $pages", theme, PageSize(width: 103.2, height: 200)
-  ).shown[0]
-  doAssert page.start >= 0 and page.stop <= 103.2
+  let size = PageSize(width: 103.2, height: 200)
+  let line = drawnByHand(1, "Page $page of $pages", theme, size).shown[0].line
+  doAssert line.x >= 0 and line.stop <= 103.2
 
 block pageAfterPage:
   proc chunks(): seq[string] =
@@ -321,12 +272,12 @@ block pageAfterPage:
       doAssert result[^1].count("/Type/Page/") == 1 and "/Subtype/Form" notin result[^1]
     r.finish()
     result.add r.take()
-    doAssert result[^1].count("/Subtype/Form") == 1
+    doAssert result[^1].count("/Subtype/Form") == 40
 
   let first = chunks()
   doAssert first == chunks(), "the same calls gave other bytes"
-  let pages = first.join.shown
-  doAssert pages.allIt(it.form == pages[0].form)
+  let forms = first.join.shown.mapIt(it.form.num)
+  doAssert forms.deduplicate.len == 40, "each page has its own"
 
 block refusedPage:
   # A page that the document refuses stays as it was, without a line in it.
@@ -346,10 +297,20 @@ block refusedPage:
   r.content.line(0, 0, 9, 9, 1)
   r.finish()
   let pages = r.take().shown
-  doAssert pages.len == 1 and pages[0].line == "1/1"
+  doAssert pages.len == 1 and pages[0].line.text == "1/1"
+
+  # A page that comes again after a refusal has one form.
+  r = initReport(PageA4, footer = "$page/$pages")
+  r.content.image(foreign, 10, 10, 1, 1)
+  refused("not in this document"):
+    r.newPage()
+  r.content = Content()
+  r.content.line(0, 0, 9, 9, 1)
+  r.finish()
+  doAssert r.take().count("/Subtype/Form") == 1
 
 block digitsOfAFontFile:
-  # The font file keeps the digit that the form alone shows. The widest digit counts.
+  # The font file keeps the digit that the forms alone show.
   var letters: seq[(int, int)] = @[(ord('/'), 5)]
   for i in 0 .. 9:
     letters.add (ord('0') + i, 10 + i)
@@ -358,10 +319,16 @@ block digitsOfAFontFile:
     ReportTheme(bodyFont: TextFont(fromFile: true, face: face), right: some(200.0))
   let pdf = drawnByHand(3, "$page/$pages", theme)
   doAssert "<000D> <0033>" in pdf and "<000E> <0034>" notin pdf
-  let own = "Td <000B> Tj"
-  let x = pdf[0 ..< pdf.find(own)].splitWhitespace[^2].parseFloat
-  let stop = x + face.textWidth(8, "1/") + face.textWidth(8, "9")
-  doAssert near(stop, PageA4.width - 200), $stop
+  let last = "Td <000D0005000D> Tj"
+  let x = pdf[0 ..< pdf.find(last)].splitWhitespace[^2].parseFloat
+  doAssert near(x + face.textWidth(8, "3/3"), PageA4.width - 200), $x
+  # The widest digit decides whether a line fits its page.
+  refused("report footer needs "):
+    discard initReport(
+      PageSize(width: 16 * face.textWidth(8, "9"), height: 200),
+      theme = ReportTheme(bodyFont: theme.bodyFont, left: some(1.0), right: some(1.0)),
+      footer = "$page/$pages",
+    )
 
 when declared(getMaxMem): # Missing with -d:useMalloc, as under AddressSanitizer.
   block memoryOfAPage:
@@ -377,11 +344,12 @@ when declared(getMaxMem): # Missing with -d:useMalloc, as under AddressSanitizer
       forms += chunk.count("/Subtype/Form")
     let growth = getMaxMem() - before
     echo "peak grew by ", growth, " bytes for ", bytes
-    # The place of each object in the file is kept, 8 bytes for each of 200,000.
-    doAssert forms == 0 and growth < 6_000_000, $growth
+    # Of each page its form's handle is kept, and where its three objects are in the file.
+    doAssert forms == 0 and growth < 25_000_000, $growth
     r.finish()
     let last = r.take()
-    doAssert last.count("/Subtype/Form") == 1 and "( of 100000) Tj" in last
+    doAssert last.count("/Subtype/Form") == 100_000
+    doAssert "(Page 100000 of 100000) Tj" in last
 
 proc popplerText(): string =
   ## Poppler's pdftotext, or "" without it. Xpdf's lays text out in another way.
@@ -402,6 +370,7 @@ block copiedAsOneLine:
       ("Page $page of $pages", "Page # of 12"),
       ("Seite $page von $pages", "Seite # von 12"),
       ("$pages pages, this is $page", "12 pages, this is #"),
+      ("Page $page of $pages / Seite $page von $pages", "Page # of 12 / Seite # von 12"),
     ]:
       let file = folder / "report.pdf"
       writeFile(file, drawnByHand(12, footer))

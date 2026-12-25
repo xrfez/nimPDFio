@@ -94,16 +94,11 @@ proc initReport*(
   ## `$$` a dollar, as in `"Page $page of $pages"` or `"$page/$pages"`. `""` leaves it out.
   ## The theme has its size, its colour and its place: right, centred or left.
   ##
-  ## The number of all pages is known only to `finish`, so the line is placed for one digit
-  ## of it. At the right each further digit goes into the margin, with 8-point Helvetica 4.4
-  ## points for 10 pages and 13.3 for 1,000, and a centred line is off by half of that. With
-  ## `$pages` before `$page` the line ends at the right edge whatever the number is. Where
-  ## eight digits would leave the page, the line stands further inside.
+  ## A line with `$pages` is written by `finish`, one small object for each page.
   ##
-  ## Also raises `PdfValueError` for another name behind a `$`, for `$page` on both sides
-  ## of `$pages` or the other way round, for a line that is wider than the page when each
-  ## number has eight digits, and for a bottom margin that is lower than the line. Text
-  ## that the body font cannot show raises as in a paragraph.
+  ## Also raises `PdfValueError` for another name behind a `$`, for a line that is wider
+  ## than the page when each number has eight digits, and for a bottom margin that is lower
+  ## than the line. Text that the body font cannot show raises as in a paragraph.
   for (name, side) in [("width", size.width), ("height", size.height)]:
     if not (side >= 1e-6 and side <= FurthestPoint):
       raise newException(
@@ -675,8 +670,8 @@ proc take*(r: var Report): string {.inline.} =
   r.doc.take()
 
 proc finish*(r: var Report) =
-  ## Places any final headings and writes the last page, the number of all pages if the
-  ## footer has it, and the PDF trailer.
+  ## Places any final headings and writes the last page, the footers if they name the
+  ## number of all pages, and the PDF trailer.
   ## Raises `PdfValueError` for an empty report, an open table or an open drawing scope.
   ## After success use `take` to collect the last bytes.
   r.requireOpen()

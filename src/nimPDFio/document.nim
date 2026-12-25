@@ -415,25 +415,25 @@ proc addPng*(
     )
 
 proc reserveForm*(d: var PdfDocument): ImageHandle =
-  ## Reserves a drawing that pages share before it is known what it shows. A page draws it
-  ## by `Content.image`, with its origin at (x, y). A `w` and `h` of 1 keep its size.
-  ## `finish` raises `PdfValueError` until `putForm` has written it.
+  ## Reserves a drawing for pages to show before it is known what is in it. A page draws it
+  ## by `Content.image`; at (0, 0) with a `w` and `h` of 1 it keeps its place and size.
+  ## `putForm` has to write it before `finish`, which fails for good without it.
   d.writer.requireOpen()
   result = d.register(d.writer.reserve())
 
 proc putForm*(
-    d: var PdfDocument, form: ImageHandle, box: array[4, float64], drawing: sink Content
+    d: var PdfDocument, form: ImageHandle, size: PageSize, drawing: sink Content
 ) =
-  ## Writes what a form from `reserveForm` shows. What lies outside `box`, given as left,
-  ## bottom, right and top, is cut off. Writing a form twice is a programming error.
-  ## Raises `PdfValueError` like `addPage` for the content.
+  ## Writes the drawing of a form, cut off at a page of `size`. `form` is one from
+  ## `reserveForm` of this document that is not written yet: any other handle is a
+  ## programming error. Raises `PdfValueError` like `addPage` for the content.
   d.writer.requireOpen()
   var content = drawing
   let bytes = content.takeBytes()
   var dict = PdfDict()
   dict["Type"] = toPdf(PdfName("XObject"))
   dict["Subtype"] = toPdf(PdfName("Form"))
-  dict["BBox"] = toPdf(box.mapIt(toPdf(it)))
+  dict["BBox"] = toPdf(@[toPdf(0), toPdf(0), toPdf(size.width), toPdf(size.height)])
   dict["Resources"] = toPdf(d.pageResources(content))
   d.writer.put(
     d.images.getOrDefault(form),
