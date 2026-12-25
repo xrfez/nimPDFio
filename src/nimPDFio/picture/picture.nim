@@ -301,7 +301,7 @@ proc picture*(
   ## In a group with `knockout` each item, each letter and each group in it replaces what was
   ## painted before it in the group, as far as it reaches, and lies over what is behind the
   ## group alone. Its opacity, and the soft mask of an image, do not count for how far it
-  ## reaches, unless it has `alphaIsShape`.
+  ## reaches, unless it has `alphaIsShape`. What a colour key hides is never part of an image.
   ## All 16 blend modes are painted, those of groups too. An item blends with all that is
   ## painted below it, but in an isolated group only with what that holds. Where there is
   ## nothing it shows its own colour, as over an empty page. Colours are blended as red, green

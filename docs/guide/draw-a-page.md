@@ -208,8 +208,8 @@ for i in 0 ..< page.sources.len:
 - In a group that knocks out, each item, each letter and each group replaces what the group
   held there, and lies over what is behind the group alone. A see-through item leaves nothing
   of those before it, and one without any opacity leaves a hole. An image with a soft mask
-  does so in all of its rectangle. With `alphaIsShape`, an item takes away only as much as it
-  covers with its own colour.
+  does so in all of its rectangle, one with a colour key only where the key hides nothing.
+  With `alphaIsShape`, an item takes away only as much as it covers with its own colour.
 - All 16 blend modes are painted, for areas, lines, images, groups and texts, where each
   letter blends by itself. Something blends with all that is painted below it, but in an
   isolated group only with what lies in that. Over nothing it shows its own colour. The

@@ -20,6 +20,8 @@
 ## of a layer kept, handed on and given back to the one below, and no item painted as usual on
 ## a layer that keeps it
 ## opacityIsShape: the flag of an item and of a group, and the square of an image
+## keyInKnockout: the mark of the reader that an alpha is a shape, also for a soft mask, that
+## shape for each row anew, its clip, and the shape of the image without its opacity
 ## areaAndOutline: a group for an area that can be seen through
 ## layersOfKnockout: opaque items painted as usual, and no layer for a group whose shape is
 ## its opacity of 0
@@ -347,6 +349,65 @@ block opacityIsShape:
           plain.sums
         ) <= 1.01, "ais1-K1-img"
       doAssert plain.distance(want) > 50
+
+block keyInKnockout:
+  # An image is not there where its colour key hides it, so what lies below stays. Its soft
+  # mask, also beside a key, leaves it a square.
+  proc middles(name, entry: string): string =
+    ## Of the four pixels of an image over blue on red, the second one hidden by a key.
+    let rgba = paint(
+      [
+        item(Everywhere, [0.8, 0.1, 0.1]),
+        group(
+          [item(Everywhere, Blue), item("100 0 0 100 0 0 cm /" & name & " Do")],
+          entry = entry,
+        ),
+      ]
+    )
+    for (x, y) in [(10, 10), (30, 10), (10, 30), (30, 30)]:
+      let at = 4 * (y * Size + x)
+      result.add rgba[at].toHex & rgba[at + 1].toHex & rgba[at + 2].toHex & " "
+
+  for entry in [Plain, Isolated, Knockout, IsolatedKnockout]:
+    doAssert middles("Keyed", entry) == "FF2010 4D33E6 2030F0 F0F010 ", entry
+  # The mask is 0 at the left, and there the ground of red shows, not the blue.
+  doAssert middles("Both", Knockout)[0 .. 5] == "CC1A1A"
+  doAssert middles("Both", Plain)[0 .. 5] == "4D33E6"
+
+  var pages = 0
+  for name in ["Image", "Keyed", "Dotted", "Masked", "Fitted", "Both"]:
+    for place in [
+      "60 0 0 60 20 20", # Upright, mirrored, turned by a quarter, and small.
+      "-61.3 0 0 47 83.1 21.7", "0 60 -60 0 80 20", "11 0 0 13 41.3 38.9"
+    ]:
+      for clip in ["", "50 5 m 95 50 l 50 95 l 5 50 l h W n", "33.3 21.7 30 41 re W n"]:
+        for alpha in [10, 5, 0]:
+          for isShape in [false, true]:
+            for isNested in [false, true]:
+              let
+                blend = if pages mod 3 == 0: bmMultiply else: bmNormal
+                image = item(
+                  &"{place} cm /{name} Do",
+                  alpha = alpha,
+                  clip = clip,
+                  isPath = false,
+                  blend = blend,
+                  isShape = isShape,
+                )
+                part =
+                  if isNested:
+                    group([second(), group([image], 8)], entry = IsolatedKnockout)
+                  else:
+                    group([first(7), image], entry = Knockout)
+                page = @Grounds & part
+              var source = open(page)
+              let (canvas, rgba) = source.paint()
+              doAssert canvas.skipped == default(Canvas).skipped
+              let off = rgba.distance(composited(page))
+              doAssert off <= 1.01, &"{name} {place} {clip} {alpha} {isShape}: {off}"
+              if pages mod 7 == 0:
+                source.checkTiles(rgba, Upright)
+              inc pages
 
 block areaAndOutline:
   # The rows b-* and a-CA*.
@@ -812,7 +873,19 @@ block randomPages:
   when defined(measure):
     echo "worst ", worst, ", groups ", groups, ", layers ", layers
 
-block randomKnockout:
+proc withKeys(part: PagePart, r: var Rand): PagePart =
+  ## The same part, its images with a key, a mask or both, none so large that it is halved.
+  result = part
+  if part.isForm:
+    for child in result.parts.mitems:
+      child = child.withKeys(r)
+  else:
+    let name = r.sample(["/Keyed", "/Keyed", "/Fitted", "/Both"])
+    result.ops = part.ops.replace("/Image", name)
+
+proc checkKnocking(seed, pages: int, hasKeys: bool) =
+  ## Paints random pages with groups that knock out, whole, in halves and in tiles. With
+  ## `hasKeys` their images have colour keys or masks, and each page has one in such a group.
   # A byte can differ from the slow compositor where a sum lies halfway between two, and
   # where the library paints a group straight, and so rounds less often. In a mode whose
   # formula jumps, such as ColorBurn, a pixel or two can then be further off.
@@ -822,19 +895,35 @@ block randomKnockout:
       modes.add mode
     modes
   var
-    r = initRand(5)
+    r = initRand(seed)
     knocking, shapes, off, far, bytes = 0
-  for i in 1 .. 1000:
-    let
-      view = if i mod 4 == 0: Turned else: Upright
-      parts =
-        r.randomParts(r.rand(1 .. 3), 2, Modes, knocksOut = true) &
-        group(
-          r.randomParts(3, 1, Modes, knocksOut = true),
-          alpha = 6,
-          entry = r.sample([Plain, Knockout, IsolatedKnockout]),
-          blend = r.sample(Modes),
+  for i in 1 .. pages:
+    let view = if i mod 4 == 0 and not hasKeys: Turned else: Upright
+    var parts =
+      r.randomParts(r.rand(1 .. 3), 2, Modes, knocksOut = true) &
+      group(
+        r.randomParts(3, 1, Modes, knocksOut = true),
+        alpha = 6,
+        entry = r.sample([Plain, Knockout, IsolatedKnockout]),
+        blend = r.sample(Modes),
+      )
+    if hasKeys:
+      # One copy of an image is held, for its largest place, so only one can be halved: the
+      # compositor paints each place alone.
+      let
+        name = r.sample(["Dotted", "Keyed"])
+        size = &"{r.rand(9.0 .. 90.0):.2f} 0 0 {r.rand(9.0 .. 90.0):.2f}"
+        image = item(
+          &"q {size} {r.at} cm /{name} Do Q",
+          alpha = r.rand(3 .. 10),
+          clip = r.clip,
+          isPath = false,
+          blend = r.sample([bmNormal, bmMultiply]),
         )
+      parts[^1].group = r.sample([Knockout, IsolatedKnockout])
+      parts[^1].parts.insert(image, r.rand(1 .. 3))
+      for part in parts.mitems:
+        part = part.withKeys(r)
     var source = open(parts)
     let (whole, rgba) = source.paint(view)
     doAssert whole.skipped[dkFill] == 0 and whole.skipped[dkGroupBegin] == 0
@@ -852,6 +941,12 @@ block randomKnockout:
       far += ord(distance > 2.01)
   when defined(measure):
     echo "off ", off, ", far ", far, " of ", bytes, ", knocking ", knocking
-  doAssert knocking > 1000 and shapes > 500
+  doAssert knocking > pages and shapes > pages div 2
   doAssert off <= bytes div 1000 and far <= bytes div 1_000_000,
     &"{off} of {bytes} bytes are off, {far} of them by more than 2"
+
+block randomKnockout:
+  checkKnocking(5, 1000, hasKeys = false)
+
+block randomKeys:
+  checkKnocking(6, 300, hasKeys = true)

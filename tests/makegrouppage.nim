@@ -134,6 +134,15 @@ let Program = fontFile(
     )
 )
 
+let Dots = block:
+  ## 128 x 128 pixels of 2 bits, about a quarter of them 1, the one that a key hides.
+  var
+    r = initRand(3)
+    bytes = newString(128 * 128 div 4)
+  for each in bytes.mitems:
+    each = char(r.rand(255))
+  bytes
+
 func content(part: PagePart, forms: var seq[string]): string =
   ## Operators that draw a part, whose forms are numbered from `forms.len` on.
   var start = &"q {part.clip} /A{part.alpha} gs "
@@ -159,7 +168,11 @@ func content(part: PagePart, forms: var seq[string]): string =
 proc open*(parts: openArray[PagePart], states = "", pageGroup = ""): Source =
   ## Reads a page of these parts. `states` are more entries of its `/ExtGState`, and
   ## `pageGroup` one of the page itself.
-  const Fixed = 5 ## Objects before those of the forms.
+  const
+    Fixed = 10 ## Objects before those of the forms.
+    Rgb = "/BitsPerComponent 8/ColorSpace/DeviceRGB"
+    Colours = "\xFF\x20\x10\x10\xE0\x30\x20\x30\xF0\xF0\xF0\x10"
+    Key = "/Mask[16 16 224 224 48 48]" ## The second pixel of these.
   var
     forms: seq[string] = @[]
     page = ""
@@ -171,7 +184,8 @@ proc open*(parts: openArray[PagePart], states = "", pageGroup = ""): Source =
   for mode in BlendMode:
     resources.add &"/{mode}<</BM/{($mode)[2 .. ^1]}>>"
   resources.add "/Shape<</AIS true>>" & states &
-    ">>/XObject<</Image 10 0 R/Masked 11 0 R"
+    ">>/XObject<</Image 10 0 R/Masked 11 0 R" &
+    "/Keyed 13 0 R/Both 14 0 R/Fitted 15 0 R/Dotted 17 0 R"
   for i in 0 ..< forms.len:
     resources.add &"/F{i} {FirstMore + Fixed + i} 0 R"
   let file = pageFile(
@@ -193,6 +207,18 @@ proc open*(parts: openArray[PagePart], states = "", pageGroup = ""): Source =
       stream(
         "/Subtype/Image/Width 3/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray",
         "\x00\x90\xFF",
+      ),
+      stream("/Subtype/Image/Width 2/Height 2" & Rgb & Key, Colours),
+      stream("/Subtype/Image/Width 2/Height 2/SMask 12 0 R" & Rgb & Key, Colours),
+      stream("/Subtype/Image/Width 2/Height 2/SMask 16 0 R" & Rgb, Colours),
+      stream(
+        "/Subtype/Image/Width 2/Height 2/BitsPerComponent 8/ColorSpace/DeviceGray",
+        "\x40\x00\xFF\xA0",
+      ),
+      stream(
+        "/Subtype/Image/Width 128/Height 128/BitsPerComponent 2/Mask[1 1]" &
+          "/ColorSpace[/Indexed/DeviceRGB 3<E03010FFFFFF2060D0F0E020>]",
+        Dots,
       ),
     ] & forms,
   )
@@ -529,18 +555,29 @@ proc opening(clip: string, view: PictureView): Sums =
   else:
     result = paint([item("-9 -9 200 200 re f", clip = clip)], view).sums
 
+func asPlain(ops: string): string =
+  ## The same place for the image that has neither a mask nor a key.
+  ops.multiReplace(
+    ("/Masked", "/Image"),
+    ("/Keyed", "/Image"),
+    ("/Both", "/Image"),
+    ("/Fitted", "/Image"),
+    ("/Dotted", "/Image"),
+  )
+
 proc addItem(layer: var Layer, part: PagePart, clip: string, view: PictureView) =
-  ## What a path, text or image covers alone is taken from the library, painted in the normal
-  ## mode, and so are the colours of an image.
+  ## What a path or text covers alone is taken from the library, painted in the normal mode,
+  ## and so are the colours of an image with what its own mask or key leaves of them.
   const Letters = "(AB) Tj"
-  let covered = paint([item(part.ops, part.ink, part.alpha, clip)], view).sums
   if Letters in part.ops:
     for letter in ["(A) Tj", "24 0 Td (B) Tj"]: # They overlap, and count one by one.
       var alone = part
       alone.ops = part.ops.replace(Letters, letter)
       layer.addItem(alone, clip, view)
   elif part.isPath or "Tj" in part.ops:
-    let reach = paint([item(part.ops, part.ink, 10, clip)], view).sums
+    let
+      covered = paint([item(part.ops, part.ink, part.alpha, clip)], view).sums
+      reach = paint([item(part.ops, part.ink, 10, clip)], view).sums
     var ink = [0.0, 0, 0, 1]
     for i in 0 .. 2:
       ink[i] = round(255 * part.ink[i]) / 255
@@ -555,20 +592,24 @@ proc addItem(layer: var Layer, part: PagePart, clip: string, view: PictureView) 
     let
       colours = paint([item(part.ops)], view).sums
       through = clip.opening(view)
-    for x, pixel in covered:
-      if pixel[3] > 0:
-        # An opaque one reaches a little further, but has the same shape and opacity there.
-        let isAll = part.isShape or part.alpha == 10
-        layer.add(
-          x,
-          colours[x],
-          pixel[3],
-          part.blend,
-          if isAll:
-            pixel[3]
-          else:
-            through[x][3],
-        )
+      isKeyed = "/Keyed" in part.ops or "/Dotted" in part.ops
+      # An opaque one reaches a little further than one that is seen through.
+      isOpaque = part.alpha == 10 and "/Image" in part.ops
+      square =
+        paint([item(part.ops.asPlain, alpha = if isOpaque: 10 else: 5)], view).sums
+      opacity = float32(part.alpha / 10).float64 # As the list has it.
+    for x, colour in colours:
+      if square[x][3] > 0:
+        let
+          level = rounded(opacity * through[x][3])
+          shape =
+            if part.isShape:
+              level * colour[3]
+            elif isKeyed:
+              through[x][3] * colour[3]
+            else:
+              through[x][3]
+        layer.add(x, colour, level, part.blend, shape)
 
 proc addPart(
   layer: var Layer, part: PagePart, around, layers: string, view: PictureView

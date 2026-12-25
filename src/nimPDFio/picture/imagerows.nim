@@ -575,15 +575,21 @@ proc setLevels(
   else:
     painter.levels.fill(ByteLevel * levels[255])
 
-proc setShapes(painter: var ImagePainter, count: int, mask: openArray[byte]) =
-  ## Finds the shape of a row: all of it, whatever the opacity of its pixels is, as far as a
-  ## clip lets it through.
+proc setShapes(
+    painter: var ImagePainter, count: int, alphaIsShape: bool, mask: openArray[byte]
+) =
+  ## Finds the shape of a row, as far as a clip lets it through: all of it, whatever the
+  ## opacity of its pixels is, or with `alphaIsShape` what their own alpha leaves of it.
   painter.shapes.setLen(count)
   if mask.len > 0:
     for x in 0 ..< count:
       painter.shapes[x] = ByteShape * mask[x]
   else:
     painter.shapes.fill(WholeShape)
+  if alphaIsShape:
+    for x in 0 ..< count:
+      # Without a rest: each shape is a multiple of `ByteShape`, and that one of 255.
+      painter.shapes[x] = painter.shapes[x] div 255 * painter.line[4 * x + 3]
 
 proc layLine(
     painter: var ImagePainter,
@@ -651,6 +657,6 @@ proc paint*(
     else:
       if row == 0 or mask.len > 0:
         painter.setLevels(part.width, clip, levels)
-        if mixer.needsShapes:
-          painter.setShapes(part.width, clip)
+      if mixer.needsShapes and (row == 0 or mask.len > 0 or image.alphaIsShape):
+        painter.setShapes(part.width, image.alphaIsShape, clip)
       mixer.mix(rgba, first, painter.line, painter.levels, painter.shapes)

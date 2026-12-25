@@ -164,6 +164,8 @@ func drawSeeds*(): seq[string] =
       "/Clear gs 0 0 40 40 re B /F1 Do /Shape gs /F1 Do 9 9 30 9 re b /Blend gs\n" &
       "BT /T0 40 Tf 5 5 Td (AB) Tj ET /NoShape gs /Much gs 5 0 9 40 re f\n\xFF\n" &
       "/Clear gs 1 0 0 rg 0 0 9 9 re f 4 0 9 9 re f",
+    # A letter that the clip around its group cuts, not one in the group.
+    "/Clear gs 9 9 60 60 re W n /F0 Do\n\xFF\nBT /T0 60 Tf 1 1 Td (AB) Tj ET",
     "BI /W 2 /H 2 /BPC 8 /CS /G ID \x01EI\xFF\x02 EI 1 1 m % left\n9 9 l S 5 [1 2 (",
   ]
 
@@ -181,8 +183,12 @@ func reaches(list: DrawList, run: GlyphRun): Box =
         if placed.isFinite:
           result.extend(placed)
 
-proc checkRun(list: DrawList, item: DrawItem) =
-  ## Checks the text of an operator, whose places and shapes must be numbers.
+type OpenGroup = tuple[stop: int, bounds: Box]
+  ## Where a group ends, and what its clip and those of the groups around it leave.
+
+proc checkRun(list: DrawList, item: DrawItem, bounds: Box) =
+  ## Checks the text of an operator, whose places and shapes must be numbers. The groups
+  ## around it cut its box to `bounds`.
   let run = list.runs[item.data]
   doAssert run.count > 0 and list.fonts[run.font].name.len >= 0
   doAssert run.stroke in -1 ..< list.paints.len and run.strokeAlpha in 0'f32 .. 1'f32
@@ -198,7 +204,8 @@ proc checkRun(list: DrawList, item: DrawItem) =
     doAssert item.box == EmptyBox
   elif not list.fonts[run.font].vertical:
     let
-      placed = list.reaches(run).intersection(list.clips[item.clip.int].box)
+      clip = list.clips[item.clip.int].box.intersection(bounds)
+      placed = list.reaches(run).intersection(clip)
       # The box is worked out in 64 bits, a point here in 32.
       slack =
         1e-5 *
@@ -207,31 +214,38 @@ proc checkRun(list: DrawList, item: DrawItem) =
       doAssert not item.box.isEmpty and
         placed.intersection(item.box.grown(slack)) == placed, $placed & $item.box
 
-proc checkGroup(list: DrawList, begin: int, open: var seq[int]) =
-  ## Checks the item at `begin`, which starts a group. `open` holds the ends of those around.
+func bounds(list: DrawList, open: openArray[OpenGroup]): Box =
+  ## What the groups that are open leave of the page.
+  if open.len > 0:
+    open[^1].bounds
+  else:
+    list.clips[WholePage.int].box
+
+proc checkGroup(list: DrawList, begin: int, open: var seq[OpenGroup]) =
+  ## Checks the item at `begin`, which starts a group. `open` holds those around it.
   let
     item = list.items[begin]
     stop = begin + list.groups[item.data].inside.int + 1
   doAssert item.data in 0 ..< list.groups.len
-  doAssert stop < list.items.len and (open.len == 0 or stop < open[^1])
+  doAssert stop < list.items.len and (open.len == 0 or stop < open[^1].stop)
   doAssert list.items[stop].kind == dkGroupEnd and list.items[stop].data == item.data
   for i in begin + 1 ..< stop:
     let part = list.items[i].box # Empty boxes can differ from one another.
     doAssert part.isEmpty or item.box.union(part) == item.box,
       "a part lies beside its group"
-  open.add stop
+  open.add (stop, list.clips[item.clip.int].box.intersection(list.bounds(open)))
 
 proc checkDrawing(d: PageDrawing) =
   ## Every index must lead somewhere, and every number must be usable.
-  var open: seq[int] = @[] # Where the groups around an item end.
+  var open: seq[OpenGroup] = @[] # The groups around an item.
   for i, item in d.list.items:
     case item.kind
     of dkGroupBegin:
       d.list.checkGroup(i, open)
     of dkGroupEnd:
-      doAssert open.pop() == i, "groups end in turn"
+      doAssert open.pop().stop == i, "groups end in turn"
     of dkGlyphs:
-      d.list.checkRun(item)
+      d.list.checkRun(item, d.list.bounds(open))
     of dkImage:
       doAssert item.data in 0 ..< d.list.images.len
       let place = d.list.images[item.data]
