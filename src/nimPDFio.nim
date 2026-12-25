@@ -10,7 +10,8 @@ import nimPDFio/[objects, serialize, filewriter, document, stdfonts, content]
 import nimPDFio/write/[fontface, image, layer]
 import nimPDFio/paint/color
 import nimPDFio/[filters, limits, mapposition, reader]
-import nimPDFio/doc/[bookmarks, catalog, info, layers, mapread, pages, targets]
+import
+  nimPDFio/doc/[bookmarks, catalog, info, infojoin, layers, mapread, pages, targets]
 
 export objects except mpairs
 export serialize, document
@@ -20,6 +21,7 @@ export stdfonts except checkSize, encodedBytes
 export fontface except characterOf, glyphs, parsed, rankedGlyphs
 export image.ImageHandle
 export layer.LayerHandle
+export infojoin.InfoPlace, infojoin.Standard, infojoin.StandardClaim
 export color.Rgb
 export limits except limitError, syntaxError
 export reader except addNote, isProtected, keepSpace, memoryBytes, peek, spaces

@@ -200,18 +200,32 @@ func encodeTextString*(text: string): string =
       result.startsWith(Utf8Mark):
     result = encodeUtf16(text)
 
-type PdfDate* = object
-  ## Local calendar fields with an optional signed offset east of UTC in minutes.
-  ## Missing month and day default to one. Missing time fields default to zero.
-  year*: int ## Four-digit year from 0 through 9999.
-  month*: int = 1 ## Month from 1 through 12.
-  day*: int = 1 ## Day from 1 through the number of days in the month.
-  hour*: int ## Hour from 0 through 23.
-  minute*: int ## Minute from 0 through 59.
-  second*: int ## Second from 0 through 59.
-  offsetMinutes*: Option[int]
-    ## Signed minutes east of UTC from -1439 through 1439.
-    ## An absent offset leaves the local time's relation to UTC unspecified.
+type
+  DatePrecision* = enum
+    ## The last field that a date is written to.
+    dpYear
+    dpMonth
+    dpDay
+    dpHour
+    dpMinute
+    dpSecond
+
+  PdfDate* = object
+    ## Local calendar fields with an optional signed offset east of UTC in minutes.
+    ## Missing month and day default to one. Missing time fields default to zero.
+    year*: int ## Four-digit year from 0 through 9999.
+    month*: int = 1 ## Month from 1 through 12.
+    day*: int = 1 ## Day from 1 through the number of days in the month.
+    hour*: int ## Hour from 0 through 23.
+    minute*: int ## Minute from 0 through 59.
+    second*: int ## Second from 0 through 59.
+    offsetMinutes*: Option[int]
+      ## Signed minutes east of UTC from -1439 through 1439.
+      ## An absent offset leaves the local time's relation to UTC unspecified.
+    precision*: DatePrecision = dpSecond
+      ## The last field that the text had when `parsePdfDate` read it: `dpDay` for
+      ## `D:20240315`, which names the whole day and no moment in it. The fields after it
+      ## keep their defaults.
 
 func invalidField(date: PdfDate): string =
   ## Names the first field out of range and its value. Empty for a valid date.
@@ -309,18 +323,23 @@ func expect(s: string, at: int, allowed: set[char]) =
 func parseIsoDate(s: string, start, finish: int): PdfDate =
   ## Reads YYYY-MM, YYYY-MM-DD, or a whole date, T or a space, and HH:mm or HH:mm:ss.
   ## Only a time can have a fraction of its second and an offset.
-  result = PdfDate(year: digits(s, start, 4), month: digits(s, start + 5, 2))
+  result = PdfDate(
+    year: digits(s, start, 4), month: digits(s, start + 5, 2), precision: dpMonth
+  )
   if finish > start + 7:
     s.expect(start + 7, {'-'})
     result.day = digits(s, start + 8, 2)
+    result.precision = dpDay
   if finish > start + 10:
     s.expect(start + 10, {'T', ' '})
     result.hour = digits(s, start + 11, 2)
     s.expect(start + 13, {':'})
     result.minute = digits(s, start + 14, 2)
+    result.precision = dpMinute
     var pos = start + 16
     if pos < finish and s[pos] == ':':
       result.second = digits(s, pos + 1, 2)
+      result.precision = dpSecond
       pos += 3
       if pos < finish and s[pos] == '.':
         s.expect(pos + 1, Digits)
@@ -349,17 +368,23 @@ func parseFields(s: string, start, finish: int): PdfDate =
       PdfDate(year: 1900 + digits(s, start + 2, 3))
     else:
       PdfDate(year: digits(s, start, 4))
+  result.precision = dpYear
   let size = finish - fields
   if size > 0:
     result.month = digits(s, fields, 2)
+    result.precision = dpMonth
   if size > 2:
     result.day = digits(s, fields + 2, 2)
+    result.precision = dpDay
   if size > 4:
     result.hour = digits(s, fields + 4, 2)
+    result.precision = dpHour
   if size > 6:
     result.minute = digits(s, fields + 6, 2)
+    result.precision = dpMinute
   if size > 8:
     result.second = digits(s, fields + 8, 2)
+    result.precision = dpSecond
   if size > 10:
     result.offsetMinutes = parseOffset(s, fields + 10, finish)
 
@@ -373,7 +398,8 @@ func parsePdfDate*(data: string): PdfDate =
   ## Also reads an ISO 8601 date with hyphens: YYYY-MM, YYYY-MM-DD, or a day, T or a
   ## space, HH:mm or HH:mm:ss, and one of the offsets above. A fraction of the second is
   ## left out. A year written as 19 and the years since 1900, as in 19100 for 2000, is
-  ## read when all fields through seconds follow.
+  ## read when all fields through seconds follow. `precision` tells the last field that
+  ## the text had.
   ##
   ## Raises PdfSyntaxError for a malformed or impossible date, and for the year 0.
   let bounds = dateBounds(data)
@@ -392,8 +418,8 @@ func parsePdfDate*(data: string): PdfDate =
     raise newException(PdfSyntaxError, "PDF date out of range: " & invalid)
 
 func formatPdfDate*(date: PdfDate): string =
-  ## Writes D: and all fields through seconds. A known offset is written as
-  ## Z for UTC or signed HH'mm' otherwise. Omits an absent offset.
+  ## Writes D: and all fields through seconds, whatever the `precision`. A known offset
+  ## is written as Z for UTC or signed HH'mm' otherwise. Omits an absent offset.
   ## Writes the year 0, which `parsePdfDate` refuses.
   ## Raises PdfValueError for invalid fields.
   let invalid = date.invalidField

@@ -180,17 +180,23 @@ block dateShapes:
   let full = PdfDate(year: 2024, month: 2, day: 29, hour: 15, minute: 6, second: 7)
   let local = "20240229150607"
   for (value, expected) in [
-    ("2024", PdfDate(year: 2024)),
-    ("202402", PdfDate(year: 2024, month: 2)),
-    ("20240229", PdfDate(year: 2024, month: 2, day: 29)),
-    ("2024022915", PdfDate(year: 2024, month: 2, day: 29, hour: 15)),
-    ("202402291506", PdfDate(year: 2024, month: 2, day: 29, hour: 15, minute: 6)),
+    ("2024", PdfDate(year: 2024, precision: dpYear)),
+    ("202402", PdfDate(year: 2024, month: 2, precision: dpMonth)),
+    ("20240229", PdfDate(year: 2024, month: 2, day: 29, precision: dpDay)),
+    ("2024022915", PdfDate(year: 2024, month: 2, day: 29, hour: 15, precision: dpHour)),
+    (
+      "202402291506",
+      PdfDate(year: 2024, month: 2, day: 29, hour: 15, minute: 6, precision: dpMinute),
+    ),
     (local, full),
   ]:
     for prefix in ["", "D:"]:
       let date = parsePdfDate(prefix & value)
       doAssert date == expected
-      doAssert parsePdfDate(formatPdfDate(date)) == date
+      # All fields are written, so the date read back is exact to the second.
+      var written = date
+      written.precision = dpSecond
+      doAssert parsePdfDate(formatPdfDate(date)) == written
   doAssert formatPdfDate(PdfDate(year: 9)) == "D:00090101000000"
   doAssert formatPdfDate(PdfDate(year: 0)) == "D:00000101000000"
   doAssertRaises PdfSyntaxError:
@@ -241,7 +247,7 @@ block realOffsets:
   doAssert formatPdfDate(parsePdfDate(local & "-05'")) == "D:" & local & "-05'00'"
   doAssert formatPdfDate(parsePdfDate(local & "+00'00'")) == "D:" & local & "Z"
   let trail = " \0\t\v\n\f\r"
-  doAssert parsePdfDate("2024" & trail) == PdfDate(year: 2024)
+  doAssert parsePdfDate("2024" & trail) == PdfDate(year: 2024, precision: dpYear)
   doAssert parsePdfDate("D:20200101120000Z" & trail) == utc
   doAssert parsePdfDate(local & "Z00'00'" & trail) ==
     PdfDate(
@@ -293,19 +299,24 @@ block compactAndColonOffsets:
         doAssert parsePdfDate(formatPdfDate(date)) == date, zone
 
 block otherSpellings:
-  let day = PdfDate(year: 2024, month: 3, day: 15)
+  let day = PdfDate(year: 2024, month: 3, day: 15, precision: dpDay)
   var time = PdfDate(year: 2024, month: 3, day: 15, hour: 12, minute: 30, second: 45)
   time.offsetMinutes = some(60)
   for prefix in ["", " ", "\0\t\v\n\f\r ", "D:", " D:"]:
     doAssert parsePdfDate(prefix & "20240315") == day, prefix
     doAssert parsePdfDate(prefix & "2024-03-15") == day, prefix
-    doAssert parsePdfDate(prefix & "2024-03") == PdfDate(year: 2024, month: 3), prefix
+    doAssert parsePdfDate(prefix & "2024-03") ==
+      PdfDate(year: 2024, month: 3, precision: dpMonth), prefix
     doAssert parsePdfDate(prefix & "2024-03-15T12:30:45+01:00") == time, prefix
     doAssert parsePdfDate(prefix & "2024-03-15 12:30:45.999+01:00\n") == time, prefix
   time.offsetMinutes = none(int)
   time.second = 0
+  time.precision = dpMinute
   doAssert parsePdfDate("2024-03-15T12:30") == time
+  doAssert parsePdfDate("2024-03-15T12:30+01:00").precision == dpMinute
   time.second = 45
+  time.precision = dpSecond
+  doAssert parsePdfDate("2024-03-15T12:30:45.5").precision == dpSecond
   for (text, year) in [
     ("191000315123045", 2000), ("191240315123045", 2024), ("19100 0315123045", 2000)
   ]:
@@ -336,8 +347,8 @@ block cutDates:
       except Defect as error:
         doAssert false,
           "date " & text.escape & " raised " & $error.name & ": " & error.msg
-  doAssert parsePdfDate("1910") == PdfDate(year: 1910)
-  doAssert parsePdfDate("D:1910") == PdfDate(year: 1910)
+  doAssert parsePdfDate("1910") == PdfDate(year: 1910, precision: dpYear)
+  doAssert parsePdfDate("D:1910") == PdfDate(year: 1910, precision: dpYear)
   for text in ["191", "D:191", "191 ", "191 0", "  191", "\0D:191"]:
     doAssertRaises PdfSyntaxError:
       discard parsePdfDate(text)
