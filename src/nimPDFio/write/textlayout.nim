@@ -121,13 +121,16 @@ func `==`*(a, b: TextFont): bool =
   else:
     result = a.standard == b.standard
 
-func textWidth(run: TextRun, s: string): float64 =
+func textWidth*(run: TextRun, s: string): float64 =
+  ## The width in points of `s` in the font and size of the run, whatever its own text.
+  ## Raises for the font, the size and the text as `Content.text` does.
   if run.font.fromFile:
     result = run.font.face.textWidth(run.size, s)
   else:
     result = run.font.standard.textWidth(run.size, s)
 
-func shownPoints(n: float64): string =
+func shownPoints*(n: float64): string =
+  ## A length for an error message, with at most three decimals.
   result = formatFloat(n, ffDecimal, 3)
   result.trimZeros()
 
@@ -421,7 +424,8 @@ proc check(lines: openArray[TextLine], x, y, width: float64) =
           " points, there are " & shownPoints(width),
       )
 
-proc show(c: var Content, x, y: float64, run: TextRun) =
+proc show*(c: var Content, x, y: float64, run: TextRun) =
+  ## Draws the text of the run from (x, y) on, in the fill colour in force there.
   if run.font.fromFile:
     c.text(x, y, run.font.face, run.size, run.text)
   else:

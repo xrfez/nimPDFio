@@ -4,7 +4,7 @@
 
 import std/options
 import ../[content, document, objects]
-import ./[reporttable, reporttheme, textlayout]
+import ./[reportfooter, reporttable, reporttheme, textlayout]
 
 export
   reporttable.ColumnWidth, reporttable.TableColumn, reporttable.TableStyle,
@@ -12,7 +12,7 @@ export
 export
   reporttheme.ReportTheme, reporttheme.ReportPart, reporttheme.toReportPart,
   reporttheme.bold, reporttheme.italic
-export textlayout.TextFont, textlayout.TextRun, textlayout.textRun
+export textlayout.TextFont, textlayout.TextRun, textlayout.textRun, textlayout.TextAlign
 export options.Option, options.some, options.none # A caller writes margins with them.
 
 type
@@ -43,6 +43,7 @@ type
     size: PageSize
     theme: ReportTheme
     edges: Edges
+    footer: ReportFooter
     nextY: float64
     pending: seq[PendingHeading]
     table: Option[ReportTable] # Between `beginTable` and `endTable`.
@@ -81,11 +82,23 @@ proc initReport*(
     title = "",
     theme = ReportTheme(),
     compressionLevel: range[0 .. 9] = 1,
+    footer = "Page $page",
 ): Report =
   ## Starts a report with a fixed page size and theme. Raises `PdfValueError`
   ## for a margin outside 0..1e12 points, when the margins or page size leave no
   ## room for a body line, or when the page dimensions, title, theme's body
   ## style or a dimension or colour of `theme.table` cannot be represented.
+  ##
+  ## `footer` is a line in the middle of the bottom margin of each page, also of one drawn
+  ## by hand. In it `$page` is the number of the page, `$pages` the number of all pages and
+  ## `$$` a dollar, as in `"Page $page of $pages"` or `"$page/$pages"`. `""` leaves it out.
+  ## The theme has its size, its colour and its place: right, centred or left.
+  ##
+  ## A line with `$pages` is written by `finish`, one small object for each page.
+  ##
+  ## Also raises `PdfValueError` for another name behind a `$`, for a line that is wider
+  ## than the page when each number has eight digits, and for a bottom margin that is lower
+  ## than the line. Text that the body font cannot show raises as in a paragraph.
   for (name, side) in [("width", size.width), ("height", size.height)]:
     if not (side >= 1e-6 and side <= FurthestPoint):
       raise newException(
@@ -102,12 +115,14 @@ proc initReport*(
       "report body line needs " & $line.height & " points, the page has " &
         $result.height,
     )
+  result.footer = initReportFooter(footer, theme, size)
   result.doc = initPdfDocument(title, compressionLevel)
   result.nextY = result.top
 
 proc document*(r: var Report): var PdfDocument {.inline.} =
   ## Gives access to the document for registering resources used on its pages.
-  ## Use the report to add and finish pages and to take bytes.
+  ## Use the report to add and finish pages and to take bytes: a page added here has no
+  ## footer and is not counted in one.
   r.doc
 
 # A heading is drawn only when it is known what follows it, so that it never stands alone
@@ -189,12 +204,16 @@ proc requireOpen(r: Report) =
 proc closePage(r: var Report) =
   # Borrow the stream before moving the page so an open scope can still be closed.
   if r.page.bytes.len > 0:
-    if r.page.images.len > 0 or r.page.layers.len > 0:
-      # Only pages with handles can be refused by resource lookup.
-      r.doc.addPage(r.size, r.page)
-      r.page = Content()
-    else:
-      r.doc.addPage(r.size, move(r.page))
+    # Only pages with handles can be refused by resource lookup. The report keeps such a
+    # page, without the footer, until it is written.
+    var page =
+      if r.page.images.len > 0 or r.page.layers.len > 0:
+        r.page
+      else:
+        move(r.page)
+    r.footer.draw(r.doc, page, r.pagesWritten + 1)
+    r.doc.addPage(r.size, page)
+    r.page = Content()
     inc r.pagesWritten
   r.nextY = r.top
   r.brokeInSpace = false
@@ -651,10 +670,12 @@ proc take*(r: var Report): string {.inline.} =
   r.doc.take()
 
 proc finish*(r: var Report) =
-  ## Places any final headings and writes the last page and the PDF trailer.
+  ## Places any final headings and writes the last page, the footers if they name the
+  ## number of all pages, and the PDF trailer.
   ## Raises `PdfValueError` for an empty report, an open table or an open drawing scope.
   ## After success use `take` to collect the last bytes.
   r.requireOpen()
   r.newPage()
+  r.footer.writeTotal(r.doc, r.pagesWritten)
   r.doc.finish()
   r.open = false

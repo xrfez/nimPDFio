@@ -414,6 +414,32 @@ proc addPng*(
       info.width, info.height, image.channels, move(image.pixels), move(image.alpha)
     )
 
+proc reserveForm*(d: var PdfDocument): ImageHandle =
+  ## Reserves a drawing for pages to show before it is known what is in it. A page draws it
+  ## by `Content.image`; at (0, 0) with a `w` and `h` of 1 it keeps its place and size.
+  ## `putForm` has to write it before `finish`, which fails for good without it.
+  d.writer.requireOpen()
+  result = d.register(d.writer.reserve())
+
+proc putForm*(
+    d: var PdfDocument, form: ImageHandle, size: PageSize, drawing: sink Content
+) =
+  ## Writes the drawing of a form, cut off at a page of `size`. `form` is one from
+  ## `reserveForm` of this document that is not written yet: any other handle is a
+  ## programming error. Raises `PdfValueError` like `addPage` for the content.
+  d.writer.requireOpen()
+  var content = drawing
+  let bytes = content.takeBytes()
+  var dict = PdfDict()
+  dict["Type"] = toPdf(PdfName("XObject"))
+  dict["Subtype"] = toPdf(PdfName("Form"))
+  dict["BBox"] = toPdf(@[toPdf(0), toPdf(0), toPdf(size.width), toPdf(size.height)])
+  dict["Resources"] = toPdf(d.pageResources(content))
+  d.writer.put(
+    d.images.getOrDefault(form),
+    packedStream(dict, bytes, d.compressionLevel, picture = false),
+  )
+
 proc addLayer*(
     d: var PdfDocument,
     name: string,

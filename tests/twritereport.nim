@@ -86,7 +86,7 @@ proc small(height: float64): Report =
     headingBelow: [0.0, 0, 0],
     paragraphGap: 0,
   )
-  initReport(PageSize(width: 140, height: height + 10), theme = theme)
+  initReport(PageSize(width: 140, height: height + 10), theme = theme, footer = "")
 
 template refused(message: string, body: untyped) =
   var raised = false
@@ -98,7 +98,7 @@ template refused(message: string, body: untyped) =
   doAssert raised, "expected " & message
 
 block noBlocks:
-  var r = initReport(PageA4)
+  var r = initReport(PageA4, footer = "")
   refused("document has no pages"):
     r.finish()
   r.paragraph("After the refusal.")
@@ -106,7 +106,7 @@ block noBlocks:
   doAssert r.take().shown[0].texts == @["After the refusal."]
 
 block emptyBlocks:
-  var r = initReport(PageLetter)
+  var r = initReport(PageLetter, footer = "")
   let top = r.y
   r.paragraph()
   r.paragraph("", bold(""), italic(""))
@@ -129,7 +129,7 @@ block styleAndPlace:
     headingColor: ink,
     bodyFont: TextFont(fromFile: false, standard: sfTimesRoman),
   )
-  var r = initReport(PageLetter, title = "Invoice 417", theme = theme)
+  var r = initReport(PageLetter, title = "Invoice 417", theme = theme, footer = "")
   doAssert r.left == 21 and r.right == PageLetter.width - 18 and r.bottom == 30
   r.heading("Invoice 417")
   r.paragraph(
@@ -281,7 +281,7 @@ block manualDrawing:
     headingBelow: [0.0, 0, 0],
     paragraphGap: 0,
   )
-  var r = initReport(PageSize(width: 140, height: 95), theme = theme)
+  var r = initReport(PageSize(width: 140, height: 95), theme = theme, footer = "")
   r.heading("Heading", level = 3)
   r.content.text(r.left, r.y - 10, sfHelvetica, 10, "By hand")
   r.moveTo(r.y - 10)
@@ -575,7 +575,7 @@ block marginsOfThePage:
     (PageA6, 28.0, 420.0 / 12, 52.0),
     (PageSize(width: 100, height: 100), 28.0, 28.0, 52.0),
   ]:
-    var r = initReport(size)
+    var r = initReport(size, footer = "")
     doAssert abs(r.left - left) < 0.5 and abs(size.width - r.right - left) < 0.5, $size
     doAssert abs(size.height - r.y - top) < 0.5 and abs(r.bottom - bottom) < 0.5, $size
     r.paragraph("Short")
@@ -586,7 +586,7 @@ block marginsOfThePage:
 block lettersInALine:
   let sentence = "The river rose twice in May and fell again before the summer began. "
   for size in [PageA4, PageLetter]:
-    var r = initReport(size)
+    var r = initReport(size, footer = "")
     r.paragraph(sentence.repeat(6))
     let lines = r.finished[0]
     doAssert lines.len > 3
@@ -595,17 +595,17 @@ block lettersInALine:
 
 block marginsOfTheCaller:
   let theme = ReportTheme(left: some(20.0), top: some(0.0))
-  var r = initReport(PageLetter, theme = theme)
+  var r = initReport(PageLetter, theme = theme, footer = "")
   doAssert r.left == 20 and r.right == 518.5 and r.y == 792 and r.bottom == 76
   let other = ReportTheme(right: some(20.0), bottom: some(12.0))
-  r = initReport(PageLetter, theme = other)
+  r = initReport(PageLetter, theme = other, footer = "")
   doAssert r.left == 93.5 and r.right == 592 and r.y == 726 and r.bottom == 12
 
 block roomAroundHeadings:
   for (level, size, above, below) in [
     (1, 23.0, 18.0, 10.0), (2, 17.0, 14.0, 6.0), (3, 13.0, 8.0, 3.0)
   ]:
-    var r = initReport(PageLetter)
+    var r = initReport(PageLetter, footer = "")
     r.heading("At the top", level)
     r.paragraph("Text")
     r.heading("In the middle", level)
@@ -630,7 +630,8 @@ block roomAboveCounts:
     headingBelow: [2.0, 2, 2],
   )
   proc before(height: float64): Report =
-    result = initReport(PageSize(width: 200, height: height + 10), theme = theme)
+    result =
+      initReport(PageSize(width: 200, height: height + 10), theme = theme, footer = "")
     result.paragraph("Before")
     result.heading("Heading", level = 3)
 
@@ -661,7 +662,7 @@ block roomAboveCounts:
       refused("saved block is still open"):
         r.heading("Heading", level = 3)
 
-  r = initReport(PageSize(width: 200, height: 45), theme = theme)
+  r = initReport(PageSize(width: 200, height: 45), theme = theme, footer = "")
   r.paragraph("Before")
   r.headingInScope(r.content) # 15 + 17 of 35 points would fit, 15 + 6 + 17 do not.
   doAssert r.finished == @[@["Before"]]
@@ -670,7 +671,7 @@ block noRoomBelowHeading:
   let theme = ReportTheme(
     top: some(5.0), bottom: some(5.0), paragraphGap: 0, headingBelow: [10.0, 6, 10]
   )
-  var r = initReport(PageSize(width: 200, height: 30), theme = theme)
+  var r = initReport(PageSize(width: 200, height: 30), theme = theme, footer = "")
   r.paragraph("Before")
   r.heading("Heading", level = 3) # With the room below it 27 points, a page has 20.
   let y = r.y
@@ -725,7 +726,7 @@ block refusedByHandBehindHeadings:
     top: some(5.0), bottom: some(5.0), paragraphGap: 0, headingBelow: [10.0, 6, 30]
   )
   for move in [false, true]:
-    var r = initReport(PageSize(width: 200, height: 110), theme = theme)
+    var r = initReport(PageSize(width: 200, height: 110), theme = theme, footer = "")
     r.paragraph("Before")
     r.refuseByHand(r.content, move)
     discard r.content
