@@ -20,6 +20,7 @@ type
     beginAt: int32 ## -1 for a group that paints directly into its parent.
     bounds, painted: Box
     vis: VisId
+    blends: bool ## As that of `Group`. One without a group of its own hands it on, too.
 
   DrawBuilder* = object
     ## Builds a page by appending segments, clips and items in paint order.
@@ -363,6 +364,7 @@ proc addItem*(b: var DrawBuilder, item: DrawItem) =
     draw.box = draw.box.intersection(b.openGroups[^1].bounds)
     draw.vis = b.combined(b.openGroups[^1].vis, draw.vis)
     b.openGroups[^1].painted = b.openGroups[^1].painted.union(draw.box)
+    b.openGroups[^1].blends = b.openGroups[^1].blends or draw.blend != bmNormal
   discard b.list.items.append(draw, b.maxPoolLen)
 
 proc beginGroup*(
@@ -410,15 +412,21 @@ proc beginGroup*(
 proc endGroup*(b: var DrawBuilder) =
   ## Leave the current group, fixing its bounds and count of enclosed operations.
   let frame = b.openGroups.pop()
+  var blendsOutside = frame.blends # With what lies behind the group.
   if frame.beginAt >= 0:
     let group = b.list.items[frame.beginAt].data
     let endAt = b.list.items.append(
       DrawItem(kind: dkGroupEnd, box: EmptyBox, data: group), b.maxPoolLen
     )
     b.list.groups[group].inside = endAt - frame.beginAt - 1
+    b.list.groups[group].blends = frame.blends
     b.list.items[frame.beginAt].box = frame.painted
+    blendsOutside =
+      b.list.items[frame.beginAt].blend != bmNormal or
+      (frame.blends and not b.list.groups[group].isolated)
   if b.openGroups.len > 0:
     b.openGroups[^1].painted = b.openGroups[^1].painted.union(frame.painted)
+    b.openGroups[^1].blends = b.openGroups[^1].blends or blendsOutside
 
 proc finish*(b: sink DrawBuilder): DrawList =
   ## Take the finished page after its groups are closed. A pending path is discarded.

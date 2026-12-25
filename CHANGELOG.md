@@ -19,6 +19,8 @@
   between a `dkGroupBegin` and a `dkGroupEnd` item, which has the opacity. A program that
   paints the list by itself and passes over these two shows such parts too strongly. The
   note `dfGroup` counts only the groups that are damaged or ask for knockout.
+- `blend` of an item in the list of `drawList` is the blend mode that the page asks for, one
+  of 16. The note `dfBlendMode` counts only what names no known mode, no longer every use.
 - `picture` paints groups with their opacity, isolated or not, in one another and under any
   clip of paths.
 

@@ -12,6 +12,8 @@
 ## drawsItself: the form that is running
 ## unreadableForm: the content that cannot be unpacked
 ## groups: the group in the list with its opacity, only one with its /S, and the state in it
+## blendedGroups: the mode of the group, the normal one in it, and `blends`, from an item, a
+## group with a mode, one within, one that is isolated and one that is left out
 ## groupsTold: each entry of the wrong kind, a flag that is no boolean, knockout, and the
 ## same of the page
 ## groupsAndLayers: a rule that equals the one around it, which `combined` joined with
@@ -333,7 +335,8 @@ func group(content: string, more = "", entries = Whole): string =
   ## A form that is a transparency group.
   form(content, entries & "/Group<</S/Transparency" & more & ">>")
 
-const Half = "/ExtGState<</Half<</ca .5/CA .25>>/Clear<</ca 0>>>>"
+const Half =
+  "/ExtGState<</Half<</ca .5/CA .25>>/Clear<</ca 0>>/Hue<</BM/Hue>>/Usual<</BM/Normal>>>>"
 
 block groups:
   # One that changes nothing is left out.
@@ -367,6 +370,45 @@ block groups:
   d.check(["group at 0.5", "stroke 0,0,0: 0 0 m 99 99 l", "end"])
   doAssert d.clip(0) == "0 0 9 9" and d.clip(1) == "2 2 50 50", d.clip(1)
   doAssert parts[0].box == parts[1].box and parts[0].box.x1 == 9
+
+block blendedGroups:
+  # The mode in force counts for the group, which is one for that alone, and what is in it
+  # starts in the normal one.
+  page("/Hue gs /F0 Do " & Line, [group(Line)], more = Half).check(
+    ["group in Hue", Drawn, "end", "stroke 0,0,0 in Hue: 0 0 m 1 1 l"]
+  )
+  page("/Hue gs /Half gs /F0 Do", [group(Line, "/I true")], more = Half).check(
+    ["isolated group in Hue at 0.5", Drawn, "end"]
+  )
+  page("/Hue gs /F0 Do", [form(Line)], more = Half).check(
+    ["stroke 0,0,0 in Hue: 0 0 m 1 1 l"]
+  )
+  # A group says whether something in it blends, down to the next one that is isolated.
+  proc blends(content: string, forms: openArray[string]): seq[bool] =
+    page(content, forms, more = Half).list.groups.mapIt(it.blends)
+
+  const
+    Blended = "/Hue gs " & Line
+    Inner = "/Half gs /F1 Do"
+  doAssert blends(Inner, ["", group(Line)]) == [false]
+  doAssert blends(Inner, ["", group(Blended)]) == [true]
+  doAssert blends(Inner, ["", group(Blended & " /Usual gs " & Line)]) == [true]
+  doAssert blends("/Half gs /F0 Do", [group(Inner), group(Blended)]) == [true, true]
+  doAssert blends("/Half gs /F0 Do", [group(Inner), group(Blended, "/I true")]) ==
+    [false, true]
+  doAssert blends("/Half gs /F0 Do", [group("/Hue gs /F1 Do"), group(Line, "/I true")]) ==
+    [true, false]
+  # Through one that is left out, as it changes nothing, and through a form without a group.
+  for between in [group("/F2 Do"), form("/F2 Do")]:
+    doAssert blends("/Half gs /F0 Do", [group("/F1 Do"), between, form(Blended)]) ==
+      [true]
+  # One that does not blend, after one that does, changes nothing.
+  doAssert blends(
+    "/Half gs /F0 Do", [group("/F1 Do /F2 Do"), group(Blended), group(Line)]
+  ) == [true]
+  # What comes before or after a group is no part of it.
+  doAssert blends(Blended & " /Usual gs /Half gs /F0 Do " & Blended, [group(Line)]) ==
+    [false]
 
 block groupsTold:
   proc told(group: string, items: openArray[string], notes: string) =

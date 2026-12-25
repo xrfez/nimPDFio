@@ -46,6 +46,7 @@ type
     matrix*: Matrix = IdentityMatrix
     clip: ClipId
     fill*, stroke*: Colour
+    blend: BlendMode
     fillAlpha: float32 = 1
     strokeAlpha: float32 = 1
     line*: LineStyle
@@ -410,7 +411,9 @@ proc apply*(p: var Painter, change: var StateChange, limits: PdfLimits): bool =
   if change.dashes.isSome:
     p.setDash(change, limits)
   result = not change.faulty
-  if change.blends:
+  if change.blend.isSome:
+    p.state.blend = change.blend.get
+  if change.oddBlend:
     p.tell(dfBlendMode)
   if change.masks:
     p.tell(dfSoftMask)
@@ -491,6 +494,7 @@ proc addItems(p: var Painter, how: Painting, path, style: int32) =
     p.builder.addItem(
       DrawItem(
         kind: dkFill,
+        blend: p.state.blend,
         evenOdd: how.evenOdd,
         alpha: p.state.fillAlpha,
         vis: p.marks.current,
@@ -503,6 +507,7 @@ proc addItems(p: var Painter, how: Painting, path, style: int32) =
     p.builder.addItem(
       DrawItem(
         kind: dkStroke,
+        blend: p.state.blend,
         alpha: p.state.strokeAlpha,
         vis: p.marks.current,
         clip: p.state.clip,
@@ -610,6 +615,7 @@ proc addText*(
   p.builder.addItem(
     DrawItem(
       kind: dkGlyphs,
+      blend: p.state.blend,
       box: bounds,
       alpha: p.state.fillAlpha,
       vis: p.marks.current,
@@ -645,6 +651,7 @@ proc addImage*(p: var Painter, image: DrawImage) =
   p.builder.addItem(
     DrawItem(
       kind: dkImage,
+      blend: p.state.blend,
       box: m.imageBounds,
       alpha: p.state.fillAlpha,
       vis: p.marks.current,
@@ -682,12 +689,13 @@ proc endForm*(p: var Painter, floor: int) =
   discard p.restore()
 
 proc beginGroup*(p: var Painter, isolated: bool) =
-  ## Starts a transparency group with the opacity, clip and visibility in force. The state
-  ## has to be saved before. Its content starts opaque, as the opacity counts for the
-  ## finished group.
+  ## Starts a transparency group with the opacity, blend mode, clip and visibility in force.
+  ## The state has to be saved before. Its content starts opaque and in the normal mode, as
+  ## these count for the finished group.
   p.state.clip = p.builder.beginGroup(
-    p.state.clip, p.marks.current, p.state.fillAlpha, isolated = isolated
+    p.state.clip, p.marks.current, p.state.fillAlpha, p.state.blend, isolated
   )
+  p.state.blend = bmNormal
   p.state.fillAlpha = 1
   p.state.strokeAlpha = 1
 

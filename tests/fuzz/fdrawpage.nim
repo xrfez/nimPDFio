@@ -93,8 +93,9 @@ func text*(list: DrawList, id: PathId): string =
   result = result.strip
 
 func text*(d: PageDrawing): seq[string] =
-  ## Each fill and stroke as kind, colour, opacity when it is not 1, and path. A group
-  ## begins as `group` or `isolated group`, with its opacity, and ends as `end`.
+  ## Each fill and stroke as kind, colour, blend mode and opacity when they are not the
+  ## usual ones, and path. A group begins as `group` or `isolated group`, with its mode and
+  ## opacity, and ends as `end`.
   for item in d.list.items:
     var line = ""
     case item.kind
@@ -108,6 +109,8 @@ func text*(d: PageDrawing): seq[string] =
       if item.evenOdd:
         line.add "*"
       line.add &" {c[0]},{c[1]},{c[2]}"
+    if item.blend != bmNormal:
+      line.add " in " & ($item.blend)[2 .. ^1]
     if item.alpha != 1:
       line.add &" at {item.alpha:g}"
     if item.kind in {dkFill, dkStroke}:
@@ -195,7 +198,7 @@ proc checkGroup(list: DrawList, begin: int, open: var seq[int]) =
   let
     item = list.items[begin]
     stop = begin + list.groups[item.data].inside.int + 1
-  doAssert item.data in 0 ..< list.groups.len and item.blend == bmNormal
+  doAssert item.data in 0 ..< list.groups.len
   doAssert stop < list.items.len and (open.len == 0 or stop < open[^1])
   doAssert list.items[stop].kind == dkGroupEnd and list.items[stop].data == item.data
   for i in begin + 1 ..< stop:
