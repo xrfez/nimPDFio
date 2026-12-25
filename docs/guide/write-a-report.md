@@ -3,10 +3,15 @@
 You give headings, text, tables and pictures from top to bottom. The report wraps the text,
 starts new pages and numbers them.
 
-Save this program as `invoice.nim` in a Nimble package that
-[requires nimPDFio](../../README.md#install), then compile and run it. Reports are newer than
-version 0.2.0. The program writes `invoice.pdf` in the current directory and replaces any file
-of that name.
+Reports come with the release after 0.2.0. Until that is out, your `.nimble` file must require
+the development branch, `devel`, in place of the [install](../../README.md#install) line:
+
+```text
+requires "https://github.com/xrfez/nimPDFio#devel"
+```
+
+Save this program as `invoice.nim` in that Nimble package, then compile and run it. The program
+writes `invoice.pdf` in the current directory and replaces any file of that name.
 
 ```nim
 import std/strformat
