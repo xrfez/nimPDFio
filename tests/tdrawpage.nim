@@ -12,6 +12,9 @@
 ## limits: each limit, once for each place that checks it
 ## unreadableStreams: a passed limit, and the error when no stream can be read
 ## colours, opacity, patternsPaintNothing, hugePageBox: the ranges named there
+## blendModes: the first known name of an array, what is no name before it, an unknown one
+## told, `Compatible`, and the mode before that a number or null leaves
+## blendedItems: the mode of each kind of item
 ## toldOnce: each feature's count, `ID` without `BI`, wrong blend modes and masks, null
 ## entries, objects that are neither image nor form
 ## numbersLikeTheLexer: a double minus, a missing digit, a sign or point too many
@@ -242,12 +245,13 @@ block toldOnce:
       "/Pattern cs /P0 scn 0 0 m 1 1 l f /Pattern CS /P0 SCN 0 0 m 1 1 l B",
       "2 patterns",
     ),
-    ("/Blend gs /Blend gs /Plain gs /Listed gs", "3 blend modes"),
+    ("/Blend gs /Plain gs /Listed gs", ""),
+    ("/New gs /New gs", "2 blend modes"),
     ("/Mask gs /Plain gs", "1 soft masks"),
     ("/Ink cs /Profile CS", "2 colour spaces"),
     ("/OC /L0 BDC EMC /Span /P BDC EMC /OC BMC EMC", "1 layers"),
     ("/DeviceRGB cs /Same cs /Boxed CS /Pattern cs 0 g", ""),
-    ("/Pen gs /Null gs /New gs", ""),
+    ("/Pen gs /Null gs", ""),
     ("ID", "1 damaged operators"),
     ("sh Do", "2 damaged operators"),
     ("/Neither Do /None Do", "2 damaged operators"),
@@ -262,6 +266,73 @@ block toldOnce:
       let last = list.items[^1]
       doAssert last.kind == dkStroke and list.text(PathId(last.data)) == "1 2 m 3 4 l",
         content
+
+block blendModes:
+  # Each value of /BM, set after /BM /Screen. The first known name of an array counts.
+  const Area = " 0 0 m 1 1 l f"
+  proc check(value, mode: string, notes = "") =
+    let
+      states = &"<</ExtGState<</Before<</BM/Screen>>/S<</BM {value}>>>>>>"
+      file = pageFile(["/Before gs /S gs" & Area], states, ["/Hue", "[8 0 R]"])
+    var r = openPdf(file)
+    let
+      d = r.drawList(r.page(r.readPages, 0))
+      told = d.notes.mapIt($it.count & " " & $it.feature).join(", ")
+      item = d.list.items[0]
+    doAssert item.blend == parseEnum[BlendMode]("bm" & mode) and told == notes,
+      &"{value} gave {item.blend}, {told}"
+
+  for mode in BlendMode:
+    let name = ($mode)[2 .. ^1]
+    check("/" & name, name)
+    check(&"[/{name}/Darken]", name)
+    check(&"[/Foo/{name}]", name)
+  for normal in ["/Compatible", "[/Compatible/Hue]"]:
+    check(normal, "Normal")
+  for odd in [
+    "/Foo", "/multiply", "/bmHue", "[]", "[/Foo/Bar]", "[5/Multiply]",
+    "[null/Multiply]", "[/Foo 5/Multiply]", "[[/Multiply]]",
+  ]:
+    check(odd, "Normal", "1 blend modes")
+  check("[/Multiply 5]", "Multiply")
+  for number in ["5", "true", "(Multiply)", "<</Multiply 1>>"]:
+    check(number, "Screen", "1 damaged operators")
+  check("null", "Screen")
+  check("99 0 R", "Screen")
+  check("8 0 R", "Hue")
+  check("9 0 R", "Hue")
+  # A dash that is damaged says nothing of the mode, and the other way round.
+  check("/Foo/D 1", "Normal", "1 blend modes, 1 damaged operators")
+
+block blendedItems:
+  # What is painted has the mode in force, which `Q` restores.
+  proc modes(content: string): string =
+    let states = "/ExtGState<</M<</BM/Multiply>>/N<</BM/Normal>>>>"
+    var r = openPdf(
+      pageFile(
+        [content],
+        "<<" & states & "/XObject<</I 8 0 R/F 9 0 R>>/Font<</T 10 0 R>>>>",
+        [
+          "<</Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray" &
+            "/Length 1>>stream\nx\nendstream",
+          "<</Subtype/Form/BBox[0 0 9 9]/Length 20>>stream\n0 0 m 1 1 l S /N gs \nendstream",
+          "<</Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
+        ],
+      )
+    )
+    let list = r.drawList(r.page(r.readPages, 0)).list
+    result =
+      list.items.mapIt(&"{($it.kind)[2 .. ^1]} {($it.blend)[2 .. ^1]}").join(", ")
+
+  const Both = "0 0 m 1 1 l B "
+  doAssert modes("/M gs " & Both) == "Fill Multiply, Stroke Multiply"
+  doAssert modes("q /M gs " & Both & "Q " & Both) ==
+    "Fill Multiply, Stroke Multiply, Fill Normal, Stroke Normal"
+  doAssert modes("/M gs BT /T 9 Tf (a) Tj ET /N gs BT /T 9 Tf (a) Tj ET") ==
+    "Glyphs Multiply, Glyphs Normal"
+  doAssert modes("/M gs /I Do /N gs /I Do") == "Image Multiply, Image Normal"
+  # A form that is no group hands the mode on, and what it sets ends with it.
+  doAssert modes("/M gs /F Do 0 0 m 1 1 l S") == "Stroke Multiply, Stroke Multiply"
 
 block damagedOperators:
   const

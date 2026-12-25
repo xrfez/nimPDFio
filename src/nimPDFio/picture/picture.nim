@@ -4,7 +4,7 @@ include ../buildmode
 
 import std/math
 import ../geometry, ../draw/list
-import ./[clipmask, coverage, imagerows, layers, letters, pageimages, stroke]
+import ./[blending, clipmask, coverage, imagerows, layers, letters, pageimages, stroke]
 
 export pageimages except hasColours, isHeldFor, pageUnder
 
@@ -13,7 +13,7 @@ type Picture* = object
   rgba*: seq[byte] ## Premultiplied RGBA bytes, top row first, without padding.
   skipped*: array[DrawKind, int]
     ## Picked operations that could not be painted, by kind. For dkGlyphs one count is
-    ## either a run that its clip, group or blending keeps from being painted, or whose
+    ## either a run that its clip or group keeps from being painted, or whose
     ## fill, outline or both cannot be painted, such as one with a pattern, or one letter
     ## without an outline in a run of which some part is painted. Such a letter counts
     ## wherever it stands, also outside the picture and when no other letter of its run
@@ -23,6 +23,7 @@ type
   OpenGroup = object
     clip: ClipId
     alpha: float64
+    blend: BlendMode
     hasLayer: bool ## Otherwise its parts go straight onto the layer around it.
     cut: PixelBox ## Where that one takes paint.
 
@@ -60,19 +61,27 @@ func initCanvas(list: DrawList, shown: openArray[bool], view: PictureView): Canv
 
 func supported(list: DrawList, item: DrawItem): bool =
   # Its clip aside. Of text it is enough that its fill or its outline can be painted.
-  item.blend == bmNormal and (
-    case item.kind
-    of dkImage: true
-    of dkFill, dkStroke: list.paints[item.paint].kind == pkColour
-    of dkGlyphs: list.inkOf(item) * {ipFill, ipStroke} != {}
-    of dkGroupBegin: not list.groups[item.data].knockout
-    of dkShading, dkGroupEnd: false
-  )
+  case item.kind
+  of dkImage:
+    true
+  of dkFill, dkStroke:
+    list.paints[item.paint].kind == pkColour
+  of dkGlyphs:
+    list.inkOf(item) * {ipFill, ipStroke} != {}
+  of dkGroupBegin:
+    not list.groups[item.data].knockout
+  of dkShading, dkGroupEnd:
+    false
+
+func seesBehind(group: Group): bool =
+  # Whether anything in it blends with what lies behind it.
+  group.blends and not group.isolated
 
 proc beginGroup(canvas: var Canvas, list: DrawList, item: DrawItem) =
-  # Open a group under the selected clip. An opaque one looks like its parts painted one by
-  # one, isolated or not, as nothing that is painted blends with what lies behind it.
+  # Open a group under the selected clip. An opaque one in the normal mode looks like its
+  # parts painted one by one, but for an isolated one in which something blends.
   let
+    group = list.groups[item.data]
     alpha = item.alpha.float64
     cut = canvas.coverage.target.cut
     area =
@@ -81,20 +90,30 @@ proc beginGroup(canvas: var Canvas, list: DrawList, item: DrawItem) =
       else:
         PixelBox()
     isStraight =
-      area == PixelBox() or (alpha >= 1 and canvas.clips.cutsWholePixels(list))
+      area == PixelBox() or (
+        alpha >= 1 and item.blend == bmNormal and not (group.blends and group.isolated) and
+        canvas.clips.cutsWholePixels(list)
+      )
   canvas.groups.add(
-    OpenGroup(clip: item.clip, alpha: alpha, hasLayer: not isStraight, cut: cut)
+    OpenGroup(
+      clip: item.clip,
+      alpha: alpha,
+      blend: item.blend,
+      hasLayer: not isStraight,
+      cut: cut,
+    )
   )
   if isStraight:
     canvas.coverage.target.cut = area
   else:
-    canvas.layers.open(canvas.coverage, area)
+    canvas.layers.open(canvas.coverage, area, group.seesBehind)
 
 proc endGroup(canvas: var Canvas, list: DrawList) =
   let group = canvas.groups.pop()
   if group.hasLayer:
     # It was found usable when the group began.
     discard canvas.clips.select(canvas.coverage, list, group.clip)
+    canvas.layers.mixer.mode = group.blend
     canvas.clips.lay(canvas.coverage, list, canvas.layers, group.alpha)
   canvas.coverage.target.cut = group.cut
 
@@ -119,6 +138,7 @@ proc paintImage(
           lay,
           item.alpha,
           canvas.layers.pixels(canvas.coverage),
+          canvas.layers.mixer,
         )
 
 proc paintPath(canvas: var Canvas, list: DrawList, item: DrawItem) =
@@ -143,6 +163,7 @@ proc paintPath(canvas: var Canvas, list: DrawList, item: DrawItem) =
     list.paints[item.paint].rgb,
     item.alpha,
     canvas.layers.pixels(canvas.coverage),
+    canvas.layers.mixer,
   )
 
 proc paint(canvas: var Canvas, list: DrawList, images: PageImages, item: DrawItem) =
@@ -161,35 +182,47 @@ proc paint(canvas: var Canvas, list: DrawList, images: PageImages, item: DrawIte
     canvas.missing = ord(item.kind == dkGroupBegin)
   elif item.kind == dkGroupBegin:
     canvas.beginGroup(list, item)
-  elif item.kind == dkGlyphs:
-    canvas.skipped[dkGlyphs] +=
-      canvas.letters.paint(
-        canvas.coverage, canvas.clips, list, item, canvas.layers.pixels(canvas.coverage)
-      )
-  elif item.kind == dkImage:
-    if not canvas.paintImage(list, images, item):
-      inc canvas.skipped[dkImage]
   else:
-    canvas.paintPath(list, item)
+    canvas.layers.mixer.mode = item.blend
+    if item.kind == dkGlyphs:
+      canvas.skipped[dkGlyphs] +=
+        canvas.letters.paint(
+          canvas.coverage,
+          canvas.clips,
+          list,
+          item,
+          canvas.layers.pixels(canvas.coverage),
+          canvas.layers.mixer,
+        )
+    elif item.kind == dkImage:
+      if not canvas.paintImage(list, images, item):
+        inc canvas.skipped[dkImage]
+    else:
+      canvas.paintPath(list, item)
 
 func layerBytes(
     canvas: Canvas, list: DrawList, shown: openArray[bool], part: PixelBox
 ): int =
   # At most what the layers of a part of the picture take. Each depth keeps the room of its
-  # largest group.
+  # largest group, and that of the largest one that keeps what lies behind it.
   var
-    largest: seq[int] = @[]
+    largest, behind: seq[int] = @[]
     depth = 0
   for item in list.pick(shown, canvas.query):
     if item.kind == dkGroupBegin:
       if depth == largest.len:
         largest.add 0
-      let area = canvas.coverage.under(item.box, Around).intersection(part)
-      largest[depth] = max(largest[depth], 4 * area.width * area.height)
+        behind.add 0
+      let
+        area = canvas.coverage.under(item.box, Around).intersection(part)
+        size = 4 * area.width * area.height
+      largest[depth] = max(largest[depth], size)
+      if list.groups[item.data].seesBehind:
+        behind[depth] = max(behind[depth], size)
       inc depth
     elif item.kind == dkGroupEnd:
       dec depth
-  result = sum(largest)
+  result = sum(largest) + sum(behind)
 
 func halves(part: PixelBox): array[2, PixelBox] =
   # Cut the longer side, so that a picture of one row can be halved too.
@@ -213,7 +246,7 @@ proc paint(
   # the same whatever part it is painted with.
   let pixels = part.width * part.height
   # Few groups fit however large they are, and need no look at the list.
-  if pixels > 1 and list.groups.len > maxLayerBytes div (4 * pixels) and
+  if pixels > 1 and list.groups.len > maxLayerBytes div (8 * pixels) and
       canvas.layerBytes(list, shown, part) > maxLayerBytes:
     for half in part.halves:
       canvas.paint(list, images, shown, half, maxLayerBytes)
@@ -242,11 +275,15 @@ proc picture*(
 ): Picture =
   ## Draw colour fills, strokes, text and upright images through clips of any shape, and
   ## groups of them. Count unsupported operations, such as text that is filled or outlined
-  ## with a pattern, all items that blend, all items under a clip of text or a soft mask,
-  ## and groups of these kinds or with knockout with all that is picked in them, in
-  ## `skipped`.
+  ## with a pattern, all items under a clip of text or a soft mask, and groups under such a
+  ## clip or with knockout with all that is picked in them, in `skipped`.
   ## A group is painted by itself and laid over what is behind it with its opacity, cut once
-  ## by its own clip. An opaque one shows as its parts would without it, isolated or not.
+  ## by its own clip. An opaque one in the normal blend mode shows as its parts would without
+  ## it, unless it is isolated and something in it blends.
+  ## All 16 blend modes are painted, those of groups too. An item blends with all that is
+  ## painted below it, but in an isolated group only with what that holds. Where there is
+  ## nothing it shows its own colour, as over an empty page. Colours are blended as red, green
+  ## and blue, whatever space a group names for it.
   ## Each layer is rounded to 8 bits a colour, so the colours of many groups in one another
   ## can drift: by up to 5 of 255 when each has an opacity of 0.9, by 1 when it is 0.5.
   ## Invalid pens or dash patterns are counted as skipped. Strokes under a pixel
@@ -288,8 +325,9 @@ proc picture*(
   ## from the page's origin are counted in `skipped`. One without area counts nothing. An
   ## image whose own mask is not used is painted whole: `images` tells of it in `faults`.
   ## Beyond 2^30 pixels from the page's origin, rounding can make lines disappear.
-  ## Each group that is not opaque, or whose clip cuts pixels, takes four bytes for every
-  ## pixel of its part of the picture while it is painted. A picture whose groups would take
+  ## Each group that is not opaque, that blends, or whose clip cuts pixels, takes four bytes
+  ## for every pixel of its part of the picture while it is painted, and eight when something
+  ## in it blends with what is behind it. A picture whose groups would take
   ## more than 256 MB is painted in halves, or smaller parts, with the same outcome.
   ## The work space takes about eight bytes for every pixel of the largest item's
   ## or clip's visible box, and 20 bytes for each entry of the list's `glyphInfo` once

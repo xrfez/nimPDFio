@@ -78,6 +78,9 @@ type
     ## A compositing group and the number of items between its begin and end markers.
     inside*: int32
     isolated*, knockout*: bool
+    blends*: bool
+      ## Whether an item in it, or a group in it as a whole, has another blend mode than the
+      ## normal one. What a group within blends with counts too, unless that one is isolated.
 
   DrawFont* = object
     ## One font of the page. The list owns no reader and no font program.

@@ -2,6 +2,7 @@
 ## premultiplied pixels or lowers the bytes of a clip's mask to it. A cell holds the change
 ## of coverage from the pixel to its left, and a mark notes a group of changed cells.
 import std/bitops
+import ./blending
 
 const
   PixelBits* = 16
@@ -24,6 +25,13 @@ type Ink* = object ## A colour and how far it covers.
 # `i < width` guards the pixels, and the callers have found the picture and the mask to
 # be complete.
 {.push boundChecks: off, overflowChecks: off, rangeChecks: off.}
+
+func rgb(ink: Ink): array[3, byte] =
+  [
+    byte(ink.colour and 255),
+    byte((ink.colour shr 16) and 255),
+    byte((ink.colour shr 32) and 255),
+  ]
 
 func share(winding: int64, evenOdd: bool): int64 {.inline.} =
   # Fold the summed area by the fill rule, in 1/2^20 of a pixel.
@@ -151,6 +159,55 @@ proc paintRow*(
           rgba.blend(first, ink, alpha)
         else:
           rgba.blendSpan(first, stop, ink, alpha)
+
+iterator stretches(
+    cells: var openArray[int64],
+    marks: var openArray[uint64],
+    levels: var openArray[uint32],
+    mask: openArray[byte],
+    evenOdd: bool,
+    ink: Ink,
+    read: var int,
+): tuple[first, count: int] {.inline.} =
+  # The neighbouring pixels of a row that take paint, for a blend mode. `levels` has one for
+  # each pixel of the row, and at each step those of the pixels yielded, from its start on.
+  # They are the ones that `paintRow` works with.
+  var first, count = 0
+  for (start, stop, winding) in spans(cells, marks, levels.len, read):
+    let
+      share = winding.share(evenOdd)
+      alpha = uint32(ink.alpha(share))
+    if alpha == 0:
+      if count > 0:
+        yield (first, count)
+      first = stop
+      count = 0
+    elif mask.len > 0:
+      for pixel in start ..< stop:
+        levels[pixel - first] = ByteLevel * uint32(ink.alpha(share, mask[pixel]))
+      count = stop - first
+    else:
+      for pixel in start ..< stop:
+        levels[pixel - first] = ByteLevel * alpha
+      count = stop - first
+  if count > 0:
+    yield (first, count)
+
+proc blendRow*(
+    cells: var openArray[int64],
+    marks: var openArray[uint64],
+    levels: var openArray[uint32],
+    rgba: var openArray[byte],
+    at: int,
+    mask: openArray[byte],
+    evenOdd: bool,
+    ink: Ink,
+    mixer: var Mixer,
+): int =
+  # The same as `paintRow` in a blend mode, for the row that begins at the pixel `at` of
+  # `rgba`. `levels` is work space with one for each pixel of the row.
+  for (first, count) in stretches(cells, marks, levels, mask, evenOdd, ink, result):
+    mixer.mix(rgba, at + first, ink.rgb, levels.toOpenArray(0, count - 1))
 
 proc lowerRow*(
     cells: var openArray[int64],

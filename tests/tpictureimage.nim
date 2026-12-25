@@ -42,7 +42,7 @@ import std/[assertions, importutils, math, options, os, random, sequtils, struti
 import nimPDFio/[geometry, layerid, limits, objects, reader]
 import nimPDFio/draw/[build, list]
 import nimPDFio/images/dct
-import nimPDFio/picture/[clipmask, coverage, imagerows, picture]
+import nimPDFio/picture/[blending, clipmask, coverage, imagerows, picture]
 from ./fuzz/fdocpages import fileOf
 from ./fuzz/freadimage import slowMeans, streamObject
 
@@ -415,7 +415,7 @@ block notPainted:
   stencil.isStencil = true
   doAssert skipped(good, Whole, stencil) == 1, "a stencil"
   doAssert skipped(fileOf(["<</Type/Catalog>>", "null"]), Whole) == 1, "refused"
-  doAssert skipped(good, Whole, blend = bmMultiply) == 1, "blended"
+  doAssert skipped(good, Whole, blend = bmMultiply) == 0, "blended"
   doAssert skipped(good, Whole, clip = ckText) == 1, "under a clip of text"
   block noSuchPlace:
     var b = initDrawBuilder(Page)
@@ -445,6 +445,7 @@ block notANumber:
         let lay = known.lay(place, toPixels, 1)
         var
           painter = ImagePainter()
+          mixer = Mixer()
           rgba = newSeq[byte](4 * 25)
         if lay.stance == stUpright:
           painter.paint(
@@ -452,6 +453,7 @@ block notANumber:
             lay,
             1,
             rgba,
+            mixer,
             PixelBox(right: 5, bottom: 5),
             PixelBox(right: 5, bottom: 5),
           )
@@ -1086,6 +1088,7 @@ block enlarged:
   doAssert drawn.rgba[4 * 32] == 0x80 and drawn.rgba[4 * 63] == 0x80
   var
     painter = ImagePainter()
+    mixer = Mixer()
     rgba = newSeq[byte](4 * 64 * 64)
   let lay = images[0].lay(list.images[0].m, far.toPixels, 1)
   painter.paint(
@@ -1093,6 +1096,7 @@ block enlarged:
     lay,
     1,
     rgba,
+    mixer,
     PixelBox(right: 64, bottom: 64),
     PixelBox(right: 64, bottom: 64),
   )
@@ -1433,11 +1437,12 @@ block oneMaskForMany:
     c = initCoverage(20, 20, turned.toPixels)
     clips = initClips(c)
     painter = ImagePainter()
+    mixer = Mixer()
     rgba = newSeq[byte](4 * 400)
     steps: array[2, int]
   for i in 0 .. 1:
     doAssert clips.select(c, list, clip)
-    clips.paint(c, list, painter, images[0], lay, 1, rgba)
+    clips.paint(c, list, painter, images[0], lay, 1, rgba, mixer)
     steps[i] = c.steps
   doAssert steps[0] > 0 and steps[1] == steps[0]
 
@@ -1467,6 +1472,7 @@ block manyPlaces:
   # An image beside the picture is not worked out.
   var
     painter = ImagePainter()
+    mixer = Mixer()
     rgba = newSeq[byte](4 * 32 * 32)
   for place in list.images:
     let lay = images[0].lay(place.m, tile.toPixels, 0.5)
@@ -1475,6 +1481,7 @@ block manyPlaces:
       lay,
       0.5,
       rgba,
+      mixer,
       PixelBox(right: 32, bottom: 32),
       PixelBox(right: 32, bottom: 32),
     )

@@ -221,8 +221,9 @@ block unsupported:
   let clip = b.addClip(WholePage, ckText, rect)
   b.polygon([Point(), Point(x: 1), Point(y: 1)])
   b.fill(clip = clip)
-  # A group that blends is left out with all in it, also with the groups in it.
-  discard b.beginGroup(blend = bmMultiply)
+  # A group that knocks out is left out with all in it, whatever its blend mode is, also with
+  # the groups in it.
+  discard b.beginGroup(blend = bmMultiply, knockout = true)
   discard b.beginGroup(isolated = true)
   b.addItem(DrawItem(kind: dkGlyphs, box: rect))
   b.endGroup()
@@ -276,14 +277,13 @@ block unsupportedPaint:
   let path = b.endPath().int32
   let colour = b.addPaint(Paint())
   let pattern = b.addPaint(Paint(kind: pkTiling))
-  b.addItem(DrawItem(kind: dkFill, data: path, paint: colour, blend: bmMultiply))
   b.addItem(DrawItem(kind: dkFill, data: path, paint: pattern))
   discard b.beginGroup(knockout = true)
   b.addItem(DrawItem(kind: dkFill, data: path, paint: colour))
   b.endGroup()
   let list = b.finish()
   let img = picture(list, list.shown([]), Pixel, 1)
-  doAssert img.skipped[dkFill] == 3 and img.rgba[3] == 0, "unsupported paint is counted"
+  doAssert img.skipped[dkFill] == 2 and img.rgba[3] == 0, "unsupported paint is counted"
 
 block bands:
   var b = initDrawBuilder(Page)

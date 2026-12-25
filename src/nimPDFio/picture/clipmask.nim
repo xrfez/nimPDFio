@@ -4,7 +4,7 @@
 ## other clip becomes a mask of one byte a pixel: the coverage a fill of it would have.
 import std/algorithm
 import ../geometry, ../draw/list
-import ./[coverage, imagerows, layers]
+import ./[blending, coverage, imagerows, layers]
 from ../paint/planes import ReducedImage
 
 type
@@ -204,12 +204,15 @@ proc paint*(
     rgb: array[3, byte],
     alpha: float64,
     rgba: var openArray[byte],
+    mixer: var Mixer,
 ) =
   ## Composite the item begun last through the selected clip, as `paint` of `Coverage`.
   if s.reach == rcMask:
-    c.paint(evenOdd, rgb, alpha, rgba, s.kept[s.current].bytes, s.kept[s.current].area)
+    c.paint(
+      evenOdd, rgb, alpha, rgba, mixer, s.kept[s.current].bytes, s.kept[s.current].area
+    )
   else:
-    c.paint(evenOdd, rgb, alpha, rgba)
+    c.paint(evenOdd, rgb, alpha, rgba, mixer)
 
 proc maskAt(s: var Clips, c: var Coverage, list: DrawList): int =
   # The mask of a selected clip that cuts pixels. A clip at an angle cuts outlines as they
@@ -228,7 +231,8 @@ proc maskAt(s: var Clips, c: var Coverage, list: DrawList): int =
 proc lay*(
     s: var Clips, c: var Coverage, list: DrawList, layers: var Layers, opacity: float64
 ) =
-  ## Lay the layer opened last over the one below through the selected clip.
+  ## Lay the layer opened last over the one below through the selected clip, in the blend
+  ## mode of `layers.mixer`.
   if s.cutsWholePixels(list):
     layers.lay(c, opacity)
   else:
@@ -244,20 +248,24 @@ proc paint*(
     lay: ImageLay,
     alpha: float64,
     rgba: var openArray[byte],
+    mixer: var Mixer,
 ) =
-  ## Composite an upright image through the selected clip. It needs no `begin`.
+  ## Composite an upright image through the selected clip, in the blend mode of `mixer`. It
+  ## needs no `begin`.
   let target = c.target.area
   case s.reach
   of rcUnknown:
     discard
   of rcArea:
     let area = s.area.intersection(c.target.cut)
-    painter.paint(image, lay, alpha, rgba, target, area)
+    painter.paint(image, lay, alpha, rgba, mixer, target, area)
     c.target.touch(lay.pixels.intersection(area))
   of rcBox, rcMask:
     let
       at = s.maskAt(c, list)
       masked = s.kept[at].area
       area = masked.intersection(c.target.cut)
-    painter.paint(image, lay, alpha, rgba, target, area, s.kept[at].bytes, masked)
+    painter.paint(
+      image, lay, alpha, rgba, mixer, target, area, s.kept[at].bytes, masked
+    )
     c.target.touch(lay.pixels.intersection(area))

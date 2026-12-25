@@ -22,131 +22,12 @@ import nimPDFio/doc/pages
 import nimPDFio/draw/[build, interpret, list]
 import nimPDFio/picture/[coverage, layers]
 import nimPDFio/picture/picture {.all.}
-import ./fuzz/[fdocpages, fdrawpage, ffontsfnt]
+import ./fuzz/fdrawpage
+import ./makegrouppage
 
 privateAccess(Canvas)
 
-const
-  Size = 40 ## Pixels on each side of a picture.
-  Upright = PictureView(toPixels: [0.4, 0, 0, -0.4, 0, 40], width: Size, height: Size)
-  Turned =
-    PictureView(toPixels: [0.55, 0.45, 0.45, -0.55, -30, 22], width: Size, height: Size)
-    ## It shows no edge of the page.
-  NoLimit = int.high
-
-# A page as a tree, which becomes a file and is painted by a slow compositor
-
-type
-  Part = object
-    clip: string ## Operators that clip it.
-    alpha: int ## In tenths.
-    case isForm: bool
-    of true:
-      group: string ## The `/Group` entry.
-      parts: seq[Part]
-    of false:
-      ops: string
-      ink: array[3, float64]
-      isPath: bool ## What it covers does not depend on its opacity.
-
-  Source = object ## A file's page.
-    reader: PdfReader
-    list: DrawList
-    notes: int ## How often `dfGroup` was told.
-
-  Sums = seq[array[4, float64]] ## Premultiplied pixels, whole at 1.
-
-const
-  Plain = "/Group<</S/Transparency>>"
-  Isolated = "/Group<</S/Transparency/I true>>"
-
-func item(ops: string, ink = [0.0, 0, 0], alpha = 10, clip = "", isPath = true): Part =
-  Part(isForm: false, ops: ops, ink: ink, alpha: alpha, clip: clip, isPath: isPath)
-
-func group(parts: openArray[Part], alpha = 10, clip = "", entry = Plain): Part =
-  Part(isForm: true, group: entry, parts: @parts, alpha: alpha, clip: clip)
-
-func isGroup(part: Part): bool =
-  part.isForm and part.group in [Plain, Isolated]
-
-func stream(entries, data: string): string =
-  &"<<{entries}/Length {data.len}>>stream\n{data}\nendstream"
-
-let Program = fontFile(
-  @[(tag: "cmap", bytes: charTable({0x41: 1, 0x42: 2}))] &
-    glyphFontTables(
-      [
-        simpleGlyph(@[(0, 0, true), (400, 0, true), (0, 700, true)]),
-        simpleGlyph(@[(0, 0, true), (900, 0, true), (0, 500, true)]),
-        simpleGlyph(@[(-90, -50, true), (250, 0, true), (0, 250, false)]),
-      ]
-    )
-)
-
-func content(part: Part, forms: var seq[string]): string =
-  ## Operators that draw a part, whose forms are numbered from `forms.len` on.
-  let start = &"q {part.clip} /A{part.alpha} gs "
-  if part.isForm:
-    var inner = ""
-    for child in part.parts:
-      inner.add child.content(forms)
-    forms.add stream("/Subtype/Form/BBox[-9 -9 109 109]" & part.group, inner)
-    result = &"{start}/F{forms.high} Do Q\n"
-  else:
-    let (r, g, b) = (part.ink[0], part.ink[1], part.ink[2])
-    result =
-      &"{start}{r:.3f} {g:.3f} {b:.3f} rg {r:.3f} {g:.3f} {b:.3f} RG {part.ops} Q\n"
-
-proc open(parts: openArray[Part]): Source =
-  const Fixed = 3 ## Objects before those of the forms.
-  var
-    forms: seq[string] = @[]
-    page = ""
-  for part in parts:
-    page.add part.content(forms)
-  var resources = "<</Font<</T 8 0 R>>/ExtGState<<"
-  for i in 0 .. 10:
-    resources.add &"/A{i}<</ca {i / 10}/CA {i / 10}>>"
-  resources.add ">>/XObject<</Image 10 0 R"
-  for i in 0 ..< forms.len:
-    resources.add &"/F{i} {FirstMore + Fixed + i} 0 R"
-  let file = pageFile(
-    [page],
-    resources & ">>>>",
-    @[
-      "<</Subtype/TrueType/BaseFont/A/Encoding/WinAnsiEncoding/FirstChar 65/Widths[600 " &
-        "600]/FontDescriptor<</Flags 32/FontFile2 9 0 R>>>>",
-      stream("", Program),
-      stream(
-        "/Subtype/Image/Width 2/Height 2/BitsPerComponent 8/ColorSpace/DeviceRGB",
-        "\xFF\x20\x10\x10\xE0\x30\x20\x30\xF0\xF0\xF0\x10",
-      ),
-    ] & forms,
-  )
-  result = Source(reader: openPdf(file))
-  let drawing = result.reader.drawList(result.reader.page(result.reader.readPages, 0))
-  for note in drawing.notes:
-    doAssert note.feature == dfGroup, $note
-    result.notes = note.count
-  result.list = drawing.list
-
-proc paint(
-    source: var Source, view = Upright, maxLayerBytes = NoLimit
-): tuple[canvas: Canvas, rgba: seq[byte]] =
-  let shown = source.list.shown([])
-  var images: PageImages
-  images.load(source.reader, source.list, shown, view)
-  result.canvas = paintCanvas(source.list, images, shown, view, maxLayerBytes)
-  result.rgba = result.canvas.layers.take
-
-proc paint(parts: openArray[Part], view = Upright): seq[byte] =
-  var source = open(parts)
-  result = source.paint(view).rgba
-
-func sums(rgba: openArray[byte]): Sums =
-  result = newSeq[array[4, float64]](rgba.len div 4)
-  for i, value in rgba:
-    result[i div 4][i mod 4] = value.float64 / 255
+# The slow compositor
 
 func lay(below: var Sums, above: Sums, opacity: float64, clip: Sums) =
   for i in 0 ..< below.len:
@@ -156,12 +37,14 @@ func lay(below: var Sums, above: Sums, opacity: float64, clip: Sums) =
     for k in 0 .. 3:
       below[i][k] = above[i][k] * level + below[i][k] * rest
 
-proc isBeside(part: Part, clip: string): bool =
+proc isBeside(part: PagePart, clip: string): bool =
   ## Whether a path or text lies wholly beside the rectangle around a clip. It is not
   ## painted then, though the two may share a pixel that the clip shows whole.
   open([item(part.ops, clip = clip)]).list.items[0].box.isEmpty
 
-proc composite(below: var Sums, part: Part, around, layers: string, view: PictureView) =
+proc composite(
+    below: var Sums, part: PagePart, around, layers: string, view: PictureView
+) =
   ## Lays a part over `below` by the formula of the standard, in float64. What each path,
   ## text, image or clip covers alone is taken from the library. `around` clips what stands
   ## around the part and has no layer of its own, `layers` the layers around that.
@@ -202,69 +85,14 @@ proc composite(below: var Sums, part: Part, around, layers: string, view: Pictur
         each.alpha = min(each.alpha, part.alpha)
       below.composite(each, clip, layers, view)
 
-proc composited(parts: openArray[Part], view = Upright): Sums =
+proc composited(parts: openArray[PagePart], view = Upright): Sums =
   result = newSeq[array[4, float64]](view.width * view.height)
   for part in parts:
     result.composite(part, "", "", view)
 
-func distance(rgba: openArray[byte], sums: Sums): float64 =
-  ## The largest one, in 1/255.
-  for i, value in rgba:
-    result = max(result, abs(value.float64 - 255 * sums[i div 4][i mod 4]))
-
-func cut(rgba: openArray[byte], left, top, width, height: int): seq[byte] =
-  for y in top ..< top + height:
-    let first = 4 * (y * Size + left)
-    result.add rgba[first ..< first + 4 * width]
-
-proc checkTiles(
-    source: var Source, whole: openArray[byte], view: PictureView, side = 16
-) =
-  let shown = source.list.shown([])
-  var images: PageImages
-  images.load(source.reader, source.list, shown, view)
-  for top in countup(0, Size - 1, side):
-    for left in countup(0, Size - 1, side):
-      var tile = view
-      tile.width = min(side, Size - left)
-      tile.height = min(side, Size - top)
-      tile.toPixels[4] -= left.float64
-      tile.toPixels[5] -= top.float64
-      doAssert source.list.picture(images, shown, tile, side * side).rgba ==
-        whole.cut(left, top, tile.width, tile.height), "a tile is its part of the whole"
-
 # The rows of the measured table
 
-const
-  Grounds = [
-    item("0 0 50 100 re f", [0.8, 0.4, 0.2]), item("50 0 50 100 re f", [0.2, 0.6, 0.7])
-  ]
-  Spots = [20, 45, 55, 75]
-    ## Under the first area, under both on each ground, the second.
-
-func first(alpha = 10, clip = ""): Part =
-  item("10 10 50 80 re f", [0.9, 0.8, 0.1], alpha, clip)
-
-func second(alpha = 10): Part =
-  item("40 10 50 80 re f", [0.3, 0.2, 0.9], alpha)
-
-func spots(rgba: openArray[byte]): string =
-  ## The colours halfway up, as the table has them.
-  for x in Spots:
-    let at = 4 * (Size div 2 * Size + x * Size div 100)
-    result.add rgba[at].toHex & rgba[at + 1].toHex & rgba[at + 2].toHex & " "
-  result = result.strip.toLowerAscii
-
-func near(a, b: string, most: int): bool =
-  ## Whether no colour of two rows of spots differs by more than `most`.
-  result = a.len == b.len
-  if result:
-    for i in countup(0, a.len - 2, 1):
-      if i mod 7 in [0, 2, 4]:
-        result =
-          result and abs(parseHexInt(a[i .. i + 1]) - parseHexInt(b[i .. i + 1])) <= most
-
-proc row(name: string, part: Part, want = "", notes = 0) =
+proc row(name: string, part: PagePart, want = "", notes = 0) =
   ## Checks a group over the two grounds, also against the formula of the table when `want`
   ## has it.
   let parts = @Grounds & part
@@ -341,7 +169,7 @@ block knockoutIsLeftOut:
 
 # Which groups get a layer
 
-proc opened(parts: openArray[Part], view = Upright): int =
+proc opened(parts: openArray[PagePart], view = Upright): int =
   var source = open(parts)
   result = source.paint(view).canvas.layers.opened
 
@@ -561,7 +389,7 @@ block halves:
     for i in 0 ..< 3:
       discard b.beginGroup(alpha = 0.7)
       b.fill([Point(x: float32(i)), Point(x: 150, y: 9), Point(x: 3, y: 160)])
-    discard b.beginGroup(blend = bmMultiply)
+    discard b.beginGroup(knockout = true)
     b.fill(Page)
     for i in 0 .. 3:
       b.endGroup()
@@ -617,7 +445,7 @@ block contracts:
     c.begin(area) # Beside the layer.
     var pixels = newSeq[byte](4 * 16)
     doAssertRaises AssertionDefect:
-      c.paint(false, [0'u8, 0, 0], 1, pixels)
+      c.paint(false, [0'u8, 0, 0], 1, pixels, layers.mixer)
   block:
     var (c, layers) = start()
     layers.open(c, PixelBox(right: 4, bottom: 4))
@@ -626,48 +454,6 @@ block contracts:
       layers.lay(c, 1)
 
 # Against the slow compositor
-
-proc at(r: var Rand): string =
-  &"{r.rand(100.0):.2f} {r.rand(100.0):.2f}"
-
-proc clip(r: var Rand): string =
-  ## Half of the parts have none.
-  case r.rand(5)
-  of 0:
-    &"{r.at} {r.rand(20.0 .. 80.0):.2f} {r.rand(20.0 .. 80.0):.2f} re W n"
-  of 1:
-    &"{r.at} m {r.at} l {r.at} l h W n"
-  of 2:
-    &"{r.at} m {r.at} {r.at} {r.at} c h W* n"
-  else:
-    ""
-
-proc randomParts(r: var Rand, count, depth: int): seq[Part] =
-  for i in 0 ..< count:
-    let
-      ink = [r.rand(100) / 100, r.rand(100) / 100, r.rand(100) / 100]
-      alpha = r.rand(3 .. 10)
-      kind = r.rand(if depth > 0: 7 else: 4)
-    var part =
-      case kind
-      of 0:
-        item(&"{r.at} m {r.at} l {r.at} {r.at} {r.at} c f", ink)
-      of 1:
-        item(&"{r.at} {r.rand(60.0):.2f} {r.rand(60.0):.2f} re f", ink)
-      of 2:
-        item(&"{r.rand(9.0):.2f} w {r.at} m {r.at} l {r.at} l S", ink)
-      of 3:
-        item(&"BT /T 40 Tf {r.at} Td (AB) Tj ET", ink, isPath = false)
-      of 4:
-        item(&"q 50 0 0 40 {r.at} cm /Image Do Q", isPath = false)
-      else:
-        group(
-          r.randomParts(r.rand(1 .. 3), depth - 1),
-          entry = r.sample([Plain, Plain, Isolated]),
-        )
-    part.alpha = alpha
-    part.clip = r.clip
-    result.add part
 
 block randomPages:
   var

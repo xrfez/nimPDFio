@@ -28,7 +28,7 @@
 ## ink of a finely digitised line.
 import std/[assertions, math, monotimes, random, times]
 import nimPDFio/[geometry, draw/list, draw/build, picture/picture]
-import nimPDFio/picture/[coverage, stroke]
+import nimPDFio/picture/[blending, coverage, stroke]
 
 const
   Page = Box(x0: -100, y0: -100, x1: 100, y1: 100)
@@ -670,9 +670,10 @@ proc steps(list: DrawList): int =
     s: Stroker
     points: seq[Vec] = @[]
     rgba = newSeq[byte](4 * 64 * 64)
+    mixer = Mixer()
   c.begin(c.under(list.items[0].box, 2))
   s.stroke(c, list, list.items[0], IdentityMatrix, 64, 64, points)
-  c.paint(false, [0'u8, 0, 0], 1, rgba)
+  c.paint(false, [0'u8, 0, 0], 1, rgba, mixer)
   result = c.steps
 
 block work:

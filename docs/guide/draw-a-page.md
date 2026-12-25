@@ -205,7 +205,13 @@ for i in 0 ..< page.sources.len:
   colours are mixed with another one, the `/Matte` of the mask, and are shown so.
 - A group is laid over what is behind it as one thing: two areas that overlap in a group at
   half opacity show no darker part where they do. `skipped[dkGroupBegin]` counts the groups
-  of a list made by hand that blend or knock out, which are left out whole.
+  of a list made by hand that knock out, which are left out whole.
+- All 16 blend modes are painted, for areas, lines, images, groups and texts, where each
+  letter blends by itself. Something blends with all that is painted below it, but in an
+  isolated group only with what lies in that. Over nothing it shows its own colour. The
+  colours are blended as red, green and blue, also where the `/CS` of a group names another
+  space, and no note tells of that. An area and its outline, drawn by one `B`, blend one
+  after the other.
 - `picture` without `images` paints the rest of the page and counts all images as skipped.
 
 ## Clips
@@ -430,9 +436,13 @@ leaves open ends with it, and a `Q` in it cannot undo a `q` of the page.
   between a `dkGroupBegin` and a `dkGroupEnd`. `alpha`, `clip` and `vis` of the first are
   those of the finished group, and `groups[item.data]` tells how many items lie between and
   whether the group is isolated. The clips of its parts start at `WholePage` again. The
-  opacity in force at the `Do` is that of the group, and its content starts opaque.
-- A group that is opaque and not isolated looks like its parts drawn one by one. It gives
-  its parts alone, whose clips go on from the one in force.
+  opacity and the blend mode in force at the `Do` are those of the group, and its content
+  starts opaque and in the normal mode.
+- A group that is opaque, in the normal mode and not isolated looks like its parts drawn one
+  by one. It gives its parts alone, whose clips go on from the one in force.
+- `blend` of an item is the mode that its colours are mixed in with what lies behind it, as
+  `/BM` of the page sets it. `blends` of a group tells whether anything in it has another one
+  than `bmNormal`. When it is false, an isolated group looks like one that is not.
 
 ## Layers
 
@@ -546,7 +556,8 @@ count.
 | `dfPattern` | Each path or text painted with one | The area or line with the pattern is left out. A text stays, with a `paint` or a `stroke` of -1. |
 | `dfGroup` | Each drawing of a form whose `/Group` is damaged or asks for knockout (`/K true`), and once such a `/Group` of the page | What asks for knockout is listed without it. A `/Group` without `/S /Transparency` counts as none, and an `/I` or `/K` that is neither true nor false as false. |
 | `dfLayer` | Each part, form or image marked with `/OC` that names no layer among those passed | It always shows, or as the marks around it say. |
-| `dfBlendMode`, `dfSoftMask` | Each time one is set | What follows is drawn without it. |
+| `dfBlendMode` | Each time a `/BM` is set that names no known mode, or whose array has something else than a name before the first known one | What follows has the normal mode. |
+| `dfSoftMask` | Each time one is set | What follows is drawn without it. |
 | `dfColourSpace` | Each time one is set that is no device space | One component is read as grey, three as RGB and four as CMYK. Any other number gives black. A tint of 1 is therefore white. |
 | `dfDamage` | Each operator | An operator takes the operands directly before it. With more before those it is carried out, with fewer or one of another kind it is left out, a mark excepted, which still opens; each is counted. Programs that show PDFs differ in both cases. An unknown operator or a `Q` or `EMC` without its beginning is left out. A path with a coordinate too large for a `float32` is left out whole, and so is one that is never painted, or not before the form that follows it. The clip such a path was to set is left out with it. A `W` or `W*` without any path sets no clip. Text shown outside `BT` and `ET` is listed, and so is text after a `BT` within another, or without an `ET`. A `Tr` other than 0 to 7 changes nothing. What is neither a string nor a number in the array of a `TJ` is passed over alone. A wrong digit in a hex string counts as 0, and half a code at the end of a string as a code. A stroke of text that is too wide is left out alone. |
 | `dfContent` | Each stream, and each use of a form | A stream of the page that cannot be unpacked is left out. When there is no other, its error is raised. A form that cannot be unpacked is left out. |

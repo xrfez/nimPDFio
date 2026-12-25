@@ -7,7 +7,7 @@ import ../paint/spacecache
 from ../filters import decoded
 import ../text/font
 from ../text/fontparts import name
-from ./list import DrawImage, VisId
+from ./list import BlendMode, DrawImage, VisId
 
 const NoFont* = -1'i32 ## The name leads to no font dictionary.
 
@@ -44,7 +44,8 @@ type
       ## Where the caller keeps `dashes`, once it has looked at them.
     fillAlpha*: Option[float64] ## The opacity of a fill, when `/ca` is set.
     strokeAlpha*: Option[float64] ## The opacity of a stroke, when `/CA` is set.
-    blends*: bool ## A blend mode other than the normal one.
+    blend*: Option[BlendMode] ## How what follows is blended, when `/BM` is set.
+    oddBlend*: bool ## `/BM` names no known mode, so `blend` is the normal one.
     masks*: bool ## A soft mask.
     faulty*: bool ## The dictionary, or a value in it, is missing or of the wrong kind.
 
@@ -278,32 +279,42 @@ proc readDash(
         change.dashPhase = phase
         change.faulty = false
 
+func blendNamed(name: PdfName): Option[BlendMode] =
+  const Names: array[BlendMode, string] = [
+    "Normal", "Multiply", "Screen", "Overlay", "Darken", "Lighten", "ColorDodge",
+    "ColorBurn", "HardLight", "SoftLight", "Difference", "Exclusion", "Hue",
+    "Saturation", "Color", "Luminosity",
+  ]
+  result = none(BlendMode)
+  if string(name) == "Compatible":
+    result = some(bmNormal)
+  else:
+    for mode, known in Names:
+      if string(name) == known:
+        result = some(mode)
+
 proc readBlendMode(
     res: var Resources, r: var PdfReader, value: PdfObject, change: var StateChange
 ) =
-  ## Reads a name, or an array of which the first known name counts. An unknown one is
-  ## the normal mode.
-  const
-    Normal = ["Normal", "Compatible"]
-    Others = [
-      "Multiply", "Screen", "Overlay", "Darken", "Lighten", "ColorDodge", "ColorBurn",
-      "HardLight", "SoftLight", "Difference", "Exclusion", "Hue", "Saturation", "Color",
-      "Luminosity",
-    ]
-  let names =
-    if value.kind == pkArray:
-      value.arrayVal
+  ## Reads a name, or an array of which the first known name counts. Without one, or with
+  ## something else than a name before it, the mode is the normal one, as viewers have it.
+  ## Any other value changes nothing.
+  if value.kind in {pkName, pkArray}:
+    var known = none(BlendMode)
+    if value.kind == pkName:
+      known = blendNamed(value.nameVal)
     else:
-      @[value]
-  for element in names:
-    let mode = res.follow(r, element)
-    if mode.kind != pkName:
-      change.faulty = true
-    elif string(mode.nameVal) in Normal:
-      break
-    elif string(mode.nameVal) in Others:
-      change.blends = true
-      break
+      for element in value.arrayVal:
+        let name = res.follow(r, element)
+        if name.kind != pkName:
+          break
+        known = blendNamed(name.nameVal)
+        if known.isSome:
+          break
+    change.blend = some(known.get(bmNormal))
+    change.oddBlend = known.isNone
+  else:
+    change.faulty = true
 
 proc readState(res: var Resources, r: var PdfReader, dict: PdfDict): StateChange =
   ## Reads the entries that change how paths are drawn, and passes over the others. A null
