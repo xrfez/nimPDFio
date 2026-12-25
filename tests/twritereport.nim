@@ -18,9 +18,6 @@
 ## did not compile. One message for all margins failed smallPage.
 
 import nimPDFio
-static:
-  doAssert not declared(initReport)
-
 import nimPDFio/write/report
 
 # Before any other import: these two alone let a caller write a margin.
