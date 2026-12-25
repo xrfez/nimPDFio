@@ -253,9 +253,13 @@ proc addFont*(b: var DrawBuilder, font: sink DrawFont): int32 =
   ## Store a font for glyph runs to refer to and return its index.
   b.list.fonts.append(font, b.maxPoolLen)
 
-proc setShapes*(b: var DrawBuilder, font: int32, standIn: sink string, unshaped: int) =
-  ## Say of a stored font where shapes of its codes come from, and how many have none. That
-  ## is known only once the last text is shown.
+proc setStandIn*(b: var DrawBuilder, font: int32, standIn: sink string, unshaped: int) =
+  ## Say of a stored font which font stands in for it, `""` for none, and how many of its
+  ## codes have no shape. That is known only once the last text is shown.
+  ## A font that was not added, or a count below 0, raises PdfValueError.
+  requireIndex(font, b.list.fonts.len, "a font")
+  if unshaped < 0:
+    raise newException(PdfValueError, "a count of codes is negative")
   b.list.fonts[font].standIn = standIn
   b.list.fonts[font].unshaped = unshaped
 

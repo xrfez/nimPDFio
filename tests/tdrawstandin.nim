@@ -18,11 +18,15 @@
 ##   that a name which leads to no dictionary is no font, and fonts that are not in the list
 ## refusedName: a name that cannot be read
 ## nothingMissing: that a sound blank does not ask
+## askedForItsName: that draw/interpret.nim exports what `StandIns` and `StandIn` are asked
+##   with (without it this file did not compile)
+## byHand: that `setStandIn` refuses a font that was not added, and a count below 0
+## formTwice: that a code of a font has one shape however often a form shows it
 
 import std/[assertions, sequtils, strformat, strutils]
-import nimPDFio/[geometry, limits, reader]
+import nimPDFio/[geometry, limits, objects, reader]
 import nimPDFio/doc/pages
-import nimPDFio/draw/[interpret, list]
+import nimPDFio/draw/[build, interpret, list]
 import nimPDFio/fonts/sfnt
 import nimPDFio/picture/picture
 import ./fuzz/[fdrawpage, ffontsfnt]
@@ -366,3 +370,33 @@ block manyRuns:
   doAssert d.list.runs.len == 1000 and d.told == "1000 stand-in fonts"
   doAssert d.list.pathCount == 4 and d.list.glyphInfo.len == 4
   doAssert d.list.fonts.mapIt(it.standIn) == @["Handy", "Handy"]
+
+block askedForItsName:
+  doAssert Fonts.len == 1 and Fonts[0].name == "Handy" and Fonts[0].styles == {}
+
+block byHand:
+  var b = initDrawBuilder(Box(x1: 1, y1: 1))
+  doAssertRaises PdfValueError:
+    b.setStandIn(0, "Handy", 0)
+  let font = b.addFont(DrawFont(name: "Arial"))
+  for index in [-1'i32, font + 1]:
+    doAssertRaises PdfValueError:
+      b.setStandIn(index, "Handy", 0)
+  doAssertRaises PdfValueError:
+    b.setStandIn(font, "Handy", -1)
+  doAssert b.finish().fonts == @[DrawFont(name: "Arial")]
+  b = initDrawBuilder(Box(x1: 1, y1: 1))
+  b.setStandIn(b.addFont(DrawFont(name: "Arial")), "Handy", 2)
+  doAssert b.finish().fonts == @[DrawFont(name: "Arial", standIn: "Handy", unshaped: 2)]
+
+block formTwice:
+  var r = openPdf(
+    pageFile(
+      ["/X Do /X Do"],
+      &"<</Font<</F {simple()}>>/XObject<</X 8 0 R>>>>",
+      [stream(At & "(AB) Tj ET", "/Subtype/Form/BBox[0 0 100 100]")],
+    )
+  )
+  let d = r.drawList(r.page(r.readPages, 0), fonts = Fonts)
+  doAssert d.told == "2 stand-in fonts", d.told
+  doAssert d.list.runs.len == 2 and d.list.glyphInfo.len == 2 and d.list.pathCount == 2

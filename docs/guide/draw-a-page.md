@@ -229,7 +229,8 @@ for i in 0 ..< tree.pageCount:
       echo font.name, " has ", font.unshaped, " codes without a letter"
 ```
 
-Read the font once and pass it for every page.
+Read the font once and pass it for every page. One `StandIns` may be shared by threads that
+each draw from a reader of their own.
 
 - The font stands in where the file has no program for a font, or one that cannot be read
   here: damaged, CFF or Type 1. Of a program that is cut off, the letters that it still has are
