@@ -5,7 +5,7 @@ include ../buildmode
 import ../geometry, ../draw/list
 import ./[clipmask, coverage, imagerows, letters, pageimages, stroke]
 
-export pageimages except hasColours, pageUnder
+export pageimages except hasColours, isHeldFor, pageUnder
 
 type Picture* = object
   ## A transparent backdrop with the visible paint operations applied in order.
@@ -41,12 +41,12 @@ proc paintImage(
   if list.hasColours(item):
     let
       place = list.images[item.data]
-      id = list.sources[place.image].id
-    if id in images:
-      let lay = images[id].lay(place.m, toPixels, item.alpha)
+      index = place.image
+    if images.isHeldFor(list, index):
+      let lay = images[index].lay(place.m, toPixels, item.alpha)
       result = lay.stance != stOther
       if lay.stance == stUpright:
-        clips.paint(c, list, painter, images[id], lay, item.alpha, rgba)
+        clips.paint(c, list, painter, images[index], lay, item.alpha, rgba)
 
 proc render(
     list: DrawList, images: PageImages, shown: openArray[bool], view: PictureView
@@ -137,7 +137,8 @@ proc picture*(
   ## a missing letter is painted. Invisible text, blanks and text squeezed flat paint
   ## nothing and are not counted.
   ## Images come from `images`, as `load` read them for this view, and are painted in the
-  ## order of the list. A pixel shows the mean of the image over its square, so an image
+  ## order of the list. One that `images` holds for another list, with another source at
+  ## that place, counts in `skipped`. A pixel shows the mean of the image over its square, so an image
   ## that is enlarged shows blocks. An opaque image takes every pixel it touches whole, by
   ## the rule of an upright rectangle that clips, so images side by side show no joint. With
   ## an opacity, a soft mask or a colour key it takes the pixels whose centre it covers, and

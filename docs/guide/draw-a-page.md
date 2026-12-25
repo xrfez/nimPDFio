@@ -163,11 +163,11 @@ var images: PageImages
 images.load(r, page, shown, view)
 let drawn = page.picture(images, shown, view, maxPixels = 1_000_000)
 echo drawn.rgba.len, " bytes, ", drawn.skipped[dkImage], " images missing"
-for source in page.sources:
-  if images.refusal(source.id) != "":
-    echo "left out: ", images.refusal(source.id)
-  elif source.id in images:
-    for fault in images[source.id].faults:
+for i in 0 ..< page.sources.len:
+  if images.refusal(i) != "":
+    echo "left out: ", images.refusal(i)
+  elif i in images:
+    for fault in images[i].faults:
       echo "not exact: ", fault
 ```
 
@@ -176,6 +176,9 @@ for source in page.sources:
   held finer than the view needs is halved where it is, without the file, so a view from
   farther away is as fast as a first one and has the same pixels. Keep one `PageImages`
   for each page.
+- An image is asked for by the index of its source in `page.sources`. The index means
+  nothing in another list: given one, `load` lets go of what does not agree with it, and
+  `picture` counts it in `skipped`.
 - To paint a large view in tiles, call `load` once for the whole of it, then `picture` for
   each tile. A tile is always equal to its part of the whole.
 - Several threads may paint from one list and one `PageImages` at once. `load` changes the
