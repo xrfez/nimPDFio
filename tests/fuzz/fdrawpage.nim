@@ -15,7 +15,7 @@ const Separator = "\n\xFF\n" ## Between the contents in the fuzzer's input.
 
 const DrawResources* = """<</ExtGState<<
 /Pen<</LW 3/LC 1/LJ 2/ML 4/D[[2 1] 0.5]>>/Clear<</ca 0.25/CA 0.5>>/Odd<</LW/Wide/CA 0.5>>/Much<</ca 7/CA -1>>/Bad<</D[[2/x]0]>>
-/Blend<</BM/Multiply>>/Plain<</BM[/Normal/Multiply]/SMask/None>>/New<</BM/New>>/Zero<</D[[0]0]>>/Less<</D[[-1]0]>>/Mask<</SMask<</S/Alpha>>>>
+/Blend<</BM/Multiply>>/Dodge<</BM/ColorDodge/ca .5>>/Soft<</BM/SoftLight>>/Hue<</BM/Hue/CA .7>>/Plain<</BM[/Normal/Multiply]/SMask/None>>/New<</BM/New>>/Zero<</D[[0]0]>>/Less<</D[[-1]0]>>/Mask<</SMask<</S/Alpha>>>>
 /Listed<</BM[/New/Screen/Normal]>>/Null<</LW null/D null/BM null>>/Wrong<</BM 1>>/WrongMask<</SMask 1>>
 /Away 9 0 R
 >>/ColorSpace<<
@@ -150,6 +150,10 @@ func drawSeeds*(): seq[string] =
     # The second form is a group, and its content draws the third.
     "/Clear gs 5 5 60 60 re W n /F1 Do 0 1 0 rg 0 0 m 90 20 l 20 90 l f\n\xFF\n\n\xFF\n" &
       "1 0 0 rg 0 0 40 9 re f /Clear gs 0 0 9 40 re f /F2 Do\n\xFF\n1 w 0 0 m 30 30 l S",
+    # Groups in one another that blend, over areas and lines that do.
+    "0 1 0 rg 0 0 70 70 re f /Soft gs 9 9 80 60 re B /Clear gs /Blend gs /F1 Do\n\xFF\n" &
+      "/Hue gs 1 0 0 rg 0 0 40 9 re b /Clear gs /F2 Do /Dodge gs 0 0 9 40 re f\n\xFF\n" &
+      "/Listed gs 4 w 0 0 m 30 30 l S /Dodge gs 0 0 30 20 re f",
     "BI /W 2 /H 2 /BPC 8 /CS /G ID \x01EI\xFF\x02 EI 1 1 m % left\n9 9 l S 5 [1 2 (",
   ]
 
