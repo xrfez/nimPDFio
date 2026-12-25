@@ -11,8 +11,9 @@ import nimPDFio/[objects, serialize, filewriter, document, stdfonts, content]
 import nimPDFio/write/[fontface, image, layer, report]
 import nimPDFio/paint/color
 import nimPDFio/[filters, limits, mapposition, reader]
-import nimPDFio/doc/[bookmarks, catalog, info, infojoin, layers]
-import nimPDFio/doc/[mapread, pagelabels, pages, targets]
+import
+  nimPDFio/doc/
+    [bookmarks, catalog, info, infojoin, layers, mapread, pagelabels, pages, targets]
 
 export objects except mpairs
 export serialize
