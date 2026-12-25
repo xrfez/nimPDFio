@@ -1298,10 +1298,12 @@ Raises: PdfValueError.
 ### `decodedForImage`
 
 ```text
-proc decodedForImage(r: var PdfReader; at: PdfRef): StreamData
+proc decodedForImage(r: var PdfReader; at: PdfRef; sizeHint: Natural = 0): StreamData
 ```
 
 Undoes the filters of the stream `at` refers to, up to an image filter at the end of the chain. `imageFilter` names that one, and is none when all filters are undone. A stream without filters gives a copy of its data. A stream with no bytes gives no bytes and no note, whatever its filters.
+
+`sizeHint` is the number of bytes expected of `data`, as the width, height and depth of an image state it. Flate data then takes its memory at once: without a hint a large stream leaves nearly three times its size taken while it is unpacked. A wrong hint changes no result, and reserves no more than the packed data could fill.
 
 Of data that is cut or damaged, each filter gives what could be read, and `notes` then says so with the number of the stream object. A reference to a reference is followed, and the note names the stream.
 
@@ -1401,6 +1403,7 @@ PdfLimits = object
                                      ## object counts each time it is read, with all it holds.
   maxColourBytes*: int = 67108864 ## Memory for the colour spaces of one page, above all for the functions of its spot
                                   ## colours.
+  maxImageBytes*: int64 = 4294967296 ## Unpacked data of all images of one page, each counted once.
   maxPoolLen*: int = 20000000 ## Entries in one list of a page's drawing, such as its points.
   maxLayers*: int = 100000   ## Layers of one file.
   maxLayerDepth*: int = 64 ## Nesting of the layer panel and of visibility expressions. The search for layers

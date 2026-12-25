@@ -11,6 +11,7 @@
 
 import std/[assertions, options, strutils]
 import nimPDFio/[filters, limits, objects, reader]
+from nimPDFio/read/unpack import imageFilterOf
 from nimDeflate/deflate as zlib import nil
 import ./fuzz/[fcodec, ffilters]
 
@@ -484,6 +485,40 @@ block emptyStream:
   doAssert both.decodedForImage(PdfRef(num: 2)).data.len == 0
   doAssert both.notes.len == 0, "empty streams noted " & $both.notes
   doAssert refused("/F (other.bin)", data = "") == "/F"
+
+block sizeHints:
+  ## Seen failing: a hint of the largest number overflowed where a PNG row adds its byte.
+  ## A hint, right or wrong, changes no byte and no note.
+  const Rows = "\x02abc\x02\x01\x01\x01" # Two rows of three, each on the one above.
+  for (entries, data, wanted) in [
+    ("/Filter /Fl", packed(Text), Text),
+    ("/Filter /Fl /DecodeParms <</Predictor 12 /Columns 3>>", packed(Rows), "abcbcd"),
+    ("/Filter [/Fl /Fl]", packed(packed(Text)), Text),
+  ]:
+    for hint in [0, 1, wanted.len, 3 * wanted.len, high(int)]:
+      var r = openPdf(pdfOf([streamOf(entries, data)]))
+      let image = r.decodedForImage(First, hint)
+      doAssert image.data.toText == wanted, entries & " with " & $hint
+      doAssert r.notes.len == 0, entries & " with " & $hint & " noted " & $r.notes
+
+block imageFilterBeforeUnpacking:
+  var r = openPdf(
+    pdfOf(
+      [
+        streamOf("/Filter [/Fl /DCT]", "x"),
+        streamOf("/Filter /Fl", "x"),
+        streamOf("", "x"),
+        streamOf("/Filter /LZWDecode", "x"),
+      ]
+    )
+  )
+  proc named(num: int): Option[FilterKind] =
+    r.imageFilterOf(r.load(PdfRef(num: int32(num))).streamDict)
+
+  doAssert named(1) == some(fkDct) and named(2).isNone and named(3).isNone
+  doAssert r.notes.len == 0, "noted without unpacking: " & $r.notes
+  doAssertRaises(PdfUnsupportedError):
+    discard named(4)
 
 block cryptIdentity:
   ## Seen failing: /Crypt named /Identity, and /Crypt with no name, were refused.

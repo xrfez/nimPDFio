@@ -44,6 +44,7 @@ const Sides = [
   ("nimPDFio/draw/functionreader", Reading),
   ("nimPDFio/draw/interpret", Reading),
   ("nimPDFio/draw/painter", Reading),
+  ("nimPDFio/draw/readimage", Reading),
   ("nimPDFio/draw/resources", Reading),
   ("nimPDFio/draw/scan", Reading),
   ("nimPDFio/draw/spaces", Reading),

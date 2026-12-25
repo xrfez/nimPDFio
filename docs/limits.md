@@ -144,6 +144,7 @@ For a file you trust, raise just the field it exceeds. For example,
 | `maxStateDepth` | A page that saves its drawing state and never restores it |
 | `maxResourceValues` | Pages with very many forms or layers |
 | `maxColourBytes` | Pages with very many spot colours |
+| `maxImageBytes` | Pages with very many or very large images. `readImage` adds them up in the `ImageCount` it is given: six images of 100 bytes pass a limit of 350 on one count, and none does with a count started for each page. |
 | `maxPoolLen` | Dense maps |
 | `maxLayers` | Files with more layers |
 | `maxLayerDepth` | Deeply nested panels |

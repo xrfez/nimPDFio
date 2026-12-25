@@ -6,12 +6,13 @@ import ../paint/spacecache
 from ../xref import refuse
 from ../paint/color import
   ColorSpace, DeviceCmyk, DeviceGray, DeviceRgb, MaxColorants, MaxTintDepth,
-  colorantUse, cuNone, initCalGray, initCalRgb, initLab, initTintSpace, mends
+  colorantUse, componentCount, cuNone, initCalGray, initCalRgb, initIndexed, initLab,
+  initTintSpace, mends
 from ../paint/functions import isApproximated, parseFunction
 from ./functionreader import readFunction
 from ./resources import
-  Resources, budget, entry, follow, keepOwn, lookUps, number, ownSpace, rkColourSpace,
-  takeColour
+  Resources, budget, entry, find, follow, keepOwn, lookUps, number, ownSpace,
+  rkColourSpace, takeColour, unpackedColour, whole
 
 const
   DeviceNames = ["DeviceGray", "DeviceRGB", "DeviceCMYK"]
@@ -61,6 +62,7 @@ func unabbreviated(name: string): string =
   of "G": "DeviceGray"
   of "RGB": "DeviceRGB"
   of "CMYK": "DeviceCMYK"
+  of "I": "Indexed"
   else: name
 
 func isResourceName(value: PdfObject): bool =
@@ -311,6 +313,49 @@ proc readTint(
     let adjusted = alternate.adjusted or isApproximated or space.mends != {}
     result = initSpace(move(space), adjusted)
 
+proc readIndexed(
+    res: var Resources, r: var PdfReader, definition: sink Definition
+): Space =
+  ## Reads `[/Indexed base highest table]`, a palette of up to 256 colours of its base.
+  ## The table is a string or a stream. It is `adjusted` when the base is, when the table
+  ## is too short for its colours, which are then filled with zeros, and when the highest
+  ## index is no whole number: the table then says how many colours there are. Bytes past
+  ## the last colour are ignored.
+  if definition.parts.len < 4:
+    raise spaceError("PDF colour space /Indexed has fewer than four entries")
+  # A file cannot hold one there; a caller can build it.
+  if definition.parts[3].kind == pkStream:
+    raise spaceError("PDF colour space /Indexed expected a reference to its table")
+  var walk = NameWalk()
+  let inner = res.define(r, move(definition.parts[1]), walk)
+  # Asked before it is read: a palette that is its own base would never end.
+  if inner.family in ["Indexed", "Pattern"]:
+    raise spaceError("PDF colour space /Indexed has /" & inner.family & " as its base")
+  let
+    # Null marks the base as a part of this space, as an alternate space is one: a spot
+    # colour there is read through its function, whatever its ink is called.
+    base = res.build(r, inner, @[toPdf()])
+    table = res.budget.find(r, move(definition.parts[3]))
+    written = res.follow(r, move(definition.parts[2])).whole
+    size = base.value.componentCount
+  proc palette(colours: openArray[byte]): ColorSpace =
+    initIndexed(base.value, written.get(colours.len div size - 1), colours)
+
+  var space = ColorSpace()
+  case table.value.kind
+  of pkString:
+    space = palette(table.value.strVal.toOpenArrayByte(0, table.value.strVal.high))
+  of pkStream:
+    # No filter stops early: the stream is unpacked whole, however few colours are used,
+    # and counts whole.
+    space = palette(res.budget.unpackedColour(r, table.id))
+  else:
+    raise spaceError("PDF colour space /Indexed is without a table")
+  let adjusted =
+    definition.adjusted or walk.adjusted or base.adjusted or written.isNone or
+    space.mends != {}
+  result = initSpace(move(space), adjusted)
+
 proc build(
     res: var Resources,
     r: var PdfReader,
@@ -327,7 +372,13 @@ proc build(
     result = res.readCalibrated(r, definition)
   of "Separation", "DeviceN":
     result = res.readTint(r, definition, way)
-  of "Pattern", "Indexed":
+  of "Indexed":
+    if way.len > 0:
+      # As the alternate of a spot colour it is against the standard, and not read.
+      refuse(definition.family)
+    else:
+      result = res.readIndexed(r, definition)
+  of "Pattern":
     refuse(definition.family)
   else:
     raise spaceError("PDF has no colour space of the kind /" & definition.family)
@@ -429,6 +480,13 @@ proc readSpace*(res: var Resources, r: var PdfReader, spec: PdfObject): Space =
   ## all called None does not paint, see `paints`: its alternate and its function are not
   ## looked at, unless it is itself the alternate of another one.
   ##
+  ## A palette (Indexed) holds up to 256 colours of its base, which can be any space read
+  ## here but a palette or a pattern; a spot colour there is read through its function,
+  ## whatever its inks are called. The table is a string or a stream. The palette is
+  ## `adjusted` when its base is, when the table ends before the last colour, which is
+  ## then filled with zeros, and when the highest index is no whole number: the table then
+  ## says how many colours there are. Bytes past the last colour are ignored.
+  ##
   ## A space that a reference leads to, errors included, is kept in the reader within
   ## `maxCachedBytes`, for the whole file. One that stands in `res`, or uses its names, is
   ## kept with `res` and its copies, and goes when they do. Chosen again, nothing is read,
@@ -439,13 +497,20 @@ proc readSpace*(res: var Resources, r: var PdfReader, spec: PdfObject): Space =
   ## reader keeps.
   ##
   ## Raises `PdfUnsupportedError` for a kind that is not read yet: its `feature` is the
-  ## name of the kind, "Pattern" for a pattern. Raises `PdfSyntaxError` when `spec` leads to
-  ## no colour space, and for a spot colour or a mix of inks that lacks a name, or whose
-  ## alternate space is a pattern or leads back to itself. For any other fault of an
-  ## alternate space it raises as for a space that is chosen, and for one of a function like
-  ## `readFunction`. Raises `PdfLimitError` past `maxReferenceHops`, `maxResourceValues`,
-  ## `maxColourBytes`, `MaxColorants` or `MaxTintDepth`. A resource that names another
-  ## resource counts as a reference.
+  ## name of the kind, "Pattern" for a pattern, and "Indexed" for a palette as an alternate
+  ## space. Raises `PdfSyntaxError` when `spec` leads to no colour space, and for a spot
+  ## colour or a mix of inks that lacks a name, or whose alternate space is a pattern or
+  ## leads back to itself; for a palette with fewer than four entries, without a table or
+  ## with an empty one, and for one whose base is a palette or a pattern. For any other
+  ## fault of an alternate space or a base it raises as for a space that is chosen, and
+  ## for one of a function like `readFunction`. Raises `PdfLimitError` past
+  ## `maxReferenceHops`, `maxResourceValues`, `maxColourBytes`, `MaxColorants` or
+  ## `MaxTintDepth`. A resource that names another resource counts as a reference.
+  ##
+  ## A table that is a stream is unpacked whole each time that its palette is read, and
+  ## raises like `decoded`. It counts towards `maxColourBytes` with its packed or its
+  ## unpacked bytes, whichever is more, and with `maxDecodedStreamBytes` when it is refused
+  ## there. Past `maxColourBytes` nothing more is unpacked.
   if spec.kind == pkRef or spec.isResourceName:
     result = told(res.choose(r, spec))
   else:

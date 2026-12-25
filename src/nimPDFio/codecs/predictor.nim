@@ -27,6 +27,16 @@ func rowSize(p: Predictor): int =
   else:
     result = (p.colors * p.bitsPerComponent * p.columns + WholeByte - 1) div WholeByte
 
+func predictedLen*(p: Predictor, size: Natural): int =
+  ## The bytes that `size` bytes of rows take with the prediction `p` applied: each row of a
+  ## PNG predictor has one more, for its filter. `size` for any other, and for a layout that
+  ## cannot be.
+  let rowBytes = p.rowSize
+  result = size
+  if p.predictor in 10 .. 15 and rowBytes > 0:
+    # One more for a last row that is cut short. No size can overflow the sum.
+    result += min(size div rowBytes + 1, high(int) - size)
+
 # The loops over a row's bytes run without index checks, which would keep them from using
 # vector instructions: `undoRow` and `undoTiff` pass slices of one length, and every index is
 # below it. In all of them `row` receives `src` with the filter undone.

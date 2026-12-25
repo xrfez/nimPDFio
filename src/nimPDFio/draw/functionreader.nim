@@ -1,8 +1,8 @@
 ## Reads the functions of a file: the tint of a spot colour, the colours of a shading.
 
-import ../[filters, limits, objects, reader]
+import ../[limits, objects, reader]
 import ../paint/functions
-from ./resources import ValueBudget, find, takeColour
+from ./resources import ValueBudget, find, unpackedColour
 
 proc readFunction*(
     r: var PdfReader, budget: ValueBudget, obj: sink PdfObject
@@ -19,7 +19,7 @@ proc readFunction*(
   ## `PdfLimitError` past `maxResourceValues` and `maxReferenceHops`, and when the streams
   ## of all parts take more than `maxDecodedStreamBytes` together, packed or unpacked. One
   ## that is a part several times counts each time. Each counts towards `maxColourBytes`,
-  ## too, as long as it is packed or unpacked, whichever is more.
+  ## too, as `unpackedColour` says.
   if obj.kind == pkStream:
     raise
       newException(PdfValueError, "expected a reference to the stream of a function")
@@ -38,9 +38,7 @@ proc readFunction*(
       packedBytes += packed
       if packedBytes > most:
         raise limitError("maxDecodedStreamBytes")
-      budget.takeColour(file[], packed)
-      let data = file[].decoded(found.id)
-      budget.takeColour(file[], max(0, data.len - packed))
+      let data = budget.unpackedColour(file[], found.id)
       result.streamData = substr(data.toOpenArrayChar(0, data.high))
 
   result = parseFunction(obj, part, r.limits)
