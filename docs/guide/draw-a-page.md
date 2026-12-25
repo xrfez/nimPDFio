@@ -229,7 +229,20 @@ for i in 0 ..< tree.pageCount:
       echo font.name, " has ", font.unshaped, " codes without a letter"
 ```
 
-Read the font once and pass it for every page. One `StandIns` may be shared by threads that
+With fonts in several styles, say what each one is, and each missing font gets the nearest:
+
+```nim fragment
+import nimPDFio/draw/interpret
+
+let styled = standIns(
+  initStandIn(readFile("DejaVuSans.ttf")),
+  initStandIn(readFile("DejaVuSans-Bold.ttf"), {fsBold}),
+  initStandIn(readFile("DejaVuSerif.ttf"), {fsSerif}),
+  initStandIn(readFile("DejaVuSansMono.ttf"), {fsFixed}),
+)
+```
+
+Read the fonts once and pass them for every page. One `StandIns` may be shared by threads that
 each draw from a reader of their own.
 
 - The font stands in where the file has no program for a font, or one that cannot be read
@@ -249,8 +262,15 @@ each draw from a reader of their own.
   it is in `fonts` too, with its name, `fpEncoding` in `missing` and no run.
 - The shapes are copied into the list, each once. Drawing the list needs no font, and it
   counts them toward `maxPoolLen`.
-- One font stands in for all, whatever their style. A collection (`.ttc`), and a font with
-  CFF outlines, which most `.otf` files are, raise `PdfUnsupportedError`.
+- A missing font wishes for a style. A standard name or one of its other spellings, such as
+  `Arial,Bold`, says which. For any other name, the words Bold, Italic and Oblique in it
+  count, with the descriptor's flags for fixed pitch, serif, italic and forced bold and a
+  `/FontWeight` of 700 or more. `Boldini` is not bold: the word has to stand on its own.
+- It gets the font with most of those styles, then with fewest others, then the one handed
+  over first, so some font is always taken. Symbol and ZapfDingbats get the one with most
+  of their letters. `standIn` of the font in the list names it.
+- One font alone stands in for all, whatever their style. A collection (`.ttc`), and a font
+  with CFF outlines, which most `.otf` files are, raise `PdfUnsupportedError`.
 
 ## Forms
 

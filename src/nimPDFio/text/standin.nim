@@ -26,8 +26,9 @@ type
     styles: set[FaceStyle]
 
   StandIns* = object
-    ## What stands in for the fonts that a PDF does not carry: one font, or none, which is
-    ## the default. Construct with `standIns`. Threads may draw pages with it at once.
+    ## What stands in for the fonts that a PDF does not carry: fonts in several styles, one,
+    ## or none, which is the default. Construct with `standIns`. Threads may draw pages with
+    ## it at once.
     faces: seq[StandIn]
 
 const
@@ -74,9 +75,11 @@ func name*(face: StandIn): string =
   if result.len == 0:
     result = NoName
 
-func standIns*(face: sink StandIn): StandIns =
-  ## Lets one font stand in for every font that is missing, whatever its style.
-  StandIns(faces: @[face])
+func standIns*(faces: varargs[StandIn]): StandIns =
+  ## Lets these fonts stand in for those that are missing. Each missing font gets the one
+  ## with most of the styles that it wishes for, then with fewest others, then the one
+  ## named first here. One font alone stands in for all, whatever their style.
+  StandIns(faces: @faces)
 
 func len*(fonts: StandIns): int {.inline.} =
   ## How many fonts can stand in.
@@ -97,6 +100,12 @@ func meantCharacter(text: string): Option[Rune] =
     # Written out again, it differs from a longer text and from bytes that are not UTF-8.
     if $r == text and r != ReplacementCharacter and not r.isPrivateUse:
       result = some(r)
+
+func hasLetter*(face: StandIn, text: string): bool =
+  ## Whether the font has a letter for a code whose text is `text`: what `outline` needs to
+  ## give a shape.
+  let character = text.meantCharacter
+  result = character.isSome and face.font.glyphOf(character.get) > 0
 
 func narrow(shape: var GlyphOutline, advance: float32) =
   ## Narrows the shape about its origin, so that it moves the pen by `advance`.

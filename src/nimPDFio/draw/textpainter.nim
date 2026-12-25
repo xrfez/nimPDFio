@@ -3,7 +3,7 @@
 
 import std/[fenv, math, options, tables]
 import ../[geometry, limits, reader]
-import ../text/[font, standin]
+import ../text/[font, fontwish, standin]
 import ./[build, list, painter, resources, scan, textstate]
 
 const
@@ -23,7 +23,8 @@ type
   UsedFont = object
     index: int32 = Unset ## In the list, once something was shown.
     codes: Table[uint64, int32] ## The codes shown so far. Each is an index in `known`.
-    standIn: string ## The name of the font that gave shapes for it.
+    face: int32 = Unset ## Of the stand-ins, the one for it, once a code asked.
+    standIn: string ## The name of that font, once it gave a shape.
     unshaped: int ## How many of its codes in the list have no outline.
 
   Extent = object ## A box in numbers that do not overflow.
@@ -148,14 +149,17 @@ func lacksShape(font: PdfFont, status: GlyphStatus, shape: Option[GlyphOutline])
       font.kind != ftType3 and status in {gsNotEmbedded, gsUnsupported, gsDamaged}
 
 proc findShape(
-    font: PdfFont, standIns: StandIns, info: var GlyphInfo
+    font: PdfFont, standIns: StandIns, face: var int32, info: var GlyphInfo
 ): Option[GlyphOutline] =
   ## The shape for the code of `info`: the font's own, else that of a stand-in font. Marks
-  ## in `info` which it is.
+  ## in `info` which it is. `face` is the stand-in of this font, `Unset` until it is chosen.
   result = font.outline(info.code)
   if standIns.len > 0 and font.lacksShape(info.facts.glyph.status, result):
-    let shape =
-      standIns[0].outline(info.facts.text.text, info.facts.width * 1000, font.vertical)
+    if face == Unset:
+      face = int32(standIns.faceFor(font))
+    let shape = standIns[face].outline(
+      info.facts.text.text, info.facts.width * 1000, font.vertical
+    )
     if shape.isSome:
       result = shape
       info.standIn = true
@@ -164,7 +168,11 @@ proc findShape(
     info.substituted = info.facts.glyph.status != gsFound and not info.standIn
 
 proc learn(
-    b: var DrawBuilder, font: PdfFont, standIns: StandIns, code: CmapCode
+    b: var DrawBuilder,
+    font: PdfFont,
+    standIns: StandIns,
+    face: var int32,
+    code: CmapCode,
 ): KnownCode =
   ## Asks the font about a code and puts the answers and the outline into the list.
   let width = font.width(code)
@@ -179,7 +187,7 @@ proc learn(
       result.advance = info.vertical.advance
       result.originX = info.vertical.originX.toCoordinate
       result.originY = info.vertical.originY.toCoordinate
-    let shape = font.findShape(standIns, info)
+    let shape = font.findShape(standIns, face, info)
     result.isShaped = shape.isSome
     result.isStandIn = info.standIn
     if shape.isSome:
@@ -203,9 +211,9 @@ proc knownCode(
   result = t.used[font].codes.getOrDefault(key, Unset)
   if result == Unset:
     # The list holds as many infos, and its limit is that of this index.
-    let known = b.learn(t.fonts[font], standIns, code)
+    let known = b.learn(t.fonts[font], standIns, t.used[font].face, code)
     if known.isStandIn and t.used[font].standIn.len == 0:
-      t.used[font].standIn = standIns[0].name
+      t.used[font].standIn = standIns[t.used[font].face].name
     if known.info != Unset and not known.isShaped:
       inc t.used[font].unshaped
     t.known.add known
