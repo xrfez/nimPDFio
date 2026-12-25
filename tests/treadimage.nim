@@ -23,7 +23,8 @@
 ## `softMasksNotUsed`; its numbers under /CalGray, a word on /Matte: `softMasks`; the word on
 ## one that was mended, opaque where its data ends: `softMaskCut`; sized by its own:
 ## `softMaskOfAnotherSize`; as many pixels as one stream may give: `softMaskPastALimit`, as
-## for the count before unpacking; a colour space that counts by itself: `softMaskCounts`.
+## for the count before unpacking; a colour space that counts by itself, a mask counted for
+## each image: `softMaskCounts`, the second also `largeMaskUnderMany`.
 ## A refused image forgotten whole, its data: `sameImageAgain`, `paletteRefused`; its
 ## colours: `sameImageAgain`; when the count refuses it: `coloursThatDoNotFit`.
 
@@ -685,15 +686,15 @@ block softMaskCut:
   doAssert other.alpha.fullHeight == 9 and other.faults == {ifMaskMended}
 
 block softMaskCounts:
-  # Once for all images that name it, with what its colour space took, and like any image
-  # when it is one.
+  # For each image that names it, as each unpacks it, and once more when it is an image
+  # itself. The same image read again counts nothing.
   let
     mask = streamObject(size(4, 5) & Gray8, noise(20))
     image = streamObject(Gray8 & "/SMask 2 0 R", noise(100))
   var r = openPdf(fileOf(["<</Type/Catalog>>", mask, image, image, image]))
   var count = ImageCount()
   for (num, side, counted) in [
-    (3, 10, 120), (3, 10, 120), (4, 10, 220), (5, 10, 320), (2, 4, 320)
+    (3, 10, 120), (3, 10, 120), (4, 10, 240), (5, 10, 360), (2, 4, 380), (4, 10, 380)
   ]:
     discard r.readImage(imageAt(num, side), 0, count)
     doAssert count.bytes == counted, $num & " counted " & $count.bytes
@@ -708,6 +709,41 @@ block softMaskCounts:
   discard palette.readImage(imageAt(4), 0, once)
   let used = once.bytes
   doAssert used in 2120 .. 2200, $used
+
+block largeMaskUnderMany:
+  # One mask of 1,000 x 1,000 pixels in 1 bit under 1,000 images of one pixel: the page ends
+  # at its limit, however small the file is. Each mask is unpacked, 125,000 bytes.
+  const
+    Limit = 1_000_000
+    Images = 1000
+  let mask = streamObject(
+    size(1000, 1000) & "/ColorSpace/DeviceGray/BitsPerComponent 1/Filter/FlateDecode",
+    deflate(newSeq[byte](125_000)).text,
+  )
+  var objects = @["<</Type/Catalog>>", mask]
+  for _ in 1 .. Images:
+    objects.add streamObject(Gray8 & "/SMask 2 0 R", "\x40")
+  let file = fileOf(objects)
+  doAssert file.len < 200_000
+  var
+    r = openPdf(file, PdfLimits(maxImageBytes: Limit))
+    count = ImageCount()
+    through, whole, refused = 0
+  for num in 3 ..< 3 + Images:
+    try:
+      if r.readImage(imageAt(num, 1), 0, count).faults == {ifMask}:
+        inc whole
+      else:
+        inc through
+    except PdfLimitError as error:
+      doAssert error.limit == "maxImageBytes"
+      inc refused
+  doAssert (through, whole, refused) == (7, 1, Images - 8), $(through, whole, refused)
+  doAssert count.bytes == 8 * 125_001
+  # What was read before the limit still is, and counts nothing.
+  doAssert r.readImage(imageAt(3, 1), 0, count).faults == {}
+  doAssert r.readImage(imageAt(10, 1), 0, count).faults == {ifMask}
+  doAssert count.bytes == 8 * 125_001
 
 block softMaskPastALimit:
   let

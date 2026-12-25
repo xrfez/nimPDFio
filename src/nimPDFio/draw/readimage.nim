@@ -38,7 +38,11 @@ type
     ipData ## Its own stream.
     ipColours ## What its colour space needs, such as the table of a palette.
 
-  Counted = tuple[image: PdfRef, part: ImagePart]
+  Owner = tuple[image: PdfRef, isMask: bool]
+    ## What a stream is unpacked for: an image itself, or its soft mask. A mask counts for
+    ## each image that names it, as each of them unpacks it.
+
+  Counted = tuple[owner: Owner, part: ImagePart]
     ## The parts count apart: either can be refused where the other was read, and a JPEG
     ## is unpacked before its colour space is read, other data after it.
 
@@ -59,12 +63,12 @@ func bytes*(count: ImageCount): int64 {.inline.} =
   ## The unpacked bytes counted so far, those of refused images included.
   count.bytes
 
-proc forget(count: var ImageCount, image: PdfRef) =
-  ## Drops both parts of a refused image, which then counts again when it is asked for.
-  ## A part left behind would be unpacked again and again and count nothing. What was
-  ## counted stays.
-  count.sizes.del((image, ipData))
-  count.sizes.del((image, ipColours))
+proc forget(count: var ImageCount, owner: Owner) =
+  ## Drops both parts of a refused image or mask, which then counts again when it is asked
+  ## for. A part left behind would be unpacked again and again and count nothing. What was
+  ## counted stays. An image that shows without its mask is still one that was read.
+  count.sizes.del((owner, ipData))
+  count.sizes.del((owner, ipColours))
 
 proc add(count: var ImageCount, id: Counted, bytes: Natural, limits: PdfLimits) =
   ## Counts what the part `id` unpacks to. Counted again, only what is more than before adds
@@ -80,29 +84,29 @@ proc add(count: var ImageCount, id: Counted, bytes: Natural, limits: PdfLimits) 
     if fits:
       count.sizes[id] = max(bytes, before)
     else:
-      count.forget(id.image)
+      count.forget(id.owner)
   if not fits:
     raise limitError("maxImageBytes")
 
 proc addRefused(count: var ImageCount, id: Counted, bytes: Natural) =
-  ## Counts what the part `id` had unpacked to when it was refused. The image is not
+  ## Counts what the part `id` had unpacked to when it was refused. It is not
   ## remembered as read: asked for again, it counts again.
   count.bytes += min(int64(bytes), high(int64) - count.bytes) # No limit can overflow it.
-  count.forget(id.image)
+  count.forget(id.owner)
 
 proc unpacked(
-    r: var PdfReader, id: PdfRef, sizeHint: Natural, count: var ImageCount
+    r: var PdfReader, id: PdfRef, owner: Owner, sizeHint: Natural, count: var ImageCount
 ): StreamData =
-  ## Undoes the byte filters of the image's data and counts what they give. Data refused at
+  ## Undoes the byte filters of the data `id` and counts what they give. Data refused at
   ## `maxDecodedStreamBytes` had unpacked to that much, which counts as well: a page of
   ## such images would else never reach `maxImageBytes`.
   try:
     result = r.decodedForImage(id, sizeHint)
   except PdfLimitError as error:
     if error.limit == "maxDecodedStreamBytes":
-      count.addRefused((id, ipData), max(0, r.limits.maxDecodedStreamBytes))
+      count.addRefused((owner, ipData), max(0, r.limits.maxDecodedStreamBytes))
     raise
-  count.add((id, ipData), result.data.len, r.limits)
+  count.add((owner, ipData), result.data.len, r.limits)
 
 # What the dictionary says
 
@@ -139,7 +143,7 @@ proc readColourSpace(
     res: var Resources,
     r: var PdfReader,
     spec: PdfObject,
-    image: PdfRef,
+    owner: Owner,
     count: var ImageCount,
     faults: var set[ImageFault],
 ): ColorSpace =
@@ -156,9 +160,9 @@ proc readColourSpace(
       faults.incl ifColourSpace
     result = space.value
   except PdfError:
-    count.addRefused((image, ipColours), res.budget.colourBytes)
+    count.addRefused((owner, ipColours), res.budget.colourBytes)
     raise
-  count.add((image, ipColours), res.budget.colourBytes, r.limits)
+  count.add((owner, ipColours), res.budget.colourBytes, r.limits)
 
 # From samples to cells
 
@@ -307,6 +311,7 @@ proc readPlain(
     r: var PdfReader,
     source: DrawImage,
     dict: PdfDict,
+    owner: Owner,
     count: var ImageCount,
 ): Samples =
   ## Reads samples whose layout stands in the dictionary. The dictionary is read first: it
@@ -323,34 +328,34 @@ proc readPlain(
     let spec = dict.getOrDefault("ColorSpace")
     if res.follow(r, spec).kind == pkNull:
       raise imageError("no colour space")
-    result.colours.space = res.readColourSpace(r, spec, source.id, count, result.faults)
+    result.colours.space = res.readColourSpace(r, spec, owner, count, result.faults)
     result.layout.components = result.colours.space.componentCount
     result.layout.bitsPerComponent = res.bitsOf(r, dict, result.faults)
   result.colours.decode = res.decodeOf(r, dict, result.layout.components)
   let expected = result.layout.sampleBytes(max(0, r.limits.maxDecodedStreamBytes))
-  result.bytes = r.unpacked(source.id, expected, count).data
+  result.bytes = r.unpacked(source.id, owner, expected, count).data
   result.layout.decodedRows =
     min(result.layout.height, result.bytes.len div result.layout.rowBytes)
 
 proc decodeJpeg(
-    res: Resources, r: var PdfReader, id: PdfRef, count: var ImageCount
+    res: Resources, r: var PdfReader, id: PdfRef, owner: Owner, count: var ImageCount
 ): RawImage =
   ## Unpacks and decodes JPEG data within the limits. The packed data is gone afterwards.
   let
-    stream = r.unpacked(id, 0, count)
+    stream = r.unpacked(id, owner, 0, count)
     info = jpegInfo(stream.data)
   if info.width * info.height > r.limits.maxDecodedStreamBytes div info.components:
     raise limitError("maxDecodedStreamBytes")
   let transform = res.follow(r, stream.imageParms.getOrDefault("ColorTransform")).whole
   result = jpegDecode(stream.data, transform, high(int))
-  count.add((id, ipData), result.samples.len, r.limits)
+  count.add((owner, ipData), result.samples.len, r.limits)
 
 proc jpegSpace(
     res: var Resources,
     r: var PdfReader,
-    source: DrawImage,
     dict: PdfDict,
     components: int,
+    owner: Owner,
     count: var ImageCount,
     faults: var set[ImageFault],
 ): ColorSpace =
@@ -361,7 +366,7 @@ proc jpegSpace(
     isMissing = res.follow(r, spec).kind == pkNull
   result = DeviceGray
   if not isMissing:
-    result = res.readColourSpace(r, spec, source.id, count, faults)
+    result = res.readColourSpace(r, spec, owner, count, faults)
   if isMissing or result.componentCount != components:
     faults.incl ifOwnColours
     result =
@@ -375,17 +380,17 @@ proc readJpeg(
     r: var PdfReader,
     source: DrawImage,
     dict: PdfDict,
+    owner: Owner,
     count: var ImageCount,
 ): Samples =
   ## Reads JPEG data, which knows its own size and depth.
   if source.isStencil:
     raise imageError("a stencil of JPEG data")
-  result = Samples(layout: res.decodeJpeg(r, source.id, count))
+  result = Samples(layout: res.decodeJpeg(r, source.id, owner, count))
   if result.layout.width != source.width or result.layout.height != source.height:
     result.faults.incl ifSize
   result.colours = Colours(
-    space:
-      res.jpegSpace(r, source, dict, result.layout.components, count, result.faults),
+    space: res.jpegSpace(r, dict, result.layout.components, owner, count, result.faults),
     decode: res.decodeOf(r, dict, result.layout.components),
   )
 
@@ -394,14 +399,15 @@ proc readSamples(
     r: var PdfReader,
     source: DrawImage,
     dict: PdfDict,
+    owner: Owner,
     count: var ImageCount,
 ): Samples =
   ## Unpacks what the file holds for an image or a mask.
   let filter = r.imageFilterOf(dict)
   if filter.isNone:
-    result = res.readPlain(r, source, dict, count)
+    result = res.readPlain(r, source, dict, owner, count)
   elif filter.get == fkDct:
-    result = res.readJpeg(r, source, dict, count)
+    result = res.readJpeg(r, source, dict, owner, count)
   else:
     refuse($filter.get)
   result.check(r.limits)
@@ -434,9 +440,14 @@ proc readSoftMask(
   if stencil.kind == pkBool and stencil.boolVal:
     # Its 0 shows, that of a soft mask hides.
     raise imageError("a stencil for a soft mask")
-  count.add((found.id, ipData), 0, r.limits)
+  let owner: Owner = (image, true)
+  count.add((owner, ipData), 0, r.limits)
   result = res.readSamples(
-    r, DrawImage(id: found.id, width: int32(width), height: int32(height)), dict, count
+    r,
+    DrawImage(id: found.id, width: int32(width), height: int32(height)),
+    dict,
+    owner,
+    count,
   )
   if result.colours.space.kind == csCalGray:
     result.colours.space = DeviceGray # Its numbers are shares, whatever light they mean.
@@ -466,11 +477,12 @@ func sidesOf(asked: Fineness, layout: RawImage): PictureSides =
 proc read(
     r: var PdfReader, image: DrawImage, asked: Fineness, count: var ImageCount
 ): ReducedImage =
-  count.add((image.id, ipData), 0, r.limits)
+  let owner: Owner = (image.id, false)
+  count.add((owner, ipData), 0, r.limits)
   var res = initResources(PdfDict())
   let dict = res.dictionary(r, image.id)
   var
-    samples = res.readSamples(r, image, dict, count)
+    samples = res.readSamples(r, image, dict, owner, count)
     mask = Samples()
   result = ReducedImage()
   let softMask = dict.getOrDefault("SMask")
@@ -516,9 +528,9 @@ proc readImage*(
   ##
   ## `count` adds up what the images of one page unpack to: start an `ImageCount` for each
   ## page. An image counts the first time that it is read, so that reading it again, halved
-  ## otherwise or after it was dropped, takes nothing of the limit. A soft mask counts like
-  ## an image, once for all images that name it, though each of them unpacks it. What the
-  ## colour space of either took of `maxColourBytes`, above all the unpacked table of a
+  ## otherwise or after it was dropped, takes nothing of the limit. A soft mask counts
+  ## for each image that names it, as each of them unpacks it. What the colour space of
+  ## either took of `maxColourBytes`, above all the unpacked table of a
   ## palette, counts with it.
   ## Nothing of an image stays in the reader, which only takes the notes and keeps a colour
   ## space that a reference leads to, as `readSpace` says.
