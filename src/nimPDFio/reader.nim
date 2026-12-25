@@ -14,12 +14,15 @@ type
     value: PdfObject ## A stream is here without its data.
     data: Slice[int] ## Where the data of a stream lies in the file.
     isClear: bool ## A protected file never encrypts it.
+    error: ref Refusal
+      ## Why the object could not be read: every call raises a new error from it. Kept, as
+      ## reading a damaged object again takes as long as the first time.
 
   Container = ref object ## An object stream that was opened.
     objects: ObjectStream ## Holds no object when the stream cannot be read.
-    error: ref PdfError
-      ## A limit or an unsupported filter, raised for each object in the stream. Kept, as
-      ## meeting a limit again can take as long as unpacking the whole stream.
+    error: ref Refusal
+      ## A limit or an unsupported filter: each object in the stream raises a new error
+      ## from it. Kept, as meeting a limit again can take as long as unpacking the stream.
 
   PdfReader* = object
     ## An open file that owns its bytes and cache. Construct with `openPdf`.
@@ -462,6 +465,7 @@ func memoryBytes*(o: PdfObject): int =
 const
   InitialCacheSlots = 4
   CacheSlotBytes = sizeof(tuple[hash: Hash, key: int32, value: ParsedObject])
+  KeptErrorBytes = 1024 ## What a kept error counts for: more than its words take.
 
 func slotsAfterInsert(r: PdfReader): int =
   # Match std/tables: initTable(0) has four slots, and it doubles before an
@@ -476,7 +480,9 @@ func slotsAfterInsert(r: PdfReader): int =
 proc keep(r: var PdfReader, num: int32, parsed: ParsedObject) =
   ## Budgets the table's full allocation and the payloads outside its slots.
   let cap = r.limits.maxCachedBytes - r.containerBytes
-  let payload = memoryBytes(parsed.value) - sizeof(PdfObject)
+  var payload = memoryBytes(parsed.value) - sizeof(PdfObject)
+  if not parsed.error.isNil:
+    payload += KeptErrorBytes
   let minimum = InitialCacheSlots * CacheSlotBytes
   if cap >= minimum and payload <= cap - minimum:
     var slots = r.slotsAfterInsert()
@@ -510,10 +516,20 @@ proc keepSpace*(r: var PdfReader, id: PdfRef, kept: sink KeptSpace) =
       r.spaces.dropOldest(room - bytes)
     r.spaces.add(id, kept)
 
+proc kept(
+    error: ref PdfSyntaxError | ref PdfLimitError | ref PdfUnsupportedError
+): ref Refusal =
+  ## Keeps what later calls need to raise an error like this one. On the heap, so that an
+  ## object that could be read pays one nil for it.
+  result = new(Refusal)
+  result[] = refusal(error)
+
 proc fetch(r: var PdfReader, at: PdfRef): ParsedObject =
   ## Returns an object without the data of a stream, or null when it is not in use.
   ## Every object asked for by its reference is read here, so that a wrong entry has the
-  ## file scanned whoever asks.
+  ## file scanned whoever asks, and an object that cannot be read is read once: what its
+  ## error said is kept in its place and raised as a new error for every call, whichever
+  ## reference leads to it.
   let entry = r.entryOf(at)
   if not entry.inUse:
     result = ParsedObject()
@@ -523,18 +539,25 @@ proc fetch(r: var PdfReader, at: PdfRef): ParsedObject =
   elif at.num in r.kept:
     result = r.kept.getOrDefault(at.num)
   else:
-    if entry.holder > 0:
-      result = ParsedObject(value: r.parsePacked(at))
-    else:
-      result = r.parseWhole(at)
+    try:
+      if entry.holder > 0:
+        result = ParsedObject(value: r.parsePacked(at))
+      else:
+        result = r.parseWhole(at)
+    except PdfSyntaxError as error:
+      result = ParsedObject(error: kept(error))
+    except PdfLimitError as error:
+      result = ParsedObject(error: kept(error))
+    except PdfUnsupportedError as error:
+      result = ParsedObject(error: kept(error))
     r.keep(at.num, result)
+  if not result.error.isNil:
+    raiseRefusal(result.error[])
 
-proc lookUp*(r: var PdfReader, value: sink PdfObject): PdfFound =
-  ## Follows `value` while it is a reference, and leaves the data of a stream in the
-  ## file. A damaged object, or a circle of references, counts as null and is noted.
-  ## Raises `PdfLimitError` when an object exceeds a limit, and after
-  ## `maxReferenceHops` references that form no circle. Raises `PdfUnsupportedError` for
-  ## an object whose object stream has a filter that `decoded` refuses.
+proc follow(r: var PdfReader, value: sink PdfObject, limitsRaise: bool): PdfFound =
+  ## Follows `value` while it is a reference: what `lookUp` and `peek` share. An object
+  ## beyond a limit, or more references than `maxReferenceHops`, raises `PdfLimitError`
+  ## when `limitsRaise`, and else counts as null and is noted like a damaged object.
   result = PdfFound(value: value)
   var followed: seq[PdfRef] = @[]
   while result.value.kind == pkRef:
@@ -543,7 +566,11 @@ proc lookUp*(r: var PdfReader, value: sink PdfObject): PdfFound =
       r.addNote(nkObjectUnreadable, result.id.num)
       result.value = toPdf()
     elif followed.len >= r.limits.maxReferenceHops:
-      raise limitError("maxReferenceHops")
+      if limitsRaise:
+        raise limitError("maxReferenceHops")
+      # No object of the chain is at fault, so the note names where it was entered.
+      result = PdfFound(id: followed[0])
+      r.addNote(nkObjectUnreadable, result.id.num)
     else:
       followed.add result.id
       try:
@@ -551,6 +578,26 @@ proc lookUp*(r: var PdfReader, value: sink PdfObject): PdfFound =
       except PdfSyntaxError:
         r.addNote(nkObjectUnreadable, result.id.num)
         result.value = toPdf()
+      except PdfLimitError:
+        if limitsRaise:
+          raise
+        r.addNote(nkObjectUnreadable, result.id.num)
+        result.value = toPdf()
+
+proc lookUp*(r: var PdfReader, value: sink PdfObject): PdfFound =
+  ## Follows `value` while it is a reference, and leaves the data of a stream in the
+  ## file. A damaged object, or a circle of references, counts as null and is noted.
+  ## Raises `PdfLimitError` when an object exceeds a limit, and after
+  ## `maxReferenceHops` references that form no circle. Raises `PdfUnsupportedError` for
+  ## an object whose object stream has a filter that `decoded` refuses.
+  r.follow(value, limitsRaise = true)
+
+proc peek*(r: var PdfReader, value: sink PdfObject): PdfFound =
+  ## Follows `value` like `lookUp`, for a value that the rest of the file can do
+  ## without: an object that exceeds a limit counts as null too and is noted, and so do
+  ## more references than `maxReferenceHops`, noted at the first of them. Raises
+  ## `PdfUnsupportedError` like `lookUp`.
+  r.follow(value, limitsRaise = false)
 
 proc withData(r: var PdfReader, at: PdfRef, parsed: sink ParsedObject): PdfObject =
   ## Gives the stream `at` its data, which stays in the file until a caller asks for it.
@@ -590,7 +637,9 @@ proc load*(r: var PdfReader, at: PdfRef): PdfObject =
   ## table starts at a wrong number can be loaded from then on.
   ## Raises `PdfSyntaxError` when the scan does not find the object either, or would
   ## refuse the file, or when the object is damaged, and `PdfLimitError` when it exceeds
-  ## a limit.
+  ## a limit. Such an object is read once: the kind, the words and the `offset`, `limit`
+  ## or `feature` of its error are kept like a parsed object, and every call raises an
+  ## error of its own with them, which the caller may hold or change.
   ## An object that lies in an object stream is null instead, and noted, when it cannot be
   ## read there. The object stream is unpacked at the first call for one of its objects and
   ## kept up to `maxCachedBytes`, ahead of the parsed objects and of colour spaces kept by
@@ -720,14 +769,14 @@ proc containerOf(r: var PdfReader, num: int32): Container =
     try:
       r.fill(result, num)
     except PdfLimitError as error:
-      result.error = error
+      result.error = kept(error)
     except PdfUnsupportedError as error:
-      result.error = error
+      result.error = kept(error)
     finally:
       r.isOpening = false
     r.keep(num, result)
   if not result.error.isNil:
-    raise result.error
+    raiseRefusal(result.error[])
 
 proc parsePacked(r: var PdfReader, at: PdfRef): PdfObject =
   ## Reads an object in use that lies in an object stream. One that cannot be read there

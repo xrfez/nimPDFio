@@ -5,6 +5,7 @@ For people and for coding agents. Start here, read the one page your task needs.
 | You want to | Read |
 |---|---|
 | list the layers of a file | [guide/list-the-layers.md](guide/list-the-layers.md) |
+| list the bookmarks of a file and tell where they lead | [guide/bookmarks.md](guide/bookmarks.md) |
 | read a map’s position | [guide/map-position.md](guide/map-position.md) |
 | count the pages, read their size and what stands on them | [guide/pages.md](guide/pages.md) |
 | get the lines, areas, texts and images of a page, to draw it yourself | [guide/draw-a-page.md](guide/draw-a-page.md) |

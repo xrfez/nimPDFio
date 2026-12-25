@@ -7,9 +7,6 @@ import ../[limits, objects, reader]
 type
   Lookups* = object ## What the names and targets of one file have looked up so far.
     bytes: int
-    nulls: HashSet[PdfRef]
-      ## References that led to nothing, so that a damaged object is parsed only once
-      ## however often it is named.
 
   Part = object ## A piece of the tree.
     value: PdfObject
@@ -28,22 +25,11 @@ proc count*(seen: var Lookups, r: PdfReader, bytes: int) =
     raise limitError("maxTargetBytes")
 
 proc peek*(seen: var Lookups, r: var PdfReader, value: sink PdfObject): PdfFound =
-  ## Looks up a value that the rest of the file can do without, so an object beyond a
-  ## limit is noted and counts as null. Raises like `count`, as many small values can
-  ## name one large object.
-  if value.kind != pkRef:
-    result = PdfFound(value: value)
-  elif value.refVal in seen.nulls:
-    result = PdfFound(id: value.refVal)
-  else:
-    let named = value.refVal
-    try:
-      result = r.lookUp(value)
-    except PdfLimitError:
-      r.addNote(nkObjectUnreadable, named.num)
-      result = PdfFound(id: named)
-    if result.value.kind == pkNull:
-      seen.nulls.incl named
+  ## Looks up a value that the rest of the file can do without, as the reader's `peek`
+  ## does: an object that is damaged or beyond a limit is noted and counts as null.
+  ## Raises like `count`, as many small values can name one large object.
+  result = r.peek(value)
+  if result.id.num != 0:
     seen.count(r, result.value.memoryBytes)
 
 proc take(

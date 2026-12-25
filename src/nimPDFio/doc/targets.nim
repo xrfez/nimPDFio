@@ -31,6 +31,8 @@ type
     page*: Option[int] ## Counted from 0. None when only `name` can tell it.
     name*: string ## The bytes of a name to look up in that file. Empty for a `page`.
     place*: PagePlace
+      ## The part of that page to show. The default, which leaves the window as it is, when
+      ## there is no usable view (`tfViewWrong`) and when `name` tells the place.
 
   TargetFault* = enum ## What was wrong with a target. The text says it to a user.
     tfPlaceWrong = "the place is no array that begins with a page"
@@ -55,6 +57,9 @@ type
 
   Target* = object ## Where a link or a bookmark leads. Construct with `target`.
     faults*: set[TargetFault]
+      ## What was wrong with it. Empty for a sound one. Without a usable view it holds
+      ## `tfViewWrong`, and the place is then the default, whose `pvXyz` without numbers
+      ## does not come from the file.
     case kind*: TargetKind
     of tgNone:
       name*: string
