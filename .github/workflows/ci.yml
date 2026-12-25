@@ -65,8 +65,17 @@ jobs:
           mkdir -p "$RUNNER_TEMP/nim" && tar -xJf "$f" -C "$RUNNER_TEMP/nim" --no-same-owner --strip-components=1
           echo "$RUNNER_TEMP/nim/bin" >> "$GITHUB_PATH"
       # Safe here: CI has no bind-mounted sibling repositories.
+      # A refused download (503 from raw.githubusercontent.com) passes on its own: four tries, the last one ends the job.
       - name: Fetch dependencies
-        run: if [ "$(jq '.items | length' atlas.lock)" -gt 0 ]; then atlas rep atlas.lock; fi
+        run: |
+          if [ "$(jq '.items | length' atlas.lock)" -gt 0 ]; then
+            for wait in 20 40 60; do
+              if atlas rep atlas.lock; then exit 0; fi
+              echo "::warning::atlas rep failed; trying again in ${wait}s"
+              sleep "$wait"
+            done
+            atlas rep atlas.lock
+          fi
       - run: nim depsCheck
       # Compiles only what changed since an older run of the same compiler.
       - uses: actions/cache@v4
@@ -126,8 +135,17 @@ jobs:
           mkdir -p "$RUNNER_TEMP/nim" && tar -xJf "$f" -C "$RUNNER_TEMP/nim" --no-same-owner --strip-components=1
           echo "$RUNNER_TEMP/nim/bin" >> "$GITHUB_PATH"
       # Safe here: CI has no bind-mounted sibling repositories.
+      # A refused download (503 from raw.githubusercontent.com) passes on its own: four tries, the last one ends the job.
       - name: Fetch dependencies
-        run: if [ "$(jq '.items | length' atlas.lock)" -gt 0 ]; then atlas rep atlas.lock; fi
+        run: |
+          if [ "$(jq '.items | length' atlas.lock)" -gt 0 ]; then
+            for wait in 20 40 60; do
+              if atlas rep atlas.lock; then exit 0; fi
+              echo "::warning::atlas rep failed; trying again in ${wait}s"
+              sleep "$wait"
+            done
+            atlas rep atlas.lock
+          fi
       - run: nim depsCheck
       - run: nim fuzzAll 10
 
@@ -161,8 +179,17 @@ jobs:
             get "https://github.com/nim-lang/nightlies/releases/download/${NIM_NIGHTLY}/nim-${NIM_VERSION}-windows_x64.zip"
           "$(cygpath -S)/tar.exe" -xf "$(cygpath -w "$f")" -C "$(cygpath -w "$dir")"
           cygpath -w "$dir/nim-${NIM_VERSION}/bin" >> "$GITHUB_PATH"
+      # A refused download (503 from raw.githubusercontent.com) passes on its own: four tries, the last one ends the job.
       - name: Fetch dependencies
-        run: if [ "$(jq '.items | length' atlas.lock)" -gt 0 ]; then atlas rep atlas.lock; fi
+        run: |
+          if [ "$(jq '.items | length' atlas.lock)" -gt 0 ]; then
+            for wait in 20 40 60; do
+              if atlas rep atlas.lock; then exit 0; fi
+              echo "::warning::atlas rep failed; trying again in ${wait}s"
+              sleep "$wait"
+            done
+            atlas rep atlas.lock
+          fi
       - uses: actions/cache@v4
         with:
           path: nimcache-win
