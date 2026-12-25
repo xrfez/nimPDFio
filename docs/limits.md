@@ -19,7 +19,7 @@ message starts with `unsupported PDF encryption: ` instead.
 
 | The message names | The file has | What helps |
 |---|---|---|
-| `encryption` | A protected file whose tables are lost, or an older lock that an update dropped | For lost tables, remove the protection with another program: `qpdf --password=... --decrypt in.pdf out.pdf`. After a dropped lock the older texts stay unreadable in its output as well. |
+| `encryption` | A protected file whose tables are lost and whose last trailer does not lead to its `/Encrypt` dictionary, or an older lock that an update dropped | For a lost trailer, an older copy of the file: `qpdf` and Poppler do not open one either. After a dropped lock the older texts stay unreadable in the output of `qpdf --decrypt` as well. |
 | `/Filter /Adobe.PubSec`, for example | Protection by certificates, or another kind that is not known | A program that holds the certificate can remove it. `qpdf --decrypt` refuses such a file. |
 | `cross-reference stream` or `object stream` | Compressed objects, and a damaged table that says where they are | Another program may mend it, such as `mutool clean in.pdf out.pdf`. |
 | `LZWDecode` | Data packed with LZW | Leave the stream out if possible, or repack it. |

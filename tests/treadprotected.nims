@@ -2,3 +2,5 @@
 # check still on, the file takes a fraction of the time.
 switch("opt", "speed")
 switch("stackTrace", "off")
+# Counts allocations, for the check that a lock costs the scan of a file nothing more.
+switch("define", "nimAllocStats")

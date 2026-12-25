@@ -22,6 +22,13 @@
 - `picture` paints groups with their opacity, isolated or not, in one another and under any
   clip of paths.
 
+### Reading
+
+- A protected file whose cross-reference table is lost or damaged opens with its password.
+  `openPdf` raised `PdfUnsupportedError` for it. It still does when the last trailer does not
+  lead to the file's `/Encrypt` dictionary, as after a cut. See
+  [the guide](docs/guide/reading.md#damaged-files).
+
 ## 0.2.0
 
 ### Changed

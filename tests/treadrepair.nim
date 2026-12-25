@@ -1,4 +1,4 @@
-## Runs alone: compares how the times of two sizes grow.
+## Rebuilds the tables of damaged files by a scan for their objects.
 ##
 ## Before the scan existed, importing it failed, and each damaged file here was refused.
 ## Each guard was removed alone, and the case named for it failed. Without the count of
@@ -20,11 +20,14 @@
 ## instead raised 'PdfUnsupportedError'
 ## removed isEncryptionDict (repair.nim:216): trailersThatWereReadDecide failed with
 ## nothing was raised
+## Of endsInLock, each removed alone: the call failed cutLock with "rebuilt, expected:
+## encryption"; hasStandardFilter, the count of the objects that are cut, and that the last
+## one is, failed it with unsupported PDF feature: encryption
 ## removed isClosed (repair.nim:126): stringsThatAreNotClosed failed with @[(1, 9)]
 ## removed takenFromNextHeader (repair.nim:229): numberTakenFromTheNextHeader failed with
 ## @[(1, 9), (2, 127), (67, 135)] instead of @[(1, 9), (2, 127), (3, 62), (4, 85), (67, 135)]
 
-import std/[assertions, importutils, strutils, times]
+import std/[assertions, importutils, strutils]
 import nimPDFio/[limits, objects, reader, repair, xref]
 
 const Head = "%PDF-1.4\n"
@@ -310,9 +313,10 @@ block unsupportedFiles:
   unsupported(handler & trailer("<</Root 1 0 R>>"), "encryption")
   unsupported(one & obj(2, "<</Filter/Standard/O(o)/U(u)>>"), "encryption")
   let pubsec = "<</Filter/Adobe.PubSec/V 1/SubFilter/adbe.pkcs7.s4>>"
-  unsupported(
-    one & obj(2, pubsec) & trailer("<</Root 1 0 R/Encrypt 2 0 R>>"), "encryption"
-  )
+  # The trailer leads to its dictionary, so the table is rebuilt, whatever protects the file.
+  for lock in [pubsec, "<</Filter/Standard/V 1/R 2/O(o)/U(u)/P -4>>"]:
+    let pdf = one & obj(2, lock) & trailer("<</Root 1 0 R/Encrypt 2 0 R>>")
+    doAssert rebuildXref(pdf).trailer["Encrypt"] == toPdf(PdfRef(num: 2))
   # Any other dictionary is none of the standard handler, nor are those words in data.
   for body in [
     "<</Filter/Standard/R 4>>",
@@ -329,6 +333,35 @@ block unsupportedFiles:
   let stored = "\x01\xFEcipher"
   var r = openPdf(one & obj(2, "(" & stored & ")") & obj(3, pubsec))
   doAssert r.load(PdfRef(num: 2)) == toPdf(stored)
+
+block cutLock:
+  # The file ends inside its last object, which has the entry /Filter/Standard.
+  let two = Head & obj(1, Catalog) & "2 0 obj\n"
+  for lock in [
+    "<</V 1/Filter\n /Standard", "<</Filter/Standard/O(o",
+    "<</CF<</A 1>>/Filter/Standard/P -", "<</Filter/Standard/O(o)/U(u)>",
+  ]:
+    try:
+      discard rebuildXref(two & lock)
+      doAssert false, "rebuilt, expected: encryption"
+    except PdfUnsupportedError as error:
+      doAssert error.feature == "encryption"
+  # The same words elsewhere, in files without a lock.
+  const Words = "/Filter /Standard"
+  for (body, count) in {
+    "<</Subject(How " & Words & " works": 2, # In a string that is cut,
+    "<</Subject(How " & Words & " works>>\nendobj\n": 2, # or not closed,
+    "<</A 1 %" & Words & " works": 2, # in a comment,
+    "<</Length 99>>\nstream\n<<" & Words: 2, # in a stream,
+    "<</A<<" & Words: 2, # and as the entry of a dictionary inside this one.
+    "<</Kids/Standard": 2,
+    "/Standard": 2,
+    # The header stands in the string or the stream of an object that is cut as well.
+    "<</Subject(3 0 obj<<" & Words: 3,
+    "<</Subject(3 0 obj<<" & Words & ">> it works": 3,
+    "<</Length 99>>\nstream\n3 0 obj<<" & Words: 3,
+  }:
+    doAssert rebuildXref(two & body).entries.len == count, body
 
 block positions:
   let pdf = obj(1, "(one)")
@@ -630,16 +663,14 @@ block filesWithoutAnObject:
   except PdfUnsupportedError as error:
     doAssert error.feature == "cross-reference stream"
 
-proc seconds(pdf: string): float =
-  ## The shortest of three scans.
-  result = Inf
-  for run in 1 .. 3:
-    let start = cpuTime()
-    discard rebuildXref(pdf)
-    result = min(result, cpuTime() - start)
+proc scanned(pdf: string): int =
+  ## How many bytes the scan of the file goes over, those read again included.
+  let before = scannedBytes
+  discard rebuildXref(pdf)
+  result = scannedBytes - before
 
 block growth:
-  # Twice the input takes about twice the time. Quadratic work would take four times it.
+  # Twice the input is twice the work. Quadratic work would be four times it.
   for (name, part) in {
     "objects": "1 0 obj <</A 1>> endobj ",
     "headers": "1 0 obj ",
@@ -660,30 +691,24 @@ block growth:
     "one line of comment": "% 1 0 obj ",
     "ends of a stream": "endstream ",
   }:
-    # Small sizes first, so that quadratic work is met before it takes minutes.
-    for count in [1_000, 8_000]:
-      let times = [seconds(repeat(part, count)), seconds(repeat(part, 2 * count))]
-      doAssert times[1] < 3 * times[0] + 0.001, name & " grow too fast: " & $times
+    let work = [scanned(repeat(part, 1_000)), scanned(repeat(part, 2_000))]
+    doAssert work[1] < 3 * work[0] + 100, name & " grow too fast: " & $work
 
 block oneScanForAFile:
   # Many entries that lead nowhere have the file scanned once.
-  proc loadAll(count: int): float =
-    var table = "xref\n1 " & $count & "\n"
-    for num in 1 .. count:
-      table.add "0000000003 00000 n \n"
-    let body = Head & obj(count + 1, Catalog)
-    let pdf = body & table & "trailer\n<<>>\nstartxref\n" & $body.len & "\n%%EOF\n"
-    result = Inf
-    for run in 1 .. 3:
-      var r = openPdf(pdf)
-      let start = cpuTime()
-      for num in 1 .. count:
-        doAssertRaises PdfSyntaxError:
-          discard r.load(PdfRef(num: int32(num)))
-      result = min(result, cpuTime() - start)
-
-  let times = [loadAll(300), loadAll(600)]
-  doAssert times[1] < 3 * times[0] + 0.001, "scanned more than once: " & $times
+  const Count = 300
+  var table = "xref\n1 " & $Count & "\n"
+  for num in 1 .. Count:
+    table.add "0000000003 00000 n \n"
+  let body = Head & obj(Count + 1, Catalog)
+  let pdf = body & table & "trailer\n<<>>\nstartxref\n" & $body.len & "\n%%EOF\n"
+  let once = pdf.scanned
+  var r = openPdf(pdf)
+  let before = scannedBytes
+  for num in 1 .. Count:
+    doAssertRaises PdfSyntaxError:
+      discard r.load(PdfRef(num: int32(num)))
+  doAssert scannedBytes - before == once, $(scannedBytes - before, once)
 
 block memoryInStepWithTheFile:
   let before = getMaxMem()

@@ -84,13 +84,14 @@ nim depsSync && nim c -r squares.nim
 
 ## Limits
 
-The reader refuses certificate protection, unknown encryption methods, protected files
-whose cross-reference tables cannot be read and files whose protection a later update
-dropped. It also refuses some damaged files with compressed objects or cross-reference
-streams. Data packed with LZW is not read yet. Incremental writing refuses protected PDFs.
-The writer refuses text that runs right to left or joins its letters, and fonts with CFF
-outlines. Pages cannot yet be merged, split or stamped, and no call returns a page's plain
-text or renders a whole page. See [errors and limits](docs/limits.md).
+The reader refuses certificate protection, unknown encryption methods, files whose
+protection a later update dropped, and protected files with a lost cross-reference table
+when the last trailer does not lead to the `/Encrypt` dictionary. It also refuses some
+damaged files with compressed objects or cross-reference streams. Data packed with LZW is
+not read yet. Incremental writing refuses protected PDFs. The writer refuses text that runs
+right to left or joins its letters, and fonts with CFF outlines. Pages cannot yet be merged,
+split or stamped, and no call returns a page's plain text or renders a whole page. See
+[errors and limits](docs/limits.md).
 
 ## Documentation and tests
 
