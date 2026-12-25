@@ -25,8 +25,8 @@ const
     ## its points. `SlackShare` of the largest coordinate comes on top.
   SlackShare = 1e-12
   Huge* = 1e99
-    ## Past this `distant` moves a point, and a stretch is laid whole, as is one under a
-    ## clip with a corner so far out.
+    ## Past this `distant` moves a point, and a stretch is laid whole. A clip with a
+    ## corner so far out is worked without its corners.
 
 func depth*(p: Vec, side: HalfPlane): float64 {.inline.} =
   ## How far inside a side of the clip a point lies, in pixels. Negative outside.

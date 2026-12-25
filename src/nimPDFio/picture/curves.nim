@@ -13,20 +13,24 @@ const Far* = float64(1'i64 shl 33)
   ## than 2^50 units, and a point worked out on it never rounds to beyond its ends.
 
 func isNear*(p: Vec): bool {.inline.} =
+  ## Whether a Spot can hold a point.
   # False for NaN too.
   abs(p.x) <= Far and abs(p.y) <= Far
 
 func within*[T](v, least, most: T): T {.inline.} =
+  ## Move a value into `least .. most`.
   # `clamp` is a call, which the short boundaries of a page would make by the million.
   max(least, min(v, most))
 
 func held*(v, limit: float64): float64 {.inline.} =
+  ## Move a value into `-limit .. limit`. NaN becomes zero.
   if v == v:
     v.within(-limit, limit)
   else:
     0.0
 
 func held*(p: Vec, limit: float64): Vec {.inline.} =
+  ## Move both coordinates into `-limit .. limit`.
   # NaN becomes zero, so that both boundaries at a vertex still meet there.
   Vec(x: held(p.x, limit), y: held(p.y, limit))
 

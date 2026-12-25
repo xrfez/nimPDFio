@@ -54,6 +54,7 @@ type
 const
   Few = 16 ## A stretch of so few steps is laid without a look at where it lies.
   BatchSize = 32 ## Vertices held before laying the edges of lines and short curves.
+
 func width*(b: PixelBox): int {.inline.} =
   ## Count the columns.
   b.right - b.left
@@ -245,9 +246,9 @@ func onto(c: Coverage, p: Vec, side: int, depth: float64): Vec {.noinline.} =
   # a corner so becomes one vertex, to the last bit, and the boundaries between such
   # vertices add nothing, however many they are. In sheared views, from 6e7 pixels a
   # point up, going to the corner can change the bytes of a tile.
-  # Not inlined, for the reason `point` is not: a vertex that two boundaries share has to
-  # come out the same to the last bit, which copies in `cut` could break, each fusing
-  # multiplications and additions in its own way.
+  # Not inlined as a precaution: a vertex that two boundaries share has to come out the
+  # same to the last bit, and copies might be compiled differently. No such difference has
+  # been seen.
   result = p - c.sides[side].normal * depth
   if side < 2 and c.cornered:
     for later in 2 .. 3:
