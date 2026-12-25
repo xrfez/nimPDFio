@@ -204,14 +204,17 @@ for i in 0 ..< page.sources.len:
   and has the fault `ifMaskMended`. With `ifMatte` its
   colours are mixed with another one, the `/Matte` of the mask, and are shown so.
 - A group is laid over what is behind it as one thing: two areas that overlap in a group at
-  half opacity show no darker part where they do. `skipped[dkGroupBegin]` counts the groups
-  of a list made by hand that knock out, which are left out whole.
+  half opacity show no darker part where they do.
+- In a group that knocks out, each item, each letter and each group replaces what the group
+  held there, and lies over what is behind the group alone. A see-through item leaves nothing
+  of those before it, and one without any opacity leaves a hole. An image with a soft mask
+  does so in all of its rectangle, one with a colour key only where the key hides nothing.
+  With `alphaIsShape`, an item takes away only as much as it covers with its own colour.
 - All 16 blend modes are painted, for areas, lines, images, groups and texts, where each
   letter blends by itself. Something blends with all that is painted below it, but in an
   isolated group only with what lies in that. Over nothing it shows its own colour. The
   colours are blended as red, green and blue, also where the `/CS` of a group names another
-  space, and no note tells of that. An area and its outline, drawn by one `B`, blend one
-  after the other.
+  space, and no note tells of that.
 - `picture` without `images` paints the rest of the page and counts all images as skipped.
 
 ## Clips
@@ -435,11 +438,18 @@ leaves open ends with it, and a `Q` in it cannot undo a `q` of the page.
   together first, and the result is laid over the page with one opacity. Its parts stand
   between a `dkGroupBegin` and a `dkGroupEnd`. `alpha`, `clip` and `vis` of the first are
   those of the finished group, and `groups[item.data]` tells how many items lie between and
-  whether the group is isolated. The clips of its parts start at `WholePage` again. The
-  opacity and the blend mode in force at the `Do` are those of the group, and its content
-  starts opaque and in the normal mode.
-- A group that is opaque, in the normal mode and not isolated looks like its parts drawn one
-  by one. It gives its parts alone, whose clips go on from the one in force.
+  whether the group is isolated and whether its parts knock each other out (`knockout`). The
+  clips of its parts start at `WholePage` again. The opacity and the blend mode in force at
+  the `Do` are those of the group, and its content starts opaque and in the normal mode.
+- A group that is opaque, in the normal mode, not isolated and without `knockout` looks like
+  its parts drawn one by one. It gives its parts alone, whose clips go on from the one in
+  force. Right inside a group with `knockout` it is listed all the same, as one thing.
+- An area and its outline that one operator paints, such as `B`, stand in a group with
+  `knockout` when one of them can be seen through or they blend, so that the line hides the
+  area under it. A line without any opacity is left out there. Text that is filled and
+  outlined stays one item.
+- `alphaIsShape` of an item is the `/AIS` of the page. Only in a group with `knockout` does
+  it change anything.
 - `blend` of an item is the mode that its colours are mixed in with what lies behind it, as
   `/BM` of the page sets it. `blends` of a group tells whether anything in it has another one
   than `bmNormal`. When it is false, an isolated group looks like one that is not.
@@ -554,7 +564,7 @@ count.
 | `dfForm` | Each form that would draw itself, directly or through others | Left out there. |
 | `dfShading` | Each one painted | Left out. |
 | `dfPattern` | Each path or text painted with one | The area or line with the pattern is left out. A text stays, with a `paint` or a `stroke` of -1. |
-| `dfGroup` | Each drawing of a form whose `/Group` is damaged or asks for knockout (`/K true`), and once such a `/Group` of the page | What asks for knockout is listed without it. A `/Group` without `/S /Transparency` counts as none, and an `/I` or `/K` that is neither true nor false as false. |
+| `dfGroup` | Each drawing of a form whose `/Group` is damaged, and once such a `/Group` of the page, or one that asks for knockout (`/K true`) | The parts of a page do not knock each other out, as in other programs. A `/Group` without `/S /Transparency` counts as none, and an `/I` or `/K` that is neither true nor false as false. |
 | `dfLayer` | Each part, form or image marked with `/OC` that names no layer among those passed | It always shows, or as the marks around it say. |
 | `dfBlendMode` | Each time a `/BM` is set that names no known mode, or whose array has something else than a name before the first known one | What follows has the normal mode. |
 | `dfSoftMask` | Each time one is set | What follows is drawn without it. |

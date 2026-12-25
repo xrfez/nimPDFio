@@ -33,6 +33,10 @@ func rgb(ink: Ink): array[3, byte] =
     byte((ink.colour shr 32) and 255),
   ]
 
+func solid(ink: Ink): Ink =
+  # The same colour, opaque.
+  Ink(colour: ink.colour, opacity: 255 shl 20)
+
 func share(winding: int64, evenOdd: bool): int64 {.inline.} =
   # Fold the summed area by the fill rule, in 1/2^20 of a pixel.
   var area = abs(winding)
@@ -163,21 +167,31 @@ proc paintRow*(
 iterator stretches(
     cells: var openArray[int64],
     marks: var openArray[uint64],
-    levels: var openArray[uint32],
+    levels, shapes: var openArray[uint32],
     mask: openArray[byte],
     evenOdd: bool,
     ink: Ink,
     read: var int,
 ): tuple[first, count: int] {.inline.} =
-  # The neighbouring pixels of a row that take paint, for a blend mode. `levels` has one for
+  # The neighbouring pixels of a row that take paint, for the mixer. `levels` has one for
   # each pixel of the row, and at each step those of the pixels yielded, from its start on.
-  # They are the ones that `paintRow` works with.
+  # They are the ones that `paintRow` works with. `shapes` has as many, or none when the
+  # shape of the item is not asked for. With them, what is covered counts as painted however
+  # weak the ink is.
+  let
+    solid = ink.solid
+    isShaped = shapes.len > 0
   var first, count = 0
   for (start, stop, winding) in spans(cells, marks, levels.len, read):
     let
       share = winding.share(evenOdd)
       alpha = uint32(ink.alpha(share))
-    if alpha == 0:
+      cover =
+        if isShaped:
+          uint32(solid.alpha(share))
+        else:
+          alpha
+    if cover == 0:
       if count > 0:
         yield (first, count)
       first = stop
@@ -185,10 +199,16 @@ iterator stretches(
     elif mask.len > 0:
       for pixel in start ..< stop:
         levels[pixel - first] = ByteLevel * uint32(ink.alpha(share, mask[pixel]))
+      if isShaped:
+        for pixel in start ..< stop:
+          shapes[pixel - first] = ByteShape * uint32(solid.alpha(share, mask[pixel]))
       count = stop - first
     else:
       for pixel in start ..< stop:
         levels[pixel - first] = ByteLevel * alpha
+      if isShaped:
+        for pixel in start ..< stop:
+          shapes[pixel - first] = ByteShape * cover
       count = stop - first
   if count > 0:
     yield (first, count)
@@ -196,7 +216,7 @@ iterator stretches(
 proc blendRow*(
     cells: var openArray[int64],
     marks: var openArray[uint64],
-    levels: var openArray[uint32],
+    levels, shapes: var openArray[uint32],
     rgba: var openArray[byte],
     at: int,
     mask: openArray[byte],
@@ -204,10 +224,19 @@ proc blendRow*(
     ink: Ink,
     mixer: var Mixer,
 ): int =
-  # The same as `paintRow` in a blend mode, for the row that begins at the pixel `at` of
-  # `rgba`. `levels` is work space with one for each pixel of the row.
-  for (first, count) in stretches(cells, marks, levels, mask, evenOdd, ink, result):
-    mixer.mix(rgba, at + first, ink.rgb, levels.toOpenArray(0, count - 1))
+  # The same as `paintRow` by the mixer, for the row that begins at the pixel `at` of
+  # `rgba`. `levels` is work space with one for each pixel of the row. So is `shapes`, which
+  # is empty when the shape of the item is its opacity, or does not count.
+  for (first, count) in stretches(
+    cells, marks, levels, shapes, mask, evenOdd, ink, result
+  ):
+    mixer.mix(
+      rgba,
+      at + first,
+      ink.rgb,
+      levels.toOpenArray(0, count - 1),
+      shapes.toOpenArray(0, min(shapes.len, count) - 1),
+    )
 
 proc lowerRow*(
     cells: var openArray[int64],

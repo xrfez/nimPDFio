@@ -56,6 +56,9 @@ type
       ## `colour`; it covers the same area. Where it has the same, a cell of `colour` is the
       ## mean of its pixels by their alpha, and black when none of them shows. Rows of cells
       ## that a mask lacks at its lower end are opaque.
+    alphaIsShape*: bool
+      ## `alpha` comes from a colour key. It then says where the image is, not how opaque it
+      ## is there: in a group that knocks out, nothing is taken away where it is 0.
     rows*: int
       ## Rows of pixels of the image before any halving, from the top, that the file has data
       ## for; of a JPEG, rows of its own height. `Plane.height` counts cells instead. Nothing

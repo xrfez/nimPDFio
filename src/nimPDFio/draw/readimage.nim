@@ -277,6 +277,7 @@ proc reduce(
       limits.maxDecodedStreamBytes div channels:
     raise limitError("maxDecodedStreamBytes")
   image.rows = rows
+  image.alphaIsShape = hasKey
   var builder = initPlaneBuilder(width, height, rows, channels, times, kind)
   for top, size in samples.bands:
     let band = samples.converted(top, size)
@@ -574,7 +575,8 @@ proc readImage*(
   ## looked at. `/Matte` is not taken out of the colours yet, `ifMatte`.
   ##
   ## A colour key, an array under `/Mask`, gives an alpha as well, of the size of the image: 0
-  ## where every sample of a pixel lies in the range of its component, 255 elsewhere. The
+  ## where every sample of a pixel lies in the range of its component, 255 elsewhere, and
+  ## sets `ReducedImage.alphaIsShape`. The
   ## samples are those of the file, before `/Decode` and before any halving, all 16 bits of
   ## them; those of a JPEG as they are decoded. Of an Indexed space it is the index. A key
   ## that no sample can meet hides nothing, and the image then has no alpha. One with

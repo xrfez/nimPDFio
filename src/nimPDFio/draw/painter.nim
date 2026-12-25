@@ -49,6 +49,7 @@ type
     blend: BlendMode
     fillAlpha: float32 = 1
     strokeAlpha: float32 = 1
+    alphaIsShape: bool ## `/AIS`.
     line*: LineStyle
     style: int32 = Unset ## Index of `line` in the list once something was stroked.
     text*: TextParams
@@ -429,6 +430,8 @@ proc apply*(p: var Painter, change: var StateChange, limits: PdfLimits): bool =
     p.state.fillAlpha.setAlpha(change.fillAlpha.get)
   if change.strokeAlpha.isSome:
     p.state.strokeAlpha.setAlpha(change.strokeAlpha.get)
+  if change.alphaIsShape.isSome:
+    p.state.alphaIsShape = change.alphaIsShape.get
 
 func hash(line: LineStyle): Hash =
   var h: Hash = 0
@@ -495,6 +498,7 @@ proc addItems(p: var Painter, how: Painting, path, style: int32) =
       DrawItem(
         kind: dkFill,
         blend: p.state.blend,
+        alphaIsShape: p.state.alphaIsShape,
         evenOdd: how.evenOdd,
         alpha: p.state.fillAlpha,
         vis: p.marks.current,
@@ -508,6 +512,7 @@ proc addItems(p: var Painter, how: Painting, path, style: int32) =
       DrawItem(
         kind: dkStroke,
         blend: p.state.blend,
+        alphaIsShape: p.state.alphaIsShape,
         alpha: p.state.strokeAlpha,
         vis: p.marks.current,
         clip: p.state.clip,
@@ -516,6 +521,22 @@ proc addItems(p: var Painter, how: Painting, path, style: int32) =
         data: path,
       )
     )
+
+proc areOneThing(p: Painter, parts: Painting): bool =
+  ## Whether an area and its outline have to be a group, in which the line replaces the area
+  ## under it. Where both are opaque and in the normal mode, it covers that anyway.
+  parts.fill and parts.stroke and
+    (p.state.fillAlpha < 1 or p.state.strokeAlpha < 1 or p.state.blend != bmNormal)
+
+proc addParts(p: var Painter, how: Painting, path, style: int32) =
+  ## Puts what one operator paints into the list.
+  if p.areOneThing(how):
+    # Each part has its own clip and opacity, and the group none.
+    discard p.builder.beginGroup(vis = p.marks.current, knockout = true)
+    p.addItems(how, path, style)
+    p.builder.endGroup()
+  else:
+    p.addItems(how, path, style)
 
 proc clipToBox(p: var Painter, box: Box) =
   ## Cuts what follows to a rectangle on the page. One without area hides all of it.
@@ -527,8 +548,11 @@ proc clipToBox(p: var Painter, box: Box) =
 proc usePath(p: var Painter, how: Painting) =
   ## Paints the path, then clips with it. The list keeps it once for both, or not at all
   ## when neither needs it.
+  var parts = p.withoutPatterns(how)
+  if parts.fill and p.state.strokeAlpha == 0:
+    # As viewers have it: the line does not even take away the area under it.
+    parts.stroke = false
   let
-    parts = p.withoutPatterns(how)
     clips = p.clipRule != crNone
     rect =
       if clips:
@@ -545,7 +569,7 @@ proc usePath(p: var Painter, how: Painting) =
         else:
           0
       path = p.builder.endPath()
-    p.addItems(parts, path.int32, style)
+    p.addParts(parts, path.int32, style)
     if clipsWithPath:
       p.state.clip =
         p.builder.addPathClip(p.state.clip, path, evenOdd = p.clipRule == crEvenOdd)
@@ -616,6 +640,7 @@ proc addText*(
     DrawItem(
       kind: dkGlyphs,
       blend: p.state.blend,
+      alphaIsShape: p.state.alphaIsShape,
       box: bounds,
       alpha: p.state.fillAlpha,
       vis: p.marks.current,
@@ -652,6 +677,7 @@ proc addImage*(p: var Painter, image: DrawImage) =
     DrawItem(
       kind: dkImage,
       blend: p.state.blend,
+      alphaIsShape: p.state.alphaIsShape,
       box: m.imageBounds,
       alpha: p.state.fillAlpha,
       vis: p.marks.current,
@@ -688,14 +714,16 @@ proc endForm*(p: var Painter, floor: int) =
   p.floor = floor
   discard p.restore()
 
-proc beginGroup*(p: var Painter, isolated: bool) =
+proc beginGroup*(p: var Painter, isolated, knockout: bool) =
   ## Starts a transparency group with the opacity, blend mode, clip and visibility in force.
   ## The state has to be saved before. Its content starts opaque and in the normal mode, as
   ## these count for the finished group.
   p.state.clip = p.builder.beginGroup(
-    p.state.clip, p.marks.current, p.state.fillAlpha, p.state.blend, isolated
+    p.state.clip, p.marks.current, p.state.fillAlpha, p.state.blend, isolated, knockout,
+    p.state.alphaIsShape,
   )
   p.state.blend = bmNormal
+  p.state.alphaIsShape = false
   p.state.fillAlpha = 1
   p.state.strokeAlpha = 1
 

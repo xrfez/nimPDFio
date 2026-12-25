@@ -8,7 +8,6 @@
 ## Where its alpha is 255 all over, the bytes are those of the image without a mask.
 from std/algorithm import fill
 import ../geometry, ../paint/planes
-from ../draw/list import BlendMode
 import ./[blending, composite, coverage, curves]
 
 type
@@ -50,7 +49,8 @@ type
     shares: seq[uint16] ## Of a row of cells: the colours times their alpha, in 1/256.
     products: seq[uint64] ## Of these under a row of pixels, each times its weight.
     line: seq[byte] ## A row of the image as premultiplied RGBA pixels.
-    levels: seq[uint32] ## Of the pixels of `line`, for an image that blends.
+    levels: seq[uint32] ## Of the pixels of `line`, for the mixer.
+    shapes: seq[uint32] ## The same, and empty when it needs none.
     worked*: int ## Rows of pixels worked out since the start, to bound the work.
 
 const
@@ -575,6 +575,22 @@ proc setLevels(
   else:
     painter.levels.fill(ByteLevel * levels[255])
 
+proc setShapes(
+    painter: var ImagePainter, count: int, alphaIsShape: bool, mask: openArray[byte]
+) =
+  ## Finds the shape of a row, as far as a clip lets it through: all of it, whatever the
+  ## opacity of its pixels is, or with `alphaIsShape` what their own alpha leaves of it.
+  painter.shapes.setLen(count)
+  if mask.len > 0:
+    for x in 0 ..< count:
+      painter.shapes[x] = ByteShape * mask[x]
+  else:
+    painter.shapes.fill(WholeShape)
+  if alphaIsShape:
+    for x in 0 ..< count:
+      # Without a rest: each shape is a multiple of `ByteShape`, and that one of 255.
+      painter.shapes[x] = painter.shapes[x] div 255 * painter.line[4 * x + 3]
+
 proc layLine(
     painter: var ImagePainter,
     row: var openArray[byte],
@@ -608,7 +624,7 @@ proc paint*(
     masked = PixelBox(),
 ) =
   ## Composites the part of an upright image that lies in `area` onto the premultiplied
-  ## pixels of `target`, a part of the picture, in the blend mode of `mixer`. `area` lies in
+  ## pixels of `target`, a part of the picture, as `mixer` says. `area` lies in
   ## `target`, and in `masked` when there is a mask, which has a byte for each pixel of that.
   let
     part = lay.pixels.intersection(area) # Without rows when it is empty.
@@ -618,7 +634,9 @@ proc paint*(
   let hasAlpha = image.alpha.bytes.len > 0
   if hasAlpha:
     painter.alpha.set(image.alpha, image.colour, lay, part)
+  let isPlain = mixer.isPlain(lay.isOpaque)
   painter.line.setLen(size)
+  painter.shapes.setLen(0)
   for row in 0 ..< part.height:
     if not (
       painter.colour.down.repeats(row) and
@@ -632,11 +650,13 @@ proc paint*(
     template clip(): untyped =
       mask.toOpenArray(start, start + (if mask.len > 0: part.width else: 0) - 1)
 
-    if mixer.mode == bmNormal:
+    if isPlain:
       painter.layLine(
         rgba.toOpenArray(4 * first, 4 * first + size - 1), hasAlpha, levels, clip
       )
     else:
       if row == 0 or mask.len > 0:
         painter.setLevels(part.width, clip, levels)
-      mixer.mix(rgba, first, painter.line, painter.levels)
+      if mixer.needsShapes and (row == 0 or mask.len > 0 or image.alphaIsShape):
+        painter.setShapes(part.width, image.alphaIsShape, clip)
+      mixer.mix(rgba, first, painter.line, painter.levels, painter.shapes)

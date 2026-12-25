@@ -46,6 +46,8 @@ type
     strokeAlpha*: Option[float64] ## The opacity of a stroke, when `/CA` is set.
     blend*: Option[BlendMode] ## How what follows is blended, when `/BM` is set.
     oddBlend*: bool ## `/BM` names no known mode, so `blend` is the normal one.
+    alphaIsShape*: Option[bool]
+      ## Whether the opacity counts in what an item knocks out, when `/AIS` is set.
     masks*: bool ## A soft mask.
     faulty*: bool ## The dictionary, or a value in it, is missing or of the wrong kind.
 
@@ -340,6 +342,11 @@ proc readState(res: var Resources, r: var PdfReader, dict: PdfDict): StateChange
   let mode = res.follow(r, dict.getOrDefault("BM"))
   if mode.kind != pkNull:
     res.readBlendMode(r, mode, change)
+  let isShape = res.follow(r, dict.getOrDefault("AIS"))
+  if isShape.kind != pkNull:
+    # What is no boolean counts as false, as viewers have it.
+    change.alphaIsShape = some(isShape.kind == pkBool and isShape.boolVal)
+    faulty = faulty or isShape.kind != pkBool
   let mask = res.follow(r, dict.getOrDefault("SMask"))
   change.masks = mask.kind == pkDict
   if mask.kind notin {pkNull, pkName, pkDict}:

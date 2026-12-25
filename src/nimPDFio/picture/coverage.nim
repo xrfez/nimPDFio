@@ -9,7 +9,6 @@
 ## mitre is drawn as a bevel.
 import std/math
 import ../geometry
-from ../draw/list import BlendMode
 import ./[blending, composite, curves, stretches]
 
 export curves except Far, isNear, within, held
@@ -50,7 +49,7 @@ type
       ## `stride`. All zero between items.
     marks: seq[uint64] ## One bit for each group of cells changed. Rows of `markStride`.
     stride, markStride: int
-    levels: seq[uint32] ## Of a row of an item that blends.
+    levels, shapes: seq[uint32] ## Of a row of an item, for the mixer.
     first, last: int ## The rows with changed cells.
     steps*: int ## Rows, pixels and groups visited since the start, to bound the work.
     looks*: int
@@ -691,7 +690,7 @@ proc paint*(
     area = PixelBox(),
 ) =
   ## Composite the area inside the item's boundaries onto the premultiplied pixels of
-  ## the target in the blend mode of `mixer`, and forget the boundaries. `alpha` must not be
+  ## the target as `mixer` says, and forget the boundaries. `alpha` must not be
   ## NaN.
   ## The coverage of each pixel is multiplied by its byte in `mask`, unless that is empty.
   ## It has one for every pixel of `area`, in which the item has to lie.
@@ -700,12 +699,15 @@ proc paint*(
     width = c.frame.width
     ink = initInk(rgb, alpha)
     maskWidth = if mask.len > 0: width else: 0
+    isPlain = mixer.isPlain(hidesItsShape = alpha >= 1)
+    shapeWidth = if mixer.needsShapes: width else: 0
   doAssert rgba.len == 4 * target.width * target.height and
     c.frame.intersection(target) == c.frame
   doAssert mask.len == 0 or
     (mask.len == area.width * area.height and c.frame.intersection(area) == c.frame)
-  if mixer.mode != bmNormal and c.levels.len < width:
+  if not isPlain and c.levels.len < width:
     c.levels.setLen(width)
+    c.shapes.setLen(width)
   # The changed rows belong to the frame, and the frame to the target.
   for row in c.first .. c.last:
     let
@@ -716,7 +718,7 @@ proc paint*(
       mask.toOpenArray(maskAt, maskAt + maskWidth - 1)
 
     c.steps += (
-      if mixer.mode == bmNormal:
+      if isPlain:
         paintRow(
           c.cellsOf(row),
           c.marksOf(row),
@@ -730,6 +732,7 @@ proc paint*(
           c.cellsOf(row),
           c.marksOf(row),
           c.levels.toOpenArray(0, width - 1),
+          c.shapes.toOpenArray(0, shapeWidth - 1),
           rgba,
           at,
           clip,

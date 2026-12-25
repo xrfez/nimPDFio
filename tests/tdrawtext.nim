@@ -372,7 +372,7 @@ block textModes:
     let d = page(
       [
         "1 0 0 rg 0 0 1 RG 2 w 1 j /Clear gs " & At & $mode &
-          " Tr (A) Tj ET 0 0 1 1 re B"
+          " Tr (A) Tj ET 0 0 1 1 re f 0 0 1 1 re S"
       ]
     )
     let

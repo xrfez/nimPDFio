@@ -848,11 +848,13 @@ block outlinedInFile:
       proc corner(x, y: float64): string =
         $(a * x + c * y + e) & " " & $(b * x + d * y + f)
 
-      let path = shown(
-        state & " " & corner(0, 0) & " m " & corner(0.75, 0) & " l " & corner(
-          0.75, 0.75
-        ) & " l " & corner(0, 0.75) & " l " & operator
-      )
+      # In an operator for both, the line of a path knocks out the area. That of text lies
+      # over it.
+      var content = state
+      for part in (if operator == "b": @["f", "s"] else: @[operator]):
+        content.add " " & corner(0, 0) & " m " & corner(0.75, 0) & " l " &
+          corner(0.75, 0.75) & " l " & corner(0, 0.75) & " l " & part
+      let path = shown(content)
       doAssert text.skipped[dkGlyphs] == 0 and text.rgba.ink > 20
       doAssert standIn == text, "a font that stands in is outlined as one of the file"
       for i in 0 ..< text.rgba.len:

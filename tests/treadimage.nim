@@ -547,13 +547,14 @@ block colourKeys:
         )
         plain = read(Rgb8 & decode, Pixels, 4, 1)
       doAssert image.hidden == shows, key & decode & ": " & image.hidden
+      doAssert image.alphaIsShape == (image.alpha.bytes.len > 0), key & decode
       doAssert image.faults == faults, key & decode & ": " & $image.faults
       doAssert image.colour == plain.colour, "the colours stay as they are"
   # A fraction is no smaller number: 0 lies outside .5 to 1.5, and 2 as well.
   doAssert read(Gray8 & "/Mask[.5 1.5]", "\0\1\2\3", 4, 1).hidden == "#-##"
   # Halved, the ground is nowhere in the cells. Where all is hidden they are black.
   let half = read(Rgb8 & "/Mask[1 1 2 2 3 3]", Pixels, 4, 1, 1)
-  doAssert half.alpha.bytes == @[byte 128, 255]
+  doAssert half.alpha.bytes == @[byte 128, 255] and half.alphaIsShape
   doAssert half.colour.bytes == @[byte 200, 30, 40, 2, 2, 2]
   let none = read(Gray8 & "/Mask[7 9]", "\7\x08\x09\7", 2, 2, 1)
   doAssert none.alpha.bytes == @[byte 0] and none.colour.bytes == @[byte 0]
@@ -725,7 +726,7 @@ block softMasks:
         1,
         more = [streamObject(size(2, 1) & "/BitsPerComponent 8" & entry, "\x40\x80")],
       )
-      doAssert image.alpha.bytes == @[byte 64, 128], entry
+      doAssert image.alpha.bytes == @[byte 64, 128] and not image.alphaIsShape, entry
       doAssert image.faults == faults, entry & " " & $image.faults
 
 block softMasksNotUsed:

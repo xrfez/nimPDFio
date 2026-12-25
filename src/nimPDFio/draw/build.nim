@@ -20,6 +20,7 @@ type
     beginAt: int32 ## -1 for a group that paints directly into its parent.
     bounds, painted: Box
     vis: VisId
+    knocksOut: bool ## Each item or group right in it counts as one thing.
     blends: bool ## As that of `Group`. One without a group of its own hands it on, too.
 
   DrawBuilder* = object
@@ -375,16 +376,23 @@ proc beginGroup*(
     blend = bmNormal,
     isolated = false,
     knockout = false,
+    alphaIsShape = false,
 ): ClipId =
   ## Enter a group and return the starting clip for its contents.
   ## A compositing group's clip applies once to the finished group.
-  ## A group that paints directly into its parent passes its clip to its contents.
+  ## A group that paints directly into its parent passes its clip to its contents. None does
+  ## right inside one with `knockout`, where its parts would knock each other out.
   requireFinite([alpha], "an alpha")
   let composited =
     alpha != 1 or blend != bmNormal or isolated or knockout or
-    b.clipStates[clip.int].hasMask
+    b.clipStates[clip.int].hasMask or
+    (b.openGroups.len > 0 and b.openGroups[^1].knocksOut)
   var frame = GroupFrame(
-    beginAt: -1, bounds: b.list.clips[clip.int].box, painted: EmptyBox, vis: vis
+    beginAt: -1,
+    bounds: b.list.clips[clip.int].box,
+    painted: EmptyBox,
+    vis: vis,
+    knocksOut: knockout,
   )
   if b.openGroups.len > 0:
     frame.bounds = frame.bounds.intersection(b.openGroups[^1].bounds)
@@ -401,6 +409,7 @@ proc beginGroup*(
         vis: frame.vis,
         alpha: alpha,
         blend: blend,
+        alphaIsShape: alphaIsShape,
         data: group,
       ),
       b.maxPoolLen,

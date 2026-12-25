@@ -221,9 +221,9 @@ block unsupported:
   let clip = b.addClip(WholePage, ckText, rect)
   b.polygon([Point(), Point(x: 1), Point(y: 1)])
   b.fill(clip = clip)
-  # A group that knocks out is left out with all in it, whatever its blend mode is, also with
-  # the groups in it.
-  discard b.beginGroup(blend = bmMultiply, knockout = true)
+  # A group under such a clip is left out with all in it, whatever its blend mode is, also
+  # with the groups in it.
+  discard b.beginGroup(clip, blend = bmMultiply, knockout = true)
   discard b.beginGroup(isolated = true)
   b.addItem(DrawItem(kind: dkGlyphs, box: rect))
   b.endGroup()
@@ -278,7 +278,7 @@ block unsupportedPaint:
   let colour = b.addPaint(Paint())
   let pattern = b.addPaint(Paint(kind: pkTiling))
   b.addItem(DrawItem(kind: dkFill, data: path, paint: pattern))
-  discard b.beginGroup(knockout = true)
+  discard b.beginGroup(b.addClip(WholePage, ckText, Page), knockout = true)
   b.addItem(DrawItem(kind: dkFill, data: path, paint: colour))
   b.endGroup()
   let list = b.finish()
