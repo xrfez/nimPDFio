@@ -42,12 +42,12 @@ type
 
   ReportTable* = object ## An open table: its columns, its look and the row held back.
     style: TableStyle
-    body: TextRun # Its text is replaced by that of each cell.
     lineGap: float64
     columns: seq[PlacedColumn]
     width: float64
     head: TableRow
-    taken: int # Rows given and not refused.
+    given: int
+      # Rows given, the refused ones too: a row's number is its place among them.
     held: Option[TableRow] # The last row taken. None only before the first one.
     started: bool # Rows were drawn, so the head stands on the open page.
 
@@ -78,8 +78,8 @@ func numberColumn*(title: sink string, width: float64): TableColumn =
 
 proc check*(style: TableStyle) =
   ## Raises `PdfValueError` for a dimension outside 0..1e12 points, for a rule too thin to
-  ## draw, and for a colour of the head's ground or the rules with a component outside 0
-  ## to 1.
+  ## draw, and for a colour of the head's text, of its ground or of the rules with a
+  ## component outside 0 to 1.
   for (name, size) in [
     ("ruleWidth", style.ruleWidth),
     ("cellSide", style.cellSide),
@@ -96,9 +96,10 @@ proc check*(style: TableStyle) =
       PdfValueError,
       "report table ruleWidth neither 0 nor at least 0.000001: " & $style.ruleWidth,
     )
-  # A colour is checked where it is selected, so both are tried on a page of their own.
+  # A colour is checked where it is selected, so each is tried on a page of its own.
   var trial = Content()
   trial.saved:
+    trial.setFill(style.headColor)
     trial.setFill(style.headFill)
     trial.setStroke(style.ruleColor)
 
@@ -143,9 +144,7 @@ proc columnWidths(columns: openArray[TableColumn], available: float64): seq[floa
     else:
       result.add column.width.amount
 
-proc wrapRow(
-    table: ReportTable, name: string, cells: openArray[string], run: sink TextRun
-): TableRow =
+proc wrapRow(table: ReportTable, name: string, cells: openArray[TextRun]): TableRow =
   ## Wraps each cell in its column. The highest one sets the height of the row.
   if cells.len != table.columns.len:
     raise newException(
@@ -154,10 +153,11 @@ proc wrapRow(
     )
   result = TableRow(cells: newSeqOfCap[seq[TextLine]](cells.len))
   var highest = 0.0
-  for i, cell in cells:
-    run.text = cell
+  for i in 0 ..< cells.len:
     try:
-      result.cells.add wrapped([run], table.columns[i].width, table.lineGap)
+      result.cells.add wrapped(
+        cells.toOpenArray(i, i), table.columns[i].width, table.lineGap
+      )
     except PdfError as error:
       error.msg = name & ", column " & $(i + 1) & ": " & error.msg
       raise
@@ -175,14 +175,15 @@ proc initReportTable*(
     body: sink TextRun,
     lineGap: float64,
 ): ReportTable =
-  ## Places the columns in `available` points and wraps their titles. Raises
-  ## `PdfValueError` for columns that do not fit and for one without room for text.
+  ## Places the columns in `available` points and wraps their titles, which take the size
+  ## of `body`. Raises `PdfValueError` for columns that do not fit and for one without
+  ## room for text.
   let widths = columns.columnWidths(available)
-  var head = body
-  head.font = style.headFont
-  head.color = some(style.headColor)
-  result = ReportTable(style: style, body: body, lineGap: lineGap)
-  var titles = newSeqOfCap[string](columns.len)
+  var title = body
+  title.font = style.headFont
+  title.color = some(style.headColor)
+  result = ReportTable(style: style, lineGap: lineGap)
+  var titles = newSeqOfCap[TextRun](columns.len)
   for i, column in columns:
     let inner = widths[i] - 2 * style.cellSide
     if not (inner >= LeastDrawn):
@@ -195,17 +196,23 @@ proc initReportTable*(
       left: result.width + style.cellSide, width: inner, align: column.align
     )
     result.width += widths[i]
-    titles.add column.title
-  result.head = result.wrapRow("table head", titles, head)
+    title.text = column.title
+    titles.add title
+  result.head = result.wrapRow("table head", titles)
 
-proc wrapped*(table: ReportTable, cells: openArray[string]): TableRow {.inline.} =
-  ## Wraps the cells of the next row. Raises `PdfValueError` for another number of cells
-  ## than columns, and what `wrapped` raises for text, with the row and the column.
-  table.wrapRow("table row " & $(table.taken + 1), cells, table.body)
+proc countRow*(table: var ReportTable) {.inline.} =
+  ## Gives the next row its number. A refused row keeps it, so that a message names the
+  ## row by its place among those the caller gave.
+  inc table.given
 
-func nextRow*(table: ReportTable): int {.inline.} =
-  ## The number of the row that is given next, from 1.
-  table.taken + 1
+func rowName*(table: ReportTable): string =
+  ## What a message calls the row counted last: "table row 3".
+  "table row " & $table.given
+
+proc wrapped*(table: ReportTable, cells: openArray[TextRun]): TableRow {.inline.} =
+  ## Wraps the cells of the row counted last. Raises `PdfValueError` for another number of
+  ## cells than columns, and what `wrapped` raises for text, with the row and the column.
+  table.wrapRow(table.rowName, cells)
 
 func height*(row: TableRow): float64 {.inline.} =
   ## The height in points, with the room around the text and the rule below.
@@ -235,7 +242,6 @@ proc hold*(table: var ReportTable, row: sink TableRow) =
   ## have been drawn.
   assert not table.holdsRow
   table.held = some(row)
-  inc table.taken
 
 proc draw(table: ReportTable, c: var Content, row: TableRow, x, y: float64) =
   ## Draws the text and the rule of a row or the head, its top at `y`.

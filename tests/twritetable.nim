@@ -7,7 +7,10 @@
 ## is given (the row before it was drawn), and openScopeBelowHeadings when the held row is
 ## drawn (a heading was drawn into the scope). A gap without rows failed noRows. `y`
 ## without the held row, or without the head on a fresh page, failed heldBack. Without the
-## row's number in the message of its height refusedRows failed.
+## row's number in the message of its height refusedRows failed, and so it did when only
+## the rows taken were counted. The heading counted for a second row failed keptTogether.
+## A row of `varargs[string, `$`]` failed cells; one without the conversion of whole
+## numbers, or without the row of an array or seq of strings, did not compile there.
 ##
 ## From reporttable.nim: each check of the columns failed refusedColumns, the number of
 ## cells refusedRows, each check of the style looks. The last cell's height instead of the
@@ -23,6 +26,7 @@ type
   Text = object
     text: string
     x, y: float64
+    size: float64 # Of the font it is shown in.
 
   Rule = object
     x0, x1, y, width: float64
@@ -52,6 +56,8 @@ proc shown(pdf: string): seq[Page] =
     var oper = scan.nextOperator()
     while oper != NoOperator:
       case oper
+      of op"Tf":
+        at.size = scan.number(1)
       of op"Td":
         at.x = scan.number(2)
         at.y = scan.number(1)
@@ -249,31 +255,85 @@ block refusedRows:
   let y = r.y
   refused("report block 1 (page 1): table row 2: cells given 1, columns 2"):
     r.row("only")
-  refused("table row 2: cells given 3, columns 2"):
+  # A row keeps its number when it is refused, so that it is found in the data given.
+  refused("table row 3: cells given 3, columns 2"):
     r.row("1", "2", "3")
-  refused("table row 2: cells given 0, columns 2"):
+  refused("table row 4: cells given 0, columns 2"):
     r.row()
   refused(
-    "table row 2, column 2: word \"1234567\" needs 42.812 points, the line has 24"
+    "table row 5, column 2: word \"1234567\" needs 42.812 points, the line has 24"
   ):
     r.row("a", "1234567")
   # 4 lines and the 14 points around them; 86 with the head would fit 100.
-  refused("table row 2: it needs 74.0 points and the table's head 29.0, a page has 100"):
+  refused("table row 6: it needs 74.0 points and the table's head 29.0, a page has 100"):
     r.row("1\n2\n3\n4", "x")
   var message = ""
   try:
     r.row("a", "\u4e2d")
   except PdfEncodingError as error:
     message = error.msg
-  doAssert message.startsWith("report block 1 (page 1): table row 2, column 2: "),
+  doAssert message.startsWith("report block 1 (page 1): table row 7, column 2: "),
     message
   doAssert "4E2D" in message, message
   doAssert r.y == y, "a refused row left something behind"
   r.row("2", "y")
   r.row("3\n3\n3", "z") # 59 points: with the head exactly 88.
+  refused("table row 10: cells given 1, columns 2"):
+    r.row("the tenth row given")
   r.endTable()
   doAssert r.finished.strings ==
     @[@["a", "b", "1", "x", "2", "y"], @["a", "b", "3", "3", "3", "z"]]
+
+block cells:
+  # Every column ends at 110, so the x of a cell tells the width of its font: a letter of
+  # Courier is 0.6 of its size wide.
+  proc x(text: string, font: StandardFont, size = 11.0): float64 =
+    110 - font.textWidth(size, text)
+
+  var theme = ReportTheme(left: some(10.0), top: some(5.0), bottom: some(5.0))
+  theme.boldFont = TextFont(fromFile: false, standard: sfCourier)
+  theme.italicFont = TextFont(fromFile: false, standard: sfTimesItalic)
+  var r = initReport(PageSize(width: 400, height: 400), theme = theme)
+  r.beginTable([numberColumn("n", 108)])
+  r.row("WWWW")
+  r.row(bold("WWWW"))
+  r.row(italic("WWWW"))
+  r.row(textRun("WWWW", sfCourier, 20))
+  r.row(1200)
+  r.row(-7'i64)
+  r.row(200'u8)
+  r.row(@["seq"]) # Rows of text that come from data.
+  r.row(["array"])
+  doAssert r.y == 395 - 9 * 29 - (13.5 + 20 + theme.lineGap + 0.5), $r.y
+  r.endTable()
+  let texts = r.finished[0].texts
+  doAssert texts.mapIt(it.text) ==
+    @["n", "WWWW", "WWWW", "WWWW", "WWWW", "1200", "-7", "200", "seq", "array"]
+  for i, (font, size) in [
+    (sfHelveticaBold, 11.0),
+    (sfHelvetica, 11.0),
+    (sfCourier, 11.0),
+    (sfTimesItalic, 11.0),
+    (sfCourier, 20.0),
+    (sfHelvetica, 11.0),
+    (sfHelvetica, 11.0),
+    (sfHelvetica, 11.0),
+    (sfHelvetica, 11.0),
+    (sfHelvetica, 11.0),
+  ]:
+    doAssert texts[i].size == size, $i
+    doAssert near(texts[i].x, x(texts[i].text, font, size)), $i & ": " & $texts[i].x
+  doAssert near(x("WWWW", sfCourier), 110 - 26.4)
+  # How a float is rounded is the caller's: the compiler refuses it, and whatever else
+  # would be printed as Nim writes it.
+  doAssert compiles(r.row("text", bold("part"), 3))
+  doAssert not compiles(r.row(0.1 + 0.2)), "a float is taken as a cell"
+  doAssert not compiles(r.row("text", 1.5'f32))
+  doAssert not compiles(r.row(some(3))), "an Option is taken as a cell"
+  doAssert not compiles(r.row(@[1, 2])), "a seq of numbers is taken as one cell"
+  doAssert not compiles(r.row('c')) and not compiles(r.row(true))
+  doAssert not compiles(r.row(@["a"], "b"))
+  doAssert compiles(r.paragraph("Rows: ", 3)) and not compiles(r.paragraph(0.5))
 
 block highestRow:
   var r = small(88) # The head and a row of three lines, to the point.
@@ -377,6 +437,15 @@ block keptTogether:
     r.row("1")
   r.endTable()
   doAssert r.finished.strings == @[@["Before", "Heading"]]
+  # Only the first row takes the heading along. The second, 59 points high, fits a page
+  # below the head, though not with the heading above: 17 + 29 + 59.
+  r = small(90)
+  r.heading("Heading", level = 3)
+  r.beginTable([column("a")])
+  r.row("1")
+  r.row("2\n2\n2")
+  r.endTable()
+  doAssert r.finished.strings == @[@["Heading", "a", "1"], @["a", "2", "2", "2"]]
   r = small(57) # No heading: the head does not stand alone before the first row.
   r.paragraph("Before")
   r.beginTable([column("a")])
@@ -429,7 +498,7 @@ block openScope:
     doAssert page.lettersOf == @["a", "1"], "row 2 is no longer held"
     r.row("4")
     page.saved: # Row 4 was taken, but its page cannot end now.
-      refused("table row 4: unfinished PDF graphics state"):
+      refused("table row 5: unfinished PDF graphics state"):
         r.row("5")
       refused("report block 1 (page 1): unfinished PDF graphics state"):
         r.endTable()
@@ -508,6 +577,7 @@ block looks:
     (TableStyle(cellBelow: -2), "cellBelow outside 0..1e12 points: -2.0"),
     (TableStyle(gap: 2e12), "gap outside 0..1e12 points: 2"),
     (TableStyle(ruleWidth: 1e-7), "ruleWidth neither 0 nor at least 0.000001"),
+    (TableStyle(headColor: rgb(0, 0, 2)), "blue"),
     (TableStyle(headFill: rgb(2, 0, 0)), "red"),
     (TableStyle(ruleColor: rgb(0, 2, 0)), "green"),
   ]:

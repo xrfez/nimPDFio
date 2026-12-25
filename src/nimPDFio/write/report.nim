@@ -103,6 +103,11 @@ func toReportPart*(part: sink ReportPart): ReportPart {.inline.} =
   ## Keeps the selected style when a paragraph mixes strings and parts.
   part
 
+func toReportPart*(number: SomeInteger): ReportPart =
+  ## Writes a whole number in digits, in the theme's body style. There is none for a
+  ## float: how it is rounded is the caller's, as in `formatFloat(x, ffDecimal, 2)`.
+  ReportPart(style: psPlain, text: $number)
+
 func bold*(text: sink string): ReportPart =
   ## Uses the theme's bold body font.
   ReportPart(style: psBold, text: text)
@@ -552,8 +557,8 @@ proc flow(r: var Report, lines: openArray[TextLine], role: BlockRole) =
   r.nextY -= r.theme.paragraphGap
 
 proc paragraph*(r: var Report, parts: varargs[ReportPart, toReportPart]) =
-  ## Wraps strings, `bold`, `italic` and `textRun` parts together. Paragraphs
-  ## of four or more lines keep at least two lines together on each page.
+  ## Wraps strings, whole numbers, `bold`, `italic` and `textRun` parts together.
+  ## Paragraphs of four or more lines keep at least two lines together on each page.
   ## Empty text consumes no space. A layout error gives the block number and
   ## leaves the report as it was before the call.
   r.requireOpen()
@@ -577,10 +582,16 @@ proc requireRowFits(r: Report, row: TableRow) =
   ## Raises for a row that no page can hold below the head of the table, and for a first
   ## row that no page can hold together with the heading above the table.
   let head = r.table.get.headHeight
-  let together = r.withHeading(head + row.height)
+  # The heading waits until the first row is drawn, yet only that row has to stand with it.
+  let first = not r.table.get.holdsRow
+  let together =
+    if first:
+      r.withHeading(head + row.height)
+    else:
+      head + row.height
   if not together.fits(r.height):
     let heading =
-      if r.pending.len > 0:
+      if first and r.pending.len > 0:
         ", with the heading above " & $together
       else:
         ""
@@ -625,11 +636,14 @@ proc beginTable*(r: var Report, columns: openArray[TableColumn]) =
     r.table =
       some(initReportTable(columns, r.width, r.theme.table, body, r.theme.lineGap))
 
-proc row*(r: var Report, cells: varargs[string, `$`]) =
-  ## Adds a row to the open table, with one cell for each column. Text wraps in its cell
-  ## as in a paragraph, and the highest cell sets the height of the row. A row is never
-  ## torn: one that does not fit goes to the next page, below a new head. The first one
-  ## takes the heading above the table along.
+proc row*(r: var Report, cells: varargs[ReportPart, toReportPart]) =
+  ## Adds a row to the open table, with one cell for each column. A cell is what a
+  ## paragraph takes as a part: a string, `bold`, `italic`, a `textRun`, or a whole number.
+  ## A float does not compile: format it first, which says how it is rounded.
+  ##
+  ## Text wraps in its cell as in a paragraph, and the highest cell sets the height of
+  ## the row. A row is never torn: one that does not fit goes to the next page, below a
+  ## new head. The first one takes the heading above the table along.
   ##
   ## The row is checked at once and drawn when the next one or `endTable` comes, so
   ## memory does not grow with the number of rows.
@@ -637,10 +651,15 @@ proc row*(r: var Report, cells: varargs[string, `$`]) =
   ## Raises `PdfValueError` for a row without exactly one cell for each column, for a word
   ## wider than its column, for a row that is higher than a page with the head above it,
   ## and for an open scope at a page break. The message has the numbers of row and column,
-  ## counted from 1. A refused row is not counted, and the table goes on with the next.
+  ## counted from 1. Every row given is counted, so a refused one keeps its number, and
+  ## the table goes on with the next as if it had not been given.
   r.requireTable()
+  var runs = newSeqOfCap[TextRun](cells.len)
+  for cell in cells:
+    runs.add r.theme.resolve(cell)
+  r.table.get.countRow()
   r.naming:
-    let row = r.table.get.wrapped(cells)
+    let row = r.table.get.wrapped(runs)
     try:
       r.requireRowFits(row)
       # Checked before the held row is drawn, so that a refused one leaves it held.
@@ -648,9 +667,16 @@ proc row*(r: var Report, cells: varargs[string, `$`]) =
         discard r.page.bytes
       r.drawHeld()
     except PdfError as error:
-      error.msg = "table row " & $r.table.get.nextRow & ": " & error.msg
+      error.msg = r.table.get.rowName & ": " & error.msg
       raise
     r.table.get.hold(row)
+
+proc row*(r: var Report, cells: openArray[string]) =
+  ## Adds a row of plain text, for cells that come from data as an array or a seq.
+  var parts = newSeqOfCap[ReportPart](cells.len)
+  for cell in cells:
+    parts.add toReportPart(cell)
+  r.row(parts)
 
 proc endTable*(r: var Report) =
   ## Draws the last row and closes the table. The next block, or what is drawn by hand,
