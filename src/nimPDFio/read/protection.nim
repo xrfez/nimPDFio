@@ -2,8 +2,8 @@
 ## never encrypts.
 ##
 ## `reader` needs this and so cannot be imported here. The procs that look something up in
-## the file are generic for that reason: `R` is `PdfReader`, with its `lookUp`, `findLock`,
-## `limits` and `addNote`.
+## the file are generic for that reason: `R` is `PdfReader`, with its `lookUp`,
+## `readAnyGeneration`, `limits` and `addNote`.
 
 import std/[options, sequtils, sets]
 import ../[limits, objects, xref]
@@ -16,6 +16,11 @@ type
       ## The objects that /Encrypt and /ID lead to, whose strings are never encrypted.
 
   CryptFaults* = set[PdfNoteKind] ## What was wrong with the protection of one object.
+
+  FoundLock = object ## What `findLock` found.
+    id: PdfRef ## The last reference followed. Its number is 0 for a direct value.
+    value: PdfObject ## Never a reference.
+    isOtherGeneration: bool ## A reference on the way names another one than it leads to.
 
 const CipherEntries = [
   "Filter", "V", "R", "Length", "P", "O", "U", "OE", "UE", "Perms", "EncryptMetadata",
@@ -73,14 +78,34 @@ proc firstId[R](r: var R, clear: var HashSet[int32], id: PdfObject): string =
       if i == 0 and half.kind == pkString:
         result = half.strVal
 
+proc findLock[R](r: var R, encrypt: PdfObject): FoundLock =
+  ## Follows the trailer's /Encrypt to a value that is no reference. Unlike `lookUp`, it
+  ## takes nothing for null that the file does not say is null: a protected file whose
+  ## /Encrypt was not found would be read as unprotected, its texts as they are stored.
+  ## Raises like `readAnyGeneration`, and `PdfSyntaxError` after `maxReferenceHops`
+  ## references, which also ends a circle of them.
+  mixin limits, readAnyGeneration
+  result = FoundLock(value: encrypt)
+  var hops = 0
+  while result.value.kind == pkRef:
+    result.id = result.value.refVal
+    if hops >= r.limits.maxReferenceHops:
+      raise newException(
+        PdfSyntaxError,
+        "damaged PDF encryption: /Encrypt leads through too many references or a circle",
+      )
+    inc hops
+    result.value = r.readAnyGeneration(result.id, result.isOtherGeneration)
+
 proc openProtection*[R](
     r: var R, encrypt, id: PdfObject, password: string
 ): Option[Protection] =
   ## Opens a file whose trailer has these values for /Encrypt and /ID. Notes what was mended,
-  ## with the number of the /Encrypt dictionary, and a password that was not needed. When
-  ## `encrypt` leads to a value that is no dictionary, notes that and returns none: the file
-  ## is read as unprotected. Raises like `initFileCipher` and `findLock`.
-  mixin addNote, findLock, limits, lookUp
+  ## with the number of the /Encrypt dictionary, that this one was found under another
+  ## generation, and a password that was not needed. When `encrypt` leads to a value that is
+  ## no dictionary, notes that and returns none: the file is read as unprotected.
+  ## Raises like `initFileCipher` and `findLock`.
+  mixin addNote, limits, lookUp
   let found = r.findLock(encrypt)
   if found.value.kind == pkDict:
     var protection = Protection()
@@ -88,6 +113,8 @@ proc openProtection*[R](
       protection.clear.incl found.id.num
     let dict = r.cipherDict(protection.clear, found.value.dictVal)
     protection.cipher = initFileCipher(dict, r.firstId(protection.clear, id), password)
+    if found.isOtherGeneration:
+      r.addNote(nkCryptEntry, found.id.num)
     for what in protection.cipher.notes.faultsOf:
       r.addNote(what, found.id.num)
     if protection.cipher.usedEmpty:

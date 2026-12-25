@@ -22,11 +22,18 @@
 ## that the older trailer has no /Encrypt, so both trailers were noted:
 ## `newestTrailerDecides`; following /Encrypt by `findLock`, not `lookUp`: `unusableDictionary`;
 ## the scan of a file whose lock is known (`isLockKnown`): `dictionaryNotAtItsPlace`; the scan
-## for an /Encrypt that the table calls free or lacks: `shiftedTable`; the check of its
-## generation: `dictionaryOfAnotherGeneration`, but not that of a free entry: `shiftedTable`.
+## for an /Encrypt that the table calls free or lacks: `shiftedTable`.
+##
+## /Encrypt under another generation was refused, and these blocks failed:
+## `dictionaryOfAnotherGeneration`, `chainOfAnotherGeneration`,
+## `strayValueOfAnotherGeneration`, `wrongEntryOfAnotherGeneration`, `randomChanges`. Removed
+## alone: the note, and each of the two comparisons it stands on:
+## `dictionaryOfAnotherGeneration`; the number in the header, the largest generation, the scan
+## for a header that is neither what the reference nor what the entry says, and no scan for
+## one that is: `wrongEntryOfAnotherGeneration`.
 
-import std/[assertions, options, strutils]
-import nimPDFio/[filters, limits, objects, reader]
+import std/[assertions, options, random, strutils]
+import nimPDFio/[filters, limits, objects, reader, xref]
 import nimPDFio/crypto/standard
 import ./cryptsamples
 
@@ -727,17 +734,169 @@ block shiftedTable:
     doAssert r.load(at(2)) == toPdf(l.encrypted(2, Title))
     doAssert r.notes == @[note(nkCryptAbsent, DictNum)], $r.notes
 
+proc replacedOnce(pdf, old, new: string): string =
+  doAssert pdf.count(old) == 1, old
+  pdf.replace(old, new)
+
+proc withGenerations(pdf: string, num, header, entry: int): string =
+  ## Changes the generation in the header and in the table entry of one object of a file by
+  ## `closed`. No position changes.
+  let place = pdf.find("\n" & $num & " 0 obj\n") + 1
+  result = pdf
+    .replacedOnce("\n" & $num & " 0 obj\n", "\n" & $num & " " & $header & " obj\n")
+    .replacedOnce(
+      align($place, 10, '0') & " 00000 n",
+      align($place, 10, '0') & " " & align($entry, 5, '0') & " n",
+    )
+
 block dictionaryOfAnotherGeneration:
-  # The entry is in use, so the file does not say that it has no lock.
+  # The reference, the entry and the header each say a generation: the number alone counts.
+  for name in ["rc128", "aes128", "aes256"]:
+    let l = lockOf(name)
+    let pdf = protected(name, {2: l.text(2, Title)})
+    for (reference, entry, header) in [
+      (1, 0, 0), (0, 1, 1), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 0), (2, 1, 0)
+    ]:
+      let changed = pdf.withGenerations(DictNum, header, entry).replacedOnce(
+          "/Encrypt 9 0 R", "/Encrypt 9 " & $reference & " R"
+        )
+      let about = name & $(reference, entry, header)
+      var r = openPdf(changed, password = "user")
+      doAssert r.isProtected, about
+      doAssert r.load(at(2)) == toPdf(Title), about
+      doAssert r.notes == @[note(nkCryptEntry, DictNum)], about & ": " & $r.notes
+      raises(PdfPasswordError, "needs a password"):
+        openPdf(changed)
+      raises(PdfPasswordError, "does not open"):
+        openPdf(changed, password = "wrong")
+
+block chainOfAnotherGeneration:
+  # A reference to a reference: either can name another generation than it leads to.
   let l = lockOf("aes128")
-  let pdf = protected("aes128", {2: l.text(2, Title)})
-  let place = align($pdf.find("9 0 obj"), 10, '0')
-  let otherEntry = pdf.replace(place & " 00000 n", place & " 00001 n")
-  doAssert otherEntry != pdf
-  let otherReference = pdf.replace("/Encrypt 9 0 R", "/Encrypt 9 1 R")
-  for damaged in [otherEntry, otherReference]:
-    raises(PdfSyntaxError, "another generation"):
-      openPdf(damaged, password = "user")
+  for (first, second) in [(0, 1), (1, 0), (1, 1)]:
+    var r = openPdf(
+      closed(
+        {
+          2: l.text(2, Title),
+          8: "9 " & $second & " R",
+          DictNum: sample("aes128").encrypt,
+        },
+        "/Encrypt 8 " & $first & " R" & Id,
+      ),
+      password = "user",
+    )
+    doAssert r.load(at(2)) == toPdf(Title)
+    doAssert r.notes == @[note(nkCryptEntry, DictNum)], $r.notes
+
+block strayValueOfAnotherGeneration:
+  # An unprotected file: the object is no dictionary, so there is no lock.
+  for value in ["(stray)", "5", "null", "[1]"]:
+    let pdf = closed({2: "(two)", 5: value}, "/Encrypt 5 0 R")
+    for changed in [
+      pdf.withGenerations(5, 1, 1), pdf.replacedOnce("/Encrypt 5 0 R", "/Encrypt 5 1 R")
+    ]:
+      var r = openPdf(changed)
+      doAssert not r.isProtected, value
+      doAssert r.load(at(2)) == toPdf("two"), value
+      doAssert r.notes == @[note(nkCryptAbsent, 5)], value & ": " & $r.notes
+
+block wrongEntryOfAnotherGeneration:
+  let l = lockOf("aes128")
+  let other = protected("aes128", {2: l.text(2, Title)}).replacedOnce(
+      "/Encrypt 9 0 R", "/Encrypt 9 1 R"
+    )
+  # The entry leads elsewhere: the scan mends it as in any file.
+  let entry = align($other.find("9 0 obj"), 10, '0') & " 00000 n"
+  let moved =
+    other.replacedOnce(entry, align($other.find("2 0 obj"), 10, '0') & " 00000 n")
+  var r = openPdf(moved, password = "user")
+  doAssert r.load(at(2)) == toPdf(Title)
+  doAssert r.notes == @[note(nkRebuiltMisplaced), note(nkCryptEntry, DictNum)], $r.notes
+  # Not found by the scan either, it says nothing about a lock.
+  raises(PdfSyntaxError, "expected PDF object 9 1"):
+    openPdf(moved.replacedOnce("\n9 0 obj", "\n9 0 xbj"), password = "user")
+  # A generation that no reference can hold is no object either.
+  raises(PdfSyntaxError, "expected PDF object 9 1"):
+    openPdf(
+      # Four spaces less keep what follows at its place.
+      other.replacedOnce("\n9 0 obj\n<<\n    ", "\n9 65536 obj\n<<\n"),
+      password = "user",
+    )
+  # The entry leads to a stray object of the number, and the one asked for stands elsewhere.
+  let stray = closed({2: l.text(2, Title), DictNum: "(stray)", 8: "null"}, "")
+  let twice = stray.replacedOnce("9 0 obj\n(stray)", "9 1 obj\n(stray)").replacedOnce(
+      "8 0 obj\nnull", "9 0 obj\n" & sample("aes128").encrypt
+    )
+  let table = twice.rfind("xref\n", last = twice.rfind("startxref") - 1)
+  var both = openPdf(
+    twice
+      .replacedOnce(
+        "\nstartxref\n" & $stray.rfind("xref\n", last = stray.rfind("startxref") - 1),
+        "\nstartxref\n" & $table,
+      )
+      .replacedOnce("trailer\n<<", "trailer\n<</Encrypt 9 0 R" & Id),
+    password = "user",
+  )
+  doAssert both.load(at(2)) == toPdf(Title)
+  doAssert both.notes == @[note(nkRebuiltMisplaced)], $both.notes
+  # A header that says what the reference or the entry says is no reason to read the whole
+  # file: the wrong entry of object 3 is still wrong after opening.
+  let three = protected("aes128", {2: l.text(2, Title), 3: l.text(3, "three")})
+  let place = three.find("\n3 0 obj") + 1
+  let misplaced = three.replacedOnce(
+    align($place, 10, '0') & " 00000 n", align($(place + 3), 10, '0') & " 00000 n"
+  )
+  for changed in [
+    misplaced.replacedOnce("/Encrypt 9 0 R", "/Encrypt 9 1 R"),
+    misplaced.withGenerations(DictNum, header = 0, entry = 1),
+  ]:
+    var unread = openPdf(changed, password = "user")
+    doAssert unread.notes == @[note(nkCryptEntry, DictNum)], $unread.notes
+    doAssert unread.load(at(3)) == toPdf("three")
+    doAssert note(nkRebuiltMisplaced) in unread.notes
+
+proc saysNoLock(pdf: string): bool =
+  ## Whether the file itself says that it has no /Encrypt dictionary: its trailer names none
+  ## or another object, or its table does not list the object as in use.
+  let table = readXref(pdf)
+  let encrypt = table.trailer.getOrDefault("Encrypt")
+  result =
+    encrypt.kind != pkRef or encrypt.refVal.num != DictNum or
+    not table.entryOf(DictNum).inUse
+
+block randomChanges:
+  # One or two bytes changed in the trailer, the table or the header of the lock. The
+  # title comes out clear, or not at all, unless the file says that it has no lock.
+  var rng = initRand(20261225)
+  var opened, otherGeneration, refused = 0
+  for round in 1 .. 2000:
+    let name = rng.sample(["rc128", "aes128", "aes256"])
+    let l = lockOf(name)
+    var pdf = protected(name, {2: l.text(2, Title), 3: "null"})
+    let
+      header = pdf.find("\n9 0 obj") + 1
+      table = pdf.rfind("xref\n", last = pdf.rfind("startxref") - 1)
+      trailer = pdf.rfind("trailer")
+      last = pdf.rfind("startxref") - 1
+    doAssert header > 0 and table in header ..< trailer
+    let (first, stop) =
+      rng.sample([(header, header + 6), (table, trailer - 1), (trailer, last)])
+    for change in 1 .. rng.rand(1 .. 2):
+      pdf[rng.rand(first .. stop)] = rng.sample("0123456789 nfR>")
+    # Null when it is refused, and when the change took the title out of the table.
+    var title = toPdf()
+    try:
+      var r = openPdf(pdf, password = "user")
+      title = r.load(at(2))
+      if note(nkCryptEntry, DictNum) in r.notes:
+        inc otherGeneration
+    except PdfError:
+      inc refused
+    if title == toPdf(Title):
+      inc opened
+    elif title.kind != pkNull:
+      doAssert title == toPdf(l.encrypted(2, Title)) and pdf.saysNoLock, $round & pdf
+  doAssert opened > 300 and otherGeneration > 30 and refused > 1000
 
 block newestTrailerDecides:
   let l = lockOf("aes128")
