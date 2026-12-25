@@ -19,6 +19,11 @@
 ## by one look. It counts, because the vertex that `oneBand` keeps in place differs by
 ## less than a pixel coordinate can tell. movedPastTheSquare fails when a stretch that a
 ## side of the clip moves out of the square is judged without holding it to the square.
+## thinClips and thinClipsOfAPicture fail when `lie` also asks how clear of a side the
+## points moved onto the opposite one lie: a clip no wider than a pixel is then walked.
+## They fail as well when `begin` treats a clip without area like any other, or `fill`
+## goes through a path under one. curveBytes fails when such a clip leaves no frame for a
+## mask, and curveCorners when a side is passed over though no point was moved.
 ## The turned rectangle fails without edge cutting. curveBytes fails when distant
 ## vertices are passed directly to the pixel edge loop.
 import std/[assertions, math, random]
@@ -548,10 +553,10 @@ block emptyBoxes:
 
 # Curves far enlarged
 
-proc ring(b: var DrawBuilder, curves: int, radius: float64) =
+proc ring(b: var DrawBuilder, curves: int, radius: float64, x = 0.0, y = 0.0) =
   ## A closed ring of curves that bulge outwards by a tenth of the radius.
   template on(r, angle: float64): Point =
-    at(r * cos(angle), r * sin(angle))
+    at(x + r * cos(angle), y + r * sin(angle))
 
   b.moveTo(on(radius, 0.0))
   for i in 0 ..< curves:
@@ -800,6 +805,116 @@ block curveCorners:
           "a corner of a skewed clip is one vertex: lean " & $lean & ", scale " & $scale &
             ", corner " & $(x, y)
         doAssert 0'u8 in laid and 255'u8 in laid, "the tile shows the corner"
+
+block thinClips:
+  # Points moved onto one side of a thin clip lie next to the opposite side as well, on
+  # the line that the tile shows. Rings outside each side and around the clip, past its
+  # corners, cost a look or two a curve. Of rings that touch it, the curves near it
+  # bulge across the line of a side and back, and are halved there. Without an area
+  # nothing is looked at.
+  const
+    Curves = 1024
+    Small = 8
+    Long = 10.0 # Half the clip's length, in page units.
+
+  proc ringAt(x, y: float64, curves: int): tuple[list: DrawList, id: PathId] =
+    var b = initDrawBuilder(Page)
+    b.ring(curves, 20, x, y)
+    result.id = b.endPath()
+    result.list = b.finish()
+
+  for (x, y, share) in [
+    (-50.0, 0.0, 4),
+    (50.0, 0.0, 4),
+    (0.0, -50.0, 4),
+    (0.0, 50.0, 4),
+    (0.0, 0.0, 4),
+    (20.0, 0.0, 16),
+    (0.0, 20.0, 16),
+  ]:
+    let
+      many = ringAt(x, y, Curves)
+      few = ringAt(x, y, 8)
+    for pixels in [0.0, 0.005, 0.5, 1, 2]:
+      for flat in [false, true]:
+        for atEnd in [false, true]:
+          func scene(scale: float64): tuple[m: Matrix, clip: Box] =
+            # A view turned by half a radian. The tile shows the clip's middle or end.
+            let
+              (co, si) = (cos(0.5) * scale, sin(0.5) * scale)
+              thin = float32(pixels / scale)
+              along = if atEnd: Long else: 0.0
+              (aimX, aimY) =
+                if flat:
+                  (along, 0.0)
+                else:
+                  (0.0, along)
+            result.m = [
+              co, si, -si, co, 4 - (co * aimX - si * aimY), 4 - (si * aimX + co * aimY)
+            ]
+            result.clip =
+              if flat:
+                Box(x0: -Long, y0: 0, x1: Long, y1: thin)
+              else:
+                Box(x0: 0, y0: -Long, x1: thin, y1: Long)
+
+          let what =
+            $pixels & " pixels, flat " & $flat & ", end " & $atEnd & ", ring at " &
+            $(x, y)
+          for scale in [1e3, 1e7]:
+            let (m, clip) = scene(scale)
+            var c = initCoverage(Small, Small, m)
+            c.begin(c.pixels, clip)
+            c.fill(many.list.verbs(many.id), many.list.points(many.id))
+            doAssert c.looks < (if pixels == 0: 1 else: share * Curves),
+              "a thin clip costs what it shows: " & $c.looks & " looks, scale " & $scale &
+                ", " & what
+          for scale in [64.0, 1e3]:
+            let
+              (m, clip) = scene(scale)
+              laid = mask(m, clip, few.list, few.id, whole = false)
+            doAssert laid == mask(m, clip, few.list, few.id, whole = true),
+              "a path under a thin clip is the path unrolled: scale " & $scale & ", " &
+                what
+            if pixels == 0:
+              doAssert laid == newSeq[byte](Small * Small), "no area shows nothing"
+            elif pixels >= 0.5 and (x, y) == (0.0, 0.0):
+              doAssert laid != newSeq[byte](Small * Small), "a thin clip shows: " & what
+
+block thinClipsOfAPicture:
+  # The same through the clips of a drawing list, alone and inside a path clip, whose
+  # mask has a byte for every pixel. The ring lies between the clip's ends: beyond its
+  # corners a curve costs one look however thin the clip is.
+  for pixels in [0.0, 0.005, 0.5, 1, 2]:
+    for nested in [false, true]:
+      const Curves = 1024
+      var b = initDrawBuilder(Page)
+      let
+        outer =
+          if nested:
+            b.clip(@[Diamond])
+          else:
+            WholePage
+        thin = Box(x0: 75, y0: -950, x1: float32(75 + pixels), y1: 950)
+        id = b.addClip(outer, ckRect, thin)
+      b.ring(Curves, 850, 75, 0)
+      b.fill(id)
+      let list = b.finish()
+      doAssert list.draw(Turned).isBlank == (pixels == 0),
+        "a clip shows by its area: " & $pixels & " pixels, nested " & $nested
+      var
+        c = initCoverage(Size, Size, Turned.toPixels)
+        clips = initClips(c)
+      doAssert clips.select(c, list, id)
+      clips.begin(c, list.items[0].box)
+      let
+        before = c.looks
+        path = PathId(list.items[0].data)
+      c.fill(list.verbs(path), list.points(path))
+      if not nested:
+        doAssert c.looks - before < (if pixels == 0: 1 else: 4 * Curves),
+          "an item under a thin clip costs what it shows: " & $(c.looks - before) &
+            " looks, " & $pixels & " pixels"
 
 const Edge = float64(1'i64 shl 33) ## Pixels from the page's origin that a Spot can hold.
 
