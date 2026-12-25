@@ -2,6 +2,9 @@
 ## The old scanner accepted an absent heading and read a title or sample code as a filename.
 ## Stripping every pragma and copying effects and singly exported names as-is broke the API fixture.
 ## Guide examples are checked independently in tguide.nim.
+## The API text keeps every module of a root import that nph breaks after the folder's slash:
+## a blank after the slash dropped doc/pages and doc/bookmarks from docs/api.md unnoticed.
+## A root that re-exports a module with no file under src/ fails with that module named.
 ## Removing the package version, the 0.1.0 heading or the changelog link each fails this
 ## test.
 ## Restoring the longer README failed the 150-line limit.
@@ -263,6 +266,51 @@ const
     if "## upstream" notin api or "forwarded = 5" notin api:
       failures.add "the API should follow a singly exported name through a re-export"
     doAssert failures.len == 0, failures.join("\n")
+
+proc apiOfRoot(rootText: string): string =
+  ## The API text of a project whose root is `rootText`, next to doc/pages and doc/bookmarks.
+  let scratch = createTempDir("nimPDFio-api-root-", "")
+  defer:
+    removeDir(scratch)
+  createDir(scratch / "src" / "nimPDFio" / "doc")
+  writeFile(scratch / "src" / "nimPDFio.nim", rootText)
+  writeFile(
+    scratch / "src" / "nimPDFio" / "doc" / "pages.nim",
+    "## Pages.\n\nproc pageShown*(a: int): int =\n  ## Shows a page.\n  a\n",
+  )
+  writeFile(
+    scratch / "src" / "nimPDFio" / "doc" / "bookmarks.nim",
+    "## Bookmarks.\n\nproc markShown*(a: int): int =\n  ## Marks a page.\n  a\n",
+  )
+  result = apiText(scratch)
+
+block importForms:
+  # Each way nph breaks the root's import of doc/ keeps both modules in the API text.
+  const Forms = [
+    "import nimPDFio/doc/[pages, bookmarks]\n",
+    "import\n  nimPDFio/doc/[pages, bookmarks]\n",
+    "import nimPDFio/doc/[\n  pages,\n  bookmarks,\n]\n",
+    "import\n  nimPDFio/doc/\n    [pages, bookmarks]\n",
+    "import\n  nimPDFio/doc/\n    pages\nimport nimPDFio/doc/bookmarks\n",
+    "from\n  nimPDFio/doc/\n    pages import pageShown\nimport nimPDFio/doc/bookmarks\n",
+  ]
+  for form in Forms:
+    let api = apiOfRoot(form & "export pages, bookmarks\n")
+    doAssert "`pageShown`" in api, "the API loses doc/pages in the form:\n" & form
+    doAssert "`markShown`" in api, "the API loses doc/bookmarks in the form:\n" & form
+
+block exportedWithoutFile:
+  # The root re-exports std/strutils, which has no file under src/: the tool stops and names it.
+  var message = ""
+  try:
+    discard apiOfRoot(
+      "import std/strutils\nimport nimPDFio/doc/[pages, bookmarks]\n" &
+        "export strutils, pages, bookmarks\n"
+    )
+  except AssertionDefect as error:
+    message = error.msg
+  doAssert "std/strutils" in message,
+    "the API should name the module that has no file, got: " & message
 
 block changelogVersion:
   let root = currentSourcePath().parentDir.parentDir
