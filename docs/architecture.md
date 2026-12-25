@@ -101,6 +101,7 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5, SHA-1 and SHA-2 from
 - `src/nimPDFio/content.nim` builds the drawing operators of a page.
 - `src/nimPDFio/write/textlayout.nim` wraps text in several fonts into lines and draws them.
 - `src/nimPDFio/document.nim` writes a document page by page.
+- `src/nimPDFio/write/report.nim`: report blocks and streaming pagination.
 
 ### Reading
 

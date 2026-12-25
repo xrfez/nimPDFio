@@ -3,6 +3,7 @@
 ## pragma blocks and chains through modules outside src/.
 ## The rule examples fail if edit/ loses its Sides entry, its modules cannot
 ## import each other or a crossing is reported again within the same group.
+## The report check also fails when report is classified as shared.
 ## compilerExample fails if other options count as paths or if genDepend
 ## cannot find guarddep through a path relative to nim.cfg.
 ## windowsDotExample fails if drive paths are not converted to the /d/dir form.
@@ -275,6 +276,8 @@ proc violations(arrows: openArray[Arrow], sides: openArray[SideEntry]): seq[stri
   result.sort()
 
 proc ruleExamples() =
+  doAssert sideOf("nimPDFio/write/report", Sides) == Writing,
+    "report belongs to the writing side"
   doAssert sideOf("nimPDFio/edit/a", Sides) == Edit, "edit/ missing from Sides"
   const sides = [
     ("root", Root),

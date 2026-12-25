@@ -1,0 +1,528 @@
+## Writes a report as its blocks fill pages. Drain `take` between calls to write
+## the bytes as they become available. The report keeps one open page and lays
+## out the current paragraph before drawing it.
+
+import std/options
+import ../[content, document, objects, stdfonts]
+import ./textlayout
+
+export textlayout.TextFont, textlayout.TextRun, textlayout.textRun
+
+type
+  ReportTheme* = object
+    ## Fonts, colours and dimensions in points. A margin left at `none` is worked out
+    ## from the page's size, for lines of 60 to 90 letters on A4 and Letter. Set one
+    ## with `some(36.0)`; the others are still worked out.
+    bodyFont*: TextFont = TextFont(fromFile: false, standard: sfHelvetica)
+    boldFont*: TextFont = TextFont(fromFile: false, standard: sfHelveticaBold)
+    italicFont*: TextFont = TextFont(fromFile: false, standard: sfHelveticaOblique)
+    headingFont*: TextFont = TextFont(fromFile: false, standard: sfHelveticaBold)
+    bodySize*: float64 = 11
+    headingSizes*: array[1 .. 3, float64] = [23.0, 17, 13]
+    bodyColor*: PdfColor = rgb(0.13, 0.17, 0.21)
+    headingColor*: PdfColor = rgb(0.11, 0.23, 0.32)
+    lineGap*: float64 = 4 ## Minimum room below the baseline.
+    headingAbove*: array[1 .. 3, float64] = [18.0, 14, 8]
+      ## Extra room above a heading of each level, none at the top of a page.
+    headingBelow*: array[1 .. 3, float64] = [10.0, 6, 3]
+      ## Extra room below a heading of each level.
+    paragraphGap*: float64 = 8 ## Extra room after a paragraph.
+    left*, right*: Option[float64]
+      ## `none` leaves a column of 425 points in the middle, with margins of at least 28.
+    top*: Option[float64] ## `none` is a twelfth of the page's height, at least 28.
+    bottom*: Option[float64]
+      ## Holds the footer. `none` is 10 more than `top` at `none`, at least 52.
+
+  PartStyle = enum
+    psPlain
+    psBold
+    psItalic
+    psRun
+
+  ReportPart* = object ## Paragraph text in a theme style or in an explicit `TextRun`.
+    case style: PartStyle
+    of psRun:
+      run: TextRun
+    else:
+      text: string
+
+  BlockKind = enum
+    bkHeading
+    bkParagraph
+
+  BlockRole = object
+    kind: BlockKind
+    level, number: int
+
+  PendingHeading = object
+    lines: seq[TextLine]
+    height: float64 # Of the lines alone.
+    above, below: float64 # The theme's gaps; `below` also holds every `space` since.
+    role: BlockRole
+
+  Edges = object # Of the text, in points from the left and the bottom of the page.
+    left, right, top, bottom: float64
+
+  Placement = object # Where the waiting headings go, given what follows them.
+    newPage: bool
+    behind: int # How many stay on the page before, when `newPage`.
+
+  Report* = object
+    ## Owns a document, an open page and headings waiting for their following block.
+    ## Start with `initReport` and call `finish` before taking the last byte chunk.
+    doc: PdfDocument
+    page: Content
+    size: PageSize
+    theme: ReportTheme
+    edges: Edges
+    nextY: float64
+    pending: seq[PendingHeading]
+    pagesWritten, blocks: int
+    brokeInSpace: bool # The page was started by a `space`, and nothing came since.
+    open: bool
+
+const
+  FurthestPoint = 1e12
+  Rounding = 0.0000001 ## Exact fits can be rounded by the sum of line heights.
+
+func toReportPart*(text: sink string): ReportPart =
+  ## Uses the theme's body style.
+  ReportPart(style: psPlain, text: text)
+
+func toReportPart*(run: sink TextRun): ReportPart =
+  ## Uses the run's font, size and optional colour.
+  ReportPart(style: psRun, run: run)
+
+func toReportPart*(part: sink ReportPart): ReportPart {.inline.} =
+  ## Keeps the selected style when a paragraph mixes strings and parts.
+  part
+
+func bold*(text: sink string): ReportPart =
+  ## Uses the theme's bold body font.
+  ReportPart(style: psBold, text: text)
+
+func italic*(text: sink string): ReportPart =
+  ## Uses the theme's italic body font.
+  ReportPart(style: psItalic, text: text)
+
+func left*(r: Report): float64 {.inline.} =
+  ## The left text edge in points.
+  r.edges.left
+
+func right*(r: Report): float64 {.inline.} =
+  ## The right text edge in points.
+  r.edges.right
+
+func bottom*(r: Report): float64 {.inline.} =
+  ## The bottom text edge in points from the bottom of the page.
+  r.edges.bottom
+
+func top(r: Report): float64 {.inline.} =
+  r.edges.top
+
+func width(r: Report): float64 {.inline.} =
+  r.right - r.left
+
+func height(r: Report): float64 {.inline.} =
+  r.top - r.bottom
+
+func fits(height, available: float64): bool {.inline.} =
+  height <= available + Rounding
+
+func spacing(value: float64): bool {.inline.} =
+  value >= 0 and value <= FurthestPoint
+
+func edges(size: PageSize, theme: ReportTheme): Edges =
+  let side = max(28.0, (size.width - 425) / 2)
+  let top = max(28.0, size.height / 12)
+  Edges(
+    left: theme.left.get(side),
+    right: size.width - theme.right.get(side),
+    top: size.height - theme.top.get(top),
+    bottom: theme.bottom.get(max(52.0, top + 10)),
+  )
+
+proc initReport*(
+    size: PageSize,
+    title = "",
+    theme = ReportTheme(),
+    compressionLevel: range[0 .. 9] = 1,
+): Report =
+  ## Starts a report with a fixed page size and theme. Raises `PdfValueError`
+  ## when the margins or page size leave no room for a body line, or when the
+  ## page dimensions, title or theme's body style cannot be represented.
+  for (name, side) in [("width", size.width), ("height", size.height)]:
+    if not (side >= 1e-6 and side <= FurthestPoint):
+      raise newException(
+        PdfValueError, "report page " & name & " outside 0.000001..1e12 points"
+      )
+  result = Report(size: size, theme: theme, edges: edges(size, theme), open: true)
+  var marginsFit = result.width > 0 and result.height > 0
+  for margin in [theme.left, theme.right, theme.top, theme.bottom]:
+    marginsFit = marginsFit and spacing(margin.get(0))
+  if not marginsFit:
+    raise
+      newException(PdfValueError, "report margins leave no room for text on the page")
+  var gapsFit = spacing(theme.paragraphGap)
+  for level in 1 .. 3:
+    gapsFit =
+      gapsFit and spacing(theme.headingAbove[level]) and
+      spacing(theme.headingBelow[level])
+  if not gapsFit:
+    raise newException(PdfValueError, "report block spacing outside 0..1e12 points")
+  let body =
+    TextRun(font: theme.bodyFont, size: theme.bodySize, color: some(theme.bodyColor))
+  let line = wrapped([body], result.width, theme.lineGap)[0]
+  if not line.height.fits(result.height):
+    raise newException(
+      PdfValueError,
+      "report body line needs " & $line.height & " points, the page has " &
+        $result.height,
+    )
+  result.doc = initPdfDocument(title, compressionLevel)
+  result.nextY = result.top
+
+proc document*(r: var Report): var PdfDocument {.inline.} =
+  ## Gives access to the document for registering resources used on its pages.
+  ## Use the report to add and finish pages and to take bytes.
+  r.doc
+
+# A heading is drawn only when it is known what follows it, so that it never stands alone
+# at the foot of a page. Until then it waits in `pending`. What each call does to it:
+#   paragraph   takes it along to the page where the paragraph's first two lines stand.
+#   need        takes it along to the page that has the room asked for.
+#   space       leaves it waiting; the space joins the room below it.
+#   heading     leaves it waiting; both go on together, unless they fill more than a page.
+#   content,    draw it here, or on a fresh page when it does not fit with the room below
+#   moveTo      it. How much is drawn by hand after it only `need` can tell.
+#   newPage,    draw it here if it fits, else on a fresh page: nothing follows it.
+#   finish
+#   y           tells where `content` would leave off, and draws nothing.
+# `document` and `take` do not touch it.
+# When several wait and do not fit one page with what follows, the first ones stay behind.
+# The last one never does: `paragraph`, `need` and `space` refuse what cannot stand with it.
+
+func atTop(r: Report): bool {.inline.} =
+  r.nextY >= r.top
+
+func waiting(r: Report, first, stop: int, atTop: bool): float64 =
+  ## The height of the waiting headings `first ..< stop` with the room around them.
+  ## The first has no room above it when it stands at the top of a page.
+  result = 0.0
+  for i in first ..< stop:
+    if i > first or not atTop:
+      result += r.pending[i].above
+    result += r.pending[i].height + r.pending[i].below
+
+func withHeading(r: Report, height: float64): float64 =
+  ## `height` and the last waiting heading above it, at the top of a page.
+  r.waiting(max(r.pending.high, 0), r.pending.len, atTop = true) + height
+
+func placement(r: Report, height: float64): Placement =
+  ## Finds room for the waiting headings with `height` points below the last of them.
+  ## The caller has checked that `withHeading(height)` fits a page.
+  let count = r.pending.len
+  result = Placement()
+  if not (r.waiting(0, count, r.atTop) + height).fits(r.nextY - r.bottom):
+    result.newPage = true
+    while result.behind < count - 1 and
+        not (r.waiting(result.behind, count, atTop = true) + height).fits(r.height):
+      inc result.behind
+
+func y*(r: Report): float64 =
+  ## The top of the next block in points. When a heading is waiting, gives the
+  ## position below it as `content` would place it for drawing by hand.
+  result = r.nextY
+  if r.pending.len > 0:
+    let place = r.placement(0)
+    if place.newPage:
+      result = r.top
+    result -= r.waiting(place.behind, r.pending.len, place.newPage or r.atTop)
+
+proc requireOpen(r: Report) {.inline.} =
+  assert r.open, "report is uninitialised or finished"
+
+proc closePage(r: var Report) =
+  # Borrow the stream before moving the page so an open scope can still be closed.
+  if r.page.bytes.len > 0:
+    if r.page.images.len > 0 or r.page.layers.len > 0:
+      # Only pages with handles can be refused by resource lookup.
+      r.doc.addPage(r.size, r.page)
+      r.page = Content()
+    else:
+      r.doc.addPage(r.size, move(r.page))
+    inc r.pagesWritten
+  r.nextY = r.top
+  r.brokeInSpace = false
+
+proc drawBlock(r: var Report, role: BlockRole, lines: openArray[TextLine]) =
+  # The role and logical block number are available here for every fragment.
+  r.nextY = r.page.draw(lines, r.left, r.nextY, r.width)
+
+proc drawHeadings(r: var Report, count: int) =
+  ## Draws the first `count` waiting headings from here on.
+  let atTop = r.atTop
+  for i in 0 ..< count:
+    if i > 0 or not atTop:
+      r.nextY -= r.pending[i].above
+    r.drawBlock(r.pending[i].role, r.pending[i].lines)
+    r.nextY -= r.pending[i].below
+  r.pending = r.pending[count ..^ 1]
+
+proc leaveHeadings(r: var Report, count: int) =
+  ## Draws the first `count` waiting headings and ends the page after them.
+  if count > 0:
+    # The page ends in the room below the last one, which therefore need not fit.
+    let used = r.waiting(0, count, r.atTop) - r.pending[count - 1].below
+    if not used.fits(r.nextY - r.bottom):
+      r.closePage()
+    r.drawHeadings(count)
+  r.closePage()
+
+proc place(r: var Report, place: Placement) =
+  if place.newPage:
+    r.leaveHeadings(place.behind)
+  r.drawHeadings(r.pending.len)
+
+proc startByHand(r: var Report) =
+  ## Draws every waiting heading before the caller goes on by hand.
+  if r.pending.len > 0:
+    r.place(r.placement(0))
+  r.brokeInSpace = false
+
+proc content*(r: var Report): var Content =
+  ## Gives the open page for hand drawing, placing waiting headings first.
+  ## Call `need` before it, so that a heading and the drawing share a page.
+  ## Close any graphics or layer scope before a page can end.
+  r.requireOpen()
+  r.startByHand()
+  r.page
+
+proc moveTo*(r: var Report, y: float64) =
+  ## Sets the top of the next block in points after placing waiting headings.
+  ## A position below the bottom edge makes the next block start on a fresh page.
+  ## Raises `PdfValueError` for a coordinate outside ±1e12 points.
+  r.requireOpen()
+  if not (abs(y) <= FurthestPoint):
+    raise newException(PdfValueError, "report y outside ±1e12 points: " & $y)
+  r.startByHand()
+  r.nextY = y
+
+proc newPage*(r: var Report) =
+  ## Places waiting headings, writes the current page if used, and resets y to
+  ## the top margin. Raises `PdfValueError` if a drawing scope is still open.
+  r.requireOpen()
+  discard r.page.bytes
+  r.leaveHeadings(r.pending.len)
+
+proc requireHeight(r: Report, height: float64) =
+  if not (height >= 0 and height.fits(r.height)):
+    raise newException(
+      PdfValueError, "report needs " & $height & " points, a page has " & $r.height
+    )
+  let together = r.withHeading(height)
+  if not together.fits(r.height):
+    raise newException(
+      PdfValueError,
+      "report needs " & $together & " points for " & $height &
+        " and the heading above, a page has " & $r.height,
+    )
+
+proc need*(r: var Report, height: float64) =
+  ## Makes sure that `height` points remain on the page. Call it before drawing by
+  ## hand. Starts a page if fewer remain, and takes waiting headings along to it.
+  ##
+  ## Raises `PdfValueError` for a negative height, for one that does not fit a page
+  ## together with the heading above it, and for an open scope at a page break. The
+  ## report then stays as it was.
+  r.requireOpen()
+  r.requireHeight(height)
+  let place = r.placement(height)
+  if place.newPage:
+    discard r.page.bytes
+  r.place(place)
+
+proc space*(r: var Report, height: float64) =
+  ## Advances y by `height` points. A space that does not fit ends the page, and the
+  ## next one starts at its top. A space after a heading keeps the heading waiting, and
+  ## moves with it to the page of what follows. Raises `PdfValueError` like `need`.
+  r.requireOpen()
+  if height != 0:
+    r.requireHeight(height)
+    if r.pending.len > 0:
+      r.pending[^1].below += height
+    elif not height.fits(r.nextY - r.bottom):
+      r.closePage()
+      r.brokeInSpace = true
+    elif not r.brokeInSpace or not r.atTop:
+      r.nextY -= height
+    inc r.blocks
+
+proc layout(r: Report, runs: openArray[TextRun], role: BlockRole): seq[TextLine] =
+  try:
+    result = wrapped(runs, r.width, r.theme.lineGap)
+  except PdfError as error:
+    error.msg =
+      "report block " & $role.number & " (page " & $(r.pagesWritten + 1) & "): " &
+      error.msg
+    raise
+
+proc height(lines: openArray[TextLine]): float64 =
+  result = 0.0
+  for line in lines:
+    result += line.height
+
+proc heading*(r: var Report, text: sink string, level: range[1 .. 3] = 1) =
+  ## Queues a heading at one of three theme sizes. A following paragraph keeps
+  ## its first two lines with the heading, or its only line if it has one.
+  ## Consecutive headings stay together when there is room. A `space` between
+  ## them and what follows counts as well. Before drawing by hand, `need` keeps
+  ## the heading with the drawing.
+  ## Empty text consumes no space. Text that cannot fit raises `PdfValueError`.
+  r.requireOpen()
+  if text.len > 0:
+    let role = BlockRole(kind: bkHeading, level: level, number: r.blocks + 1)
+    let run = TextRun(
+      text: text,
+      font: r.theme.headingFont,
+      size: r.theme.headingSizes[level],
+      color: some(r.theme.headingColor),
+    )
+    let lines = r.layout([run], role)
+    let height = lines.height
+    if not height.fits(r.height):
+      raise newException(
+        PdfValueError,
+        "report block " & $role.number & " heading needs " & $height &
+          " points, a page has " & $r.height,
+      )
+    let above = r.theme.headingAbove[level]
+    if r.pending.len > 0 and
+        not (r.waiting(0, r.pending.len, atTop = true) + above + height).fits(r.height):
+      discard r.page.bytes
+      r.leaveHeadings(r.pending.len)
+    var used = r.waiting(0, r.pending.len, r.atTop) + height
+    if r.pending.len > 0 or not r.atTop:
+      used += above
+    if not used.fits(r.nextY - r.bottom):
+      discard r.page.bytes
+    r.pending.add PendingHeading(
+      lines: lines,
+      height: height,
+      above: above,
+      below: r.theme.headingBelow[level],
+      role: role,
+    )
+    inc r.blocks
+
+func resolve(theme: ReportTheme, part: ReportPart): TextRun =
+  let color = some(theme.bodyColor)
+  case part.style
+  of psRun:
+    result = part.run
+    result.color = some(result.color.get(theme.bodyColor))
+  of psPlain, psBold, psItalic:
+    let font = [theme.bodyFont, theme.boldFont, theme.italicFont][part.style.ord]
+    result = TextRun(text: part.text, font: font, size: theme.bodySize, color: color)
+
+func pageCuts(lines: openArray[TextLine], capacity: float64, minimum: int): seq[int] =
+  ## For each line, the furthest legal cut on a fresh page. Zero means that the
+  ## suffix cannot be paginated. Working backwards lets a cut account for tall
+  ## lines on later pages as well as the last one or two lines.
+  result = newSeq[int](lines.len + 1)
+  result[^1] = lines.len
+  var
+    stop = lines.len
+    best = stop
+    used = 0.0
+  for first in countdown(lines.high, 0):
+    used += lines[first].height
+    while stop > first and not used.fits(capacity):
+      dec stop
+      used -= lines[stop].height
+    best = min(best, stop)
+    while best > first and result[best] == 0:
+      dec best
+    if best - first >= minimum:
+      result[first] = best
+
+func firstCut(
+    lines: openArray[TextLine], cuts: openArray[int], available: float64, minimum: int
+): int =
+  result = 0
+  var used = 0.0
+  for i, line in lines:
+    used += line.height
+    if not used.fits(available):
+      break
+    if i + 1 >= minimum and cuts[i + 1] != 0:
+      result = i + 1
+
+proc flow(r: var Report, lines: openArray[TextLine], role: BlockRole) =
+  let minimum = if lines.len >= 4: 2 else: 1
+  let cuts = pageCuts(lines, r.height, minimum)
+  let keep =
+    if r.pending.len > 0:
+      min(2, lines.len)
+    else:
+      minimum
+  var least = keep
+  while cuts[least] == 0:
+    inc least
+  let start = lines.toOpenArray(0, least - 1).height
+  if not r.withHeading(start).fits(r.height):
+    raise newException(
+      PdfValueError,
+      "report block " & $role.number & " cannot fit its lines on pages of " & $r.height &
+        " points",
+    )
+  let place = r.placement(start)
+  let available =
+    if place.newPage:
+      r.height - r.waiting(place.behind, r.pending.len, atTop = true)
+    else:
+      r.nextY - r.bottom - r.waiting(0, r.pending.len, r.atTop)
+  var stop = firstCut(lines, cuts, available, keep)
+  if place.newPage or stop < lines.len:
+    discard r.page.bytes
+  r.place(place)
+  var first = 0
+  while first < stop:
+    r.drawBlock(role, lines.toOpenArray(first, stop - 1))
+    first = stop
+    if first < lines.len:
+      r.closePage()
+      stop = cuts[first]
+  r.nextY -= r.theme.paragraphGap
+
+proc paragraph*(r: var Report, parts: varargs[ReportPart, toReportPart]) =
+  ## Wraps strings, `bold`, `italic` and `textRun` parts together. Paragraphs
+  ## of four or more lines keep at least two lines together on each page.
+  ## Empty text consumes no space. A layout error gives the block number and
+  ## leaves the report as it was before the call.
+  r.requireOpen()
+  var runs: seq[TextRun]
+  for part in parts:
+    let run = r.theme.resolve(part)
+    if run.text.len > 0:
+      runs.add run
+  if runs.len > 0:
+    let role = BlockRole(kind: bkParagraph, number: r.blocks + 1)
+    let lines = r.layout(runs, role)
+    r.flow(lines, role)
+    inc r.blocks
+
+proc take*(r: var Report): string {.inline.} =
+  ## Transfers PDF bytes written so far. Keep every chunk in order, including
+  ## the one after `finish`. The open page stays in the report. Without `finish`
+  ## the chunks are no complete PDF.
+  r.doc.take()
+
+proc finish*(r: var Report) =
+  ## Places any final headings and writes the last page and the PDF trailer.
+  ## Raises `PdfValueError` for an empty report or an open drawing scope.
+  ## After success use `take` to collect the last bytes.
+  r.requireOpen()
+  r.newPage()
+  r.doc.finish()
+  r.open = false
