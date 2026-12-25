@@ -21,7 +21,8 @@
 ## `raises` in draw/spaces.nim, `build`, and paint/spacecache.nim, `bytesBehind`: `readSpace`
 ## With `ValueError` back in the list of `addObject`, each proc of `raisesPdfError` was
 ## refused. Without the minus of an exponent in serialize.nim, tserialize fails. A heading
-## added to docs/api.md fails `everyHeadingIsCalled`.
+## added to docs/api.md fails `everyHeadingIsCalled`, and so does the page with `#### `
+## headings. With `[]` for the font lookups of `addPage`, `raisesPdfError` is refused.
 ##
 ## What may pass between threads:
 ## - A `PdfReader` belongs to one thread at a time. Every call that reads changes it.
@@ -278,21 +279,41 @@ proc raisesPdfError(o: PdfObject) {.raises: [PdfError], used.} =
   var w = initPdfWriter()
   discard w.add(o)
   w.put(w.reserve(), o)
-  discard initPdfDocument()
+  discard w.add(PdfDict(), "")
+  w.put(w.reserve(), PdfDict(), "")
+  bytes.addPdf(PdfDict(), "")
+  w.finish(w.reserve())
+  discard w.take()
+  var doc = initPdfDocument()
+  discard doc.addJpeg("")
+  discard doc.addPng("")
+  discard doc.addImage(1, 1, 1, "")
+  discard doc.addLayer("")
+  doc.addPage(inches(1, 1), "")
+  doc.addPage(inches(1, 1), Content())
+  doc.finish()
+  discard doc.take()
 
 # Every routine of docs/api.md has a call above
 
-func uncalled(api, calls: string): seq[string] =
-  ## The routines with a heading in `api` that `calls` does not call.
+func routineHeadings(api: string): seq[string] =
+  ## The names of the routines with a heading in `api`, one for each overload.
   result = @[]
   var name = ""
   let lines = api.splitLines
   for i, line in lines:
     if line.startsWith("### `"):
       name = line[5 ..^ 2].replace("&lt;", "<")
-    elif line == "```text" and
-        lines[i + 1].split(' ')[0] in ["proc", "func", "iterator", "template"] and
-        not name.startsWith("="):
+    elif name != "" and line == "```text" and
+        lines[i + 1].split(' ')[0] in ["proc", "func", "iterator", "template"]:
+      result.add name
+      name = "" # A signature without a heading of its own is not counted.
+
+func uncalled(api, calls: string): seq[string] =
+  ## The routines with a heading in `api` that `calls` does not call.
+  result = @[]
+  for name in api.routineHeadings:
+    if not name.startsWith("="):
       # The hooks, such as `=copy`, are the compiler's to call, where a value is copied.
       let called =
         case name
@@ -337,6 +358,9 @@ block everyHeadingIsCalled:
     calls = source[source.find("\n# Reading") ..< source.find("\n# A caller that")]
     api = readFile(here.parentDir.parentDir / "docs" / "api.md")
     missing = api.uncalled(calls)
+  # A page of another form would yield no heading, and so no missing one.
+  doAssert api.routineHeadings.len > 100,
+    "the headings of docs/api.md are not recognised"
   doAssert missing.len == 0, "no call for these headings of docs/api.md: " & $missing
   let added = "\n### `unwrapped`\n\n```text\nproc unwrapped()\n```\n"
   doAssert (api & added).uncalled(calls) == @["unwrapped"]

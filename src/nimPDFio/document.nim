@@ -225,13 +225,18 @@ proc fontObject(d: var PdfDocument, font: StandardFont): PdfRef =
     dict["Encoding"] = toPdf(PdfName("WinAnsiEncoding"))
   result = d.writer.add(toPdf(dict))
 
+proc noteGlyph(uses: var RankUses, w: var PdfWriter, shown: FaceGlyph): PdfRef =
+  ## Gives the font object of the glyph's rank, reserved at the rank's first glyph.
+  if shown.rank notin uses:
+    uses[shown.rank] = initFontUse(w.reserve())
+  # Not `[]`, which would put `KeyError` in the raises list of `addPage`.
+  uses.mgetOrPut(shown.rank, default(FontUse)).incl shown.glyph
+  result = uses.getOrDefault(shown.rank).id
+
 proc faceObject(d: var PdfDocument, font: FontFace, shown: FaceGlyph): PdfRef =
   ## Notes that a page shows a glyph of a font file, and gives the font object to show it
   ## with. The object is reserved when a page first shows a character of that rank.
-  if shown.rank notin d.faces.mgetOrPut(font, RankUses()):
-    d.faces[font][shown.rank] = initFontUse(d.writer.reserve())
-  d.faces[font][shown.rank].incl shown.glyph
-  result = d.faces[font][shown.rank].id
+  result = d.faces.mgetOrPut(font, RankUses()).noteGlyph(d.writer, shown)
 
 proc fontResources(d: var PdfDocument, page: Content): PdfDict =
   ## Names the page's fonts, and notes which letters of the font files it shows.

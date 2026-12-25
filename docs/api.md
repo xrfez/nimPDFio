@@ -1102,7 +1102,7 @@ proc addPage(d: var PdfDocument; size: PageSize; content: sink string)
 
 Writes a page and its content immediately. `content` holds PDF content operators such as `0 0 m 72 72 l S`, not text to show, and is not checked. It is given unpacked: the document packs it at its compression level when that makes the file smaller. The page has no resources, so `content` can use only operators that need none; text, opacity, pictures and layers need a Content. The media box starts at (0, 0). Non-finite dimensions or dimensions outside 0.000001 to 1e12 points raise `PdfValueError`. Adding a page after `finish` is a programming error.
 
-Raises: KeyError, PdfValueError.
+Raises: PdfValueError.
 
 ### `addPage`
 
@@ -1112,7 +1112,7 @@ proc addPage(d: var PdfDocument; size: PageSize; content: sink Content)
 
 Writes a page immediately with exactly the fonts, opacity pairs, pictures and layers used by `content`. Each resource is shared across pages in this document. A picture or layer that is not in this document raises `PdfValueError`. Of a font file the document notes the letters shown, and `finish` writes them. The content is packed at the document's compression level if the file shrinks. Finish all `saved` and `layer` blocks before calling or `PdfValueError` is raised. The media box starts at (0, 0). Non-finite dimensions or dimensions outside 0.000001 to 1e12 points raise `PdfValueError`. Adding after `finish` is a programming error. A last use of `content` transfers its bytes to the writer.
 
-Raises: KeyError, PdfValueError.
+Raises: PdfValueError.
 
 ### `take`
 
