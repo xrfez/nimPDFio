@@ -296,9 +296,9 @@ iterator inSquare(a, b: Vec): Vec =
   for i in 0 ..< n:
     yield stops[i].at.held(Far)
 
-proc moved(c: var Coverage, a, b: Vec) {.inline.} =
-  # Lay a boundary that the sides of a clip have moved. A point moved onto a slanted side
-  # can come to lie outside the square. Holding only the ends would turn the boundary
+proc layMoved(c: var Coverage, a, b: Vec) {.inline.} =
+  # Lay a boundary that the sides of a clip have moved. A point moved onto a side at an
+  # angle can come to lie outside the square. Holding only the ends would turn the boundary
   # off the side it runs along, so it also gets a vertex where it leaves the square.
   if a.isNear and b.isNear:
     c.line(a.spot(c.origin), b.spot(c.origin))
@@ -312,7 +312,7 @@ proc cut(c: var Coverage, a, b: Vec, side: int) =
   # Move what lies outside one side of a clip onto that side. The winding of the
   # points inside stays as it was, and that of the points outside is zero.
   if side == c.sides.len:
-    c.moved(a, b)
+    c.layMoved(a, b)
   else:
     let
       da = a.depth(c.sides[side])

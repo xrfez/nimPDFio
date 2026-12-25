@@ -24,9 +24,10 @@
 ## They fail as well when `begin` treats a clip without area like any other, or `fill`
 ## goes through a path under one. curveBytes fails when such a clip leaves no frame for a
 ## mask, and curveCorners when a side is passed over though no point was moved.
-## slantedMasks and slantedPictures fail when `moved` only holds the ends of a boundary
+## slantedMasks and slantedPictures fail when `layMoved` only holds the ends of a boundary
 ## to that square, without a vertex where it leaves it: the boundary then turns off the
-## side of the clip, and ink shows beyond it.
+## side of the clip, and ink shows beyond it. slantedMasks also fails for a strip 8 pixels
+## wide and 2,000 points long, under lean 0 at 1e7 pixels a point, turned all round.
 ## The turned rectangle fails without edge cutting. curveBytes fails when distant
 ## vertices are passed directly to the pixel edge loop.
 import std/[assertions, math, random]
@@ -1202,6 +1203,21 @@ block slantedMasks:
             "no ink outside a clip in a slanted view: " & $wrong & " pixels, scale " &
               $scale & ", lean " & $lean & ", step " & $step & ", mirrored " & $mirrored &
               ", nested " & $nested
+  # A strip 8 pixels wide and 2,000 points long, so its ends lie far past the square of
+  # 2^33 pixels at 1e7 pixels a point. Without the vertex `layMoved` adds where a boundary
+  # leaves the square, the strip's edge shows beyond it.
+  for step in 0 ..< 24:
+    var s = initSketch(initRand(step), 1e7, 0.1 + step.float64 * 5.9 / 23, 0.0, false)
+    let
+      near = at(s.aim.x - 1000, s.aim.y - 4 / 1e7)
+      far = at(s.aim.x + 1000, s.aim.y + 4 / 1e7)
+      inner = Box(x0: near.x, y0: near.y, x1: far.x, y1: far.y)
+    s.clips.add(s.outline(rect(near.x, near.y, far.x, far.y)))
+    s.addInk(inkFlood, s.b.addClip(WholePage, ckRect, inner))
+    let wrong = s.wrongPixels
+    doAssert wrong == 0,
+      "no ink outside a strip clip in a slanted view: " & $wrong & " pixels, step " &
+        $step
 
 block slantedPictures:
   # Every ink under every order of clips, with a mask and without one. Up to a million
