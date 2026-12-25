@@ -21,6 +21,8 @@
   note `dfGroup` counts only the groups that are damaged or ask for knockout.
 - `blend` of an item in the list of `drawList` is the blend mode that the page asks for, one
   of 16. The note `dfBlendMode` counts only what names no known mode, no longer every use.
+- `picture` paints all 16 blend modes, of areas, lines, texts, images and groups. Such items
+  were left out before, or drawn in the normal mode.
 - `picture` paints groups with their opacity, isolated or not, in one another and under any
   clip of paths.
 

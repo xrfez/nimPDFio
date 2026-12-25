@@ -205,7 +205,13 @@ for i in 0 ..< page.sources.len:
   colours are mixed with another one, the `/Matte` of the mask, and are shown so.
 - A group is laid over what is behind it as one thing: two areas that overlap in a group at
   half opacity show no darker part where they do. `skipped[dkGroupBegin]` counts the groups
-  of a list made by hand that blend or knock out, which are left out whole.
+  of a list made by hand that knock out, which are left out whole.
+- All 16 blend modes are painted, for areas, lines, images, groups and texts, where each
+  letter blends by itself. Something blends with all that is painted below it, but in an
+  isolated group only with what lies in that. Over nothing it shows its own colour. The
+  colours are blended as red, green and blue, also where the `/CS` of a group names another
+  space, and no note tells of that. An area and its outline, drawn by one `B`, blend one
+  after the other.
 - `picture` without `images` paints the rest of the page and counts all images as skipped.
 
 ## Clips

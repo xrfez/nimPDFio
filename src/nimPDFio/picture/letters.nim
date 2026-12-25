@@ -2,7 +2,7 @@
 ## exact place.
 import std/options
 import ../geometry, ../draw/list
-import ./[clipmask, coverage, stroke]
+import ./[blending, clipmask, coverage, stroke]
 
 type
   InkPart* = enum
@@ -101,9 +101,11 @@ proc paint*(
     list: DrawList,
     item: DrawItem,
     rgba: var openArray[byte],
+    mixer: var Mixer,
 ): int =
-  ## Paint the letters of an item through the selected clip, one after the other: each is
-  ## filled and then outlined, as far as `inkOf` finds the one and the other. Return what is
+  ## Paint the letters of an item through the selected clip, one after the other, in the blend
+  ## mode of `mixer`: each is filled and then outlined, as far as `inkOf` finds the one and the
+  ## other, so that it blends with the letters before it, too. Return what is
   ## missing: one for a part of the run that cannot be painted, an invalid pen or dash
   ## pattern among them, and one for each letter without an outline, wherever it stands. A
   ## run of which nothing can be painted counts one in all.
@@ -144,9 +146,11 @@ proc paint*(
             inc s.filled
             clips.begin(c, box.grown(Rounding))
             c.fill(list.verbs(path), list.points(path), s.toPixels * m, s.offset(m))
-            clips.paint(c, false, list.paints[item.paint].rgb, item.alpha, rgba)
+            clips.paint(c, false, list.paints[item.paint].rgb, item.alpha, rgba, mixer)
           if ipStroke in ink and box.touches(penSeen):
             inc s.stroked
             clips.begin(c, box.grown(outset + Rounding))
             s.stroker.stroke(c, list, path, s.toPixels * m, s.offset(m), s.points)
-            clips.paint(c, false, list.paints[run.stroke].rgb, run.strokeAlpha, rgba)
+            clips.paint(
+              c, false, list.paints[run.stroke].rgb, run.strokeAlpha, rgba, mixer
+            )

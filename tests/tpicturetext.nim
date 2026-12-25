@@ -33,7 +33,7 @@ import std/[assertions, math, random, strutils]
 import nimPDFio/[geometry, limits, objects, reader]
 import nimPDFio/doc/pages
 import nimPDFio/draw/[build, interpret, list]
-import nimPDFio/picture/[clipmask, coverage, letters, picture]
+import nimPDFio/picture/[blending, clipmask, coverage, letters, picture]
 import ./fuzz/[fdocpages, fdrawpage, ffontsfnt]
 
 const
@@ -719,10 +719,11 @@ block outlineWork:
   var
     c = initCoverage(Side, Side, IdentityMatrix)
     clips = initClips(c)
+    mixer = Mixer()
     letters = initLetters(IdentityMatrix, Box(x1: Side, y1: Side))
     rgba = newSeq[byte](4 * Side * Side)
   doAssert clips.select(c, list, list.items[0].clip)
-  doAssert letters.paint(c, clips, list, list.items[0], rgba) == 0
+  doAssert letters.paint(c, clips, list, list.items[0], rgba, mixer) == 0
   doAssert letters.looked == 100_000 and letters.measured == 1
   doAssert letters.filled == 9 and letters.stroked in 9 .. 16,
     "only letters that the pen can bring into the tile are outlined"
@@ -748,10 +749,11 @@ block farOutline:
   var
     c = initCoverage(Small, Small, Close.toPixels)
     clips = initClips(c)
+    mixer = Mixer()
     letters = initLetters(Close.toPixels, Box(x0: 39, y0: 39, x1: 42, y1: 42))
     rgba = newSeq[byte](4 * Small * Small)
   doAssert clips.select(c, list, list.items[0].clip)
-  doAssert letters.paint(c, clips, list, list.items[0], rgba) == 0
+  doAssert letters.paint(c, clips, list, list.items[0], rgba, mixer) == 0
   doAssert c.steps < 500, "dashes beside the tile are not laid"
 
 # From a file
@@ -887,13 +889,14 @@ block work:
   var
     c = initCoverage(Tile, Tile, IdentityMatrix)
     clips = initClips(c)
+    mixer = Mixer()
     letters = initLetters(IdentityMatrix, Box(x1: Tile, y1: Tile))
     rgba = newSeq[byte](4 * Tile * Tile)
     filled: seq[int] = @[]
   for i, item in list.items:
     let before = letters.filled
     doAssert clips.select(c, list, item.clip)
-    doAssert letters.paint(c, clips, list, item, rgba) == 0
+    doAssert letters.paint(c, clips, list, item, rgba, mixer) == 0
     doAssert letters.looked == (i + 1) * 170_000
     filled.add(letters.filled - before)
   doAssert filled[0] in 160 .. 14 * 16, "only the letters of the tile are filled"
@@ -932,10 +935,11 @@ block farCurves:
   var
     c = initCoverage(Small, Small, m)
     clips = initClips(c)
+    mixer = Mixer()
     letters = initLetters(m, Box(x0: 49, y0: -1, x1: 51, y1: 1))
     rgba = newSeq[byte](4 * Small * Small)
   doAssert clips.select(c, list, list.items[0].clip)
-  doAssert letters.paint(c, clips, list, list.items[0], rgba) == 0 and
+  doAssert letters.paint(c, clips, list, list.items[0], rgba, mixer) == 0 and
     letters.filled == 1
   doAssert c.looks < 2 * Curves, "a curve of a letter beside the tile costs one look"
   doAssert rgba.ink > 0 and rgba[3] == 255 and rgba[^1] == 255,

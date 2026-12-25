@@ -6,8 +6,10 @@
 ##
 ## A row of the image is worked out as premultiplied RGBA before it is laid over the picture.
 ## Where its alpha is 255 all over, the bytes are those of the image without a mask.
+from std/algorithm import fill
 import ../geometry, ../paint/planes
-import ./[composite, coverage, curves]
+from ../draw/list import BlendMode
+import ./[blending, composite, coverage, curves]
 
 type
   Side = object
@@ -48,6 +50,7 @@ type
     shares: seq[uint16] ## Of a row of cells: the colours times their alpha, in 1/256.
     products: seq[uint64] ## Of these under a row of pixels, each times its weight.
     line: seq[byte] ## A row of the image as premultiplied RGBA pixels.
+    levels: seq[uint32] ## Of the pixels of `line`, for an image that blends.
     worked*: int ## Rows of pixels worked out since the start, to bound the work.
 
 const
@@ -557,20 +560,56 @@ func blendByAlpha(
 
 {.pop.}
 
+proc setLevels(
+    painter: var ImagePainter,
+    count: int,
+    mask: openArray[byte],
+    levels: array[256, byte],
+) =
+  ## Finds the level that each pixel of a row has for its blend mode, the one that `blend` and
+  ## its like work with.
+  painter.levels.setLen(count)
+  if mask.len > 0:
+    for x in 0 ..< count:
+      painter.levels[x] = ByteLevel * levels[mask[x]]
+  else:
+    painter.levels.fill(ByteLevel * levels[255])
+
+proc layLine(
+    painter: var ImagePainter,
+    row: var openArray[byte],
+    hasAlpha: bool,
+    levels: array[256, byte],
+    mask: openArray[byte],
+) =
+  ## Lays the row worked out last over that of the picture, in the normal mode.
+  if mask.len > 0:
+    if hasAlpha:
+      row.blendByAlpha(painter.line, mask, levels)
+    else:
+      row.blendThrough(painter.line, mask, levels)
+  elif hasAlpha:
+    row.blendByAlpha(painter.line, levels[255])
+  elif levels[255] == 255:
+    copyMem(addr row[0], addr painter.line[0], row.len)
+  else:
+    row.blend(painter.line, levels[255])
+
 proc paint*(
     painter: var ImagePainter,
     image: ReducedImage,
     lay: ImageLay,
     alpha: float64,
     rgba: var openArray[byte],
+    mixer: var Mixer,
     target: PixelBox,
     area: PixelBox,
     mask: openArray[byte] = [],
     masked = PixelBox(),
 ) =
   ## Composites the part of an upright image that lies in `area` onto the premultiplied
-  ## pixels of `target`, a part of the picture. `area` lies in it, and in `masked` when there
-  ## is a mask, which has a byte for each pixel of that.
+  ## pixels of `target`, a part of the picture, in the blend mode of `mixer`. `area` lies in
+  ## `target`, and in `masked` when there is a mask, which has a byte for each pixel of that.
   let
     part = lay.pixels.intersection(area) # Without rows when it is empty.
     levels = alpha.levels
@@ -588,22 +627,16 @@ proc paint*(
       painter.setRow(image, lay.isTurned, row)
     let
       y = part.top + row
-      at = 4 * ((y - target.top) * target.width + part.left - target.left)
-    template shown(): untyped =
-      rgba.toOpenArray(at, at + size - 1)
+      first = (y - target.top) * target.width + part.left - target.left
+      start = (y - masked.top) * masked.width + part.left - masked.left
+    template clip(): untyped =
+      mask.toOpenArray(start, start + (if mask.len > 0: part.width else: 0) - 1)
 
-    if mask.len > 0:
-      let start = (y - masked.top) * masked.width + part.left - masked.left
-      template clip(): untyped =
-        mask.toOpenArray(start, start + part.width - 1)
-
-      if hasAlpha:
-        shown.blendByAlpha(painter.line, clip, levels)
-      else:
-        shown.blendThrough(painter.line, clip, levels)
-    elif hasAlpha:
-      shown.blendByAlpha(painter.line, levels[255])
-    elif levels[255] == 255:
-      copyMem(addr rgba[at], addr painter.line[0], size)
+    if mixer.mode == bmNormal:
+      painter.layLine(
+        rgba.toOpenArray(4 * first, 4 * first + size - 1), hasAlpha, levels, clip
+      )
     else:
-      shown.blend(painter.line, levels[255])
+      if row == 0 or mask.len > 0:
+        painter.setLevels(part.width, clip, levels)
+      mixer.mix(rgba, first, painter.line, painter.levels)

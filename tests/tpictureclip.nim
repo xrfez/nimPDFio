@@ -39,7 +39,7 @@
 ## vertices are passed directly to the pixel edge loop.
 import std/[assertions, importutils, math, random]
 import nimPDFio/[geometry, draw/list, draw/build, picture/picture]
-import nimPDFio/picture/[clipmask, coverage, stroke]
+import nimPDFio/picture/[blending, clipmask, coverage, stroke]
 
 privateAccess(Coverage) # For the sums that a byte of a picture is rounded from.
 
@@ -402,6 +402,7 @@ block inTurns:
     w = initWork(Size)
     masks, painting, plain = 0
     rgba = newSeq[byte](4 * Size * Size)
+  var mixer = Mixer()
   for clipped in [true, false]:
     for item in list.items:
       if clipped:
@@ -411,7 +412,7 @@ block inTurns:
       let before = w.c.steps
       w.clips.begin(w.c, item.box)
       w.c.fill(list.verbs(PathId(item.data)), list.points(PathId(item.data)))
-      w.clips.paint(w.c, false, [0'u8, 0, 0], 1, rgba)
+      w.clips.paint(w.c, false, [0'u8, 0, 0], 1, rgba, mixer)
       if clipped:
         painting += w.c.steps - before
       else:
@@ -532,9 +533,10 @@ block manyRectangles:
     w = initWork(Size)
     c = initCoverage(Size, Size, IdentityMatrix)
     rgba = newSeq[byte](4 * Size * Size)
+    mixer = Mixer()
   c.begin(c.pixels)
   c.fill(fills.verbs(path), fills.points(path))
-  c.paint(false, [0'u8, 0, 0], 1, rgba)
+  c.paint(false, [0'u8, 0, 0], 1, rgba, mixer)
   doAssert w.cost(under, id) <= c.steps + Size, "a clip costs what its fill does"
 
 block masksThatDoNotFit:
@@ -543,25 +545,27 @@ block masksThatDoNotFit:
   var
     c = initCoverage(8, 8, IdentityMatrix)
     rgba = newSeq[byte](4 * 64)
+    mixer = Mixer()
     short = newSeq[byte](15)
   c.begin(area)
   doAssertRaises AssertionDefect:
-    c.paint(false, [0'u8, 0, 0], 1, rgba, short, area)
+    c.paint(false, [0'u8, 0, 0], 1, rgba, mixer, short, area)
   doAssertRaises AssertionDefect:
     c.lower(false, short)
   c.begin(c.pixels)
   doAssertRaises AssertionDefect:
-    c.paint(false, [0'u8, 0, 0], 1, rgba, newSeq[byte](16), area)
+    c.paint(false, [0'u8, 0, 0], 1, rgba, mixer, newSeq[byte](16), area)
 
 block emptyBoxes:
   for m in [IdentityMatrix, Turned.toPixels]:
     var
       c = initCoverage(8, 8, m)
       rgba = newSeq[byte](4 * 64)
+      mixer = Mixer()
     doAssert c.under(EmptyBox, 2) == PixelBox(), "an empty box has no pixels"
     c.begin(c.pixels, EmptyBox)
     c.everywhere()
-    c.paint(false, [255'u8, 0, 0], 1, rgba)
+    c.paint(false, [255'u8, 0, 0], 1, rgba, mixer)
     doAssert rgba.isBlank, "an empty clip shows nothing"
 
 # Curves far enlarged
