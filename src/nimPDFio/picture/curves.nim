@@ -107,6 +107,15 @@ func transposed*(v: Vec): Vec {.inline.} =
   ## Swap the coordinates.
   Vec(x: v.y, y: v.x)
 
+func crossing*(a, b: Vec, x: float64): Vec {.inline.} =
+  ## Where the line through two positions of different `x` reaches another `x`.
+  # Taking the intercept first keeps its height near the origin even if both ends are
+  # 1e30 pixels away.
+  let
+    slope = (b.y - a.y) / (b.x - a.x)
+    close = if abs(a.x) < abs(b.x): a else: b
+  Vec(x: x, y: (close.y - close.x * slope) + x * slope)
+
 func part*(q: Curve, t0, t1: float64): Curve =
   ## The control points of the stretch of a curve between two parameters.
   template mix(a, b: Vec, t: float64): Vec =

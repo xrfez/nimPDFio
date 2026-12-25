@@ -14,10 +14,11 @@ type
     rgba*: seq[byte] ## Premultiplied RGBA bytes, top row first, without padding.
     skipped*: array[DrawKind, int]
       ## Picked operations that could not be painted, by kind. For dkGlyphs one count is
-      ## either a whole run that is not filled text of one colour, or one letter without
-      ## an outline in a run that is. Such a letter counts wherever it stands, also
-      ## outside the picture and when no other letter of its run is painted. Invisible
-      ## text and filled text squeezed flat count nothing.
+      ## either a whole run that is not filled text of one colour, or that its clip, group
+      ## or blending keeps from being painted, or one letter without an outline in a run
+      ## that is painted. Such a letter counts wherever it stands, also outside the
+      ## picture and when no other letter of its run is painted. Invisible text and filled
+      ## text squeezed flat count nothing.
 
 func bounds(inv: Matrix, view: PictureView, margin: float64): Box =
   # The part of the page under the view and a margin of pixels around it.
@@ -116,13 +117,13 @@ proc picture*(
   ## not counted.
   ## Beyond 2^30 pixels from the page's origin, rounding can make lines disappear.
   ## The work space takes about eight bytes for every pixel of the largest item's
-  ## or clip's visible box, and 40 bytes for each entry of the list's `glyphInfo` once
+  ## or clip's visible box, and 20 bytes for each entry of the list's `glyphInfo` once
   ## text is filled. A fill, a letter or a clip keeps nothing of its path, and its work
   ## grows with the path's segments, for every letter that shows: a curve costs its steps
-  ## near the picture and a look at the rest. A stroke still keeps each contour whole,
-  ## with up to 8,192 points a curve. The coverage of clips is kept for the items that follow, in up to half
-  ## as much again: four bytes for every pixel of the picture, and 64 clips. The one
-  ## used longest ago goes first.
+  ## near the picture and a look at the rest, in a turned view as in an upright one. A
+  ## stroke still keeps each contour whole, with up to 8,192 points a curve. The coverage
+  ## of clips is kept for the items that follow, in up to half as much again: four bytes
+  ## for every pixel of the picture, and 64 clips. The one used longest ago goes first.
   ## Only reads the list. Several threads may draw from one list at once.
   ## Pass the rule values returned by `list.shown(layerOn)`.
   ## A zero dimension gives an empty picture. Raise ValueError for negative
