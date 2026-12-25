@@ -149,8 +149,8 @@ proc unpackedColour*(budget: ValueBudget, r: var PdfReader, id: PdfRef): seq[byt
   ## function. It counts towards `maxColourBytes` with its packed or its unpacked bytes,
   ## whichever is more, each time: many spaces can name one stream.
   ##
-  ## Raises like `decoded`. Raises `PdfLimitError` past `maxColourBytes`, and then before
-  ## anything is unpacked. A stream refused at `maxDecodedStreamBytes` had unpacked to that
+  ## Raises like `decoded`. Raises `PdfLimitError` past `maxColourBytes`: once the page is
+  ## past it, nothing more is unpacked. A stream refused at `maxDecodedStreamBytes` had unpacked to that
   ## much, which counts as well: a page that asks for it again and again ends here.
   let packed = r.streamPlace(id).len
   # Asked first: past the limit a page unpacks nothing more.

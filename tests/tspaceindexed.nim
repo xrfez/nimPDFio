@@ -6,7 +6,7 @@
 ## space: `refused`; the short name: `repairs`; a base read as a part of its palette, so that
 ## a spot colour goes through its function: `bases`. The bytes of a table that count:
 ## `oneTableUnderMany`; the limit of a stream that was refused at it, and the question
-## before anything is unpacked: `refusedAtItsLimit`.
+## before anything is unpacked: `refusedAtItsLimit`; a stream as the table itself: `refused`.
 
 import std/[assertions, importutils, strutils]
 import nimDeflate/deflate
@@ -121,6 +121,18 @@ block refused:
   }:
     let found = told(spec, [streamOf("", ""), "[/Indexed 2 0 R 0<00>]"])
     doAssert found == expected, spec & ": " & found
+  # A stream as the entry itself: no file holds that, a caller can build it.
+  var spec = parsed("[/Indexed/DeviceGray 2 null]")
+  spec.arrayVal[3] = PdfObject(kind: pkStream)
+  var
+    r = openPdf(fileOf(["null"]))
+    res = resources("")
+    said = ""
+  try:
+    discard res.readSpace(r, spec)
+  except PdfSyntaxError as error:
+    said = error.msg
+  doAssert said == "PDF colour space /Indexed expected a reference to its table", said
 
 proc chosen(
     entries: string,

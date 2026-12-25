@@ -323,6 +323,9 @@ proc readIndexed(
   ## the last colour are ignored.
   if definition.parts.len < 4:
     raise spaceError("PDF colour space /Indexed has fewer than four entries")
+  # A file cannot hold one there; a caller can build it.
+  if definition.parts[3].kind == pkStream:
+    raise spaceError("PDF colour space /Indexed expected a reference to its table")
   var walk = NameWalk()
   let inner = res.define(r, move(definition.parts[1]), walk)
   # Asked before it is read: a palette that is its own base would never end.

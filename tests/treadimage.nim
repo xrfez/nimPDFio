@@ -19,6 +19,8 @@
 ## starts for a page: `pageAfterPage`; data refused at its own limit: `refusedAtItsLimit`;
 ## the size that the inflater is told, with and without a predictor: `memoryOfOneImage`;
 ## the other filters: `packedOtherwise`; the word on masks: `masks`; no stream: `noStream`.
+## A refused image forgotten whole, its data: `sameImageAgain`, `paletteRefused`; its
+## colours: `sameImageAgain`; when the count refuses it: `coloursThatDoNotFit`.
 
 import std/[assertions, options, os, random, sequtils, strutils]
 import nimDeflate/deflate
@@ -617,9 +619,119 @@ block paletteRefused:
       limited(name):
         discard r.readImage(imageAt(num, 2), 0, count)
       doAssert count.bytes == times * each, name & " counted " & $count.bytes
-    limited("maxImageBytes"):
-      discard r.readImage(imageAt(5, 1), 0, count)
+    for (num, side) in [(5, 1), (3, 2)]:
+      limited("maxImageBytes"):
+        discard r.readImage(imageAt(num, side), 0, count)
     doAssert r.notes.len == 0, "unpacked past the limit"
+
+proc unpackings(
+    file: string, limits: PdfLimits, nums: openArray[int], side: int, refusal: string
+): tuple[times: int, bytes: int64] =
+  ## Asks for the images in turn until the count of the page ends it, and once more for
+  ## each. Every refusal before that, by the name `refusal`, was an unpacking.
+  var r = openPdf(file, limits)
+  var count = ImageCount()
+  var ended = false
+  for i in 0 ..< 100:
+    try:
+      discard r.readImage(imageAt(nums[i mod nums.len], side), 0, count)
+      doAssert false, "an image was read"
+    except PdfLimitError as error:
+      if error.limit == "maxImageBytes":
+        ended = true
+        break
+      doAssert error.limit == refusal, error.limit
+      inc result.times
+  doAssert ended, "asked 100 times, the count at " & $count.bytes
+  result.bytes = count.bytes
+  for num in nums:
+    limited("maxImageBytes"):
+      discard r.readImage(imageAt(num, side), 0, count)
+  doAssert count.bytes == result.bytes
+
+block sameImageAgain:
+  # One image asked for again and again ends the count as soon as different images do.
+  proc check(
+      name, image: string,
+      more: openArray[string],
+      limits: PdfLimits,
+      side: int,
+      refusal: string,
+  ) =
+    # The images are objects 2 to 11, and `more` from 12 on.
+    var objects = @["<</Type/Catalog>>"]
+    for _ in 1 .. 10:
+      objects.add image
+    objects.add more
+    let
+      file = fileOf(objects)
+      different =
+        unpackings(file, limits, [2, 3, 4, 5, 6, 7, 8, 9, 10, 11], side, refusal)
+      same = unpackings(file, limits, [2], side, refusal)
+    doAssert same == different, name & ": " & $same & ", not " & $different
+
+  let
+    zeros = deflate(newSeq[byte](20_000)).text
+    table = streamObject("/Filter/FlateDecode", zeros)
+    palette = "/BitsPerComponent 8/ColorSpace[/Indexed/DeviceGray 2 12 0 R]"
+    strict = PdfLimits(maxDecodedStreamBytes: 10_000, maxImageBytes: 50_000)
+  check(
+    "data refused",
+    streamObject(palette & "/Filter/FlateDecode", zeros),
+    [streamObject("", "\x00\x80\xFF")],
+    strict,
+    200,
+    "maxDecodedStreamBytes",
+  )
+  check(
+    "palette refused",
+    streamObject(palette, "\x00"),
+    [table],
+    strict,
+    1,
+    "maxDecodedStreamBytes",
+  )
+  check(
+    "tint samples refused",
+    streamObject(
+      "/BitsPerComponent 8/ColorSpace[/Separation/X/DeviceGray 12 0 R]", "\x00"
+    ),
+    [
+      streamObject(
+        "/FunctionType 0/Domain[0 1]/Range[0 1]/Size[20000]/BitsPerSample 8" &
+          "/Filter/FlateDecode",
+        zeros,
+      )
+    ],
+    strict,
+    1,
+    "maxDecodedStreamBytes",
+  )
+  check(
+    "a JPEG under a refused palette",
+    streamObject(
+      palette & "/Filter/DCTDecode", readFile(Jpegs / "progressive_64x48.jpg")
+    ),
+    [table],
+    strict,
+    64,
+    "maxDecodedStreamBytes",
+  )
+
+block coloursThatDoNotFit:
+  # A palette that takes the count past its limit: the image is forgotten, so that asking
+  # again is refused before its table is unpacked. A second reader tells: unpacking the
+  # cut table would leave a note, which a reader lists once.
+  let
+    cut = streamObject("/Filter/FlateDecode", deflate(newSeq[byte](2000)).text[0 .. ^9])
+    file = fileOf(["<</Type/Catalog>>", cut, paletteOver(2, "\x00")])
+    limits = PdfLimits(maxImageBytes: 1000)
+  var count = ImageCount()
+  for asked in ["first", "again"]:
+    var r = openPdf(file, limits)
+    limited("maxImageBytes"):
+      discard r.readImage(imageAt(3, 1), 0, count)
+    doAssert (r.notes.len > 0) == (asked == "first"), asked
 
 block paletteKept:
   # A palette behind a reference is kept by the reader like any space: under five images

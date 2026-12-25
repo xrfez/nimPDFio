@@ -47,6 +47,13 @@ func bytes*(count: ImageCount): int64 {.inline.} =
   ## The unpacked bytes counted so far, those of refused images included.
   count.bytes
 
+proc forget(count: var ImageCount, image: PdfRef) =
+  ## Drops both parts of a refused image, which then counts again when it is asked for.
+  ## A part left behind would be unpacked again and again and count nothing. What was
+  ## counted stays.
+  count.sizes.del((image, ipData))
+  count.sizes.del((image, ipColours))
+
 proc add(count: var ImageCount, id: Counted, bytes: Natural, limits: PdfLimits) =
   ## Counts what the part `id` unpacks to. Counted again, only what is more than before adds
   ## to it. Raises `PdfLimitError` when that passes `maxImageBytes`, and from then on for
@@ -61,15 +68,15 @@ proc add(count: var ImageCount, id: Counted, bytes: Natural, limits: PdfLimits) 
     if fits:
       count.sizes[id] = max(bytes, before)
     else:
-      count.sizes.del(id)
+      count.forget(id.image)
   if not fits:
     raise limitError("maxImageBytes")
 
 proc addRefused(count: var ImageCount, id: Counted, bytes: Natural) =
-  ## Counts what the part `id` had unpacked to when it was refused. It is not remembered
-  ## as read: asked for again, it counts again.
+  ## Counts what the part `id` had unpacked to when it was refused. The image is not
+  ## remembered as read: asked for again, it counts again.
   count.bytes += min(int64(bytes), high(int64) - count.bytes) # No limit can overflow it.
-  count.sizes.del(id)
+  count.forget(id.image)
 
 proc unpacked(
     r: var PdfReader, id: PdfRef, sizeHint: Natural, count: var ImageCount
@@ -350,7 +357,8 @@ proc readImage*(
   ## unpacked; when a row takes more than `maxPredictorRowBytes` with 8 bits a component;
   ## and when the samples or the cells take more than `maxDecodedStreamBytes`. Samples
   ## refused at that limit count with it, each time that they are asked for, and so does
-  ## what a colour space had unpacked when it was refused.
+  ## what a colour space had unpacked when it was refused. An image refused for its data or
+  ## its colour space, or one that no longer fits the count, is forgotten whole.
   count.add((image.id, ipData), 0, r.limits)
   var res = initResources(PdfDict())
   let
