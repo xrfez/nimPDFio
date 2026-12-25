@@ -11,15 +11,28 @@
 ## One margin and one gap for all failed marginsOfThePage, lettersInALine,
 ## marginsOfTheCaller and roomAroundHeadings. Counting the room below a heading that
 ## nothing follows, or leaving out the room above one, failed roomAboveCounts. Drawing
-## before an open scope was refused changed the pages of refusedBehindHeadings.
+## before an open scope was refused changed the pages of refusedBehindHeadings, and by
+## hand drew a heading into the block in refusedByHandBehindHeadings.
+##
+## Without the export of `some`, `none` and `Option`, marginsWithTheReportImportsAlone
+## did not compile. One message for all margins failed smallPage.
 
-import std/[assertions, options, sequtils, strutils]
 import nimPDFio
-import nimPDFio/draw/scan
 static:
   doAssert not declared(initReport)
 
 import nimPDFio/write/report
+
+# Before any other import: these two alone let a caller write a margin.
+block marginsWithTheReportImportsAlone:
+  let unset: Option[float64] = none(float64)
+  let theme = ReportTheme(left: some(36.0), right: unset)
+  doAssert initReport(PageA6, theme = theme).left == 36
+  static:
+    doAssert not declared(isSome)
+
+import std/[assertions, options, sequtils, strutils]
+import nimPDFio/draw/scan
 
 type Shown = object
   text, font: string
@@ -215,12 +228,21 @@ block lateWideWord:
   doAssert pdf.shown.mapIt(it.texts) == @[@["Before", "Pending", "Retry", "Worked"]]
 
 block smallPage:
-  refused("margins"):
+  # A6 is 297.64 by 419.53 points; the right margin is the default 28.
+  refused("leave no room for text on the page: width -30."):
     discard initReport(PageA6, theme = ReportTheme(left: some(300.0)))
   refused("body line"):
     discard small(14)
-  refused("margins"):
-    discard initReport(PageA6, theme = ReportTheme(bottom: some(-1.0)))
+  refused("width -6.0, height 296.33"):
+    discard initReport(PageSize(width: 50, height: 380))
+  for (theme, message) in [
+    (ReportTheme(left: some(-1.0)), "margin left outside 0..1e12 points: -1.0"),
+    (ReportTheme(right: some(NaN)), "margin right outside 0..1e12 points: nan"),
+    (ReportTheme(top: some(Inf)), "margin top outside 0..1e12 points: inf"),
+    (ReportTheme(bottom: some(2e12)), "margin bottom outside 0..1e12 points: 2"),
+  ]:
+    refused(message):
+      discard initReport(PageA6, theme = theme)
   refused("report page width outside"):
     discard initReport(PageSize(width: 1e13, height: 500))
 
@@ -682,3 +704,30 @@ block refusedBehindHeadings:
   r.refuseThirdHeading(r.content)
   r.paragraph("First\nSecond")
   doAssert r.finished == @[@["Major"], @["Minor", "First", "Second"]]
+
+proc refuseByHand(r: var Report, page: var Content, move: bool) =
+  let before = page.bytes
+  page.saved:
+    r.heading("Major", level = 3)
+    r.heading("Minor", level = 3)
+    refused("saved block is still open"):
+      if move:
+        r.moveTo(20)
+      else:
+        discard r.content
+  var empty = Content()
+  empty.saved:
+    discard
+  doAssert page.bytes == before & empty.bytes, "a heading was drawn: " & page.bytes
+
+block refusedByHandBehindHeadings:
+  let theme = ReportTheme(
+    top: some(5.0), bottom: some(5.0), paragraphGap: 0, headingBelow: [10.0, 6, 30]
+  )
+  for move in [false, true]:
+    var r = initReport(PageSize(width: 200, height: 110), theme = theme)
+    r.paragraph("Before")
+    r.refuseByHand(r.content, move)
+    discard r.content
+    let pages = r.finished
+    doAssert pages == @[@["Before", "Major"], @["Minor"]], $pages
