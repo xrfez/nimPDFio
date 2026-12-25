@@ -6,8 +6,8 @@
 ## once more gives. Two rows of each size are held beside the cells, so that the image itself
 ## is never needed whole.
 ##
-## The colours of an image with a soft mask of its own size are averaged by their alpha: a
-## pixel that does not show adds nothing, whatever colour the file gives it. Both planes are
+## The colours of an image with a colour key, or with a soft mask of its own size, are averaged
+## by their alpha: a pixel that does not show adds nothing, whatever colour the file gives it. Both planes are
 ## then halved together. A mask of another size is a plane by itself. Rows that a mask has
 ## no data for are opaque.
 
@@ -38,15 +38,14 @@ type
     ifDecode = "the image's /Decode is too short or no list of numbers, and is not used"
     ifColours = "the image has tints for which its colour space gives no colour"
     ifMask = "the image has a mask, which is not used"
-    ifMaskMended =
-      "the image's soft mask was repaired or approximated, or its data is cut"
+    ifMaskMended = "the image's mask was repaired or approximated, or its data is cut"
     ifMatte =
       "the image's colours are mixed with the /Matte of its soft mask, which stays in them"
 
   ReducedImage* = object
     ## An image of a file, ready to paint. A stencil has only `alpha`, where to paint with the
-    ## current colour. Any other image has `colour`, and `alpha` when a soft mask says how
-    ## opaque it is: from 0, not at all, to 255.
+    ## current colour. Any other image has `colour`, and `alpha` when a soft mask or a
+    ## colour key says how opaque it is: from 0, not at all, to 255.
     colour*: Plane
     alpha*: Plane
       ## Of one channel. A soft mask can have another `fullWidth` and `fullHeight` than
@@ -75,8 +74,8 @@ type
     made: int ## How many rows were made of them so far.
 
   BuilderKind* = enum ## What the rows of a plane belong to.
-    bkOpaque ## An image without a soft mask, or a stencil.
-    bkByAlpha ## An image with a mask of its own size, whose rows come with it.
+    bkOpaque ## An image that nothing is seen through, or a stencil.
+    bkByAlpha ## An image with an alpha of its own size, whose rows come with it.
     bkMask ## A soft mask by itself. Its rows that are not added are opaque.
 
   PlaneBuilder* = object
@@ -128,7 +127,8 @@ func sidesFor*(width, height: int, halvings: Natural): PictureSides =
   PictureSides(across: width.float64 / pixel, down: height.float64 / pixel)
 
 func isByAlpha*(image: ReducedImage): bool =
-  ## Whether the colours are means by their alpha: those of an image with a mask of its size.
+  ## Whether the colours are means by their alpha: those of an image with a mask of its size
+  ## or a colour key.
   image.alpha.bytes.len > 0 and image.alpha.fullWidth == image.colour.fullWidth and
     image.alpha.fullHeight == image.colour.fullHeight
 

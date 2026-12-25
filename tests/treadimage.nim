@@ -25,6 +25,10 @@
 ## `softMaskOfAnotherSize`; as many pixels as one stream may give: `softMaskPastALimit`, as
 ## for the count before unpacking; a colour space that counts by itself, a mask counted for
 ## each image: `softMaskCounts`, the second also `largeMaskUnderMany`.
+## Colour keys, that one is read, what is no key, an odd count, too few numbers, what is no
+## number, the word on one too many and on reals, a reference in it, fractions not cut off, one
+## that hides nothing: `colourKeys`; the word on a masked stencil: `masks`,
+## `colourKeysOfAnySamples`; the soft mask beside it: `softMasks`, `softMasksNotUsed`.
 ## A refused image forgotten whole, its data: `sameImageAgain`, `paletteRefused`; its
 ## colours: `sameImageAgain`; when the count refuses it: `coloursThatDoNotFit`.
 
@@ -468,7 +472,7 @@ func size(width, height: int): string =
   "/Width " & $width & "/Height " & $height
 
 block masks:
-  for entry in ["/Mask 3 0 R", "/Mask[1 1]"]:
+  for entry in ["/Mask 3 0 R", "/Mask 9 0 R", "/Mask/None", "/Mask 7"]:
     let image = read(Gray8 & entry, "\x01", 1, 1, more = [streamObject(Gray8, "\x00")])
     doAssert image.colour.bytes == @[byte 1] and image.alpha == Plane(), entry
     doAssert image.faults == {ifMask}, entry
@@ -483,6 +487,163 @@ block masks:
     isStencil = true,
   )
   doAssert stencil.faults == {ifMask} and stencil.alpha.bytes == @[byte 255, 0]
+
+# Colour keys
+
+func hidden(image: ReducedImage): string =
+  ## A `-` for each pixel that is seen through, a `#` for each that shows whole. An image
+  ## without an alpha is shown as "whole".
+  result = ""
+  if image.alpha == Plane():
+    result = "whole"
+  for alpha in image.alpha.bytes:
+    result.add(
+      case alpha
+      of 0: '-'
+      of 255: '#'
+      else: '?'
+    )
+
+block colourKeys:
+  # What pdftoppm and mutool leave out of four pixels, where they agree.
+  const Pixels = "\1\2\3" & "\xC8\x1E\x28" & "\1\2\4" & "\3\2\1"
+  for (key, shows, faults) in [
+    ("[1 1 2 2 3 3]", "-###", {}),
+    ("[0 3 0 3 0 4]", "-#--", {}),
+    ("[-5 1 2 300 3 3]", "-###", {}),
+    # Too few, an odd count, none, and what is no number.
+    ("[1 1 2 2]", "whole", {ifMask}),
+    ("[1 1 2 2 3]", "whole", {ifMask}),
+    ("[1 1 2 2 3 3 4]", "whole", {ifMask}),
+    ("[]", "whole", {ifMask}),
+    ("[/One 1 2 2 3 3]", "whole", {ifMask}),
+    ("[1 1 2 2 3 (3)]", "whole", {ifMask}),
+    ("[1 1 2 2 3 9 0 R]", "whole", {ifMask}),
+    # Too many: the first count.
+    ("[1 1 2 2 3 3 200 200]", "-###", {ifMaskMended}),
+    ("[1 1 2 2 3 3 /Two 9]", "-###", {ifMaskMended}),
+    # Least over greatest and beyond the samples: nothing is hidden, nor is it told.
+    ("[1 1 2 2 3 2]", "whole", {}),
+    ("[300 400 2 2 3 3]", "whole", {}),
+    ("[-9 -1 2 2 3 3]", "whole", {}),
+    # Reals.
+    ("[1.0 1.0 2.0 2.0 3.0 3.0]", "-###", {ifMaskMended}),
+    ("[1 1 2 2 3.0 3]", "-###", {ifMaskMended}),
+    ("[.5 1.5 1.5 2.5 2.5 3.5]", "-###", {ifMaskMended}),
+    ("[1.2 1.8 2 2 3 3]", "whole", {ifMaskMended}),
+    ("[1 1" & repeat('9', 40) & " 2 2 3 3]", "-###", {ifMaskMended}),
+    # References, one of them to the array itself.
+    ("[3 0 R 1 2 2 3 3]", "-###", {}),
+    ("4 0 R", "-###", {}),
+  ]:
+    for decode in ["", "/Decode[1 0 1 0 1 0]"]:
+      let
+        image = read(
+          Rgb8 & decode & "/Mask " & key,
+          Pixels,
+          4,
+          1,
+          more = ["1", "[3 0 R 1 2 2 3 3]"],
+        )
+        plain = read(Rgb8 & decode, Pixels, 4, 1)
+      doAssert image.hidden == shows, key & decode & ": " & image.hidden
+      doAssert image.faults == faults, key & decode & ": " & $image.faults
+      doAssert image.colour == plain.colour, "the colours stay as they are"
+  # A fraction is no smaller number: 0 lies outside .5 to 1.5, and 2 as well.
+  doAssert read(Gray8 & "/Mask[.5 1.5]", "\0\1\2\3", 4, 1).hidden == "#-##"
+  # Halved, the ground is nowhere in the cells. Where all is hidden they are black.
+  let half = read(Rgb8 & "/Mask[1 1 2 2 3 3]", Pixels, 4, 1, 1)
+  doAssert half.alpha.bytes == @[byte 128, 255]
+  doAssert half.colour.bytes == @[byte 200, 30, 40, 2, 2, 2]
+  let none = read(Gray8 & "/Mask[7 9]", "\7\x08\x09\7", 2, 2, 1)
+  doAssert none.alpha.bytes == @[byte 0] and none.colour.bytes == @[byte 0]
+  # An image whose data is cut has no alpha below it either.
+  let short = read(Gray8 & "/Mask[1 1]", "\1\2\3\1", 2, 3)
+  doAssert short.hidden == "-##-" and short.rows == 2 and short.faults == {ifSamples}
+  # A key takes nothing of the limit.
+  var r = openPdf(imageFile(Rgb8 & "/Mask[1 1 2 2 3 3]", Pixels))
+  var count = ImageCount()
+  discard r.readImage(DrawImage(id: Image, width: 4, height: 1), 0, count)
+  doAssert count.bytes == Pixels.len
+  # One that cannot be read within a limit leaves the image whole.
+  let long = "[" & "1 ".repeat(1000) & "]"
+  for (limit, shows, faults) in [
+    (500, "whole", {ifMask}), (5000, "-###", {ifMaskMended})
+  ]:
+    let image = read(
+      Rgb8 & "/Mask 3 0 R",
+      "\1\1\1\2\2\2\3\3\3\4\4\4",
+      4,
+      1,
+      more = [long],
+      limits = PdfLimits(maxResourceValues: limit),
+    )
+    doAssert image.hidden == shows and image.faults == faults, $limit
+
+block colourKeysOfAnySamples:
+  for (entries, data, width, shows) in [
+    ("/ColorSpace/DeviceGray/BitsPerComponent 1/Mask[1 1]", "\x50", 4, "#-#-"),
+    ("/ColorSpace/DeviceGray/BitsPerComponent 4/Mask[5 6]", "\x56\x74", 4, "--##"),
+    (Gray8 & "/Mask[86 255]", "\x55\x56\xFF\0", 4, "#--#"),
+    (
+      "/ColorSpace/DeviceCMYK/BitsPerComponent 8/Mask[1 1 2 2 3 3 4 4]",
+      "\1\2\3\4" & "\1\2\3\5" & "\0\2\3\4",
+      3,
+      "-##",
+    ),
+    # All 16 bits count: pdftoppm takes no key here, mutool the upper 8 alone.
+    (
+      "/ColorSpace/DeviceGray/BitsPerComponent 16/Mask[258 258]", "\1\2\1\3\2\2\1\2", 4,
+      "-##-",
+    ),
+    # The index, also one past the table.
+    (
+      "/ColorSpace[/Indexed/DeviceRGB 1<000000FFFFFF>]/BitsPerComponent 8/Mask[1 1]",
+      "\0\1\5\0", 4, "#-##",
+    ),
+    (
+      "/ColorSpace[/Indexed/DeviceRGB 1<000000FFFFFF>]/BitsPerComponent 8/Mask[5 5]",
+      "\0\1\5\0", 4, "##-#",
+    ),
+  ]:
+    let image = read(entries, data, width, 1)
+    doAssert image.hidden == shows and ifMask notin image.faults, entries
+  # A stencil with a key stays as it is, and that is told.
+  let stencil = read("/Mask[0 0]", "\x50", 4, 1, isStencil = true)
+  doAssert stencil.alpha.bytes == @[byte 255, 0, 255, 0] and stencil.faults == {ifMask}
+
+block colourKeysOfJpegs:
+  # The decoded samples, before any change of colour space and before /Decode, as pdftoppm and
+  # mutool take them.
+  for (name, space, width, height, key) in [
+    ("grey_64x48_rst3", "DeviceGray", 64, 48, @[63, 187]),
+    ("cmyk_32x24_q90", "DeviceCMYK", 32, 24, @[62, 184, 62, 185, 38, 136, 85, 231]),
+  ]:
+    let
+      samples = bytes(readFile(Jpegs / name & ".stored"))
+      channels = key.len div 2
+    var alpha: seq[byte] = @[]
+    for first in countup(0, samples.high, channels):
+      var isHidden = true
+      for i in 0 ..< channels:
+        isHidden = isHidden and int(samples[first + i]) in key[2 * i] .. key[2 * i + 1]
+      alpha.add(if isHidden: 0 else: 255)
+    doAssert 0'u8 in alpha and 255'u8 in alpha
+    for decode in ["", "/Decode[" & "1 0 ".repeat(channels) & "]"]:
+      let entries =
+        "/ColorSpace/" & space & "/BitsPerComponent 8/Filter/DCTDecode" & decode
+      let plain = read(entries, readFile(Jpegs / name & ".jpg"), width, height)
+      for halvings in [0, 1, 3]:
+        let image = read(
+          entries & "/Mask[" & key.join(" ") & "]",
+          readFile(Jpegs / name & ".jpg"),
+          width,
+          height,
+          halvings,
+        )
+        doAssert image.alpha.bytes == alpha.slowMeans(width, 1, halvings), name
+        doAssert image.colour.bytes ==
+          plain.colour.bytes.slowMeans(alpha, width, plain.colour.channels, halvings)
 
 block softMasks:
   # Of the size of the image, 12 by 9: each depth, /Decode, packed or not, and a JPEG.

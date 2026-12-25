@@ -128,7 +128,7 @@ for item in page.items:
 - `alpha` of the item is the opacity for the whole image. The masks of the image itself,
   `/SMask` and `/Mask` in its dictionary, are not in the list, and no note tells of them.
   The `alpha` given to `addImage` is such a mask, an `/SMask`.
-  [`picture`](#the-page-as-a-picture) reads and applies that kind.
+  [`picture`](#the-page-as-a-picture) reads and applies that kind, and an array under `/Mask`.
 - `isSmooth` means that the file asks for smooth steps between the pixels when the image is
   enlarged.
 - An image whose matrix has no inverse, such as one without any width on the page, is left
@@ -188,11 +188,16 @@ for source in page.sources:
   is 0, and whole where it is 255. A colour that the mask hides does not show in the edge
   either. The mask can have another size than the image, and is halved by its own. Rows that
   it has no data for are opaque.
+- A colour key, an array under `/Mask`, names the samples that are seen through, such as
+  `[1 1 2 2 3 3]` for the colour (1, 2, 3). They are compared as the file holds them, before
+  `/Decode` and before the image is halved, and the colour left out does not show in the edge.
 - Images turned by a quarter and mirrored ones are painted. Those at another angle, skewed
   ones and stencils are not yet, and `skipped[dkImage]` counts them, as it does an image that
   was refused or not loaded.
 - An image is painted whole and has the fault `ifMask` when its soft mask cannot be used, such
-  as one in colour, and when it has the other kind of mask, under `/Mask`. With `ifMatte` its
+  as one in colour, or its colour key, such as one with too few numbers, and when it has a
+  stencil mask, a stream under `/Mask`. A key with numbers too many or with fractions is used
+  and has the fault `ifMaskMended`. With `ifMatte` its
   colours are mixed with another one, the `/Matte` of the mask, and are shown so.
 - `picture` without `images` paints the rest of the page and counts all images as skipped.
 

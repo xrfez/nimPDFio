@@ -1,5 +1,6 @@
 ## Reads an image XObject of a file as gray or RGB, halved as often as a view of it needs,
-## and with it its soft mask, the image of grays that `/SMask` names.
+## and with it what of it is seen through: its soft mask, the image of grays that `/SMask`
+## names, or the colour key, the range of samples that `/Mask` holds.
 
 import std/[math, options, tables]
 import ../[filters, limits, objects, reader]
@@ -21,6 +22,9 @@ type
   Colours = object ## How the samples of an image become colours.
     space: ColorSpace
     decode: seq[float64] ## As `decodeImage` and `decodeStencil` take it.
+    key: seq[float64]
+      ## The samples that are seen through, as `decodeImage` takes them. Empty when it would
+      ## leave out none.
     isStencil: bool
 
   Samples = object ## What a file holds for an image, unpacked but not converted.
@@ -207,30 +211,32 @@ iterator bands(samples: Samples): tuple[top, rows: int] =
   for top in countup(0, rows - 1, size):
     yield (top, min(size, rows - top))
 
-proc pixels(samples: var Samples, top, rows: int): seq[byte] =
-  ## The colours of some rows, or the coverage by a stencil.
+proc converted(samples: var Samples, top, rows: int): DecodedImage =
+  ## The colours of some rows, and what a colour key leaves of them, or the coverage by a
+  ## stencil.
   let band = samples.band(top, rows)
-  var decoded =
+  result =
     if samples.colours.isStencil:
       decodeStencil(band, samples.colours.decode, high(int))
     else:
-      decodeImage(band, samples.colours.space, samples.colours.decode, [], high(int))
-  if imDecode in decoded.mends:
+      decodeImage(
+        band,
+        samples.colours.space,
+        samples.colours.decode,
+        samples.colours.key,
+        high(int),
+      )
+  if imDecode in result.mends:
     samples.faults.incl ifDecode
-  if imColors in decoded.mends:
+  if imColors in result.mends:
     samples.faults.incl ifColours
-  result =
-    if samples.colours.isStencil:
-      move(decoded.alpha)
-    else:
-      move(decoded.pixels)
 
 proc alphaRows(mask: var Samples, top, rows: int): seq[byte] =
   ## Some rows of a mask that has the size of its image. Where its data ends they are opaque.
   let there = clamp(mask.layout.decodedRows - top, 0, rows)
   result =
     if there > 0:
-      mask.pixels(top, there)
+      mask.converted(top, there).pixels
     else:
       @[]
   let first = result.len
@@ -253,14 +259,16 @@ proc reduce(
     limits: PdfLimits,
 ) =
   ## Converts and halves the rows that are there, a band at a time. A mask of the same size
-  ## goes with them. One without rows is none.
+  ## goes with them, and so does what a colour key says of each pixel. A mask without rows
+  ## is none.
   let
     (width, height) = (samples.layout.width, samples.layout.height)
     rows = samples.layout.decodedRows
     channels = samples.channels
     times = samples.halvingsOf(sides)
+    hasKey = samples.colours.key.len > 0
     kind =
-      if mask.layout.decodedRows > 0 and mask.hasSizeOf(samples):
+      if hasKey or (mask.layout.decodedRows > 0 and mask.hasSizeOf(samples)):
         bkByAlpha
       else:
         bkOpaque
@@ -271,10 +279,15 @@ proc reduce(
   image.rows = rows
   var builder = initPlaneBuilder(width, height, rows, channels, times, kind)
   for top, size in samples.bands:
-    if kind == bkByAlpha:
-      builder.add(samples.pixels(top, size), mask.alphaRows(top, size))
+    let band = samples.converted(top, size)
+    if samples.colours.isStencil:
+      builder.add band.alpha
+    elif hasKey:
+      builder.add(band.pixels, band.alpha)
+    elif kind == bkByAlpha:
+      builder.add(band.pixels, mask.alphaRows(top, size))
     else:
-      builder.add samples.pixels(top, size)
+      builder.add band.pixels
   if samples.colours.isStencil:
     image.alpha = builder.finish()
   elif kind == bkByAlpha:
@@ -293,7 +306,7 @@ proc reduceAlone(mask: var Samples, sides: PictureSides): Plane =
     bkMask,
   )
   for top, size in mask.bands:
-    builder.add mask.pixels(top, size)
+    builder.add mask.converted(top, size).pixels
   result = builder.finish()
 
 # The two ways that samples are stored
@@ -414,7 +427,42 @@ proc readSamples(
   if result.layout.decodedRows < result.layout.height or result.layout.status != dsWhole:
     result.faults.incl ifSamples
 
-# Soft masks
+# What is seen through
+
+proc readColourKey(
+    res: Resources, r: var PdfReader, entry: PdfObject, samples: var Samples
+) =
+  ## Takes the colour key from what `/Mask` leads to: the lowest and the highest sample of each
+  ## component that is seen through. Raises a `PdfError` for what is no key, such as a
+  ## stencil mask. One that no sample can meet hides nothing.
+  let
+    numbers = res.follow(r, entry)
+    needed = 2 * samples.layout.components
+    highest = float64((1 shl samples.layout.bitsPerComponent) - 1)
+  if numbers.kind != pkArray or numbers.arrayVal.len < needed or
+      numbers.arrayVal.len mod 2 == 1:
+    raise imageError("no colour key")
+  var
+    key: seq[float64] = @[]
+    isMended = numbers.arrayVal.len > needed
+    hidesNothing = false
+  for i in countup(0, needed - 1, 2):
+    let
+      least = res.follow(r, numbers.arrayVal[i])
+      greatest = res.follow(r, numbers.arrayVal[i + 1])
+    if least.number.isNone or greatest.number.isNone:
+      raise imageError("a colour key that is no list of numbers")
+    isMended = isMended or pkReal in {least.kind, greatest.kind}
+    let
+      # The whole numbers from the one to the other: `decodeImage` would cut fractions off.
+      low = clamp(least.number.get.ceil, 0.0, highest + 1)
+      high = clamp(greatest.number.get.floor, -1.0, highest)
+    hidesNothing = hidesNothing or low > high
+    key.add [low, high]
+  if not hidesNothing:
+    samples.colours.key = move(key)
+  if isMended:
+    samples.faults.incl ifMaskMended
 
 proc readSoftMask(
     r: var PdfReader,
@@ -485,14 +533,20 @@ proc read(
     samples = res.readSamples(r, image, dict, owner, count)
     mask = Samples()
   result = ReducedImage()
-  let softMask = dict.getOrDefault("SMask")
-  if softMask.kind != pkNull and not image.isStencil:
+  let
+    softMask = dict.getOrDefault("SMask")
+    other = dict.getOrDefault("Mask")
+    isMasked = softMask.kind != pkNull or other.kind != pkNull
+  if isMasked and image.isStencil:
+    result.faults.incl ifMask
+  elif isMasked:
     try:
-      mask = r.readSoftMask(softMask, image.id, samples, count)
+      if softMask.kind != pkNull:
+        mask = r.readSoftMask(softMask, image.id, samples, count)
+      else:
+        res.readColourKey(r, other, samples)
     except PdfError:
       result.faults.incl ifMask
-  elif softMask.kind != pkNull or dict.getOrDefault("Mask").kind != pkNull:
-    result.faults.incl ifMask
   let sides = asked.sidesOf(samples.layout)
   result.reduce(samples, mask, sides, r.limits)
   if mask.layout.decodedRows > 0 and not mask.hasSizeOf(samples):
@@ -517,9 +571,17 @@ proc readImage*(
   ## nothing, the image itself, a mask that is not gray, that cannot be read or that passes a
   ## limit. Rows that a mask has no data for are opaque, and its other faults are worked
   ## around as those of an image are: `ifMaskMended` tells of both. A mask's own mask is not
-  ## looked at. `/Matte` is not taken out of the colours yet, `ifMatte`. Stencil masks and
-  ## colour keys, under `/Mask`, are not read yet, also `ifMask`; beside `/SMask` they do not
-  ## count.
+  ## looked at. `/Matte` is not taken out of the colours yet, `ifMatte`.
+  ##
+  ## A colour key, an array under `/Mask`, gives an alpha as well, of the size of the image: 0
+  ## where every sample of a pixel lies in the range of its component, 255 elsewhere. The
+  ## samples are those of the file, before `/Decode` and before any halving, all 16 bits of
+  ## them; those of a JPEG as they are decoded. Of an Indexed space it is the index. A key
+  ## that no sample can meet hides nothing, and the image then has no alpha. One with
+  ## numbers too many, or with reals, which are taken as they are, has the fault
+  ## `ifMaskMended`; one with too few, an odd count, or anything else in it is not used:
+  ## `ifMask`. So is a stencil mask, a stream under `/Mask`, which is not read yet. Beside
+  ## `/SMask`, used or not, `/Mask` does not count.
   ##
   ## The unpacked image and its unpacked mask are held once during the call, beside the
   ## packed data and the cells; one that a predictor packed is held twice, and a JPEG takes

@@ -5,7 +5,7 @@
 ## are taken off, so that a tile is always equal to its part of the whole picture.
 ##
 ## A row of the image is worked out as premultiplied RGBA before it is laid over the picture.
-## Where its soft mask is 255 all over, the bytes are those of the image without a mask.
+## Where its alpha is 255 all over, the bytes are those of the image without a mask.
 import ../geometry, ../paint/planes
 import ./[composite, coverage, curves]
 
@@ -101,7 +101,7 @@ func take(side: var Side, isOpaque: bool) =
 
 func lay*(image: ReducedImage, place, toPixels: Matrix, alpha: float64): ImageLay =
   ## Finds the pixels of an image that has colours. `place` puts the unit square on the page.
-  ## With a soft mask an image is never opaque, whatever the mask holds.
+  ## With a soft mask or a colour key an image is never opaque, whatever that leaves out.
   let
     plane = image.colour
     corner = toPixels.linear(Vec(x: place[4], y: place[5])) # The lower left one.
