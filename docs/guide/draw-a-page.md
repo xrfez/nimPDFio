@@ -422,6 +422,14 @@ leaves open ends with it, and a `Q` in it cannot undo a `q` of the page.
   is drawn without its clip, and one with an unusable `/Matrix` or `/Resources` as if it
   had none. `dfDamage` counts each time it is drawn.
 - A form is read and unpacked once for a page, however often it is drawn.
+- A form with `/S /Transparency` under `/Group` is a transparency group: its parts are put
+  together first, and the result is laid over the page with one opacity. Its parts stand
+  between a `dkGroupBegin` and a `dkGroupEnd`. `alpha`, `clip` and `vis` of the first are
+  those of the finished group, and `groups[item.data]` tells how many items lie between and
+  whether the group is isolated. The clips of its parts start at `WholePage` again. The
+  opacity in force at the `Do` is that of the group, and its content starts opaque.
+- A group that is opaque and not isolated looks like its parts drawn one by one. It gives
+  its parts alone, whose clips go on from the one in force.
 
 ## Layers
 
@@ -533,7 +541,7 @@ count.
 | `dfForm` | Each form that would draw itself, directly or through others | Left out there. |
 | `dfShading` | Each one painted | Left out. |
 | `dfPattern` | Each path or text painted with one | The area or line with the pattern is left out. A text stays, with a `paint` or a `stroke` of -1. |
-| `dfGroup` | Each transparency group drawn | Its parts are drawn one by one, like those of any form. |
+| `dfGroup` | Each drawing of a form whose `/Group` is damaged or asks for knockout (`/K true`), and once such a `/Group` of the page | What asks for knockout is listed without it. A `/Group` without `/S /Transparency` counts as none, and an `/I` or `/K` that is neither true nor false as false. |
 | `dfLayer` | Each part, form or image marked with `/OC` that names no layer among those passed | It always shows, or as the marks around it say. |
 | `dfBlendMode`, `dfSoftMask` | Each time one is set | What follows is drawn without it. |
 | `dfColourSpace` | Each time one is set that is no device space | One component is read as grey, three as RGB and four as CMYK. Any other number gives black. A tint of 1 is therefore white. |

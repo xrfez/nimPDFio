@@ -11,13 +11,18 @@
 ## faultyEntries: each entry of the wrong kind
 ## drawsItself: the form that is running
 ## unreadableForm: the content that cannot be unpacked
-## groups: a group told, and only one with its /S
+## groups: the group in the list with its opacity, only one with its /S, and the state in it
+## groupsTold: each entry of the wrong kind, a flag that is no boolean, knockout, and the
+## same of the page
+## groupsAndLayers: a rule that equals the one around it, which `combined` joined with
+## itself, and the rule that a group begins with
+## groupsInGroups: a group ended with the form, and the 65th form within the others
 ## limits: each limit, the budget that all resources share, and that a passed limit is no
 ## unreadable form
 ## drawsItself, readOnce: a form read once for all its uses
 
 import std/[assertions, sequtils, strformat, strutils]
-import nimPDFio/[limits, reader]
+import nimPDFio/[geometry, limits, reader]
 import nimPDFio/doc/[layers, pages]
 import nimPDFio/draw/[interpret, list]
 import ./fuzz/fdrawpage
@@ -324,15 +329,143 @@ block unreadableForm:
 block formOfALayer:
   page("/F0 Do", [form(Line, Whole & "/OC 4 0 R")]).check([Drawn], "1 layers")
 
+func group(content: string, more = "", entries = Whole): string =
+  ## A form that is a transparency group.
+  form(content, entries & "/Group<</S/Transparency" & more & ">>")
+
+const Half = "/ExtGState<</Half<</ca .5/CA .25>>/Clear<</ca 0>>>>"
+
 block groups:
-  const Entries = Whole & "/Group<</S/Transparency>>"
-  page("/F0 Do /F0 Do", [form(Line, Entries)]).check(
-    [Drawn, Drawn], "2 transparency groups"
+  # One that changes nothing is left out.
+  page("/F0 Do /F0 Do", [group(Line)]).check([Drawn, Drawn])
+  page("/F0 Do", [group(Line, "/I true")]).check(["isolated group", Drawn, "end"])
+  # The opacity in force counts for the group, and what is in it starts without.
+  page("/Half gs /F0 Do " & Line, [group(Line & " 0 0 1 1 re f")], more = Half).check(
+    [
+      "group at 0.5", Drawn, "fill 0,0,0: 0 0 m 1 0 l 1 1 l 0 1 l h", "end",
+      "stroke 0,0,0 at 0.25: 0 0 m 1 1 l",
+    ]
   )
-  page(
-    "/F0 Do /F1 Do", [form(Line, Whole & "/Group<<>>"), form(Line, Whole & "/Group 7")]
+  # Also in one that is left out, whose own opacity is that of areas.
+  page("/Line gs /F0 Do", [group(Line)], more = "/ExtGState<</Line<</CA .5>>>>").check(
+    [Drawn]
   )
-    .check([Drawn, Drawn])
+  # A form that is no group hands its opacity on.
+  page("/Half gs /F0 Do", [form(Line)], more = Half).check(
+    ["stroke 0,0,0 at 0.25: 0 0 m 1 1 l"]
+  )
+  page("/Clear gs /F0 Do", [group("")], more = Half).check(["group at 0", "end"])
+
+  # The clip around a group cuts the group, and one in it, such as its box, its parts.
+  let
+    d = page(
+      "0 0 9 9 re W n /Half gs /F0 Do",
+      [group("0 0 m 99 99 l S", entries = "/BBox[2 2 50 50]")],
+      more = Half,
+    )
+    parts = d.list.items
+  d.check(["group at 0.5", "stroke 0,0,0: 0 0 m 99 99 l", "end"])
+  doAssert d.clip(0) == "0 0 9 9" and d.clip(1) == "2 2 50 50", d.clip(1)
+  doAssert parts[0].box == parts[1].box and parts[0].box.x1 == 9
+
+block groupsTold:
+  proc told(group: string, items: openArray[string], notes: string) =
+    page("/F0 Do /F0 Do", [form(Line, Whole & "/Group" & group), "null", "10 0 R"])
+      .check(items, notes)
+
+  for odd in [
+    "<<>>", "<</S/Foo/I true>>", " 7", "/Transparency", " 99 0 R", " 10 0 R",
+    "<</S 99 0 R>>",
+  ]:
+    odd.told([Drawn, Drawn], "2 transparency groups")
+  " null".told([Drawn, Drawn], "")
+  "<</S/Transparency/I null/K false>>".told([Drawn, Drawn], "")
+  "<</S/Transparency/I 1>>".told([Drawn, Drawn], "2 transparency groups")
+  "<</S/Transparency/K/true>>".told([Drawn, Drawn], "2 transparency groups")
+  # The list has no knockout.
+  "<</S/Transparency/K true>>".told([Drawn, Drawn], "2 transparency groups")
+  let d = page("/F0 Do", [group(Line, "/I true/K true")])
+  d.check(["isolated group", Drawn, "end"], "1 transparency groups")
+  doAssert not d.list.groups[0].knockout
+
+  # The page can be a group, too. A list starts on nothing, as an isolated one does.
+  for (group, notes) in [
+    ("", ""),
+    ("<</S/Transparency/I true/CS/DeviceRGB>>", ""),
+    ("<</S/Transparency/K true>>", "1 transparency groups"),
+    ("<</K true>>", "1 transparency groups"),
+    ("<</S/Foo>>", "1 transparency groups"),
+    (" 7", "1 transparency groups"),
+    (" 99 0 R", "1 transparency groups"),
+  ]:
+    let
+      file = pageFile([Line])
+      entry =
+        if group == "":
+          ""
+        else:
+          "/Group" & group
+      grouped = file.replace("/Type/Page/Parent", "/Type/Page" & entry & "/Parent")
+    var r = openPdf(grouped)
+    r.drawList(r.page(r.readPages, 0)).check([Drawn], notes)
+
+block groupsAndLayers:
+  # Objects 11 and 12 are the layers.
+  const
+    Marks = "/Properties<</A 11 0 R/B 12 0 R>>"
+    Marked = "/OC /B BDC 0 0 m 1 1 l S EMC " & Line
+  proc drawn(content, inner: string, more = Half & Marks): DrawList =
+    let file = pageFile(
+      [content],
+      names(2, more),
+      [
+        group(Marked, inner, Whole & "/OC 11 0 R"), "null", "null",
+        "<</Type/OCG/Name(a)>>", "<</Type/OCG/Name(b)>>",
+      ],
+      "/OCProperties<</OCGs[11 0 R 12 0 R]/D<<>>>>",
+    )
+    var r = openPdf(file)
+    let pages = r.readPages
+    result = r.drawList(r.page(pages, 0), r.layers(pages, [0])).list
+
+  func showing(list: DrawList, on: openArray[bool]): int =
+    ## How many items a choice of the layers shows, markers aside.
+    let shown = list.shown(on)
+    for item in list.pick(shown, Box(x1: 100, y1: 100)):
+      if item.kind == dkStroke:
+        inc result
+
+  for (content, inner) in [
+    ("/F0 Do", ""), ("/F0 Do", "/I true"), ("/Half gs /F0 Do", "")
+  ]:
+    let list = drawn(content, inner)
+    doAssert list.showing([true, true]) == 2
+    doAssert list.showing([true, false]) == 1
+    doAssert list.showing([false, true]) == 0,
+      "a hidden group takes a shown layer along"
+    for rule in list.rules:
+      if rule.op == voAll:
+        doAssert rule.count == 2 and
+          list.ruleArgs[rule.first] != list.ruleArgs[rule.first + 1],
+          "a rule joined with itself"
+
+block groupsInGroups:
+  proc nested(count: int): PageDrawing =
+    var chain: seq[string] = @[]
+    for i in 1 .. count:
+      chain.add group(
+        if i < count:
+          &"/Half gs /F{i} Do"
+        else:
+          Line
+      )
+    result = page("/F0 Do", chain, more = Half)
+
+  let d = nested(64)
+  doAssert d.list.groups.len == 63 and d.list.items.len == 2 * 63 + 1
+  doAssert d.list.groups[0].inside == 2 * 62 + 1 and d.told == ""
+  limited("maxFormDepth"):
+    discard nested(65)
 
 block limits:
   var chain: seq[string] = @[]

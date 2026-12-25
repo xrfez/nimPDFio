@@ -343,7 +343,7 @@ proc addPart*(b: var DrawBuilder, items: openArray[DrawItem]): Part =
   result = Part(first: first, count: items.len.int32)
 
 proc combined(b: var DrawBuilder, outer, inner: VisId): VisId =
-  if outer == Always:
+  if outer == Always or outer == inner:
     result = inner
   else:
     let key = (outer.int32, inner.int32)

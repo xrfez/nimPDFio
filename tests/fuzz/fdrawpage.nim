@@ -91,16 +91,26 @@ func text*(list: DrawList, id: PathId): string =
   result = result.strip
 
 func text*(d: PageDrawing): seq[string] =
-  ## Each fill and stroke as kind, colour, opacity when it is not 1, and path.
+  ## Each fill and stroke as kind, colour, opacity when it is not 1, and path. A group
+  ## begins as `group` or `isolated group`, with its opacity, and ends as `end`.
   for item in d.list.items:
-    let c = d.list.paints[item.paint].rgb
-    var line = if item.kind == dkFill: "fill" else: "stroke"
-    if item.evenOdd:
-      line.add "*"
-    line.add &" {c[0]},{c[1]},{c[2]}"
+    var line = ""
+    case item.kind
+    of dkGroupBegin:
+      line = if d.list.groups[item.data].isolated: "isolated group" else: "group"
+    of dkGroupEnd:
+      line = "end"
+    else:
+      let c = d.list.paints[item.paint].rgb
+      line = if item.kind == dkFill: "fill" else: "stroke"
+      if item.evenOdd:
+        line.add "*"
+      line.add &" {c[0]},{c[1]},{c[2]}"
     if item.alpha != 1:
       line.add &" at {item.alpha:g}"
-    result.add line & ": " & d.list.text(PathId(item.data))
+    if item.kind in {dkFill, dkStroke}:
+      line.add ": " & d.list.text(PathId(item.data))
+    result.add line
 
 template limited*(name: string, body: untyped) =
   ## Checks that `body` ends at the limit with this name.
@@ -175,10 +185,28 @@ proc checkRun(list: DrawList, item: DrawItem) =
       doAssert not item.box.isEmpty and
         placed.intersection(item.box.grown(slack)) == placed, $placed & $item.box
 
+proc checkGroup(list: DrawList, begin: int, open: var seq[int]) =
+  ## Checks the item at `begin`, which starts a group. `open` holds the ends of those around.
+  let
+    item = list.items[begin]
+    stop = begin + list.groups[item.data].inside.int + 1
+  doAssert item.data in 0 ..< list.groups.len and item.blend == bmNormal
+  doAssert stop < list.items.len and (open.len == 0 or stop < open[^1])
+  doAssert list.items[stop].kind == dkGroupEnd and list.items[stop].data == item.data
+  for i in begin + 1 ..< stop:
+    doAssert item.box.union(list.items[i].box) == item.box,
+      "a part lies beside its group"
+  open.add stop
+
 proc checkDrawing(d: PageDrawing) =
   ## Every index must lead somewhere, and every number must be usable.
-  for item in d.list.items:
+  var open: seq[int] = @[] # Where the groups around an item end.
+  for i, item in d.list.items:
     case item.kind
+    of dkGroupBegin:
+      d.list.checkGroup(i, open)
+    of dkGroupEnd:
+      doAssert open.pop() == i, "groups end in turn"
     of dkGlyphs:
       d.list.checkRun(item)
     of dkImage:
@@ -200,11 +228,13 @@ proc checkDrawing(d: PageDrawing) =
     doAssert item.clip.int in 0 ..< d.list.clips.len
     doAssert item.vis.int in 0 ..< d.list.rules.len
     doAssert item.alpha in 0'f32 .. 1'f32
-    if item.kind notin {dkGlyphs, dkImage} or item.paint != -1:
+    if item.kind in {dkFill, dkStroke} or
+        (item.kind in {dkGlyphs, dkImage} and item.paint != -1):
       doAssert d.list.paints[item.paint].kind == pkColour
     if item.kind == dkStroke:
       let style = d.list.styles[item.style]
       doAssert style.width >= 0 and style.cap <= 2 and style.join <= 2
+  doAssert open.len == 0
   for i, style in d.list.styles:
     for other in d.list.styles.toOpenArray(max(0, i - 5), i - 1):
       doAssert style != other or style.dashCount > 0, "a style is stored twice"

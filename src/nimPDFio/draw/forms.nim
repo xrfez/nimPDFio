@@ -8,6 +8,11 @@ import ./[resources, scan]
 from ../doc/pages import PdfBox
 
 type
+  GroupEntry* = object ## What the `/Group` of a form or a page asks for.
+    isGroup*: bool ## Of transparency. Otherwise the rest but `faulty` is false.
+    isolated*, knockout*: bool
+    faulty*: bool ## The entry or one of its flags is of the wrong kind.
+
   Form* = ref object ## Content that `Do` draws as a part of a page.
     matrix*: Matrix
     box*: Option[PdfBox] ## The clip, in the units of the content.
@@ -16,7 +21,7 @@ type
       ## drawing, and are not kept here.
     content*: ContentScanner
     mark*: LayerMark ## Its value is null for a form that belongs to no layer.
-    grouped*: bool ## It is a transparency group.
+    group*: GroupEntry
     faulty*: bool ## An entry was left out because it is missing or of the wrong kind.
     readable*: bool ## Otherwise `content` is empty.
     running*: bool ## Set by the caller while it draws this form.
@@ -92,11 +97,23 @@ proc readResources(
     elif found.value.kind != pkNull:
       form.faulty = true
 
-proc readGroup(forms: Forms, r: var PdfReader, form: Form, dict: PdfDict) =
-  let group = forms.budget.find(r, dict.getOrDefault("Group")).value
-  if group.kind == pkDict:
-    let kind = forms.budget.find(r, group.dictVal.getOrDefault("S")).value
-    form.grouped = kind.kind == pkName and string(kind.nameVal) == "Transparency"
+proc readGroup*(budget: ValueBudget, r: var PdfReader, dict: PdfDict): GroupEntry =
+  ## Reads the `/Group` of a form or a page. A flag that is no boolean is false.
+  result = GroupEntry()
+  let entry = dict.getOrDefault("Group")
+  if entry.kind != pkNull:
+    let group = budget.find(r, entry).value
+    if group.kind == pkDict:
+      let kind = budget.find(r, group.dictVal.getOrDefault("S")).value
+      result.isGroup = kind.kind == pkName and string(kind.nameVal) == "Transparency"
+    result.faulty = not result.isGroup
+    if result.isGroup:
+      let
+        isolated = budget.find(r, group.dictVal.getOrDefault("I")).value
+        knockout = budget.find(r, group.dictVal.getOrDefault("K")).value
+      result.isolated = isolated.kind == pkBool and isolated.boolVal
+      result.knockout = knockout.kind == pkBool and knockout.boolVal
+      result.faulty = {isolated.kind, knockout.kind} - {pkNull, pkBool} != {}
 
 proc readContent(r: var PdfReader, form: Form, id: PdfRef) =
   try:
@@ -120,6 +137,6 @@ proc form*(forms: var Forms, r: var PdfReader, id: PdfRef): Form =
       forms.readMatrix(r, result, found.streamDict)
       forms.readBox(r, result, found.streamDict)
       forms.readResources(r, result, found.streamDict, id)
-      forms.readGroup(r, result, found.streamDict)
+      result.group = forms.budget.readGroup(r, found.streamDict)
       r.readContent(result, id)
     forms.known[id] = result

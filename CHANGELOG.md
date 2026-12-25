@@ -13,6 +13,13 @@
 - `breakable` marks where a web address, a file path or an e-mail address may wrap in a
   report, without a sign more in what is printed or copied.
 
+### Drawing a page
+
+- The list of `drawList` has the transparency groups of a page: the parts of one stand
+  between a `dkGroupBegin` and a `dkGroupEnd` item, which has the opacity. A program that
+  paints the list by itself and passes over these two shows such parts too strongly. The
+  note `dfGroup` counts only the groups that are damaged or ask for knockout.
+
 ## 0.2.0
 
 ### Changed
