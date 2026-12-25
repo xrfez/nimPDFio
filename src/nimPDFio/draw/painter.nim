@@ -681,6 +681,20 @@ proc endForm*(p: var Painter, floor: int) =
   p.floor = floor
   discard p.restore()
 
+proc beginGroup*(p: var Painter, isolated: bool) =
+  ## Starts a transparency group with the opacity, clip and visibility in force. The state
+  ## has to be saved before. Its content starts opaque, as the opacity counts for the
+  ## finished group.
+  p.state.clip = p.builder.beginGroup(
+    p.state.clip, p.marks.current, p.state.fillAlpha, isolated = isolated
+  )
+  p.state.fillAlpha = 1
+  p.state.strokeAlpha = 1
+
+proc endGroup*(p: var Painter) =
+  ## Ends the group begun last. The state is no concern of it.
+  p.builder.endGroup()
+
 proc finish*(p: var Painter): DrawList =
   ## Takes the finished list. The painter cannot be used afterwards.
   p.leavePath()

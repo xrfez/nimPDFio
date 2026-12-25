@@ -1,4 +1,5 @@
-## Draws a page whose content the fuzzer writes, whole and cut into two streams.
+## Draws a page whose content the fuzzer writes, whole and cut into two streams, and paints
+## a small picture of it.
 ##
 ## Build and run it with `nim fuzz fdrawpage`.
 ## Fuzz settings: release, max_len=4096, timeout=5
@@ -7,6 +8,7 @@ import std/[fenv, math, options, sequtils, strformat, strutils]
 import nimPDFio/[geometry, limits, objects, reader]
 import nimPDFio/doc/[layers, pages]
 import nimPDFio/draw/[interpret, list]
+import nimPDFio/picture/picture
 import ./[fdocpages, ffontsfnt]
 
 const Separator = "\n\xFF\n" ## Between the contents in the fuzzer's input.
@@ -91,16 +93,26 @@ func text*(list: DrawList, id: PathId): string =
   result = result.strip
 
 func text*(d: PageDrawing): seq[string] =
-  ## Each fill and stroke as kind, colour, opacity when it is not 1, and path.
+  ## Each fill and stroke as kind, colour, opacity when it is not 1, and path. A group
+  ## begins as `group` or `isolated group`, with its opacity, and ends as `end`.
   for item in d.list.items:
-    let c = d.list.paints[item.paint].rgb
-    var line = if item.kind == dkFill: "fill" else: "stroke"
-    if item.evenOdd:
-      line.add "*"
-    line.add &" {c[0]},{c[1]},{c[2]}"
+    var line = ""
+    case item.kind
+    of dkGroupBegin:
+      line = if d.list.groups[item.data].isolated: "isolated group" else: "group"
+    of dkGroupEnd:
+      line = "end"
+    else:
+      let c = d.list.paints[item.paint].rgb
+      line = if item.kind == dkFill: "fill" else: "stroke"
+      if item.evenOdd:
+        line.add "*"
+      line.add &" {c[0]},{c[1]},{c[2]}"
     if item.alpha != 1:
       line.add &" at {item.alpha:g}"
-    result.add line & ": " & d.list.text(PathId(item.data))
+    if item.kind in {dkFill, dkStroke}:
+      line.add ": " & d.list.text(PathId(item.data))
+    result.add line
 
 template limited*(name: string, body: untyped) =
   ## Checks that `body` ends at the limit with this name.
@@ -132,6 +144,9 @@ func drawSeeds*(): seq[string] =
       "T* 1 2 (A) \" (B) ' q /T1 5 Tf 1 0 0 1 9 9 Tm <0001000200> Tj Q 1 1 TD (A) Tj ET",
     "BT /T2 9 Tf 50 90 Td <00010002> Tj /T3 9 Tf 7 Tr (A) Tj /T4 9 Tf (A) Tj ET\n" &
       "/T5 1 Tf (x) Tj /F0 Do\n\xFF\n(A) Tj BT /T0 3 Tf (B) Tj",
+    # The second form is a group, and its content draws the third.
+    "/Clear gs 5 5 60 60 re W n /F1 Do 0 1 0 rg 0 0 m 90 20 l 20 90 l f\n\xFF\n\n\xFF\n" &
+      "1 0 0 rg 0 0 40 9 re f /Clear gs 0 0 9 40 re f /F2 Do\n\xFF\n1 w 0 0 m 30 30 l S",
     "BI /W 2 /H 2 /BPC 8 /CS /G ID \x01EI\xFF\x02 EI 1 1 m % left\n9 9 l S 5 [1 2 (",
   ]
 
@@ -175,10 +190,28 @@ proc checkRun(list: DrawList, item: DrawItem) =
       doAssert not item.box.isEmpty and
         placed.intersection(item.box.grown(slack)) == placed, $placed & $item.box
 
+proc checkGroup(list: DrawList, begin: int, open: var seq[int]) =
+  ## Checks the item at `begin`, which starts a group. `open` holds the ends of those around.
+  let
+    item = list.items[begin]
+    stop = begin + list.groups[item.data].inside.int + 1
+  doAssert item.data in 0 ..< list.groups.len and item.blend == bmNormal
+  doAssert stop < list.items.len and (open.len == 0 or stop < open[^1])
+  doAssert list.items[stop].kind == dkGroupEnd and list.items[stop].data == item.data
+  for i in begin + 1 ..< stop:
+    doAssert item.box.union(list.items[i].box) == item.box,
+      "a part lies beside its group"
+  open.add stop
+
 proc checkDrawing(d: PageDrawing) =
   ## Every index must lead somewhere, and every number must be usable.
-  for item in d.list.items:
+  var open: seq[int] = @[] # Where the groups around an item end.
+  for i, item in d.list.items:
     case item.kind
+    of dkGroupBegin:
+      d.list.checkGroup(i, open)
+    of dkGroupEnd:
+      doAssert open.pop() == i, "groups end in turn"
     of dkGlyphs:
       d.list.checkRun(item)
     of dkImage:
@@ -200,11 +233,13 @@ proc checkDrawing(d: PageDrawing) =
     doAssert item.clip.int in 0 ..< d.list.clips.len
     doAssert item.vis.int in 0 ..< d.list.rules.len
     doAssert item.alpha in 0'f32 .. 1'f32
-    if item.kind notin {dkGlyphs, dkImage} or item.paint != -1:
+    if item.kind in {dkFill, dkStroke} or
+        (item.kind in {dkGlyphs, dkImage} and item.paint != -1):
       doAssert d.list.paints[item.paint].kind == pkColour
     if item.kind == dkStroke:
       let style = d.list.styles[item.style]
       doAssert style.width >= 0 and style.cap <= 2 and style.join <= 2
+  doAssert open.len == 0
   for i, style in d.list.styles:
     for other in d.list.styles.toOpenArray(max(0, i - 5), i - 1):
       doAssert style != other or style.dashCount > 0, "a style is stored twice"
@@ -220,6 +255,23 @@ proc checkDrawing(d: PageDrawing) =
     doAssert length >= 0 and length.classify != fcInf
   for note in d.notes:
     doAssert note.count > 0
+
+proc checkPicture(list: DrawList) =
+  ## A picture has all its pixels, premultiplied, and a tile is its part of the whole.
+  const
+    Side = 24
+    Whole = PictureView(toPixels: [0.24, 0, 0, -0.24, 0, 24], width: Side, height: Side)
+  let
+    shown = list.shown([true, true])
+    rgba = list.picture(shown, Whole, Side * Side).rgba
+  doAssert rgba.len == 4 * Side * Side
+  for i, value in rgba:
+    doAssert value <= rgba[i or 3], "a colour exceeds its opacity"
+  var tile = Whole
+  tile.toPixels[5] -= Side div 2
+  tile.height = Side div 2
+  doAssert list.picture(shown, tile, Side * Side).rgba ==
+    rgba[2 * Side * Side ..< 4 * Side * Side]
 
 func bodies(contents: openArray[string]): seq[string] =
   ## Forms of different kinds with these contents, and layers. `DrawResources` names them.
@@ -304,7 +356,9 @@ proc checkDraw*(input: string) {.raises: [].} =
         # Few forms, as three that draw each other soon ask for a million.
         limits = PdfLimits(maxStateDepth: 50, maxForms: 40)
       for fonts in [StandIns(), Face]:
-        checkDrawing(drawnWithLayers([content], more, limits, fonts))
+        let drawing = drawnWithLayers([content], more, limits, fonts)
+        checkDrawing(drawing)
+        checkPicture(drawing.list)
         checkDrawing(
           drawnWithLayers(
             [content[0 ..< middle], content[middle .. ^1]],

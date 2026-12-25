@@ -102,6 +102,8 @@ proc runForm(
     marks = p.painter.marks.beginForm(p.painter.builder, rule)
     floor = p.painter.beginForm(r.limits)
     section = p.section
+  if form.group.isGroup:
+    p.painter.beginGroup(form.group.isolated)
   p.section = Section()
   p.painter.transform(form.matrix)
   if form.box.isSome:
@@ -117,7 +119,14 @@ proc runForm(
   form.running = false
   p.section = section
   p.painter.endForm(floor)
+  if form.group.isGroup:
+    p.painter.endGroup()
   p.painter.marks.endForm(marks)
+
+proc tellOf(p: var Interpreter, group: GroupEntry) =
+  ## Counts a group that the list lacks, or shows as one without knockout.
+  if group.faulty or group.knockout:
+    p.painter.tell(dfGroup)
 
 proc drawForm(
     p: var Interpreter,
@@ -136,8 +145,7 @@ proc drawForm(
     p.painter.tell(dfForm) # It would draw itself without an end.
   else:
     p.countForm(form, r.limits)
-    if form.grouped:
-      p.painter.tell(dfGroup)
+    p.tellOf(form.group)
     let rule =
       if form.mark.value.kind == pkNull:
         Always
@@ -485,6 +493,8 @@ proc drawList*(
   let resources = pageResources(page, p.forms, budget)
   var content = p.readContent(r, page.contents)
   p.contentBytes = content.len
+  # A list starts on nothing, as an isolated group does, so a sound one changes nothing.
+  p.tellOf(budget.readGroup(r, page.dict))
   try:
     p.run(r, layers, fonts, resources[], content)
   except ValueError as error:

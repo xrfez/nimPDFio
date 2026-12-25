@@ -4,7 +4,7 @@
 ## other clip becomes a mask of one byte a pixel: the coverage a fill of it would have.
 import std/algorithm
 import ../geometry, ../draw/list
-import ./[coverage, imagerows]
+import ./[coverage, imagerows, layers]
 from ../paint/planes import ReducedImage
 
 type
@@ -32,7 +32,7 @@ type
     clock: int
 
 const
-  Around = 2.0 ## Pixels to leave around an item's bounds, for hairlines and rounding.
+  Around* = 2.0 ## Pixels to leave around an item's bounds, for hairlines and rounding.
   Within = -0.001
     ## An edge of an upright rectangle that reaches less far into a pixel leaves it out.
   MaxKept = 64 ## Few enough to look through for each change of the clip.
@@ -168,19 +168,34 @@ proc select*(s: var Clips, c: var Coverage, list: DrawList, id: ClipId): bool =
       s.kept[s.current].used = s.clock
   result = s.reach != rcUnknown
 
+func extent*(s: Clips, c: Coverage, bounds: Box): PixelBox =
+  ## The pixels of the target in which an item can show through the selected clip, when all
+  ## of it lies within `bounds`, in page coordinates, and a pixel around.
+  # The clip's own area is that of the whole picture, as it is kept for other targets.
+  result = c.under(bounds, Around).intersection(c.target.cut)
+  case s.reach
+  of rcUnknown:
+    result = PixelBox()
+  of rcArea:
+    result = result.intersection(s.area)
+  of rcBox:
+    discard
+  of rcMask:
+    result = result.intersection(s.kept[s.current].area)
+
+func cutsWholePixels*(s: Clips, list: DrawList): bool =
+  ## Whether an extent says all about what the selected clip lets through. So it does for the
+  ## page alone, at whose edges every item is cut by itself.
+  s.reach == rcArea or (s.reach == rcBox and s.box == list.clips[WholePage.int].box)
+
 proc begin*(s: Clips, c: var Coverage, bounds: Box) =
   ## Start an item under the selected clip. All of it has to lie within `bounds`, in page
   ## coordinates, and a pixel around; what does not may be lost.
-  let area = c.under(bounds, Around)
-  case s.reach
-  of rcUnknown:
-    c.begin(PixelBox())
-  of rcArea:
-    c.begin(area.intersection(s.area))
-  of rcBox:
+  let area = s.extent(c, bounds)
+  if s.reach == rcBox:
     c.begin(area, s.box)
-  of rcMask:
-    c.begin(area.intersection(s.kept[s.current].area))
+  else:
+    c.begin(area)
 
 proc paint*(
     s: Clips,
@@ -196,6 +211,30 @@ proc paint*(
   else:
     c.paint(evenOdd, rgb, alpha, rgba)
 
+proc maskAt(s: var Clips, c: var Coverage, list: DrawList): int =
+  # The mask of a selected clip that cuts pixels. A clip at an angle cuts outlines as they
+  # are drawn, so it gets a mask only here, for what has no outline.
+  result =
+    if s.reach == rcMask:
+      s.current
+    else:
+      s.find(s.selected)
+  if result < 0:
+    inc s.clock
+    s.addMask(c, list, s.selected)
+    result = s.kept.high
+    s.kept[result].used = s.clock
+
+proc lay*(
+    s: var Clips, c: var Coverage, list: DrawList, layers: var Layers, opacity: float64
+) =
+  ## Lay the layer opened last over the one below through the selected clip.
+  if s.cutsWholePixels(list):
+    layers.lay(c, opacity)
+  else:
+    let at = s.maskAt(c, list)
+    layers.lay(c, opacity, s.kept[at].bytes, s.kept[at].area)
+
 proc paint*(
     s: var Clips,
     c: var Coverage,
@@ -207,23 +246,18 @@ proc paint*(
     rgba: var openArray[byte],
 ) =
   ## Composite an upright image through the selected clip. It needs no `begin`.
-  let width = c.pixels.width
+  let target = c.target.area
   case s.reach
   of rcUnknown:
     discard
   of rcArea:
-    painter.paint(image, lay, alpha, rgba, width, s.area)
+    let area = s.area.intersection(c.target.cut)
+    painter.paint(image, lay, alpha, rgba, target, area)
+    c.target.touch(lay.pixels.intersection(area))
   of rcBox, rcMask:
-    # A clip at an angle cuts outlines as they are drawn. An image needs its mask.
-    var at =
-      if s.reach == rcMask:
-        s.current
-      else:
-        s.find(s.selected)
-    if at < 0:
-      inc s.clock
-      s.addMask(c, list, s.selected)
-      at = s.kept.high
-      s.kept[at].used = s.clock
-    let area = s.kept[at].area
-    painter.paint(image, lay, alpha, rgba, width, area, s.kept[at].bytes, area)
+    let
+      at = s.maskAt(c, list)
+      masked = s.kept[at].area
+      area = masked.intersection(c.target.cut)
+    painter.paint(image, lay, alpha, rgba, target, area, s.kept[at].bytes, masked)
+    c.target.touch(lay.pixels.intersection(area))

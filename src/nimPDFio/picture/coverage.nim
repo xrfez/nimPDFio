@@ -21,12 +21,19 @@ type
     ## Whole pixels of a picture. `right` and `bottom` are the first ones left out.
     left*, top*, right*, bottom*: int
 
+  Target* = object
+    ## What `paint` puts items on: the picture, or a layer that is laid over it later.
+    area*: PixelBox ## The pixels that it holds.
+    cut*: PixelBox ## The part of `area` that takes paint. An item is begun within it.
+    touched*: PixelBox ## Around all that was painted on it.
+
   Coverage* = object
     ## Work space for the items of one picture. Uses about eight bytes for every
     ## pixel of the largest item's or clip's visible box.
     toPixels: Matrix
     turned*: bool ## Whether the transform puts the page's rectangles at an angle.
     pixels*: PixelBox ## The whole picture.
+    target*: Target
     page: Spot ## Where the transform puts the page's origin.
     # The rest describes the item's own frame of whole pixels inside the picture.
     frame: PixelBox ## Its place in the picture.
@@ -75,6 +82,19 @@ func intersection*(a, b: PixelBox): PixelBox {.inline.} =
   if result.left >= result.right or result.top >= result.bottom:
     result = PixelBox()
 
+proc touch*(target: var Target, part: PixelBox) {.inline.} =
+  ## Note that pixels were painted on.
+  if part.left < part.right and part.top < part.bottom:
+    if target.touched.left < target.touched.right:
+      target.touched = PixelBox(
+        left: min(target.touched.left, part.left),
+        top: min(target.touched.top, part.top),
+        right: max(target.touched.right, part.right),
+        bottom: max(target.touched.bottom, part.bottom),
+      )
+    else:
+      target.touched = part
+
 func spot(p: Vec, origin: Spot): Spot {.inline.} =
   # Round before adding the origin: tiles whose origins are whole pixels apart
   # then agree on every vertex.
@@ -85,10 +105,12 @@ func spot(p: Vec, origin: Spot): Spot {.inline.} =
 
 func initCoverage*(width, height: int, m: Matrix): Coverage =
   ## Prepare for a picture drawn through `m`. Call `begin` before each item.
+  let pixels = PixelBox(right: width, bottom: height)
   Coverage(
     toPixels: m,
     turned: not ((m[1] == 0 and m[2] == 0) or (m[0] == 0 and m[3] == 0)),
-    pixels: PixelBox(right: width, bottom: height),
+    pixels: pixels,
+    target: Target(area: pixels, cut: pixels),
     page: Vec(x: m[4], y: m[5]).held(Far).spot(Spot()),
     last: -1,
   )
@@ -666,22 +688,23 @@ proc paint*(
     area = PixelBox(),
 ) =
   ## Composite the area inside the item's boundaries onto the premultiplied pixels of
-  ## the whole picture, and forget the boundaries. `alpha` must not be NaN.
+  ## the target, and forget the boundaries. `alpha` must not be NaN.
   ## The coverage of each pixel is multiplied by its byte in `mask`, unless that is empty.
   ## It has one for every pixel of `area`, in which the item has to lie.
   let
-    picture = c.pixels
+    target = c.target.area
     width = c.frame.width
     ink = initInk(rgb, alpha)
     maskWidth = if mask.len > 0: width else: 0
-  doAssert rgba.len == 4 * picture.width * picture.height
+  doAssert rgba.len == 4 * target.width * target.height and
+    c.frame.intersection(target) == c.frame
   doAssert mask.len == 0 or
     (mask.len == area.width * area.height and c.frame.intersection(area) == c.frame)
-  # The changed rows belong to the frame, and the frame to the picture.
+  # The changed rows belong to the frame, and the frame to the target.
   for row in c.first .. c.last:
     let
       y = c.frame.top + row
-      at = 4 * (y * picture.width + c.frame.left)
+      at = 4 * ((y - target.top) * target.width + c.frame.left - target.left)
       maskAt = (y - area.top) * area.width + c.frame.left - area.left
     c.steps +=
       paintRow(
@@ -692,6 +715,14 @@ proc paint*(
         evenOdd,
         ink,
       )
+  c.target.touch(
+    PixelBox(
+      left: c.frame.left,
+      top: c.frame.top + c.first,
+      right: c.frame.right,
+      bottom: c.frame.top + c.last + 1,
+    )
+  )
   c.first = c.frame.height
   c.last = -1
 

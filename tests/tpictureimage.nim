@@ -447,7 +447,14 @@ block notANumber:
           painter = ImagePainter()
           rgba = newSeq[byte](4 * 25)
         if lay.stance == stUpright:
-          painter.paint(known, lay, 1, rgba, 5, PixelBox(right: 5, bottom: 5))
+          painter.paint(
+            known,
+            lay,
+            1,
+            rgba,
+            PixelBox(right: 5, bottom: 5),
+            PixelBox(right: 5, bottom: 5),
+          )
 
 block refusals:
   # What is wrong with an image is told, and it does not stop the others.
@@ -1081,7 +1088,14 @@ block enlarged:
     painter = ImagePainter()
     rgba = newSeq[byte](4 * 64 * 64)
   let lay = images[0].lay(list.images[0].m, far.toPixels, 1)
-  painter.paint(images[0], lay, 1, rgba, 64, PixelBox(right: 64, bottom: 64))
+  painter.paint(
+    images[0],
+    lay,
+    1,
+    rgba,
+    PixelBox(right: 64, bottom: 64),
+    PixelBox(right: 64, bottom: 64),
+  )
   doAssert rgba == drawn.rgba
   doAssert painter.worked == 1, "rows alike are worked out once"
 
@@ -1456,7 +1470,14 @@ block manyPlaces:
     rgba = newSeq[byte](4 * 32 * 32)
   for place in list.images:
     let lay = images[0].lay(place.m, tile.toPixels, 0.5)
-    painter.paint(images[0], lay, 0.5, rgba, 32, PixelBox(right: 32, bottom: 32))
+    painter.paint(
+      images[0],
+      lay,
+      0.5,
+      rgba,
+      PixelBox(right: 32, bottom: 32),
+      PixelBox(right: 32, bottom: 32),
+    )
   doAssert rgba == part.rgba
   doAssert painter.worked in 1 .. 1000, $painter.worked
 

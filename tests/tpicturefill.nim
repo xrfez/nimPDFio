@@ -221,13 +221,20 @@ block unsupported:
   let clip = b.addClip(WholePage, ckText, rect)
   b.polygon([Point(), Point(x: 1), Point(y: 1)])
   b.fill(clip = clip)
+  # A group that blends is left out with all in it, also with the groups in it.
+  discard b.beginGroup(blend = bmMultiply)
   discard b.beginGroup(isolated = true)
   b.addItem(DrawItem(kind: dkGlyphs, box: rect))
   b.endGroup()
+  b.polygon([Point(), Point(x: 1), Point(y: 1)])
+  b.fill()
+  b.endGroup()
   let list = b.finish()
   let img = picture(list, list.shown([]), Pixel, 1)
-  for kind in [dkImage, dkFill, dkGlyphs, dkGroupBegin, dkGroupEnd]:
-    doAssert img.skipped[kind] == 1, "unsupported picked items are counted by kind"
+  for (kind, count) in [
+    (dkImage, 1), (dkFill, 2), (dkGlyphs, 1), (dkGroupBegin, 2), (dkGroupEnd, 2)
+  ]:
+    doAssert img.skipped[kind] == count, "unsupported picked items are counted by kind"
   doAssert img.rgba == @[0'u8, 0, 0, 0]
 
 block distant:
