@@ -159,6 +159,11 @@ func drawSeeds*(): seq[string] =
     "0 1 0 rg 0 0 70 70 re f /Soft gs 9 9 80 60 re B /Clear gs /Blend gs /F1 Do\n\xFF\n" &
       "/Hue gs 1 0 0 rg 0 0 40 9 re b /Clear gs /F2 Do /Dodge gs 0 0 9 40 re f\n\xFF\n" &
       "/Listed gs 4 w 0 0 m 30 30 l S /Dodge gs 0 0 30 20 re f",
+    # A plain group and a letter in one that knocks out, with opacities that are shapes or not.
+    "0 1 0 rg 0 0 70 70 re f /Clear gs /F0 Do /Shape gs /F0 Do\n\xFF\n" &
+      "/Clear gs 0 0 40 40 re B /F1 Do /Shape gs /F1 Do 9 9 30 9 re b /Blend gs\n" &
+      "BT /T0 40 Tf 5 5 Td (AB) Tj ET /NoShape gs /Much gs 5 0 9 40 re f\n\xFF\n" &
+      "/Clear gs 1 0 0 rg 0 0 9 9 re f 4 0 9 9 re f",
     "BI /W 2 /H 2 /BPC 8 /CS /G ID \x01EI\xFF\x02 EI 1 1 m % left\n9 9 l S 5 [1 2 (",
   ]
 
@@ -211,7 +216,8 @@ proc checkGroup(list: DrawList, begin: int, open: var seq[int]) =
   doAssert stop < list.items.len and (open.len == 0 or stop < open[^1])
   doAssert list.items[stop].kind == dkGroupEnd and list.items[stop].data == item.data
   for i in begin + 1 ..< stop:
-    doAssert item.box.union(list.items[i].box) == item.box,
+    let part = list.items[i].box # Empty boxes can differ from one another.
+    doAssert part.isEmpty or item.box.union(part) == item.box,
       "a part lies beside its group"
   open.add stop
 
@@ -288,7 +294,7 @@ proc checkPicture(list: DrawList) =
 func bodies(contents: openArray[string]): seq[string] =
   ## Forms of different kinds with these contents, and layers. `DrawResources` names them.
   const Entries = [
-    "/BBox[0 0 50 50]",
+    "/BBox[0 0 50 50]/Group<</S/Transparency/K true>>",
     "/OC 11 0 R/BBox[9 9 0 0]/Matrix[0 1 -1 0 9 0]/Group<</S/Transparency>>",
     "/BBox[0 0 50 50]/Matrix[1 1 0 1 0 0]/Resources<</XObject<</F0 9 0 R/F2 8 0 R>>>>" &
       "/OC<</Type/OCMD/VE[/Not 12 0 R]>>",
