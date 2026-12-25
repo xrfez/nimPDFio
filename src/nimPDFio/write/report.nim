@@ -143,7 +143,8 @@ proc document*(r: var Report): var PdfDocument {.inline.} =
 #   y           tells where `content` would leave off, and draws nothing.
 # `document` and `take` do not touch it.
 # When several wait and do not fit one page with what follows, the first ones stay behind.
-# The last one never does: `paragraph`, `need` and `space` refuse what cannot stand with it.
+# The last one never does: `paragraph`, `picture`, `need`
+# and `space` refuse what cannot stand with it.
 
 func atTop(r: Report): bool {.inline.} =
   r.nextY >= r.top
@@ -506,8 +507,9 @@ proc picture*(
   ## `r.document.addPng`, `addJpeg` or `addImage`, and may be used any number of times:
   ## the file holds the picture once. The room after it is that after a paragraph.
   ##
-  ## A picture that does not fit the rest of the page starts the next one, and waiting
-  ## headings go with it. It is never cut or shrunk. Text does not run around it, the
+  ## A picture that does not fit the rest of the page starts the next one. Of several
+  ## waiting headings the last always goes with it, those before it when there is room.
+  ## It is never cut or shrunk. Text does not run around it, the
   ## height is not worked out from the width, there is no caption, and no text for
   ## screen readers is written.
   ##

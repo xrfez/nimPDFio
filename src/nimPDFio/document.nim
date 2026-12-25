@@ -334,8 +334,8 @@ proc packedStream(
     result = toPdf(dict, content)
 
 func hasPicture*(d: PdfDocument, handle: ImageHandle): bool =
-  ## Whether `handle` stands for a picture of this document, so that `addPage` accepts
-  ## a page that draws it.
+  ## Whether `handle` stands for a picture of this document or a form that it has
+  ## reserved, so that `addPage` accepts a page that draws it.
   handle in d.images
 
 proc register(d: var PdfDocument, picture: PdfRef): ImageHandle =

@@ -2,12 +2,13 @@
 ## bookmarks, layers, map positions, streams and what they say about themselves. Works on
 ## bytes held in memory and opens no file.
 ##
-## `openPdf` starts reading, `initPdfDocument` starts writing.
+## `openPdf` starts reading, `initPdfDocument` starts writing, and `initReport` starts a
+## report that lays its pages out.
 ## Build with the C or C++ backend and ORC, ARC, or Atomic ARC.
 
 include nimPDFio/buildmode
 import nimPDFio/[objects, serialize, filewriter, document, stdfonts, content]
-import nimPDFio/write/[fontface, image, layer]
+import nimPDFio/write/[fontface, image, layer, report]
 import nimPDFio/paint/color
 import nimPDFio/[filters, limits, mapposition, reader]
 import
@@ -22,6 +23,7 @@ export stdfonts except checkSize, encodedBytes
 export fontface except characterOf, glyphs, parsed, rankedGlyphs
 export image.ImageHandle
 export layer.LayerHandle
+export report
 export infojoin.InfoPlace, infojoin.Standard, infojoin.StandardClaim
 export color.Rgb
 export limits except limitError, syntaxError

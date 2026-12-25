@@ -2354,6 +2354,497 @@ LayerHandle = object
 
 Stands for one layer of one document, from `addLayer`. A plain value to copy, compare and hand to other threads. The default value stands for no layer.
 
+## nimPDFio/write/report
+
+### `Report`
+
+```text
+Report = object
+```
+
+Owns a document, an open page, headings waiting for their following block and the last row of an open table. Start with `initReport` and call `finish` before taking the last byte chunk.
+
+### `left`
+
+```text
+func left(r: Report): float64
+```
+
+The left text edge in points.
+
+Raises nothing.
+
+### `right`
+
+```text
+func right(r: Report): float64
+```
+
+The right text edge in points.
+
+Raises nothing.
+
+### `bottom`
+
+```text
+func bottom(r: Report): float64
+```
+
+The bottom text edge in points from the bottom of the page.
+
+Raises nothing.
+
+### `initReport`
+
+```text
+proc initReport(size: PageSize; title = ""; theme = ReportTheme();
+                compressionLevel: range[0 .. 9] = 1; footer = "Page $page"): Report
+```
+
+Starts a report with a fixed page size and theme. Raises `PdfValueError` for a margin outside 0..1e12 points, when the margins or page size leave no room for a body line, or when the page dimensions, title, theme's body style or a dimension or colour of `theme.table` cannot be represented.
+
+`footer` is a line in the middle of the bottom margin of each page, also of one drawn by hand. In it `$page` is the number of the page, `$pages` the number of all pages and `$$` a dollar, as in `"Page $page of $pages"` or `"$page/$pages"`. `""` leaves it out. The theme has its size, its colour and its place: right, centred or left.
+
+A line with `$pages` is written by `finish`, one small object for each page.
+
+Also raises `PdfValueError` for another name behind a `$`, for a line that is wider than the page when each number has eight digits, and for a bottom margin that is lower than the line. Text that the body font cannot show raises as in a paragraph.
+
+Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
+
+### `document`
+
+```text
+proc document(r: var Report): var PdfDocument
+```
+
+Raises nothing.
+
+### `y`
+
+```text
+func y(r: Report): float64
+```
+
+The top of the next block in points. When a heading is waiting, gives the position below it as `content` would place it for drawing by hand. Inside a table gives the position below the last row.
+
+Raises nothing.
+
+### `content`
+
+```text
+proc content(r: var Report): var Content
+```
+
+Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
+
+### `moveTo`
+
+```text
+proc moveTo(r: var Report; y: float64)
+```
+
+Sets the top of the next block in points after placing waiting headings. A position below the bottom edge makes the next block start on a fresh page. Raises `PdfValueError` for a coordinate outside ±1e12 points.
+
+Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
+
+### `newPage`
+
+```text
+proc newPage(r: var Report)
+```
+
+Places waiting headings, writes the current page if used, and resets y to the top margin. Raises `PdfValueError` if a drawing scope is still open.
+
+Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
+
+### `need`
+
+```text
+proc need(r: var Report; height: float64)
+```
+
+Makes sure that `height` points remain on the page. Call it before drawing by hand. Starts a page if fewer remain, and takes waiting headings along to it.
+
+Raises `PdfValueError` for a negative height, for one that does not fit a page together with the heading above it, and for an open scope at a page break. The report then stays as it was.
+
+Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
+
+### `space`
+
+```text
+proc space(r: var Report; height: float64)
+```
+
+Advances y by `height` points. A space that does not fit ends the page, and the next one starts at its top. A space after a heading keeps the heading waiting, and moves with it to the page of what follows. Use `moveTo(r.y - h)` for room at the top of a page. After a space has ended the page, a second one is swallowed too, until something else comes. Raises `PdfValueError` like `need`.
+
+Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
+
+### `heading`
+
+```text
+proc heading(r: var Report; text: sink string; level: range[1 .. 3] = 1)
+```
+
+Queues a heading at one of three theme sizes. A following paragraph keeps its first two lines with the heading, or its only line if it has one. Consecutive headings stay together when there is room. A `space` between them and what follows counts as well. Before drawing by hand, `need` keeps the heading with the drawing. Empty text consumes no space. Text that cannot fit raises `PdfValueError`.
+
+Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
+
+### `paragraph`
+
+```text
+proc paragraph(r: var Report; parts: varargs[ReportPart, toReportPart])
+```
+
+Wraps strings, whole numbers, `bold`, `italic` and `textRun` parts together. Paragraphs of four or more lines keep at least two lines together on each page. Empty text consumes no space. A layout error gives the block number and leaves the report as it was before the call. A `from ... import` that names `paragraph` has to name `toReportPart` too.
+
+Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
+
+### `picture`
+
+```text
+proc picture(r: var Report; handle: ImageHandle; width, height: float64;
+             align: TextAlign = taLeft)
+```
+
+Draws a picture as a block of its own, stretched to `width` by `height` points, at the left, the centre or the right between the margins. `handle` comes from `r.document.addPng`, `addJpeg` or `addImage`, and may be used any number of times: the file holds the picture once. The room after it is that after a paragraph.
+
+A picture that does not fit the rest of the page starts the next one. Of several waiting headings the last always goes with it, those before it when there is room. It is never cut or shrunk. Text does not run around it, the height is not worked out from the width, there is no caption, and no text for screen readers is written.
+
+Raises `PdfValueError` for a handle that is not of this report's document, a width or height outside 0.000001..1e12 points, a width beyond the margins, a height that does not fit a page together with the heading above it, an open table and an open scope at a page break. The report then stays as it was.
+
+Raises: PdfError, PdfValueError.
+
+### `beginTable`
+
+```text
+proc beginTable(r: var Report; columns: openArray[TableColumn])
+```
+
+Starts a table as wide as the text, or narrower when every column has a width in points. Give it its rows with `row` and close it with `endTable`, which also takes a total. Until then every other call that draws, moves or ends a page raises `PdfValueError`.
+
+The titles of the columns are the head. It is drawn with the first row, so that a table without rows and without a total leaves no trace, and again on each page that the table reaches.
+
+Raises `PdfValueError` for no column, a width or share not above 0 and up to 1e12, widths that do not fit the page or leave nothing for the shares, a column without room for text, and a title with a word wider than its column. The report then stays as it was.
+
+Raises: PdfError, PdfValueError.
+
+### `row`
+
+```text
+proc row(r: var Report; cells: varargs[ReportPart, toReportPart])
+```
+
+Adds a row to the open table, with one cell for each column. A cell is what a paragraph takes as a part: a string, `bold`, `italic`, a `textRun`, or a whole number. A float does not compile: format it first, which says how it is rounded.
+
+Text wraps in its cell as in a paragraph, and the highest cell sets the height of the row. A row is never torn: one that does not fit goes to the next page, below a new head. The first one takes the heading above the table along.
+
+The row is checked at once and drawn when the next one or `endTable` comes, so memory does not grow with the number of rows.
+
+A `from ... import` that names `row` has to name `toReportPart` too.
+
+Raises `PdfValueError` for a row without exactly one cell for each column, for a word wider than its column, for a row that is higher than a page with the head above it, and for an open scope at a page break. The message has the numbers of row and column, counted from 1. Every row given is counted, so a refused one keeps its number, and the table goes on with the next as if it had not been given.
+
+Raises: PdfError, PdfValueError.
+
+### `row`
+
+```text
+proc row(r: var Report; cells: openArray[string])
+```
+
+Adds a row of plain text, for cells that come from data as an array or a seq.
+
+Raises: PdfError, PdfValueError.
+
+### `endTable`
+
+```text
+proc endTable(r: var Report; cells: varargs[ReportPart, toReportPart])
+```
+
+Draws the last row and closes the table. The next block, or what is drawn by hand, goes on below it.
+
+Cells given here are the total, one for each column, taken as `row` takes them: `r.endTable("Total", "", "60.40")`. A plain cell takes the font of the head, a rule stands above the total and none below it; `TableStyle` has its values. The total is never on a page without the last row: when both do not fit, the row goes to the next page with it, below the head. A table without rows draws nothing, unless it has a total: that is a result of its own, so the head and the total are drawn.
+
+A `from ... import` that names `endTable` has to name `toReportPart` too.
+
+Raises `PdfValueError` without an open table, and for an open scope at a page break. For a total it also raises what `row` raises for cells, and when the total, the last row and the head, together with a heading that still waits above the table, are higher than a page. The message names the total and the column. The table then stays open and as it was, so that another total can be given.
+
+Raises: PdfError, PdfValueError.
+
+### `endTable`
+
+```text
+proc endTable(r: var Report; cells: openArray[string])
+```
+
+Closes the table with a total of plain text, for cells that come from data as an array or a seq. An empty one ends the table without a total.
+
+Raises: PdfError, PdfValueError.
+
+### `take`
+
+```text
+proc take(r: var Report): string
+```
+
+Transfers PDF bytes written so far. Keep every chunk in order, including the one after `finish`. The open page stays in the report. Without `finish` the chunks are no complete PDF.
+
+Raises nothing.
+
+### `finish`
+
+```text
+proc finish(r: var Report)
+```
+
+Places any final headings and writes the last page, the footers if they name the number of all pages, and the PDF trailer. Raises `PdfValueError` for an empty report, an open table or an open drawing scope. After success use `take` to collect the last bytes.
+
+Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
+
+## nimPDFio/write/reporttable
+
+### `ColumnWidth`
+
+```text
+ColumnWidth = object
+```
+
+A width in points or a share of what is left. Made with `share`, or by giving `column` a number.
+
+### `TableColumn`
+
+```text
+TableColumn = object
+```
+
+Made with `column` or `numberColumn`.
+
+### `TableStyle`
+
+```text
+TableStyle = object
+  headFont*: TextFont = (fromFile: false, face: (shared: nil),
+                         standard: sfHelveticaBold)
+  headColor*: PdfColor = (space: csRgb, channels: [0.11, 0.23, 0.32, 0.0]) ## Of the text in the head and of the rule above the total.
+  headFill*: PdfColor = (space: csRgb, channels: [0.9, 0.94, 0.96, 0.0]) ## Behind the head.
+  ruleColor*: PdfColor = (space: csRgb, channels: [0.78, 0.83, 0.86, 0.0])
+  ruleWidth*: float64 = 0.5  ## Of the rule under the head and each row. 0 draws none.
+  cellSide*: float64 = 8.0   ## Room at the left and at the right of the text in a cell.
+  cellAbove*: float64 = 7.0  ## Room above the text of a row.
+  cellBelow*: float64 = 6.5  ## Room between the text of a row and its rule.
+  totalRuleWidth*: float64 = 1.0 ## Of the rule above the total, in `headColor`. 0 draws none.
+  gap*: float64 = 12.0       ## Extra room after a table.
+```
+
+The look of a table, with dimensions in points. A plain cell takes the body font, size and colour of the theme; `bold`, `italic` and a `textRun` take their own. The head takes the theme's size and line gap. A plain cell of the total takes `headFont`.
+
+### `share`
+
+```text
+func share(part: float64): ColumnWidth
+```
+
+A share of the width that the columns with a width in points leave. A column with `share(2)` gets twice as much as one with `share(1)`.
+
+Raises nothing.
+
+### `column`
+
+```text
+func column(title: sink string; width = share(1)): TableColumn
+```
+
+A column of text, which starts at the left.
+
+Raises nothing.
+
+### `column`
+
+```text
+func column(title: sink string; width: float64): TableColumn
+```
+
+A column of text with a width in points, the room beside the text included.
+
+Raises nothing.
+
+### `numberColumn`
+
+```text
+func numberColumn(title: sink string; width = share(1)): TableColumn
+```
+
+A column of numbers, which end at the right, as its title does.
+
+Raises nothing.
+
+### `numberColumn`
+
+```text
+func numberColumn(title: sink string; width: float64): TableColumn
+```
+
+A column of numbers with a width in points, the room beside the text included.
+
+Raises nothing.
+
+## nimPDFio/write/reporttheme
+
+### `ReportTheme`
+
+```text
+ReportTheme = object
+  bodyFont*: TextFont = (fromFile: false, face: (shared: nil),
+                         standard: sfHelvetica)
+  boldFont*: TextFont = (fromFile: false, face: (shared: nil),
+                         standard: sfHelveticaBold)
+  italicFont*: TextFont = (fromFile: false, face: (shared: nil),
+                           standard: sfHelveticaOblique)
+  headingFont*: TextFont = (fromFile: false, face: (shared: nil),
+                            standard: sfHelveticaBold)
+  bodySize*: float64 = 11.0
+  headingSizes*: array[1 .. 3, float64] = [23.0, 17.0, 13.0]
+  bodyColor*: PdfColor = (space: csRgb, channels: [0.13, 0.17, 0.21, 0.0])
+  headingColor*: PdfColor = (space: csRgb, channels: [0.11, 0.23, 0.32, 0.0])
+  lineGap*: float64 = 4.0    ## Minimum room below the baseline.
+  headingAbove*: array[1 .. 3, float64] = [18.0, 14.0, 8.0] ## Extra room above a heading of each level, none at the top of a page.
+  headingBelow*: array[1 .. 3, float64] = [10.0, 6.0, 3.0] ## Extra room below a heading of each level.
+  paragraphGap*: float64 = 8.0 ## Extra room after a paragraph.
+  left*, right*: Option[float64] ## `none` leaves a column of 425 points in the middle, with margins of at least 28.
+  top*: Option[float64]      ## `none` is a twelfth of the page's height, at least 28.
+  bottom*: Option[float64]   ## `none` is 10 more than `top` at `none`, at least 52.
+  footerSize*: float64 = 8.0 ## Of the line with the page number, in `bodyFont`.
+  footerColor*: PdfColor = (space: csRgb, channels: [0.36, 0.41, 0.46, 0.0])
+  footerAlign*: TextAlign = taRight ## Where that line stands between the side margins.
+  table*: TableStyle         ## The look of every table.
+```
+
+Fonts, colours and dimensions in points. A margin left at `none` is worked out from the page's size, for lines of 60 to 90 letters on A4 and Letter. Set one with `some(36.0)`; the others are still worked out.
+
+### `ReportPart`
+
+```text
+ReportPart = object
+  case
+  of psRun:
+  else:
+```
+
+Text of a paragraph or of a table's cell in a theme style or in an explicit `TextRun`.
+
+### `toReportPart`
+
+```text
+func toReportPart(text: sink string): ReportPart
+```
+
+Uses the theme's body style.
+
+Raises nothing.
+
+### `toReportPart`
+
+```text
+func toReportPart(run: sink TextRun): ReportPart
+```
+
+Uses the run's font, size and optional colour.
+
+Raises nothing.
+
+### `toReportPart`
+
+```text
+func toReportPart(part: sink ReportPart): ReportPart
+```
+
+Keeps the selected style when a paragraph mixes strings and parts.
+
+Raises nothing.
+
+### `toReportPart`
+
+```text
+func toReportPart(number: SomeInteger): ReportPart
+```
+
+Writes a whole number in digits, in the theme's body style. There is none for a float: how it is rounded is the caller's, as in `formatFloat(x, ffDecimal, 2)`.
+
+### `bold`
+
+```text
+func bold(text: sink string): ReportPart
+```
+
+Uses the theme's bold body font.
+
+Raises nothing.
+
+### `italic`
+
+```text
+func italic(text: sink string): ReportPart
+```
+
+Uses the theme's italic body font.
+
+Raises nothing.
+
+## nimPDFio/write/textlayout
+
+### `TextFont`
+
+```text
+TextFont = object
+  case fromFile*: bool       ## True when `face` is used; false when `standard` is used.
+  of true:
+    face*: FontFace          ## The embedded font face when `fromFile` is true.
+  of false:
+    standard*: StandardFont  ## The standard font when `fromFile` is false.
+```
+
+One of the 14 standard fonts or a font file.
+
+### `TextRun`
+
+```text
+TextRun = object
+  text*: string              ## The Unicode text to wrap.
+  font*: TextFont            ## The font used to measure and draw the text.
+  size*: float64             ## In points.
+  color*: Option[PdfColor]   ## Without one the text takes the fill colour in force where it is drawn.
+```
+
+Text in one font, size and colour. Made with `textRun`.
+
+### `textRun`
+
+```text
+func textRun[F: StandardFont | FontFace](text: sink string; font: F;
+    size: float64): TextRun
+```
+
+Text in the fill colour that is in force where it is drawn. Checked by `wrapped`.
+
+### `textRun`
+
+```text
+func textRun[F: StandardFont | FontFace](text: sink string; font: F;
+    size: float64; color: PdfColor): TextRun
+```
+
+Text in a colour of its own. Checked by `wrapped`.
+
+### `TextAlign`
+
+```text
+TextAlign = enum
+  taLeft, taRight, taCentre
+```
+
+Where the lines stand in the width given to `draw`.
+
 ## nimPDFio/xref
 
 ### `PdfNote`

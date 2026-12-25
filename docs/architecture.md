@@ -24,7 +24,7 @@ or names a file that is gone.
 
 ### Root
 
-- `src/nimPDFio.nim` re-exports the object model, the writing API and the API to open and read files for `import nimPDFio`.
+- `src/nimPDFio.nim` re-exports the object model, the writing API with reports, and the API to open and read files for `import nimPDFio`.
 
 ### Shared
 
