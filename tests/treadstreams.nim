@@ -1,5 +1,3 @@
-## Runs alone: compares how the times of two sizes grow.
-##
 ## A searched stream ends at the last endstream before the next object. The first
 ## endstream that endobj follows used to cut a quoted pair (quotedPair, fakeTwo). A file
 ## whose table was rebuilt does end it at the first one (wordsInARebuiltFile).
@@ -14,9 +12,12 @@
 ## in the data. Without the empty-object check, endobj is an unexpected keyword.
 ## Without slot accounting, 25,000 integers overfill the cache. Removing either
 ## ownership hook permits copying a reader.
+##
+## Seen to fail, for how work grows, with a search for `endstream` up to the end of the file, and listing the places at opening with
+## no bound on a header: growth.
 
-import std/[assertions, importutils, options, strutils, tables, times]
-import nimPDFio/[limits, objects, reader]
+import std/[assertions, importutils, options, strutils, tables]
+import nimPDFio/[lexer, limits, objects, reader]
 
 privateAccess(PdfReader)
 privateAccess(typeof(default(PdfReader).kept))
@@ -268,37 +269,33 @@ func withoutEnds(count: int, header = " 0 obj\n"): string =
     body.add $num & header & "<<>>stream\nabc\n"
   closed(body, xref)
 
-template seconds(body: untyped): float =
-  ## The shortest of five runs.
-  block:
-    var best = Inf
-    for run in 1 .. 5:
-      let start = cpuTime()
-      body
-      best = min(best, cpuTime() - start)
-    best
-
-proc openOnly(pdf: string) =
+proc openOnly(pdf: string): int =
+  ## The bytes that opening scans.
+  let before = scannedBytes
   discard openPdf(pdf)
+  result = scannedBytes - before
 
-proc loadAll(pdf: string, count: int) =
+proc loadAll(pdf: string, count: int): int =
+  ## The bytes that opening and loading every stream scan.
+  let before = scannedBytes
   var r = openPdf(pdf)
   for num in 1'i32 .. int32(count):
     doAssert r.load(PdfRef(num: num)).streamData == "abc\n"
+  result = scannedBytes - before
 
 block growth:
-  # Twice the input takes about twice the time. Quadratic work would take four times it.
-  let few = atOneGap(8_000)
-  let many = atOneGap(16_000)
-  let opening = [seconds(openOnly(few)), seconds(openOnly(many))]
-  doAssert opening[1] < 3 * opening[0], "opening grows too fast: " & $opening
+  # Eight times the input takes eight times the bytes. Quadratic work would take 64.
+  let opening = [openOnly(atOneGap(2_000)), openOnly(atOneGap(16_000))]
+  doAssert opening[0] > 0 and opening[1] <= 9 * opening[0],
+    "opening grows too fast: " & $opening
   for header in [" 0 obj\n", " %\n0 obj"]:
-    # Small sizes first, so that quadratic work is met before it takes minutes.
-    for count in [2_500, 10_000]:
-      let half = withoutEnds(count, header)
-      let whole = withoutEnds(2 * count, header)
-      let loading = [seconds(loadAll(half, count)), seconds(loadAll(whole, 2 * count))]
-      doAssert loading[1] < 3 * loading[0], "searching grows too fast: " & $loading
+    const Count = 2_500
+    let loading = [
+      loadAll(withoutEnds(Count, header), Count),
+      loadAll(withoutEnds(8 * Count, header), 8 * Count),
+    ]
+    doAssert loading[0] > 0 and loading[1] <= 9 * loading[0],
+      "searching grows too fast: " & $loading
 
 block countedBlanks:
   # Seven bytes lead to endstream only when the blanks count as data.

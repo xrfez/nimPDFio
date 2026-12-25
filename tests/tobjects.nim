@@ -6,10 +6,13 @@
 ## Building the bulk dictionary with repeated `[]=` breaks the growth check.
 ## Ignoring key order in the sort, starting a new run for each pair, or keeping
 ## every position breaks bulk construction.
-## Restoring radix grouping breaks the long-key timing bound. Restoring the
+## Restoring radix grouping breaks the long-key allocation bound. Restoring the
 ## borrowed bulk constructor breaks the last value's storage check.
 ## Copying a key in bulk construction, not moving it, breaks the key's storage check.
 ## Without `==` or `$` for `PdfName` the name checks fail to compile.
+##
+## Seen to fail, for how work grows, with comparing all keys of a large dictionary: the growth
+## check; an allocation for each byte of the first key: the long-key check.
 
 import std/[algorithm, assertions, importutils, monotimes, strutils, times]
 import nimPDFio
@@ -86,21 +89,20 @@ proc bulkTime(size: int): int64 =
   samples.sort()
   result = samples[1]
 
-proc pairedKeyTime(paddingLen: int): int64 =
+proc pairedKeyAllocations(paddingLen: int): int =
+  ## The allocations of building a dictionary of 4,000 keys that pair off, each pair
+  ## sharing all but its last byte.
+  privateAccess(AllocStats)
   let padding = repeat('x', paddingLen)
-  var samples: array[3, int64]
-  for sample in samples.mitems:
-    var entries = newSeq[tuple[key: string, value: PdfObject]](4_000)
-    for i in 0 ..< entries.len:
-      let group = i div 2
-      let prefix = $char(group shr 8) & char(group and 255)
-      entries[i] = (prefix & padding & char(ord('a') + i mod 2), toPdf(i))
-    let start = getMonoTime()
-    let dict = initPdfDict(entries)
-    sample = (getMonoTime() - start).inNanoseconds
-    doAssert dict.len == 4_000, "bulk dictionary merged keys differing in the last byte"
-  samples.sort()
-  result = samples[1]
+  var entries = newSeq[tuple[key: string, value: PdfObject]](4_000)
+  for i in 0 ..< entries.len:
+    let group = i div 2
+    let prefix = $char(group shr 8) & char(group and 255)
+    entries[i] = (prefix & padding & char(ord('a') + i mod 2), toPdf(i))
+  let before = getAllocStats()
+  let dict = initPdfDict(move(entries))
+  result = (getAllocStats() - before).allocCount
+  doAssert dict.len == 4_000, "bulk dictionary merged keys differing in the last byte"
 
 proc checkBulkMoves() =
   privateAccess PdfDict
@@ -125,14 +127,19 @@ proc checkNames() =
 proc main*() =
   checkMoves()
   checkBulkDict()
-  let small = bulkTime(4_000)
-  let large = bulkTime(16_000)
-  doAssert large < 10 * small,
-    "bulk dictionary grew too quickly (4x input): " & $small & " ns vs " & $large & " ns"
-  let shortKeys = pairedKeyTime(0)
-  let longKeys = pairedKeyTime(997)
-  doAssert longKeys < 20 * shortKeys + 10_000_000,
-    "long paired keys took too long: " & $shortKeys & " ns vs " & $longKeys & " ns"
+  # On the clock, as the comparing of keys is the hot loop. 64 times the keys may take
+  # ten times 64 as long; work that grows with the square takes 4096 times.
+  let small = bulkTime(1_000)
+  let large = bulkTime(64_000)
+  doAssert large < 640 * small + 10_000_000,
+    "bulk dictionary grew too quickly (64x input): " & $small & " ns vs " & $large &
+      " ns"
+  # Grouping keys byte by byte would allocate for each byte that two of them share.
+  let shortKeys = pairedKeyAllocations(0)
+  let longKeys = pairedKeyAllocations(997)
+  doAssert longKeys <= shortKeys + 100,
+    "long paired keys took more work: " & $shortKeys & " and " & $longKeys &
+      " allocations"
   checkBulkMoves()
   checkNames()
   block conversions:

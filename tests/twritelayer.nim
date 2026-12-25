@@ -13,6 +13,8 @@
 ## on another layer (unknownHandle). Looking each name of a page up among all before it
 ## failed growth.
 ## Runs alone: that the work grows in step with the number of layers is measured in time.
+##
+## Seen to fail, for how work grows, with a look at all layers when one is added: growth.
 
 import std/[assertions, monotimes, sequtils, strutils, times]
 import checksums/md5
@@ -388,14 +390,14 @@ proc fastest(count, used: int, nested: bool): float =
     result = min(result, inMicroseconds(getMonoTime() - start).float / 1e6)
 
 block growth:
-  # Eight times the layers take about eight times as long, and 64 times if each looks
-  # at all the others.
+  # On the clock, as only a count inside the comparing of layers would see each look at
+  # all the others. 64 times the layers may take ten times 64 as long; that takes 4096.
   for (what, small, large, used, nested) in [
-    ("in the file", 5_000, 40_000, false, false),
-    ("below one layer", 5_000, 40_000, false, true),
-    ("on one page", 5_000, 40_000, true, false),
+    ("in the file", 1_000, 64_000, false, false),
+    ("below one layer", 1_000, 64_000, false, true),
+    ("on one page", 1_000, 64_000, true, false),
   ]:
     let
       few = fastest(small, if used: small else: 0, nested)
       many = fastest(large, if used: large else: 0, nested)
-    doAssert many < 24 * few, what & ": " & $few & " s, then " & $many & " s"
+    doAssert many < 640 * few + 0.05, what & ": " & $few & " s, then " & $many & " s"

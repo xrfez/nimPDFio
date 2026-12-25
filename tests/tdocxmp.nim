@@ -1,3 +1,5 @@
+## Runs alone: it compares the times that small and large packets take.
+##
 ## Before the module existed, importing it failed. Each guard was removed alone, and the
 ## block named beside it failed.
 ##
@@ -21,6 +23,8 @@
 ## - a date that is none: dates
 ## - both limits: limits
 ## - prefixes are found in a table, and an element copies no language: large
+##
+## Seen to fail, for how work grows, with a count through the whole packet at every 1024th element: large.
 
 import std/[assertions, options, strutils, times, unicode]
 import nimPDFio/[limits, objects, textstring]
@@ -703,7 +707,7 @@ block ghostscript:
 block large:
   # Millions of bytes of one kind. Work that grew with the square would take minutes.
   const Size = 10_000_000
-  const Fewer = Size div 5
+  const Fewer = Size div 64
   let title = "<dc:title>A</dc:title>"
   func filled(piece: string, size: int): string =
     repeat(piece, size div piece.len)
@@ -769,6 +773,8 @@ block large:
       elements(title) & filled(" ", Fewer),
     ),
   ]
+  # On the clock, as a count would stand in the loop over each byte. 64 times the bytes
+  # may take ten times 64 as long; work that grows with the square takes 4096 times.
   for (name, packet, smallerPacket) in cases:
     let started = cpuTime()
     check(packet, XmpFields(title: "A"))
@@ -776,7 +782,7 @@ block large:
     let smallerStarted = cpuTime()
     check(smallerPacket, XmpFields(title: "A"))
     let smallerTime = cpuTime() - smallerStarted
-    doAssert fullTime < 8 * smallerTime, name
+    doAssert fullTime < 640 * smallerTime + 0.05, name
   let authors = filled("<rdf:li>x</rdf:li>", Size)
   let fewerAuthors = filled("<rdf:li>x</rdf:li>", Fewer)
   let started = cpuTime()
@@ -790,4 +796,4 @@ block large:
   )
   let smallerTime = cpuTime() - smallerStarted
   doAssert smallerFields.authors.len == Fewer div "<rdf:li>x</rdf:li>".len
-  doAssert fullTime < 8 * smallerTime, "authors"
+  doAssert fullTime < 640 * smallerTime + 0.05, "authors"

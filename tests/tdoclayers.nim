@@ -1,3 +1,5 @@
+## Runs alone: it compares the times that listing few and many layers take.
+##
 ## Before the module existed, importing it failed. Each guard was removed alone, and the
 ## case named beside it failed.
 ##
@@ -23,8 +25,11 @@
 ## - operators, their operands and maxLayerDepth: expressionsWrong, expressionLimits
 ## - an expression in itself, and one read once: expressionsInCircles
 ## - what a reference among members led to is remembered: largeObjectAmongMembers
+##
+## Seen to fail, for how work grows, with a copy of the object at each mention: largeObjectNamedOften, largeObjectAmongMembers; a
+## search by position for a group: manyLayers.
 
-import std/[assertions, sequtils, strutils, tables, times]
+import std/[assertions, importutils, sequtils, strutils, tables, times]
 import nimPDFio/[geometry, limits, objects, reader]
 import nimPDFio/doc/[layers, pages]
 import nimPDFio/draw/[build, list]
@@ -558,53 +563,71 @@ block pagesAfterLimit:
   let cut = [note(nkLayerUnlisted), note(nkLayerSearchCut)]
   doAssert read(pdf, cut, PdfLimits(maxLayerSearch: 1)).names == "a"
 
-block largeObjectNamedOften:
-  # Copying the array at every mention would take most of a minute.
-  let large = "[" & "7 ".repeat(100_000) & "]"
-  let often = "[" & "6 0 R ".repeat(5_000) & "]"
-  let started = cpuTime()
-  let layers = read(
-    listing(
-      "<</OCGs 7 0 R/D<</ON 7 0 R/OFF 7 0 R/Order 7 0 R/RBGroups 7 0 R>>" &
-        "/Configs 7 0 R>>",
-      group("a"),
-      group("b"),
-      group("c"),
-      large,
-      often,
-    ),
-    [
-      note(nkLayerGroup, 6),
-      note(nkLayerRepeated, 6),
-      note(nkLayerConfig, 7),
-      note(nkLayerConfig, 6),
-      note(nkLayerOrder, 6),
-    ],
-  )
-  doAssert layers.list.len == 0
-  doAssert cpuTime() - started < 10, "a large object was looked up at every mention"
+template allocations(body: untyped): int =
+  ## How many allocations `body` takes.
+  block:
+    privateAccess(AllocStats)
+    let before = getAllocStats()
+    body
+    (getAllocStats() - before).allocCount
 
-block manyLayers:
-  # Every list names every layer, in an order that is the worst for a search by position.
-  const Count = 10_000
+proc namedOften(mentions: int): int =
+  ## The allocations of listing a file that names one large array `mentions` times.
+  let large = "[" & "7 ".repeat(100_000) & "]"
+  let often = "[" & "6 0 R ".repeat(mentions) & "]"
+  let pdf = listing(
+    "<</OCGs 7 0 R/D<</ON 7 0 R/OFF 7 0 R/Order 7 0 R/RBGroups 7 0 R>>" &
+      "/Configs 7 0 R>>",
+    group("a"),
+    group("b"),
+    group("c"),
+    large,
+    often,
+  )
+  let wanted = [
+    note(nkLayerGroup, 6),
+    note(nkLayerRepeated, 6),
+    note(nkLayerConfig, 7),
+    note(nkLayerConfig, 6),
+    note(nkLayerOrder, 6),
+  ]
+  var layers: PdfLayers
+  result = allocations:
+    layers = read(pdf, wanted)
+  doAssert layers.list.len == 0
+
+block largeObjectNamedOften:
+  # A copy of the array at a mention is an allocation, so eight times the mentions
+  # would take thousands more. Without one, only a few buffers grow.
+  let (few, many) = (namedOften(5_000), namedOften(40_000))
+  echo "named often: ", few, " and ", many, " allocations"
+  doAssert many - few < 100, "a large object was looked up at every mention"
+
+proc listedIn(count: int): float =
+  ## The seconds that listing `count` layers takes. Every list names every layer, in an
+  ## order that is the worst for a search by position.
   var objects: seq[string] = @[]
   var forward, backward = ""
-  for i in 0 ..< Count:
+  for i in 0 ..< count:
     objects.add group("layer " & $i)
     forward.add $(i + 3) & " 0 R "
-    backward.add $(Count - i + 2) & " 0 R "
+    backward.add $(count - i + 2) & " 0 R "
   let config =
     "/D<</BaseState/OFF/ON[" & backward & "]/Locked[" & backward & "]/Order[" & backward &
     "]/RBGroups[[" & backward & "]]>>"
   let pdf = listing("<</OCGs[" & forward & "]" & config & ">>", objects)
   let started = cpuTime()
   let layers = read(pdf)
-  let took = cpuTime() - started
-  echo Count, " layers listed in ", formatFloat(took * 1000, ffDecimal, 1), " ms"
-  doAssert layers.list.len == Count and layers.panel.len == Count
+  result = cpuTime() - started
+  doAssert layers.list.len == count and layers.panel.len == count
   doAssert layers.list.allIt(it.on and it.locked and it.radioGroups == @[0])
-  doAssert layers[LayerId(0)].entry == Count - 1
-  doAssert took < 10
+  doAssert layers[LayerId(0)].entry == count - 1
+
+block manyLayers:
+  # On the clock, as only a count inside the comparing of names would see a search by
+  # position. 64 times the layers may take ten times 64 as long; a search takes 4096.
+  let (few, many) = (listedIn(1_000), listedIn(64_000))
+  doAssert many < 640 * few + 0.05, $few & " s, then " & $many & " s"
 
 const Named = ["a", "b", "c"]
 
@@ -784,16 +807,21 @@ block expressionLimits:
   refuses("maxLayerDepth"):
     discard shows(members("/VE 6 0 R"), objects = chain)
 
-block largeObjectAmongMembers:
+proc amongMembers(mentions: int): int =
+  ## The allocations of reading rules that name one large array `mentions` times.
   let large = "[" & "7 ".repeat(100_000) & "]"
-  let often = "6 0 R ".repeat(5_000)
-  let started = cpuTime()
+  let often = "6 0 R ".repeat(mentions)
   let wrong = [note(nkLayerRuleWrong, 7), note(nkLayerRuleWrong, 6)]
-  doAssert shows(members("/OCGs[" & often & "3 0 R]"), wrong[0 .. 0], @[large]) ==
-    "a ab ac abc"
-  doAssert shows(members("/VE[/Or " & often & "3 0 R]"), wrong[1 .. 1], @[large]) ==
-    "a ab ac abc"
-  doAssert cpuTime() - started < 10, "a large object was looked up at every mention"
+  let any = members("/OCGs[" & often & "3 0 R]")
+  let all = members("/VE[/Or " & often & "3 0 R]")
+  result = allocations:
+    doAssert shows(any, wrong[0 .. 0], @[large]) == "a ab ac abc"
+    doAssert shows(all, wrong[1 .. 1], @[large]) == "a ab ac abc"
+
+block largeObjectAmongMembers:
+  let (few, many) = (amongMembers(5_000), amongMembers(40_000))
+  echo "among members: ", few, " and ", many, " allocations"
+  doAssert many - few < 100, "a large object was looked up at every mention"
 
 block ruleOfFoundLayer:
   # What marks the content of a file that lists no layers.

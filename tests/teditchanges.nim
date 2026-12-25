@@ -1,5 +1,3 @@
-## Runs alone: it times the first and the second new object of a large file.
-##
 ## An opened file and its changes. Before `edit/edit.nim` nothing could hold a change, and
 ## this file did not compile.
 ##
@@ -19,14 +17,13 @@
 ##   (correctedTable); stream data left in the file (largeStreamStaysInTheFile).
 ##   What the file has: freed numbers (unknownNumbers); the kind of /Size (deadLength),
 ##   both of its bounds (sizes).
-## manyObjects holds the first new object against loading every object once, at three
-## times that reading. A quadratic walk of those objects failed that check.
+## manyObjects holds the allocations of the first new object against those of loading
+## every object once. A walk that loads objects again failed that check.
+##
+## Seen to fail, for how work grows, with loading every object again at every 64th one in the walk: manyObjects.
 
 import
-  std/[
-    assertions, importutils, os, osproc, sequtils, sets, strutils, tables, tempfiles,
-    times,
-  ]
+  std/[assertions, importutils, os, osproc, sequtils, sets, strutils, tables, tempfiles]
 import nimPDFio/[limits, objects, reader]
 import nimPDFio/edit/edit
 
@@ -439,45 +436,48 @@ block walkCounted:
   doAssert e.add(toPdf()).num == 15
   doAssert e.walked == 12, "the second new object walked the file again"
 
-block manyObjects:
-  # An absolute time says how fast the machine is. The first new object reads every
-  # object once, so it is held against that reading in a second reader: three times it.
-  # 50,000 objects still show a walk that grows faster than the file.
-  const Count = 50_000
+template allocations(body: untyped): int =
+  ## How many allocations `body` takes.
+  block:
+    privateAccess(AllocStats)
+    let before = getAllocStats()
+    body
+    (getAllocStats() - before).allocCount
+
+proc checkManyObjects(count: int) =
+  ## The first new object of a file of `count` objects reads each once, and nothing after
+  ## it walks the file again. Counted in allocations, against loading every object once.
   var bodies = @[Catalog]
-  for num in 2 .. Count:
-    bodies.add (num, "<</Next " & $(num mod Count + 1) & " 0 R/Box[0 0 612 792]>>")
-  let data = fileOf(bodies, "/Size " & $(Count + 1))
+  for num in 2 .. count:
+    bodies.add (num, "<</Next " & $(num mod count + 1) & " 0 R/Box[0 0 612 792]>>")
+  let data = fileOf(bodies, "/Size " & $(count + 1))
   var other = openPdf(data)
-  var start = cpuTime()
-  for at in other.refs:
-    discard other.load(at)
-  let reading = cpuTime() - start
+  let reading = allocations:
+    for at in other.refs:
+      discard other.load(at)
   var e = editPdf(data)
-  start = cpuTime()
-  doAssert e.add(toPdf()).num == Count + 2
-  let first = cpuTime() - start
-  start = cpuTime()
-  doAssert e.add(toPdf()).num == Count + 3
-  let second = cpuTime() - start
-  start = cpuTime()
-  for num in 1'i32 .. 2_000:
-    e.put(PdfRef(num: num), toPdf())
-  let changes = cpuTime() - start
-  echo "first new object ",
-    first,
-    " s, reading ",
-    reading,
-    " s, factor ",
-    first / reading,
-    ", second ",
-    second,
-    " s, 2,000 changes ",
-    changes
-  doAssert first < 3 * reading,
+  let first = allocations:
+    doAssert e.add(toPdf()).num == count + 2
+  doAssert e.walked == count
+  let second = allocations:
+    doAssert e.add(toPdf()).num == count + 3
+  doAssert e.walked == count, "the second new object walked the file again"
+  let changes = allocations:
+    for num in 1'i32 .. 500:
+      e.put(PdfRef(num: num), toPdf())
+  echo count,
+    " objects: reading ", reading, ", first ", first, ", second ", second,
+    ", 500 changes ", changes, " allocations"
+  doAssert first <= 2 * reading,
     "the first new object took " & $first & " against reading " & $reading
-  doAssert second < first / 100, "the second new object took " & $second
-  doAssert changes < first / 2, "2,000 changes took " & $changes
+  doAssert second <= 10, "the second new object took " & $second
+  # A few tables grow with the changes; a walk at each would take thousands each.
+  doAssert changes <= 2_000, "500 changes took " & $changes
+
+block manyObjects:
+  # A walk that grows faster than the file takes more than reading it, at either size.
+  checkManyObjects(1_000)
+  checkManyObjects(8_000)
 
 proc compiled(folder, statement: string): tuple[output: string, exitCode: int] =
   ## Compiles a proc that lends an edit out and then does `statement` with it.

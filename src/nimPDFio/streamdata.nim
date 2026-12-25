@@ -1,6 +1,8 @@
 ## Finds where the data of a stream starts and ends in the bytes of a file.
 
 import std/[options, strutils]
+when defined(pdfCountScans):
+  from ./lexer import scannedBytes
 
 const
   StreamMark* = "stream" ## The keyword that starts the data of a stream.
@@ -100,3 +102,6 @@ func findStreamEnd*(data: string, start, bound: int): int =
       result = mark
     else:
       last = mark + StreamEnd.len - 2
+  when defined(pdfCountScans):
+    {.cast(noSideEffect).}:
+      scannedBytes += max(0, bound - max(result, start))

@@ -13,6 +13,8 @@
 ## step back to the start of a line, secondWay; the checks of width, place and lines in `draw`
 ## and the block that takes a drawing back, nothing and refusedPlaces; the block around a
 ## colour, drawn. A scan of all that came before, at every 256th part, failed growth.
+##
+## Seen to fail, for how work grows, with a look at all earlier atoms at every 32nd one: growth.
 
 import std/[assertions, options, random, strutils, times, unicode]
 import nimPDFio
@@ -513,8 +515,9 @@ proc seconds(runs: openArray[TextRun], width: float64): float64 =
     result = min(result, cpuTime() - start)
 
 block growth:
-  # Eight times the text may take 8 times as long, and up to 32 for noise, but not 64 times.
-  const Short = 1 shl 17
+  # On the clock, as a count would stand in the loop over each character. 64 times the
+  # text may take ten times 64 as long; quadratic work takes 4096 times.
+  const Short = 1 shl 14
   for (part, width) in [
     ("some words of a text ", 200.0), # Ordinary lines.
     ("some words of a text ", 1e9), # One line.
@@ -527,9 +530,9 @@ block growth:
   ]:
     let short = part.repeat(Short div part.len)
     let once = seconds([plain(short)], width)
-    let eight = seconds([plain(short.repeat(8))], width)
-    doAssert eight < 32 * once,
-      escape(part) & ": " & $once & " s, then " & $eight & " s"
+    let long = seconds([plain(short.repeat(64))], width)
+    doAssert long < 640 * once + 0.05,
+      escape(part) & ": " & $once & " s, then " & $long & " s"
   var letters = newSeq[TextRun]()
   for i in 0 ..< 1 shl 16:
     letters.add(
@@ -538,5 +541,5 @@ block growth:
       else:
         bold("y")
     )
-  let once = seconds(letters.toOpenArray(0, letters.len div 8 - 1), 1e9)
-  doAssert seconds(letters, 1e9) < 32 * once
+  let once = seconds(letters.toOpenArray(0, letters.len div 64 - 1), 1e9)
+  doAssert seconds(letters, 1e9) < 640 * once + 0.05

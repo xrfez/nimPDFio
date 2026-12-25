@@ -41,8 +41,11 @@
 ## removed /A is a dictionary (targets.nim:470): destBeforeAction
 ## removed page without a number (pages.nim:125): pageFoundByReference
 ## removed first place of a page (pages.nim:126): pageFoundByReference
+##
+## Seen to fail, for how work grows, with reading the tree for each name: manyNames; not keeping the error of a damaged object:
+## damagedObjectNamedOften.
 
-import std/[algorithm, assertions, enumutils, options, strutils, times]
+import std/[algorithm, assertions, enumutils, importutils, options, strutils]
 import nimPDFio/[limits, objects, reader]
 import nimPDFio/doc/[pages, targets]
 import ./fuzz/[fdocpages, fdoctargets]
@@ -466,20 +469,33 @@ proc limitOf(pdf: string, names: openArray[string], bytes: int): string =
     except PdfLimitError as error:
       result = error.limit
 
-block manyNames:
-  const Count = 100_000
-  let pdf = namesTree(Count)
-  let started = cpuTime()
+template allocations(body: untyped): int =
+  ## How many allocations `body` takes.
+  block:
+    privateAccess(AllocStats)
+    let before = getAllocStats()
+    body
+    (getAllocStats() - before).allocCount
+
+proc askedByName(count: int): int =
+  ## The allocations of asking for each of the `count` names of a tree.
+  let pdf = namesTree(count)
   var r = openPdf(pdf)
   let pages = r.readPages
   var names = PdfNames()
   var item = PdfDict()
-  for i in 0 ..< Count:
-    item["Dest"] = toPdf("n" & $i)
-    let target = r.target(pages, names, item)
-    doAssert target.kind == tgPage and target.page == some(i mod 100 mod 3)
-    doAssert cpuTime() - started < 20, "the tree was read more than once"
+  result = allocations:
+    for i in 0 ..< count:
+      item["Dest"] = toPdf("n" & $i)
+      let target = r.target(pages, names, item)
+      doAssert target.kind == tgPage and target.page == some(i mod 100 mod 3)
   doAssert r.notes.len == 0
+
+block manyNames:
+  # Reading the tree again for each name would take some 64 times the allocations.
+  let (few, many) = (askedByName(500), askedByName(4_000))
+  echo "names: ", few, " and ", many, " allocations"
+  doAssert many <= 8 * few + 200, "the tree was read more than once"
 
 block namesLimited:
   let pdf = namesTree(1000)
@@ -569,18 +585,25 @@ block namedPlaceBeyondALimit:
   doAssert r.ask(pages, names, "/Dest 8 0 R").kind == tgNone
   doAssert r.notes == @[note(nkObjectUnreadable, 8)], "noted: " & $r.notes
 
-block damagedObjectNamedOften:
-  # It never is in the cache, so it would be parsed for each target.
+proc askedDamaged(times: int): int =
+  ## The allocations of asking `times` times for a target that is a damaged object.
   let damaged = "[" & "0 ".repeat(200_000) & "<<"
   var r = openPdf(fileWith("", damaged))
   let pages = r.readPages
   var names = PdfNames()
   var item = PdfDict()
   item["Dest"] = toPdf(PdfRef(num: 6))
-  let started = cpuTime()
-  for _ in 0 ..< 20_000:
-    doAssert r.target(pages, names, item).kind == tgNone
-    doAssert cpuTime() - started < 10, "a damaged object was parsed for every target"
+  doAssert r.target(pages, names, item).kind == tgNone
+  result = allocations:
+    for _ in 1 .. times:
+      doAssert r.target(pages, names, item).kind == tgNone
+
+block damagedObjectNamedOften:
+  # It never is in the cache, so it would be parsed for each target. Raising its error
+  # again takes a few allocations; parsing it again takes some twenty more.
+  let each = (askedDamaged(800) - askedDamaged(100)) div 700
+  echo "damaged: ", each, " allocations each"
+  doAssert each <= 8, "a damaged object was parsed for every target: " & $each
 
 block nameKeysThatRepeat:
   # A key that is an object of its own is read once.

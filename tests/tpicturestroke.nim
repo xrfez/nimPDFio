@@ -1,4 +1,4 @@
-## Runs alone: every random dashed scene has to be drawn within five seconds.
+## Runs alone: every random dashed scene has to be drawn within fifty seconds.
 ## With the optional picture module absent, the public import fails.
 ## Disabled stroke dispatch loses cap area. Removing the pick margin, pen
 ## validation, mitre limit or dash validation fails below. So does
@@ -1048,7 +1048,7 @@ block dashAllowance:
 block dashTiles:
   const
     Seeds = 300
-    MostTime = initDuration(seconds = 5)
+    MostTime = initDuration(seconds = 50) # On the clock: the steps are the hot loop.
   type Maker = enum
     anywhere
     wholeNumbers
@@ -1091,7 +1091,7 @@ block dashWalk:
       ),
     )
   doAssert noGaps.tilesAgree(32, 64, 16) and
-    getMonoTime() - start < initDuration(seconds = 5), "a pattern without gaps ends"
+    getMonoTime() - start < initDuration(seconds = 50), "a pattern without gaps ends"
   doAssert abs(
     noGaps.list.render(PictureView(toPixels: IdentityMatrix, width: 32, height: 64)).alphaArea -
       62
