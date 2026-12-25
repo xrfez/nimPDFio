@@ -8,7 +8,7 @@ With `import nimPDFio`:
 
 - Without Nimble, add the `src` folders of nimDeflate, nimJPEGio and checksums, and the
   root of the nimcrypto checkout to the import path. Version 0.1.0 needed only nimDeflate.
-  The dependency minimums are nimDeflate 0.5.0 and nimJPEGio 0.3.0. Nimble also installs
+  The library needs a 0.5.x of nimDeflate and a 0.4.x of nimJPEGio. Nimble also installs
   checksums, nimcrypto and nim-bearssl.
 - `addPdf` writes a real with every digit that reads back as the same number: `0.1 + 0.2`
   is `0.30000000000000004`, where 0.1.0 wrote `0.3`. It also writes a real above `1e12`,
@@ -35,6 +35,12 @@ With a module imported by its own name:
 - `RawImage.status` is a `DecodeStatus` in place of a `RawStatus`: write `dsWhole`, `dsCut`
   and `dsDamaged` for `rsWhole`, `rsCut` and `rsDamaged`. For a picture over `maxPixels`,
   `jpegDecode` raises `PdfLimitError`, where 0.1.0 raised plain `PdfError`.
+- `jpegDecode` goes on after damage at the next restart marker, where 0.1.0 ended there.
+  In a `dsDamaged` picture, zero samples can lie above `decodedRows` too.
+- `jpegDecode` raises `PdfError` for a header that declares more than 512 pixels for each
+  byte of data, before it takes memory.
+- `jpegDecode` reads a stream without Huffman tables, as webcams write it, with the
+  standard ones, unless it is progressive.
 
 ### Fixed
 
@@ -51,8 +57,9 @@ With a module imported by its own name:
   rebuild some damaged tables and records repairs in `notes`. It refuses some damaged
   files with compressed objects or cross-reference streams.
 - Open PDFs with standard password protection using `openPdf(data, password = "...")`.
-  The reader refuses certificate protection, unknown encryption methods and protected
-  files whose cross-reference tables cannot be read.
+  The reader refuses certificate protection, unknown encryption methods, protected files
+  whose cross-reference tables cannot be read and files whose protection a later update
+  dropped.
 - Inspect page boxes and rotation, catalog and document metadata, named destinations, layer
   trees and visibility rules, and map positions in ISO and TerraGo/OGC form.
 - Unpack Flate streams with predictors, ASCII85, ASCIIHex and RunLength streams. Use

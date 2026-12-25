@@ -4,6 +4,7 @@ nimPDFio writes PDF reports with layers and reads PDFs, including files protecte
 password. It reads pages, layers, text and where a map lies in the world. It is written
 in Nim: one import, no C PDF library to install. It mends many damaged files and lists
 what it worked around in `notes`. A page's text comes as items of its drawing list.
+It does not yet return a page's plain text, merge or split files, or render a whole page.
 The suite checks written PDFs with qpdf, Poppler and MuPDF
 ([interoperability tests](tests/toutside.nim)).
 
@@ -57,6 +58,13 @@ var reopened = openPdf(tablePdf)
 echo reopened.readPages().pageCount, " pages"  # 2 pages
 ```
 
+Without Nimble, save `squares.nim` in the top folder of a checkout of `devel` instead.
+The `nim.cfg` there gives the import paths. Run this in that folder:
+
+```sh
+nim depsSync && nim c -r squares.nim
+```
+
 ## What you can do
 
 | Task | What you get | Guide |
@@ -68,13 +76,14 @@ echo reopened.readPages().pageCount, " pages"  # 2 pages
 | Inspect a PDF | Read page sizes and rotation, document metadata, objects and streams. | [Pages](docs/guide/pages.md), [Reading](docs/guide/reading.md) |
 | Open a PDF with a password | Pass the password to `openPdf(data, password = "...")`. | [Files with a password](docs/guide/reading.md#files-with-a-password) |
 | Inspect map layers | Read layer visibility and where a map lies in the world. | [Layers](docs/guide/list-the-layers.md), [Map position](docs/guide/map-position.md) |
-| Draw from a PDF | Get a page's paths, fills, clips and text, with their places, for your own renderer. Images are left out so far; import `nimPDFio/draw/interpret` as well. | [Drawing lists](docs/guide/draw-a-page.md) |
+| Draw from a PDF | Get a page's paths, fills, clips, text and images, with their places, for your own renderer. An image comes with its size and the way to its data, its pixels not decoded yet; inline images are left out. Import `nimPDFio/draw/interpret` as well. | [Drawing lists](docs/guide/draw-a-page.md) |
 
 ## Limits
 
-The reader refuses certificate protection, unknown encryption methods and protected files
-whose cross-reference tables cannot be read. It also refuses some damaged files with
-compressed objects or cross-reference streams. Incremental writing refuses protected PDFs.
+The reader refuses certificate protection, unknown encryption methods, protected files
+whose cross-reference tables cannot be read and files whose protection a later update
+dropped. It also refuses some damaged files with compressed objects or cross-reference
+streams. Data packed with LZW is not read yet. Incremental writing refuses protected PDFs.
 The writer refuses text that runs right to left or joins its letters, and fonts with CFF
 outlines. Pages cannot yet be merged, split or stamped, and no call returns a page's plain
 text or renders a whole page. See [errors and limits](docs/limits.md).

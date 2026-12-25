@@ -110,6 +110,8 @@ final `take` before closing the file so a viewer can open it.
 
 The same drawing calls fit a table and plot on a custom-sized page. This program
 saves `rainfall.pdf` in the current directory, replacing any file of that name.
+To colour the first table like this one, put `setFill` and `setStroke` inside a
+`c.saved:` block with the drawing they affect.
 
 ```nim
 import nimPDFio
