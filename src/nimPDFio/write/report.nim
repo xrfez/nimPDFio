@@ -7,6 +7,7 @@ import ../[content, document, objects, stdfonts]
 import ./textlayout
 
 export textlayout.TextFont, textlayout.TextRun, textlayout.textRun
+export options.Option, options.some, options.none # A caller writes margins with them.
 
 type
   ReportTheme* = object
@@ -30,8 +31,7 @@ type
     left*, right*: Option[float64]
       ## `none` leaves a column of 425 points in the middle, with margins of at least 28.
     top*: Option[float64] ## `none` is a twelfth of the page's height, at least 28.
-    bottom*: Option[float64]
-      ## Holds the footer. `none` is 10 more than `top` at `none`, at least 52.
+    bottom*: Option[float64] ## `none` is 10 more than `top` at `none`, at least 52.
 
   PartStyle = enum
     psPlain
@@ -142,6 +142,19 @@ func edges(size: PageSize, theme: ReportTheme): Edges =
     bottom: theme.bottom.get(max(52.0, top + 10)),
   )
 
+proc requireMargins(theme: ReportTheme) =
+  for (name, margin) in [
+    ("left", theme.left),
+    ("right", theme.right),
+    ("top", theme.top),
+    ("bottom", theme.bottom),
+  ]:
+    if not spacing(margin.get(0)):
+      raise newException(
+        PdfValueError,
+        "report margin " & name & " outside 0..1e12 points: " & $margin.get,
+      )
+
 proc initReport*(
     size: PageSize,
     title = "",
@@ -149,20 +162,22 @@ proc initReport*(
     compressionLevel: range[0 .. 9] = 1,
 ): Report =
   ## Starts a report with a fixed page size and theme. Raises `PdfValueError`
-  ## when the margins or page size leave no room for a body line, or when the
-  ## page dimensions, title or theme's body style cannot be represented.
+  ## for a margin outside 0..1e12 points, when the margins or page size leave no
+  ## room for a body line, or when the page dimensions, title or theme's body
+  ## style cannot be represented.
   for (name, side) in [("width", size.width), ("height", size.height)]:
     if not (side >= 1e-6 and side <= FurthestPoint):
       raise newException(
         PdfValueError, "report page " & name & " outside 0.000001..1e12 points"
       )
+  requireMargins(theme)
   result = Report(size: size, theme: theme, edges: edges(size, theme), open: true)
-  var marginsFit = result.width > 0 and result.height > 0
-  for margin in [theme.left, theme.right, theme.top, theme.bottom]:
-    marginsFit = marginsFit and spacing(margin.get(0))
-  if not marginsFit:
-    raise
-      newException(PdfValueError, "report margins leave no room for text on the page")
+  if not (result.width > 0 and result.height > 0):
+    raise newException(
+      PdfValueError,
+      "report margins leave no room for text on the page: width " & $result.width &
+        ", height " & $result.height & " points",
+    )
   var gapsFit = spacing(theme.paragraphGap)
   for level in 1 .. 3:
     gapsFit =
@@ -287,7 +302,11 @@ proc place(r: var Report, place: Placement) =
 proc startByHand(r: var Report) =
   ## Draws every waiting heading before the caller goes on by hand.
   if r.pending.len > 0:
-    r.place(r.placement(0))
+    let place = r.placement(0)
+    if place.newPage:
+      # Refuses an open scope before anything is drawn into it.
+      discard r.page.bytes
+    r.place(place)
   r.brokeInSpace = false
 
 proc content*(r: var Report): var Content =
@@ -345,7 +364,9 @@ proc need*(r: var Report, height: float64) =
 proc space*(r: var Report, height: float64) =
   ## Advances y by `height` points. A space that does not fit ends the page, and the
   ## next one starts at its top. A space after a heading keeps the heading waiting, and
-  ## moves with it to the page of what follows. Raises `PdfValueError` like `need`.
+  ## moves with it to the page of what follows. After a space has ended the page,
+  ## a second one is swallowed too, until something else comes.
+  ## Raises `PdfValueError` like `need`.
   r.requireOpen()
   if height != 0:
     r.requireHeight(height)
