@@ -17,6 +17,13 @@
 ## view, missing rules, no inverse: `onlyWhatShows`; a clip, and one at an angle, which is
 ## not worked out twice: `randomPictures`, `uprightInATurnedPage`, `oneMaskForMany`.
 ##
+## A `load` that reads nothing copies no held image, by the allocations it makes: the loop
+## of `forgetStrangers` copied each held image, as `loadCopiesNothing` counts it.
+## Images by their place in the list, each removed alone: what was held for another list
+## let go by `load`, and only that: `byPlaceInTheList`, `refusedByPlace`, `walks`; not painted
+## by `picture` without a `load`: `byPlaceInTheList`; a place that the list does not have:
+## `byPlaceInTheList`.
+##
 ## With a soft mask. The pixels by their centre, the colours not counted by their alpha, a
 ## mask of another size laid by the image's size, or not cut to the rows of the image, its
 ## missing rows, upright and turned, a clip and an opacity: `randomMasks`; a weight or a
@@ -31,7 +38,7 @@
 ## The pixels are held against a mean worked out slowly, one cell at a time, and each tile
 ## against the whole picture.
 
-import std/[assertions, math, options, os, random, sequtils, strutils]
+import std/[assertions, importutils, math, options, os, random, sequtils, strutils]
 import nimPDFio/[geometry, layerid, limits, objects, reader]
 import nimPDFio/draw/[build, list]
 import nimPDFio/images/dct
@@ -345,7 +352,7 @@ block randomPictures:
           if x in columns and y in rows:
             let level = mask.rgba[at + 3].float64
             doAssert drawn.rgba[at + 3].float64 == level, $box & " " & $x & "," & $y
-            let mean = images[sample.source.id].slowMean(
+            let mean = images[0].slowMean(
               (x.float64, x.float64 + 1), (y.float64, y.float64 + 1), put
             )
             for channel in 0 .. 2:
@@ -458,11 +465,11 @@ block refusals:
   let drawn = list.draw(images, view)
   doAssert drawn.skipped[dkImage] == 1
   doAssert drawn.column(20, 3) == repeat(255, 10) & repeat(0, 10)
-  doAssert images.refusal(samples[1].source(1).id) == ""
-  doAssert "maxImageBytes" in images.refusal(samples[2].source(2).id)
-  doAssert samples[2].source(2).id notin images
+  doAssert images.refusal(1) == ""
+  doAssert "maxImageBytes" in images.refusal(2)
+  doAssert 2 notin images
   doAssertRaises KeyError:
-    discard images[samples[2].source(2).id].rows
+    discard images[2].rows
 
 block maskNotRead:
   let
@@ -472,7 +479,7 @@ block maskNotRead:
     let
       images = list.read(file([sample], entry), view(20, 20))
       drawn = list.draw(images, view(20, 20))
-    doAssert images[sample.source.id].faults == {ifMask}, "the caller can tell"
+    doAssert images[0].faults == {ifMask}, "the caller can tell"
     doAssert drawn.skipped[dkImage] == 0
     doAssert drawn.column(20, 7) == repeat(255, 20), "painted whole"
 
@@ -491,7 +498,7 @@ block fewerRows:
       images = list.read(file([sample]), view(20, 20))
       drawn = list.draw(images, view(20, 20))
       isTurned = m[0] == 0
-    doAssert images[sample.source.id].rows == 4
+    doAssert images[0].rows == 4
     for y in 0 ..< 20:
       for x in 0 ..< 20:
         let shows = (if isTurned: x else: y) in filled
@@ -650,11 +657,11 @@ block randomMasks:
       images = list.read(sample.masked(mask), view)
       drawn = list.draw(images, view)
     doAssert drawn.skipped[dkImage] == 0
-    if sample.source.id notin images: # Beside its clip.
+    if 0 notin images: # Beside its clip.
       doAssert drawn.rgba.allIt(it == 0)
     else:
       let
-        image = images[sample.source.id]
+        image = images[0]
         put = view.toPixels * m
         # Down to where its data ends, which is another end of the box for each way.
         ends = put.putAt(0, 1 - image.rows / image.colour.fullHeight)
@@ -840,8 +847,8 @@ block randomKeys:
       list = b.finish()
       shown = list.shown([])
       images = list.read(sample.file(sample.key), far)
-      image = images[source.id]
-      plain = list.read(sample.file(""), near)[source.id].colour
+      image = images[0]
+      plain = list.read(sample.file(""), near)[0].colour
       times = image.colour.halvings
     if 0'u8 in sample.alpha and 255'u8 in sample.alpha:
       inc mixed
@@ -857,7 +864,7 @@ block randomKeys:
     held.load(r, list, shown, near)
     for scale in [4.0, 2.0, 1.0]:
       held.load(nothing, list, shown, view(24, 26, [scale, 0, 0, -scale, 0, 0]))
-    doAssert held.refusal(source.id) == "" and held[source.id] == image, name
+    doAssert held.refusal(0) == "" and held[0] == image, name
     let
       drawn = list.draw(images, far)
       put = far.toPixels * m
@@ -920,7 +927,7 @@ block maskSizedForTheWindow:
   let
     sample = random.noise(10, 10, 3)
     mask = random.noise(300, 200, 1)
-    id = sample.source.id
+    id = 0
     list = sample.one([20.0, 0, 0, 20, 0, -20])
     shown = list.shown([])
     file = sample.masked(mask)
@@ -993,7 +1000,7 @@ block oneMaskUnderMany:
     images = list.read(fileOf(bodies), view(20, 6))
     drawn = list.draw(images, view(20, 6))
   for i, source in sources:
-    doAssert images[source.id].isByAlpha == (i == 0) and images[source.id].faults == {}
+    doAssert images[i].isByAlpha == (i == 0) and images[i].faults == {}
     for y in 0 ..< 6:
       for x in 0 ..< 6:
         doAssert drawn.alpha(20, 7 * i + x, y) == mask.data[6 * y + x].int
@@ -1056,8 +1063,8 @@ block lastCell:
     images = list.read(file([sample]), view(1, 1))
     small = sample.one([1.0, 0, 0, 0.2, 0, -1])
     halved = small.read(file([sample]), view(1, 1))
-  doAssert images[sample.source.id].colour.width == 5, "one row asks for all"
-  doAssert halved[sample.source.id].colour.width == 3
+  doAssert images[0].colour.width == 5, "one row asks for all"
+  doAssert halved[0].colour.width == 3
   doAssert small.draw(halved, view(1, 1)).rgba == @[51'u8, 51, 51, 255]
 
 block enlarged:
@@ -1073,10 +1080,8 @@ block enlarged:
   var
     painter = ImagePainter()
     rgba = newSeq[byte](4 * 64 * 64)
-  let lay = images[sample.source.id].lay(list.images[0].m, far.toPixels, 1)
-  painter.paint(
-    images[sample.source.id], lay, 1, rgba, 64, PixelBox(right: 64, bottom: 64)
-  )
+  let lay = images[0].lay(list.images[0].m, far.toPixels, 1)
+  painter.paint(images[0], lay, 1, rgba, 64, PixelBox(right: 64, bottom: 64))
   doAssert rgba == drawn.rgba
   doAssert painter.worked == 1, "rows alike are worked out once"
 
@@ -1090,7 +1095,7 @@ block halvedForTheView:
     let
       list = sample.one([size, 0, 0, size / 2, 0, -size / 2])
       images = list.read(file([sample]), view(20, 20))
-    doAssert images[sample.source.id].colour.halvings == halvings, $size
+    doAssert images[0].colour.halvings == halvings, $size
 
 block onceForTheFiner:
   # One source at two sizes, in either order.
@@ -1103,7 +1108,7 @@ block onceForTheFiner:
       list = b.finish()
       view = view(20, 20)
       closer = view(20, 20, [8.0, 0, 0, -8, 0, 0])
-      id = sample.source.id
+      id = 0
     var
       r = openPdf(file([sample]))
       other = openPdf(fileOf(["<</Type/Catalog>>"])) # Has no image to read.
@@ -1130,7 +1135,7 @@ block oneCopyForTheWindow:
   var random = initRand(5)
   let
     sample = random.noise(200, 120, 3)
-    id = sample.source.id
+    id = 0
     list = sample.one([40.0, 0, 0, 24, 0, -24])
     shown = list.shown([])
     far = view(20, 20, [0.25, 0, 0, -0.25, 0, 0]) # 10 pixels wide: 20 cells a pixel.
@@ -1172,6 +1177,118 @@ block oneCopyForTheWindow:
   images.load(r, list, shown, middle)
   doAssert images[id] == alone[id], "as fine as it was held, and no finer"
 
+func listOf(sources: openArray[DrawImage]): DrawList =
+  ## Images of 20 x 15 points side by side, in the order given.
+  var b = initDrawBuilder(Page)
+  for i, source in sources:
+    b.place(source, [20.0, 0, 0, 15, 22 * i.float64, -15])
+  b.finish()
+
+block byPlaceInTheList:
+  # `nothing` has no image: whatever is read from it is refused.
+  var random = initRand(11)
+  let
+    samples = [random.noise(40, 30, 1), random.noise(40, 30, 1)]
+    a = samples[0].source(0)
+    b = samples[1].source(1)
+    page = listOf([a, b])
+    swapped = listOf([b, a])
+    shorter = listOf([a])
+    view = view(44, 16)
+    shown = page.shown([])
+  var
+    r = openPdf(file(samples))
+    nothing = openPdf(fileOf(["<</Type/Catalog>>"]))
+    images, alone: PageImages
+  images.load(r, page, shown, view)
+  alone.load(r, swapped, shown, view)
+  let drawn = page.draw(images, view)
+  # No such place.
+  for index in [-1, 2, int.high, int.low]:
+    doAssert index notin images and images.refusal(index) == "", $index
+    doAssertRaises KeyError:
+      discard images[index].rows
+  # The list built again: the same pictures, and nothing is read.
+  let again = listOf([a, b])
+  images.load(nothing, again, shown, view)
+  doAssert images.refusal(0) == "" and images.refusal(1) == ""
+  doAssert again.draw(images, view) == drawn
+  # Another list, not loaded for: nothing is painted for a source that is not there.
+  var other = swapped.draw(images, view)
+  doAssert other.skipped[dkImage] == 2 and other.rgba.allIt(it == 0)
+  var larger = a
+  inc larger.width
+  other = listOf([larger]).draw(images, view)
+  doAssert other.skipped[dkImage] == 1, "another size is another source"
+  # Loaded for it, it is read anew. What it does not show and has elsewhere is let go.
+  var probe = images
+  probe.load(r, swapped, shown, view)
+  doAssert probe[0] == alone[0] and probe[1] == alone[1]
+  doAssert swapped.draw(probe, view) == swapped.draw(alone, view)
+  probe = images
+  probe.load(r, swapped, shown, view.shifted(0, 0, 0, 0))
+  doAssert 0 notin probe and 1 notin probe
+  probe = images
+  probe.load(nothing, shorter, shown, view)
+  doAssert 0 in probe and 1 notin probe and probe.refusal(0) == ""
+
+block refusedByPlace:
+  let
+    samples = [plain('a', 10, 10), plain('b', 10, 10)]
+    sources = [samples[0].source(0), samples[1].source(1)]
+    list = listOf(sources)
+    shown = list.shown([])
+    view = view(44, 16)
+  var
+    r = openPdf(file(samples), PdfLimits(maxImageBytes: 150))
+    sound = openPdf(file(samples))
+    images: PageImages
+  images.load(r, list, shown, view)
+  let refusal = images.refusal(1)
+  doAssert refusal != ""
+  images.load(sound, listOf(sources), shown, view)
+  doAssert images.refusal(1) == refusal and 1 notin images, "not read again"
+
+block walks:
+  # Views nearer, farther and elsewhere, of one page and now and then of another with the
+  # same `PageImages`: always what a fresh one gives.
+  var random = initRand(12)
+  let
+    samples = [random.noise(64, 48, 3), random.noise(48, 64, 3)]
+    sources = [samples[0].source(0), samples[1].source(1)]
+    pages = [listOf(sources), listOf([sources[1], sources[0]]), listOf([sources[1]])]
+    shown = pages[0].shown([])
+  var r = openPdf(
+    fileOf(
+      [
+        "<</Type/Catalog>>",
+        streamObject(Rgb8, samples[0].data),
+        streamObject(Rgb8, samples[1].data),
+      ]
+    )
+  )
+  for walk in 0 ..< 300:
+    var images: PageImages
+    for step in 0 ..< 5:
+      let
+        list = pages[
+          if random.rand(3) == 0:
+            1 + random.rand(1)
+          else:
+            0
+        ]
+        scale = [0.2, 0.5, 1.0, 2.0, 4.0][random.rand(4)]
+        view =
+          view(24, 16, [scale, 0, 0, -scale, -random.rand(20.0), -random.rand(8.0)])
+      var alone: PageImages
+      images.load(r, list, shown, view)
+      alone.load(r, list, shown, view)
+      let name = $walk & "/" & $step
+      doAssert list.draw(images, view) == list.draw(alone, view), name
+      for i in 0 ..< list.sources.len:
+        if i in alone:
+          doAssert images[i] == alone[i], name
+
 block onlyWhatShows:
   let samples = [plain('a'), plain('b'), plain('c')]
   var b = initDrawBuilder(Page)
@@ -1193,7 +1310,7 @@ block onlyWhatShows:
     images: PageImages
   images.load(r, list, list.shown([false]), view(20, 20))
   for i in 0 .. 2:
-    doAssert (samples[i].source(i).id in images) == (i == 0), $i
+    doAssert (i in images) == (i == 0), $i
   images.load(r, list, [], view(0, 20)) # An empty picture needs nothing.
   doAssertRaises ValueError:
     images.load(r, list, [], view(20, 20))
@@ -1216,7 +1333,7 @@ block sizeOfTheJpeg:
     images = list.read(
       fileOf(["<</Type/Catalog>>", streamObject(entries, data)]), view(20, 20)
     )
-    plane = images[source.id].colour
+    plane = images[0].colour
   doAssert plane.fullWidth == info.width
   doAssert plane.halvings == 0 or plane.width >= 40, "blurred"
   # The dictionary says far fewer: it is halved as its own size asks, like one that says it.
@@ -1234,8 +1351,8 @@ block sizeOfTheJpeg:
     held[i] = b.finish().read(
         fileOf(["<</Type/Catalog>>", streamObject(entries, data)]), view(20, 20)
       )
-  doAssert held[1][source.id].colour.halvings == 1
-  doAssert held[0][source.id].colour == held[1][source.id].colour, "not left whole"
+  doAssert held[1][0].colour.halvings == 1
+  doAssert held[0][0].colour == held[1][0].colour, "not left whole"
 
 # On the page
 
@@ -1297,7 +1414,7 @@ block oneMaskForMany:
   let
     list = b.finish()
     images = list.read(file([sample]), turned)
-    lay = images[sample.source.id].lay(m, turned.toPixels, 1)
+    lay = images[0].lay(m, turned.toPixels, 1)
   var
     c = initCoverage(20, 20, turned.toPixels)
     clips = initClips(c)
@@ -1306,7 +1423,7 @@ block oneMaskForMany:
     steps: array[2, int]
   for i in 0 .. 1:
     doAssert clips.select(c, list, clip)
-    clips.paint(c, list, painter, images[sample.source.id], lay, 1, rgba)
+    clips.paint(c, list, painter, images[0], lay, 1, rgba)
     steps[i] = c.steps
   doAssert steps[0] > 0 and steps[1] == steps[0]
 
@@ -1338,10 +1455,8 @@ block manyPlaces:
     painter = ImagePainter()
     rgba = newSeq[byte](4 * 32 * 32)
   for place in list.images:
-    let lay = images[sample.source.id].lay(place.m, tile.toPixels, 0.5)
-    painter.paint(
-      images[sample.source.id], lay, 0.5, rgba, 32, PixelBox(right: 32, bottom: 32)
-    )
+    let lay = images[0].lay(place.m, tile.toPixels, 0.5)
+    painter.paint(images[0], lay, 0.5, rgba, 32, PixelBox(right: 32, bottom: 32))
   doAssert rgba == part.rgba
   doAssert painter.worked in 1 .. 1000, $painter.worked
 
@@ -1373,3 +1488,30 @@ when compileOption("threads"):
     joinThreads(threads)
     for job in jobs:
       doAssert job.drawn == list.draw(images, view(60, 60))
+
+block loadCopiesNothing:
+  # A `load` that reads nothing copies no held image. The loop of `forgetStrangers` copied
+  # each one, with its pixels (3 MB here), at every call. Counted by allocations, which
+  # `nimAllocStats` (tpictureimage.nims) tallies: the list's bookkeeping takes 10 here and
+  # the loop with a copy of each held image takes 11. Peak bytes cannot be read from Nim.
+  privateAccess(AllocStats)
+  let
+    sample =
+      Sample(width: 1000, height: 1000, channels: 3, data: repeat('\x40', 3_000_000))
+    samples = [sample, sample, sample]
+  var b = initDrawBuilder(Page)
+  for i in 0 .. 2:
+    b.place(samples[i].source(i), [1000.0, 0, 0, 1000, 1000.0 * i.float64, 0])
+  let
+    list = b.finish()
+    shown = list.shown([])
+    whole = view(3000, 1000, [1.0, 0, 0, -1, 0, 1000])
+  var
+    r = openPdf(file(samples))
+    images: PageImages
+  images.load(r, list, shown, whole)
+  doAssert images[2].colour.bytes.len == 3_000_000
+  let before = getAllocStats()
+  images.load(r, list, shown, whole)
+  let used = (getAllocStats() - before).allocCount
+  doAssert used <= 10, "a held image was copied: " & $used & " allocations"

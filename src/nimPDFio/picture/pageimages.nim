@@ -2,7 +2,7 @@
 import std/[math, options, tables]
 import ../[geometry, reader]
 import ../draw/[list, readimage]
-from ../objects import PdfError, PdfRef
+from ../objects import PdfError
 from ./curves import Vec, linear
 
 export planes
@@ -14,6 +14,7 @@ type
     width*, height*: int
 
   Loaded = object ## What came of reading one source.
+    source: DrawImage ## What it was read from, to tell it from that of another list.
     image: ReducedImage
     isRead: bool
     sides: PictureSides ## The picture that the cells are sized for.
@@ -25,31 +26,41 @@ type
     ## The images read for one page: of each a single copy, as fine as the view needs that
     ## `load` was last given. The default value holds none.
     ##
+    ## An image is asked for by the index of its source in the `sources` of the list that
+    ## `load` was last given. The index means nothing in another list.
+    ##
     ## It holds no `ref`, so it may pass between threads. Any number of them may draw from one
     ## that no thread is changing: keep `load` apart from them with a lock.
-    sources: Table[PdfRef, Loaded]
+    sources: Table[int, Loaded] ## By the index in the list.
     count: ImageCount ## One for the page, however often a view changes.
 
-func contains*(images: PageImages, id: PdfRef): bool =
-  ## Whether the image that a source names by its `id` was read.
+func contains*(images: PageImages, index: int): bool =
+  ## Whether the image of the source at `index` was read.
   result = false
-  images.sources.withValue(id, loaded):
+  images.sources.withValue(index, loaded):
     result = loaded.isRead
 
-func `[]`*(images: PageImages, id: PdfRef): lent ReducedImage =
-  ## Borrows an image that was read. Its `faults` say what was worked around, such as a mask
-  ## that is not used. Raises `KeyError` for any other.
-  if id notin images:
-    raise newException(KeyError, "image " & $id.num & " was not read")
-  result = images.sources[id].image
+func `[]`*(images: PageImages, index: int): lent ReducedImage =
+  ## Borrows the image of the source at `index`. Its `faults` say what was worked around,
+  ## such as a mask that is not used. Raises `KeyError` when none was read, also for an
+  ## index that the list does not have.
+  if index notin images:
+    raise newException(KeyError, "image " & $index & " was not read")
+  result = images.sources[index].image
 
-func refusal*(images: PageImages, id: PdfRef): string =
-  ## Why `load` could not read an image, in the words of the error. Empty when nothing was
-  ## refused. When only a finer copy was refused, the coarser one is still held, and is the
-  ## finest that this image is read as from then on.
+func refusal*(images: PageImages, index: int): string =
+  ## Why `load` could not read the image of the source at `index`, in the words of the
+  ## error. Empty when nothing was refused. When only a finer copy was refused, the coarser
+  ## one is still held, and is the finest that this image is read as from then on.
   result = ""
-  images.sources.withValue(id, loaded):
+  images.sources.withValue(index, loaded):
     result = loaded.refusal
+
+func isHeldFor*(images: PageImages, list: DrawList, index: int32): bool =
+  ## Whether the image held at `index` was read for the source that this list has there.
+  result = false
+  images.sources.withValue(index.int, loaded):
+    result = loaded.isRead and loaded.source == list.sources[index]
 
 func pageUnder*(view: PictureView, list: DrawList, shown: openArray[bool]): Box =
   ## The part of the page under a view that is not empty, and a pixel around it. Raises
@@ -94,14 +105,28 @@ func needsFiner(image: ReducedImage, sides, held: PictureSides): bool =
 
   image.colour.isFiner or image.alpha.isFiner
 
+proc forgetStrangers(images: var PageImages, list: DrawList) =
+  ## Lets go of what was held for a source that this list does not have at the same place.
+  var strangers: seq[int] = @[]
+  for index, loaded in images.sources.mpairs:
+    if index >= list.sources.len or loaded.source != list.sources[index]:
+      strangers.add index
+  for index in strangers:
+    images.sources.del(index)
+
 proc read(
-    images: var PageImages, r: var PdfReader, source: DrawImage, sides: PictureSides
+    images: var PageImages,
+    r: var PdfReader,
+    list: DrawList,
+    index: int32,
+    sides: PictureSides,
 ) =
   ## Brings the one copy of a source to the size that a view asks for. A finer copy is read
   ## from the file. A coarser one is made of the copy that is held, without the file, and is
   ## byte for byte what reading would give. Nothing that was refused is asked for again.
-  var loaded = Loaded()
-  discard images.sources.pop(source.id, loaded)
+  let source = list.sources[index]
+  var loaded = Loaded(source: source)
+  discard images.sources.pop(index.int, loaded)
   if loaded.isRead:
     var asked = sides
     if loaded.refusal != "" and loaded.image.needsFiner(sides, loaded.finest):
@@ -123,7 +148,7 @@ proc read(
       loaded.isRead = true
     except PdfError as error:
       loaded.refusal = error.msg
-  images.sources[source.id] = move(loaded)
+  images.sources[index.int] = move(loaded)
 
 func needed(
     list: DrawList, shown: openArray[bool], view: PictureView
@@ -164,8 +189,15 @@ proc load*(
   ## them yet.
   ##
   ## An image that cannot be read is left out, and `refusal` says why. It is not tried again.
+  ##
+  ## What is held for a source that `list` does not have at the same place, with the same
+  ## object number and size, is let go and read anew when it shows. So the list of the same
+  ## page, built again, finds its images held. The lists of two files can name alike what
+  ## is not alike: never use one `PageImages` for both.
+  ##
   ## A view without pixels reads nothing. Raises `ValueError` for a transform without an
   ## inverse, and when rule values are missing.
+  images.forgetStrangers(list)
   if view.width > 0 and view.height > 0:
     for index, sides in list.needed(shown, view):
-      images.read(r, list.sources[index], sides)
+      images.read(r, list, index, sides)
