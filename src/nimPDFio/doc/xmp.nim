@@ -89,7 +89,8 @@ type
     rebound: int ## How many entries `Packet.rebound` had before it.
     hasElements: bool ## Its value is not the text directly in it.
     hasValue: bool ## One of its elements or attributes is a value or a list of them.
-    language, text: string
+    isDefault: bool ## The nearest `xml:lang` around its text says `x-default`.
+    text: string
 
   Attribute = object
     tag, value: Slice[int] ## The name and the value as written.
@@ -326,17 +327,15 @@ proc start(x: var Packet, property: Property): bool =
   else:
     x.faults.incl xfRepeated
 
-proc deliver(x: var Packet, text: sink string, language = "") =
+proc deliver(x: var Packet, text: sink string, isDefault = false) =
   ## Takes a text for the property being read: every author, and of any other property
   ## the first text or the one marked `x-default`. An empty one says nothing.
   if text.len > 0:
     if x.property == ppAuthors:
       x.authors.add text
-    else:
-      let isDefault = cmpIgnoreCase(language, "x-default") == 0
-      if x.texts[x.property].len == 0 or (isDefault and not x.isDefault):
-        x.texts[x.property] = text
-        x.isDefault = isDefault
+    elif x.texts[x.property].len == 0 or (isDefault and not x.isDefault):
+      x.texts[x.property] = text
+      x.isDefault = isDefault
 
 func holder(x: Packet, index: int): int =
   ## Finds the property or entry that a value belongs to, which stands in the element
@@ -345,29 +344,34 @@ func holder(x: Packet, index: int): int =
   while x.open[result].role == rlQualified:
     dec result
 
-proc setValue(x: var Packet, index: int, text: sink string) =
-  ## Gives the element at `index` the text of an `rdf:value`. The first one counts.
+proc setValue(x: var Packet, index: int, text: sink string, isDefault: bool) =
+  ## Gives the element at `index` the text of an `rdf:value`, with the language that the
+  ## text stood in. The first one counts.
   let holder = x.holder(index)
   if not x.open[holder].hasValue:
     x.open[holder].hasElements = true
     x.open[holder].hasValue = true
-    x.open[holder].language = x.open[index].language
+    x.open[holder].isDefault = isDefault
     x.open[holder].text = text
+
+proc readLanguage(x: var Packet, attribute: Attribute) =
+  ## Takes the language of the innermost open element, if the attribute is `xml:lang`.
+  let name = x.resolve(attribute.tag, isAttribute = true)
+  if name.space == spXml and name.local == "lang":
+    x.open[^1].isDefault = cmpIgnoreCase(x.valueOf(attribute), "x-default") == 0
 
 proc readAttributes(x: var Packet, attribute: Attribute) =
   ## Takes what an attribute of the innermost open element says: a property of the
-  ## file, a value, or the language of an entry.
+  ## file or a value. Its language is known by now.
   let role = x.open[^1].role
-  let name = x.resolve(attribute.tag, isAttribute = true)
-  if name.space == spXml and name.local == "lang":
-    x.open[^1].language = x.valueOf(attribute)
-  elif role in ValueRoles + {rlDescription, rlQualified}:
+  if role in ValueRoles + {rlDescription, rlQualified}:
+    let name = x.resolve(attribute.tag, isAttribute = true)
     if role == rlDescription:
       let property = propertyOf(name)
       if property != ppNone and x.start(property):
         x.deliver(x.valueOf(attribute))
     elif name.isRdf("value", "resource"):
-      x.setValue(x.open.high, x.valueOf(attribute))
+      x.setValue(x.open.high, x.valueOf(attribute), x.open[^1].isDefault)
 
 # Elements
 
@@ -410,6 +414,7 @@ proc enter(x: var Packet, tag: Slice[int], rebound: int) =
   if x.open.len >= x.limits.maxDepth:
     raise limitError("maxDepth")
   let role = x.roleOf(x.resolve(tag))
+  var isDefault = false
   if x.open.len > 0:
     if not x.open[^1].hasElements:
       # What was read as its text is the blanks before its first element.
@@ -417,14 +422,11 @@ proc enter(x: var Packet, tag: Slice[int], rebound: int) =
       x.open[^1].text = ""
     if role == rlList:
       x.open[^1].hasValue = true
+    # The language around it holds until an `xml:lang` of its own.
+    isDefault = x.open[^1].isDefault
   x.hasRoot = true
   x.hasRdf = x.hasRdf or role == rlRdf
-  let language =
-    if x.open.len > 0:
-      x.open[^1].language
-    else:
-      ""
-  x.open.add Element(tag: tag, role: role, rebound: rebound, language: language)
+  x.open.add Element(tag: tag, role: role, rebound: rebound, isDefault: isDefault)
 
 proc leave(x: var Packet) =
   ## Closes the innermost open element and takes its value.
@@ -433,9 +435,9 @@ proc leave(x: var Packet) =
     if element.hasElements and not element.hasValue:
       x.faults.incl xfValue
     if element.role == rlValue:
-      x.setValue(x.open.high, move(element.text))
+      x.setValue(x.open.high, move(element.text), element.isDefault)
     else:
-      x.deliver(move(element.text), element.language)
+      x.deliver(move(element.text), element.isDefault)
   while x.rebound.len > element.rebound:
     let (prefix, before) = x.rebound.pop
     x.spaces[prefix] = before
@@ -493,6 +495,10 @@ proc readStart(x: var Packet) =
   while x.nextAttribute(attribute):
     x.bindPrefix(attribute)
   x.enter(tag, rebound)
+  # The language first: a value among the attributes is in it, wherever `xml:lang` stands.
+  x.pos = attributes
+  while x.nextAttribute(attribute):
+    x.readLanguage(attribute)
   x.pos = attributes
   while x.nextAttribute(attribute):
     x.readAttributes(attribute)
@@ -605,7 +611,8 @@ proc parseXmp*(packet: string, limits = PdfLimits()): XmpFields =
   ## or none, has no fields and no fault.
   ##
   ## A property is known by the address of its namespace, whatever its prefix. Of a text
-  ## in several languages, `x-default` counts, else the first. Where a packet has a list
+  ## in several languages, `x-default` counts, else the first. The language of a text is
+  ## the nearest `xml:lang` around it, down to its `rdf:value`. Where a packet has a list
   ## for a single text, its first entry counts. Empty entries count as absent.
   ##
   ## A date is read as `parsePdfDate` does. One that is none is given as its text alone.

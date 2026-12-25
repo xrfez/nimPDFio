@@ -11,13 +11,16 @@
 ## - the first of a property counts, with a fault: repeated
 ## - `x-default` before the first, only the first `x-default`, no empty entries: languages,
 ##   lists
+## - an element starts in the language around it, an `xml:lang` is read before the other
+##   attributes of its tag, and an `rdf:value` hands its language on with its text:
+##   languagePlaces
 ## - a value of an unknown form, the first `rdf:value`: valueForms, unknownValues
 ## - each check of the tags, a second root, text outside the root, `<` in an attribute, the
 ##   attributes before a damaged one: damaged, cutAnywhere
 ## - other content than XMP: otherContent
 ## - a date that is none: dates
 ## - both limits: limits
-## - prefixes are found in a table: large
+## - prefixes are found in a table, and an element copies no language: large
 
 import std/[assertions, options, strutils, times, unicode]
 import nimPDFio/[limits, objects, textstring]
@@ -291,57 +294,97 @@ block languages:
     XmpFields(title: "b", subject: "b"),
   )
 
-block inheritedLanguages:
-  doAssert titleOf("<rdf:Alt xml:lang=\"x-default\"><rdf:li>Plan</rdf:li></rdf:Alt>") ==
-    "Plan"
+type
+  Place = enum ## Where an `xml:lang` can stand for a text, from the outside in.
+    plRoot = "the root"
+    plRdf = "rdf:RDF"
+    plDescription = "rdf:Description"
+    plProperty = "the property"
+    plList = "the list"
+    plEntry = "the entry"
+    plQualified = "the qualified rdf:Description"
+    plValue = "rdf:value"
+
+  Form = enum
+    ## How an entry holds its text: $4, with what its tags say besides at $1 (the entry),
+    ## $2 (the qualified description) and $3 (the value).
+    fmText = "<rdf:li$1>$4</rdf:li>"
+    fmValue = "<rdf:li$1><rdf:value$3>$4</rdf:value></rdf:li>"
+    fmQualified =
+      "<rdf:li$1><rdf:Description$2><rdf:value$3>$4</rdf:value></rdf:Description></rdf:li>"
+    fmAttribute = "<rdf:li$1 rdf:value=\"$4\"/>"
+    fmAttributeFirst = "<rdf:li rdf:value=\"$4\"$1/>"
+    fmQualifiedAttribute = "<rdf:li$1><rdf:Description$2 rdf:value=\"$4\"/></rdf:li>"
+    fmQualifiedAttributeFirst = "<rdf:li$1><rdf:Description rdf:value=\"$4\"$2/></rdf:li>"
+
+  Languages = array[Place, string] ## The `xml:lang` attribute at each place, or "".
+
+const
+  Default = " xml:lang=\"x-default\""
+  German = " xml:lang=\"de\""
+  NoLanguage = " xml:lang=\"\""
+
+func places(form: Form): set[Place] =
+  result = {plRoot .. plEntry}
+  if "$2" in $form:
+    result.incl plQualified
+  if "$3" in $form:
+    result.incl plValue
+
+func entry(form: Form, text: string, at: Languages): string =
+  $form % [at[plEntry], at[plQualified], at[plValue], text]
+
+func titled(at: Languages, entries: string): string =
+  ## A packet whose title is a list of these entries.
+  "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"" & at[plRoot] & "><rdf:RDF " & Spaces & at[plRdf] &
+    "><rdf:Description rdf:about=\"\"" & at[plDescription] & "><dc:title" & at[plProperty] &
+    "><rdf:Alt" & at[plList] & ">" & entries &
+    "</rdf:Alt></dc:title></rdf:Description></rdf:RDF></x:xmpmeta>"
+
+block languagePlaces:
+  # Every packet has a text that is not the default one first and the default one, Plan,
+  # second: a reader that misses a language at any place gives Karte.
+  var german, default: Languages
+  german[plEntry] = German
+  default[plEntry] = Default
+  for form in Form:
+    for place in places(form):
+      # Marked at one place alone.
+      var at: Languages
+      at[place] = Default
+      check(
+        titled(at, entry(fmText, "Karte", german) & entry(form, "Plan", at)),
+        XmpFields(title: "Plan"),
+      )
+      for nearer in places(form):
+        if nearer > place:
+          for farther in [German, NoLanguage, Default]:
+            # The nearer `x-default` counts, whatever stands farther out.
+            at = default(Languages)
+            at[place] = farther
+            at[nearer] = Default
+            check(
+              titled(at, entry(fmText, "Karte", german) & entry(form, "Plan", at)),
+              XmpFields(title: "Plan"),
+            )
+          for other in [German, NoLanguage]:
+            # A nearer language ends an `x-default` farther out: the first text has none.
+            at = default(Languages)
+            at[place] = Default
+            at[nearer] = other
+            check(
+              titled(at, entry(form, "Karte", at) & entry(fmText, "Plan", default)),
+              XmpFields(title: "Plan"),
+            )
+  # A value around the list is one more place.
   doAssert titleOf(
-    "<rdf:Alt xml:lang=\"de\"><rdf:li>Karte</rdf:li>" & "<rdf:li>Map</rdf:li></rdf:Alt>"
-  ) == "Karte"
-  doAssert parseXmp(
-    elements(
-      "<dc:title xml:lang=\"x-default\"><rdf:Alt><rdf:li>Plan</rdf:li>" &
-        "</rdf:Alt></dc:title>"
-    )
-  ).title == "Plan"
-  doAssert parseXmp(
-    elements(
-      "<dc:title xml:lang=\"de\"><rdf:Alt><rdf:li>Karte</rdf:li>" &
-        "<rdf:li>Map</rdf:li></rdf:Alt></dc:title>"
-    )
-  ).title == "Karte"
-  doAssert parseXmp(
-    rdf(
-      "<rdf:Description xml:lang=\"x-default\"><dc:title><rdf:Alt>" &
-        "<rdf:li>Plan</rdf:li></rdf:Alt></dc:title></rdf:Description>"
-    )
-  ).title == "Plan"
-  doAssert parseXmp(
-    rdf(
-      "<rdf:Description xml:lang=\"de\"><dc:title><rdf:Alt>" &
-        "<rdf:li>Karte</rdf:li><rdf:li>Map</rdf:li>" &
-        "</rdf:Alt></dc:title></rdf:Description>"
-    )
-  ).title == "Karte"
-  doAssert titleOf(
-    "<rdf:value xml:lang=\"x-default\"><rdf:Alt><rdf:li>Plan</rdf:li>" &
-      "</rdf:Alt></rdf:value>"
+    "<rdf:value xml:lang=\"x-default\"><rdf:Alt><rdf:li xml:lang=\"de\">Karte</rdf:li>" &
+      "<rdf:li>Plan</rdf:li></rdf:Alt></rdf:value>"
   ) == "Plan"
+  # The language around one entry says nothing about the next.
   doAssert titleOf(
-    "<rdf:value xml:lang=\"de\"><rdf:Alt><rdf:li>Karte</rdf:li>" &
-      "<rdf:li>Map</rdf:li></rdf:Alt></rdf:value>"
-  ) == "Karte"
-  doAssert titleOf(
-    "<rdf:Description xml:lang=\"x-default\"><rdf:value>Plan</rdf:value>" &
-      "</rdf:Description>"
-  ) == "Plan"
-  doAssert titleOf(
-    "<rdf:Description xml:lang=\"de\"><rdf:value>Karte</rdf:value>" &
-      "<xmp:Role>x</xmp:Role></rdf:Description>"
-  ) == "Karte"
-  doAssert titleOf(
-    "<rdf:Description xml:lang=\"x-default\"><rdf:value xml:lang=\"de\">" &
-      "<rdf:Alt><rdf:li>Karte</rdf:li><rdf:li>Map</rdf:li></rdf:Alt>" &
-      "</rdf:value></rdf:Description>"
+    "<rdf:Alt><rdf:li xml:lang=\"de\">Karte</rdf:li><rdf:li xml:lang=\"x-default\"/>" &
+      "<rdf:li>Plan</rdf:li></rdf:Alt>"
   ) == "Karte"
 
 block repeated:
@@ -655,6 +698,12 @@ block large:
     result = ""
     while result.len < size:
       result.add " xmlns:p" & $result.len & "=\"http://ns.adobe.com/pdf/1.3/\""
+  func inLanguage(size: int, content: string): string =
+    ## A packet whose root has a language of this many bytes.
+    var at: Languages
+    at[plRoot] = " xml:lang=\"" & filled("a", size) & "\""
+    titled(at, "<rdf:li>A</rdf:li>").replace("<dc:title", content & "<dc:title")
+  const Nest = MaxPdfDepth - 3
 
   let cases = [
     (
@@ -686,6 +735,16 @@ block large:
       elements(
         filled("<b:A xmlns:b=\"http://ns.adobe.com/pdf/1.3/\"></b:A>", Fewer) & title
       ),
+    ),
+    (
+      "elements in a long language",
+      inLanguage(Size div 2, filled("<xmp:A/>", Size div 2)),
+      inLanguage(Fewer div 2, filled("<xmp:A/>", Fewer div 2)),
+    ),
+    (
+      "a long language around the deepest elements",
+      inLanguage(Size, repeat("<xmp:A>", Nest) & repeat("</xmp:A>", Nest)),
+      inLanguage(Fewer, repeat("<xmp:A>", Nest) & repeat("</xmp:A>", Nest)),
     ),
     (
       "comments",
