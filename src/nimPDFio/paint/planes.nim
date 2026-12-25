@@ -1,7 +1,10 @@
 ## An image as cells of 8 bits a channel, halved while its rows arrive.
 ##
-## A cell of an image halved `n` times is the mean of a square of `2^n` pixels a side. Only one
-## row of sums is held beside the cells, so that the image itself is never needed whole.
+## Halving makes one cell of the cells two by two each way: their mean, each counted by the
+## pixels of the image that it covers. An image halved `n` times was halved so `n` times over,
+## so `halve` makes of a plane, without the file, the very bytes that reading the image halved
+## once more gives. Two rows of each size are held beside the cells, so that the image itself
+## is never needed whole.
 
 const MaxHalvings* = 8 ## How often an image is halved at most: 256 pixels make one cell.
 
@@ -42,11 +45,24 @@ type
       ## row of cells, those cells are the mean of the rows of pixels that are there.
     faults*: set[ImageFault]
 
+  Stage = object
+    ## Two rows of cells of one size, which make one row of cells twice as large.
+    top, bottom: seq[byte]
+    held: int ## How many of the two are there.
+    made: int ## How many rows were made of them so far.
+
   PlaneBuilder* = object
     ## Makes a plane of rows that come from the top down. Construct with `initPlaneBuilder`.
     plane: Plane
     rows, added: int # Of pixels.
-    sums: seq[uint16] # Of each channel in the rows of one cell: 2^8 bytes fit.
+    stages: seq[Stage] # `stages[n]` takes the rows that were halved `n` times.
+
+  Cut = object
+    ## The pixels of the image that the cells of two rows cover. At its right and at the end
+    ## of its data they are fewer.
+    side: int ## Of a whole cell, each way.
+    last: int ## The columns of the last cell of a row.
+    below: int ## The rows of the lower of the two rows, 0 when there is none.
 
 func usableHalvings*(width, height: Positive, asked: Natural): int =
   ## How often an image is halved when `asked` for it: until it is a single cell, and
@@ -78,70 +94,148 @@ func initPlaneBuilder*(
       bytes: newSeqUninit[byte](across * down * channels),
     ),
     rows: rows,
-    sums: newSeq[uint16](
-      if halvings > 0:
-        width * channels
-      else:
-        0
-    ),
+    stages: newSeq[Stage](halvings),
+  )
+  for n, stage in result.stages.mpairs:
+    let size = cellsOf(width, n) * channels
+    stage.top = newSeqUninit[byte](size)
+    stage.bottom = newSeqUninit[byte](size)
+
+func cutOf(fullWidth, rows, halvings, pair: int): Cut =
+  ## For the rows `2 * pair` and `2 * pair + 1` of an image that was halved `halvings` times
+  ## and has data for `rows` rows of pixels.
+  let side = 1 shl halvings
+  Cut(
+    side: side,
+    last: fullWidth - (cellsOf(fullWidth, halvings) - 1) * side,
+    below: clamp(rows - (2 * pair + 1) * side, 0, side),
   )
 
-func addRow(sums: var openArray[uint16], row: openArray[byte]) =
-  doAssert sums.len == row.len
-  {.push boundChecks: off, overflowChecks: off.}
-  for i in 0 ..< row.len:
-    sums[i] += uint16(row[i])
-  {.pop.}
+func mean(sum, count: int): byte {.inline.} =
+  ## Rounded to the nearest, and a half to the even number: rounded up each time, an image
+  ## would get lighter with every halving.
+  let
+    whole = sum div count
+    rest = 2 * (sum mod count)
+  byte(whole + int(rest > count or (rest == count and whole mod 2 == 1)))
 
-func setCells(
+func halveRows(
     cells: var openArray[byte],
-    sums: openArray[uint16],
+    top, bottom: openArray[byte],
     channels: static int,
-    halvings, rows: int,
+    cut: Cut,
 ) =
-  ## Sets one row of cells to the means of `rows` rows of pixels, rounded to the nearest.
+  ## Sets a row of cells to the means of the cells of two rows, two by two. Where `cut` has
+  ## no lower row, `bottom` is not counted, whatever it holds.
   let
-    side = 1 shl halvings
-    width = sums.len div channels
-    whole = width shr halvings # Cells that are not cut at the right.
-  doAssert cells.len == cellsOf(width, halvings) * channels
+    width = top.len div channels
+    # Cells made of four whole ones: their mean needs no weights.
+    plain =
+      if cut.below == cut.side:
+        (if cut.last == cut.side: width else: width - 1) div 2
+      else:
+        0
+  doAssert cells.len == cellsOf(width, 1) * channels and bottom.len == top.len
   {.push boundChecks: off, overflowChecks: off.}
-  for x in 0 ..< cells.len div channels:
-    let
-      columns =
-        if x < whole:
-          side
-        else:
-          width - x * side
-      pixels = uint32(rows * columns)
+  for x in 0 ..< plain:
     for channel in 0 ..< channels:
-      var sum = pixels div 2
-      for i in 0 ..< columns:
-        sum += sums[(x * side + i) * channels + channel]
-      cells[x * channels + channel] =
-        if rows == side and columns == side:
-          byte(sum shr (2 * halvings))
-        else:
-          byte(sum div pixels)
+      let
+        at = 2 * x * channels + channel
+        sum =
+          top[at].uint32 + top[at + channels].uint32 + bottom[at].uint32 +
+          bottom[at + channels].uint32
+      # As `mean` rounds: a half is carried only when the quotient is odd.
+      cells[x * channels + channel] = byte((sum + 1 + ((sum shr 2) and 1)) shr 2)
   {.pop.}
+  for x in plain ..< cells.len div channels:
+    let
+      left = 2 * x
+      right = min(left + 1, width - 1)
+      leftColumns = if left == width - 1: cut.last else: cut.side
+      rightColumns =
+        if right == left:
+          0
+        elif right == width - 1:
+          cut.last
+        else:
+          cut.side
+      pixels = (cut.side + cut.below) * (leftColumns + rightColumns)
+    for channel in 0 ..< channels:
+      let
+        l = left * channels + channel
+        r = right * channels + channel
+        above = leftColumns * top[l].int + rightColumns * top[r].int
+        under = leftColumns * bottom[l].int + rightColumns * bottom[r].int
+      cells[x * channels + channel] = mean(cut.side * above + cut.below * under, pixels)
 
-func endCells(b: var PlaneBuilder) =
-  ## Turns the sums of the rows added last into a row of cells.
-  let
-    size = b.plane.width * b.plane.channels
-    last = b.added - 1
-    first = (last shr b.plane.halvings) * size
-    rows = last mod (1 shl b.plane.halvings) + 1
-  template set(channels: static int) =
-    b.plane.bytes.toOpenArray(first, first + size - 1).setCells(
-      b.sums, channels, b.plane.halvings, rows
-    )
+func halve*(plane: var Plane, rows: Positive) =
+  ## Halves a plane once more without the file it came from. The cells are, byte for byte,
+  ## those that reading the image halved one more time gives. `rows` are the rows of pixels
+  ## that the image has data for, as `ReducedImage.rows` says. A plane that reading would
+  ## not halve further, a single cell or one halved `MaxHalvings` times, stays as it is.
+  if plane.bytes.len > 0:
+    let times = plane.halvings + 1
+    if usableHalvings(plane.fullWidth, plane.fullHeight, times) == times:
+      let
+        size = plane.width * plane.channels
+        width = cellsOf(plane.width, 1)
+        height = cellsOf(plane.height, 1)
+        halfSize = width * plane.channels
+      var cells = newSeqUninit[byte](halfSize * height)
+      for y in 0 ..< height:
+        let
+          top = 2 * y * size
+          bottom =
+            if 2 * y + 1 < plane.height:
+              top + size
+            else:
+              top
+          cut = cutOf(plane.fullWidth, rows, plane.halvings, y)
+        template halveTo(channels: static int) =
+          cells.toOpenArray(y * halfSize, (y + 1) * halfSize - 1).halveRows(
+            plane.bytes.toOpenArray(top, top + size - 1),
+            plane.bytes.toOpenArray(bottom, bottom + size - 1),
+            channels,
+            cut,
+          )
 
-  if b.plane.channels == 1:
-    set(1)
-  else:
-    set(3)
-  zeroMem(addr b.sums[0], b.sums.len * sizeof(b.sums[0]))
+        if plane.channels == 1:
+          halveTo(1)
+        else:
+          halveTo(3)
+      plane.bytes = move(cells)
+      plane.width = width
+      plane.height = height
+      plane.halvings = times
+
+func halveOn(b: var PlaneBuilder) =
+  ## Halves the rows that wait, the smallest cells first. Two rows of a size make one of the
+  ## next size, and after the last row of pixels a single one does. The largest cells go
+  ## into the plane.
+  let isEnd = b.added == b.rows
+  for n in 0 ..< b.stages.len:
+    if b.stages[n].held == 2 or (isEnd and b.stages[n].held == 1):
+      let cut = cutOf(b.plane.fullWidth, b.rows, n, b.stages[n].made)
+      template halveTo(cells: untyped) =
+        # The rows read and the row written are never the same `seq`.
+        if b.plane.channels == 1:
+          cells.halveRows(b.stages[n].top, b.stages[n].bottom, 1, cut)
+        else:
+          cells.halveRows(b.stages[n].top, b.stages[n].bottom, 3, cut)
+
+      if n == b.stages.high:
+        let
+          size = b.plane.width * b.plane.channels
+          first = b.stages[n].made * size
+        halveTo b.plane.bytes.toOpenArray(first, first + size - 1)
+      else:
+        if b.stages[n + 1].held == 0:
+          halveTo b.stages[n + 1].top
+        else:
+          halveTo b.stages[n + 1].bottom
+        inc b.stages[n + 1].held
+      b.stages[n].held = 0
+      inc b.stages[n].made
 
 func add*(b: var PlaneBuilder, pixels: openArray[byte]) =
   ## Adds whole rows of pixels, `channels` bytes each, below those added before.
@@ -156,10 +250,13 @@ func add*(b: var PlaneBuilder, pixels: openArray[byte]) =
     b.added += count
   else:
     for i in 0 ..< count:
-      b.sums.addRow(pixels.toOpenArray(i * size, (i + 1) * size - 1))
+      if b.stages[0].held == 0:
+        copyMem(addr b.stages[0].top[0], addr pixels[i * size], size)
+      else:
+        copyMem(addr b.stages[0].bottom[0], addr pixels[i * size], size)
+      inc b.stages[0].held
       inc b.added
-      if b.added mod (1 shl b.plane.halvings) == 0 or b.added == b.rows:
-        b.endCells()
+      b.halveOn()
 
 func finish*(b: var PlaneBuilder): Plane =
   ## Hands over the plane, once every row was added.

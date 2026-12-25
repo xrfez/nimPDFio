@@ -4,7 +4,8 @@
 ## other clip becomes a mask of one byte a pixel: the coverage a fill of it would have.
 import std/algorithm
 import ../geometry, ../draw/list
-import ./coverage
+import ./[coverage, imagerows]
+from ../paint/planes import ReducedImage
 
 type
   Mask = object # What a chain of clips lets through.
@@ -194,3 +195,35 @@ proc paint*(
     c.paint(evenOdd, rgb, alpha, rgba, s.kept[s.current].bytes, s.kept[s.current].area)
   else:
     c.paint(evenOdd, rgb, alpha, rgba)
+
+proc paint*(
+    s: var Clips,
+    c: var Coverage,
+    list: DrawList,
+    painter: var ImagePainter,
+    image: ReducedImage,
+    lay: ImageLay,
+    alpha: float64,
+    rgba: var openArray[byte],
+) =
+  ## Composite an upright image through the selected clip. It needs no `begin`.
+  let width = c.pixels.width
+  case s.reach
+  of rcUnknown:
+    discard
+  of rcArea:
+    painter.paint(image, lay, alpha, rgba, width, s.area)
+  of rcBox, rcMask:
+    # A clip at an angle cuts outlines as they are drawn. An image needs its mask.
+    var at =
+      if s.reach == rcMask:
+        s.current
+      else:
+        s.find(s.selected)
+    if at < 0:
+      inc s.clock
+      s.addMask(c, list, s.selected)
+      at = s.kept.high
+      s.kept[at].used = s.clock
+    let area = s.kept[at].area
+    painter.paint(image, lay, alpha, rgba, width, area, s.kept[at].bytes, area)

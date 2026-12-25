@@ -26,20 +26,35 @@ func streamObject*(entries, data: string): string =
   "<<" & entries & "/Length " & $data.len & ">>stream\n" & data & "\nendstream"
 
 func slowMeans*(pixels: openArray[byte], width, channels, halvings: int): seq[byte] =
-  ## What halving gives, worked out one cell at a time from its own pixels.
-  let
-    side = 1 shl halvings
-    height = pixels.len div (width * channels)
-  result = @[]
-  for top in countup(0, height - 1, side):
-    for left in countup(0, width - 1, side):
-      for channel in 0 ..< channels:
-        var sum, count = 0
-        for y in top ..< min(top + side, height):
-          for x in left ..< min(left + side, width):
-            sum += int(pixels[(y * width + x) * channels + channel])
-            inc count
-        result.add byte((2 * sum + count) div (2 * count))
+  ## What halving gives, worked out one cell at a time: each halving makes a cell of the up
+  ## to four cells half its size, each counted by the pixels that it covers, and a half goes
+  ## to the even number.
+  let height = pixels.len div (width * channels)
+  result = @pixels
+  for done in 0 ..< halvings:
+    let
+      side = 1 shl done
+      across = (width + side - 1) div side
+      down = (height + side - 1) div side
+    var halved: seq[byte] = @[]
+    for top in countup(0, down - 1, 2):
+      for left in countup(0, across - 1, 2):
+        for channel in 0 ..< channels:
+          var sum, count = 0
+          for y in top ..< min(top + 2, down):
+            for x in left ..< min(left + 2, across):
+              let covered =
+                (min((x + 1) * side, width) - x * side) *
+                (min((y + 1) * side, height) - y * side)
+              sum += covered * int(result[(y * across + x) * channels + channel])
+              count += covered
+          let whole = sum div count
+          if 2 * (sum mod count) > count or
+              (2 * (sum mod count) == count and whole mod 2 == 1):
+            halved.add byte(whole + 1)
+          else:
+            halved.add byte(whole)
+    result = halved
 
 proc read(file: string, image: DrawImage, halvings: int): ReducedImage =
   var r = openPdf(file, Limits)

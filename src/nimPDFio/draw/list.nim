@@ -169,7 +169,7 @@ type
     ## The paint operation or group marker carried by an item.
     dkFill
     dkStroke
-    dkImage ## An image placement. `picture` counts picked images in `skipped`.
+    dkImage ## An image placement.
     dkGlyphs
     dkShading
     dkGroupBegin

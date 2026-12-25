@@ -131,8 +131,63 @@ for item in page.items:
 - `isSmooth` means that the file asks for smooth steps between the pixels when the image is
   enlarged.
 - An image whose matrix has no inverse, such as one without any width on the page, is left
-  out without a note. `picture` does not paint images yet and counts them in
-  `skipped[dkImage]`.
+  out without a note.
+
+## The page as a picture
+
+`picture` in `nimPDFio/picture/picture` paints the list into pixels in memory: areas, lines,
+filled texts and images. The images are read first, by `load`, for the view that is to be
+painted. This paints a page at two pixels a point:
+
+```nim
+import nimPDFio
+import nimPDFio/reader
+import nimPDFio/doc/pages
+import nimPDFio/draw/[interpret, list]
+import nimPDFio/picture/picture
+
+var report = initPdfDocument()
+let twoPixels = report.addImage(2, 1, 3, "\xFF\x00\x00" & "\x00\x00\xFF")
+var c: Content
+c.image(twoPixels, 10, 20, 80, 40)
+report.addPage(PageSize(width: 100, height: 100), c)
+report.finish()
+
+var r = openPdf(report.take())
+let page = r.drawList(r.page(r.readPages, 0)).list
+let shown = page.shown([])
+let view = PictureView(toPixels: [2.0, 0, 0, -2, 0, 200], width: 200, height: 200)
+
+var images: PageImages
+images.load(r, page, shown, view)
+let drawn = page.picture(images, shown, view, maxPixels = 1_000_000)
+echo drawn.rgba.len, " bytes, ", drawn.skipped[dkImage], " images missing"
+for source in page.sources:
+  if images.refusal(source.id) != "":
+    echo "left out: ", images.refusal(source.id)
+  elif source.id in images:
+    for fault in images[source.id].faults:
+      echo "not exact: ", fault
+```
+
+- `load` halves an image until 2 to 4 of its cells lie under a pixel. Call it again for
+  another view, with the whole window: it reads what is new or has to be finer. What is
+  held finer than the view needs is halved where it is, without the file, so a view from
+  farther away is as fast as a first one and has the same pixels. Keep one `PageImages`
+  for each page.
+- To paint a large view in tiles, call `load` once for the whole of it, then `picture` for
+  each tile. A tile is always equal to its part of the whole.
+- Several threads may paint from one list and one `PageImages` at once. `load` changes the
+  `PageImages`, so nothing may paint from it meanwhile.
+- A pixel is the mean of the part of the image that lies under it. An enlarged image shows
+  its pixels as blocks, also when `isSmooth` asks for more.
+- Images that touch each other show no line between them. An image is never thinner than a
+  pixel. Rows that the file has no data for stay transparent.
+- Images turned by a quarter and mirrored ones are painted. Those at another angle, skewed
+  ones and stencils are not yet, and `skipped[dkImage]` counts them, as it does an image that
+  was refused or not loaded. An image with a mask of its own is painted whole, and has the
+  fault `ifMask`.
+- `picture` without `images` paints the rest of the page and counts all images as skipped.
 
 ## Clips
 
