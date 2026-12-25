@@ -16,6 +16,15 @@
 ## cells refusedRows, each check of the style looks. The last cell's height instead of the
 ## highest failed wrappedCells, and a head on the first page alone refusedRows. A table
 ## that keeps the rows it has drawn failed memoryOfAPage.
+##
+## The total, removed one at a time: its check against the page's height, or the message's
+## prefix, failed refusedTotals. Its height left out of the placement failed
+## totalTakesTheRowAlong and, without the blocks above it, randomTotals. A held row asked
+## for before a total is drawn failed totalWithoutRows, drawing an absent one too. Without
+## the check for an open scope openScopeBelowHeadings failed. The head's font for plain
+## cells failed totalFontAndColour, no cells as no total and the total's name in a message
+## failed the tests before totalLook or refusedTotals, the rule above failed totalLook.
+## Each check of totalRuleWidth failed totalRuleLooks, and so did a rule of 0 points.
 
 import std/[assertions, options, random, sequtils, sets, strutils]
 import nimPDFio
@@ -685,6 +694,224 @@ block randomTables:
       inc tables
       inc longOnes, ord(pages.len > 2)
   doAssert tables > 300 and longOnes > 100, $tables & " tables, long: " & $longOnes
+
+block totalLook:
+  var r = small(200)
+  r.beginTable([column("a"), numberColumn("b", 60)])
+  r.row("1", "2")
+  r.endTable("Total", bold("60"))
+  let y = r.y
+  let page = r.finished[0]
+  doAssert page.strings == @["a", "b", "1", "2", "Total", "60"]
+  # Head 205..176, row 176..147, total from 147 on: its rule, the room above, 11 points text.
+  doAssert page.rules.len == 3, "the total has a rule below"
+  doAssert page.rules[^1].width == 1 and near(page.rules[^1].y, 146.5)
+  doAssert near(page.texts[4].y, 147 - 1 - 7 - 11), $page.texts[4].y
+  doAssert near(y, 147 - 29.5 - 12), "the height of the total: " & $y
+
+block totalFontAndColour:
+  # A plain cell and a number take the head's font, a cell with its own style keeps it.
+  var r = initReport(PageA4)
+  r.beginTable([column("a"), column("b"), column("c"), column("d")])
+  r.row("1", "2", "3", "4")
+  r.endTable("plain", 7, italic("own"), textRun("run", sfTimesRoman, 9, rgb(1, 0, 0)))
+  r.finish()
+  var reader = openPdf(r.take())
+  let pages = reader.readPages()
+  var scan: ContentScanner
+  for stream in reader.page(pages, 0).contents:
+    scan.addStream(reader.decoded(stream))
+  var
+    fonts, colours: seq[string] = @[]
+    font, colour = ""
+    bytes: seq[byte] = @[]
+    stroke = ""
+    oper = scan.nextOperator()
+  while oper != NoOperator:
+    case oper
+    of op"Tf":
+      doAssert scan.readName(2, font)
+    of op"rg":
+      colour = $scan.number(3) & " " & $scan.number(2) & " " & $scan.number(1)
+    of op"RG":
+      stroke = $scan.number(3) & " " & $scan.number(2) & " " & $scan.number(1)
+    of op"Tj":
+      fonts.add font
+      colours.add colour
+    else:
+      discard
+    oper = scan.nextOperator()
+  let
+    head = fonts[0]
+    body = fonts[4]
+  doAssert head != body
+  doAssert fonts[^4] == head and fonts[^3] == head, $fonts
+  doAssert fonts[^2] notin [head, body] and fonts[^1] notin [head, body, fonts[^2]]
+  doAssert colours[^4] == colours[4], "a plain cell of the total keeps the body colour"
+  doAssert stroke == colours[0], "the rule above the total has the head's colour"
+
+block totalTakesTheRowAlong:
+  # The head and three rows fill the page: the total takes the third along.
+  var r = small(116)
+  r.beginTable([column("a")])
+  for i in 1 .. 3:
+    r.row(i)
+  r.endTable("sum")
+  doAssert r.finished.strings == @[@["a", "1", "2"], @["a", "3", "sum"]]
+  # The total alone would fit below the row, both do not: the row moves with it.
+  r = small(130)
+  r.beginTable([column("a")])
+  for i in 1 .. 3:
+    r.row(i)
+  r.endTable("sum")
+  doAssert r.finished.strings == @[@["a", "1", "2"], @["a", "3", "sum"]]
+
+block totalHigherThanALine:
+  var r = small(140)
+  r.beginTable([column("a")])
+  r.row(1)
+  r.row(2)
+  r.endTable("x\ny\nz")
+  doAssert r.finished.strings == @[@["a", "1"], @["a", "2", "x", "y", "z"]]
+
+block totalWithoutRows:
+  var r = small(100)
+  r.beginTable([column("a")])
+  r.endTable("sum")
+  doAssert near(r.y, 105 - 29 - 29.5 - 12), $r.y
+  r.paragraph("After")
+  doAssert r.finished.strings == @[@["a", "sum", "After"]]
+  # A heading above goes with the head and the total.
+  r = small(100)
+  r.paragraph("Before")
+  r.paragraph("Before")
+  r.heading("Title", level = 3)
+  r.beginTable([column("a")])
+  r.endTable("sum")
+  doAssert r.finished.strings == @[@["Before", "Before"], @["Title", "a", "sum"]]
+
+block totalUnderAHeading:
+  # The heading, the head, the one row and the total move together.
+  var r = small(120)
+  r.paragraph("Before")
+  r.paragraph("Before")
+  r.heading("Title", level = 3)
+  r.beginTable([column("a")])
+  r.row(1)
+  r.endTable("sum")
+  doAssert r.finished.strings == @[@["Before", "Before"], @["Title", "a", "1", "sum"]]
+
+block refusedTotals:
+  var r = small(100)
+  r.beginTable([column("a"), column("b")])
+  r.row(1, 2)
+  let y = r.y
+  refused("table total: cells given 1, columns 2"):
+    r.endTable("sum")
+  refused("table total, column 2: "):
+    r.endTable("sum", "wwwwwwwwwwwwwwwwwwwwwwww")
+  refused(
+    "table total: it needs 74.5 points, the last row 29.0 and the table's head 29.0, " &
+      "a page has 100.0"
+  ):
+    r.endTable("1\n2\n3\n4", "")
+  doAssert r.y == y
+  r.endTable(["sum", "3"])
+  doAssert r.finished.strings == @[@["a", "b", "1", "2", "sum", "3"]]
+
+  r = small(100)
+  r.heading("Title", level = 3)
+  r.beginTable([column("a")])
+  r.row(1)
+  refused("with the heading above 104.5, a page has 100.0"):
+    r.endTable("x")
+  r.endTable()
+  doAssert r.finished.strings == @[@["Title", "a", "1"]]
+
+  r = small(70)
+  r.beginTable([column("a")])
+  refused("table total: it needs 44.5 points and the table's head 29.0, a page has 70"):
+    r.endTable("x\ny")
+  r.endTable()
+  refused("no open table"):
+    r.endTable("sum")
+
+block emptyTotal:
+  var r = small(200)
+  r.beginTable([column("a"), column("b")])
+  r.row(1, 2)
+  r.endTable("", "")
+  doAssert near(r.y, 205 - 29 - 29 - 29.5 - 12), $r.y
+  doAssert r.finished[0].rules.len == 3
+  # An empty seq of strings is no total.
+  r = small(200)
+  r.beginTable([column("a")])
+  r.row(1)
+  r.endTable(newSeq[string]())
+  refused("no open table"):
+    r.endTable()
+  refused("no open table"):
+    r.row(1)
+  doAssert r.finished[0].rules.len == 2
+
+block totalInAScope:
+  proc endInScope(r: var Report, page: var Content) =
+    r.beginTable([column("a")])
+    r.row(1)
+    r.row(2)
+    page.saved:
+      refused("table total: unfinished PDF graphics state"):
+        r.endTable("sum")
+    doAssert page.lettersOf == @["a", "1"], "something of the total was drawn"
+    r.endTable()
+
+  var r = small(100)
+  r.endInScope(r.content)
+  doAssert r.finished.strings == @[@["a", "1", "2"]] # The refused total left no trace.
+
+block totalRuleLooks:
+  var r = small(200, TableStyle(totalRuleWidth: 0))
+  r.beginTable([column("a")])
+  r.row(1)
+  r.endTable("sum")
+  doAssert r.finished[0].rules.len == 2
+  for (style, message) in [
+    (TableStyle(totalRuleWidth: -1), "totalRuleWidth outside 0..1e12 points: -1.0"),
+    (TableStyle(totalRuleWidth: 1e-7), "totalRuleWidth neither 0 nor at least 0.000001"),
+  ]:
+    refused(message):
+      discard small(200, style)
+
+block randomTotals:
+  # Tables that end near the foot of a page: the last row and the total share a page.
+  var
+    dice = initRand(94)
+    moved = 0
+  for trial in 1 .. 500:
+    let
+      height = dice.rand(150.0 .. 400.0)
+      rows = dice.rand(1 .. 30)
+      lines = dice.rand(1 .. 3)
+    var r = small(height)
+    if dice.rand(1) == 0:
+      r.paragraph("Before")
+    r.beginTable([column("a")])
+    for i in 1 .. rows:
+      r.row("r" & $i)
+    r.endTable(toSeq(1 .. lines).mapIt("sum").join("\n"))
+    let pages = r.finished
+    var found = false
+    for page in pages:
+      let words = page.strings
+      if "sum" in words:
+        found = true
+        doAssert words.find("r" & $rows) >= 0, "the total stands without the last row"
+        doAssert words.find("a") == 0 or words[0] == "Before", "no head"
+        inc moved, ord(pages.len > 1 and words.filterIt(it.startsWith("r")).len == 1)
+      for rule in page.rules:
+        doAssert rule.y >= 5, "below the edge"
+    doAssert found
+  doAssert moved > 20, $moved
 
 when declared(getMaxMem): # Missing with -d:useMalloc, as under AddressSanitizer.
   proc writtenBytes(rows: int): int =

@@ -1,5 +1,5 @@
-## Lays out and draws the rows of a report's table, and holds the last one back until it is
-## known what follows it. Which page a row goes to is decided by `report`, which also hands
+## Lays out and draws the rows and the total of a report's table, and holds the last row back
+## until it is known what follows it. Which page a row goes to is decided by `report`, which also hands
 ## on what a caller needs of this module.
 
 import std/options
@@ -19,8 +19,10 @@ type
     align: TextAlign
 
   TableStyle* = object
-    ## The look of a table, with dimensions in points. The text of its rows takes the
-    ## body font, size, colour and line gap of the theme, and its head the size and gap.
+    ## The look of a table, with dimensions in points. A plain cell takes the body font,
+    ## size and colour of the theme; `bold`, `italic` and a `textRun` take their own. The
+    ## head takes the theme's size and line gap. A plain cell of the total takes
+    ## `headFont`.
     headFont*: TextFont = TextFont(fromFile: false, standard: sfHelveticaBold)
     headColor*: PdfColor = rgb(0.11, 0.23, 0.32) ## Of the text in the head.
     headFill*: PdfColor = rgb(0.9, 0.94, 0.96) ## Behind the head.
@@ -29,6 +31,8 @@ type
     cellSide*: float64 = 8 ## Room at the left and at the right of the text in a cell.
     cellAbove*: float64 = 7 ## Room above the text of a row.
     cellBelow*: float64 = 6.5 ## Room between the text of a row and its rule.
+    totalRuleWidth*: float64 = 1
+      ## Of the rule above the total, in `headColor`. 0 draws none.
     gap*: float64 = 12 ## Extra room after a table.
 
   PlacedColumn = object # Where the text of a column stands.
@@ -36,9 +40,10 @@ type
     width: float64 # Without the room beside the text.
     align: TextAlign
 
-  TableRow* = object ## A row or the head, wrapped and ready to draw.
+  TableRow* = object ## A row, the head or the total, wrapped and ready to draw.
     cells: seq[seq[TextLine]]
     height: float64
+    isTotal: bool # Its rule stands above it, not below.
 
   ReportTable* = object ## An open table: its columns, its look and the row held back.
     style: TableStyle
@@ -82,6 +87,7 @@ proc check*(style: TableStyle) =
   ## component outside 0 to 1.
   for (name, size) in [
     ("ruleWidth", style.ruleWidth),
+    ("totalRuleWidth", style.totalRuleWidth),
     ("cellSide", style.cellSide),
     ("cellAbove", style.cellAbove),
     ("cellBelow", style.cellBelow),
@@ -91,11 +97,14 @@ proc check*(style: TableStyle) =
       raise newException(
         PdfValueError, "report table " & name & " outside 0..1e12 points: " & $size
       )
-  if style.ruleWidth > 0 and style.ruleWidth < LeastDrawn:
-    raise newException(
-      PdfValueError,
-      "report table ruleWidth neither 0 nor at least 0.000001: " & $style.ruleWidth,
-    )
+  for (name, width) in [
+    ("ruleWidth", style.ruleWidth), ("totalRuleWidth", style.totalRuleWidth)
+  ]:
+    if width > 0 and width < LeastDrawn:
+      raise newException(
+        PdfValueError,
+        "report table " & name & " neither 0 nor at least 0.000001: " & $width,
+      )
   # A colour is checked where it is selected, so each is tried on a page of its own.
   var trial = Content()
   trial.saved:
@@ -144,8 +153,11 @@ proc columnWidths(columns: openArray[TableColumn], available: float64): seq[floa
     else:
       result.add column.width.amount
 
-proc wrapRow(table: ReportTable, name: string, cells: openArray[TextRun]): TableRow =
-  ## Wraps each cell in its column. The highest one sets the height of the row.
+proc wrapRow(
+    table: ReportTable, name: string, cells: openArray[TextRun], rule: float64
+): TableRow =
+  ## Wraps each cell in its column. The highest one sets the height of the row, which has
+  ## `rule` points for its rule.
   if cells.len != table.columns.len:
     raise newException(
       PdfValueError,
@@ -166,7 +178,7 @@ proc wrapRow(table: ReportTable, name: string, cells: openArray[TextRun]): Table
       height += line.height
     highest = max(highest, height)
   let style = table.style
-  result.height = style.cellAbove + highest + style.cellBelow + style.ruleWidth
+  result.height = style.cellAbove + highest + style.cellBelow + rule
 
 proc initReportTable*(
     columns: openArray[TableColumn],
@@ -198,7 +210,7 @@ proc initReportTable*(
     result.width += widths[i]
     title.text = column.title
     titles.add title
-  result.head = result.wrapRow("table head", titles)
+  result.head = result.wrapRow("table head", titles, style.ruleWidth)
 
 proc countRow*(table: var ReportTable) {.inline.} =
   ## Gives the next row its number. A refused row keeps it, so that a message names the
@@ -212,7 +224,12 @@ func rowName*(table: ReportTable): string =
 proc wrapped*(table: ReportTable, cells: openArray[TextRun]): TableRow {.inline.} =
   ## Wraps the cells of the row counted last. Raises `PdfValueError` for another number of
   ## cells than columns, and what `wrapped` raises for text, with the row and the column.
-  table.wrapRow(table.rowName, cells)
+  table.wrapRow(table.rowName, cells, table.style.ruleWidth)
+
+proc wrappedTotal*(table: ReportTable, cells: openArray[TextRun]): TableRow =
+  ## Wraps the cells of the total. Raises as `wrapped` does, and names the total.
+  result = table.wrapRow("table total", cells, table.style.totalRuleWidth)
+  result.isTotal = true
 
 func height*(row: TableRow): float64 {.inline.} =
   ## The height in points, with the room around the text and the rule below.
@@ -230,10 +247,16 @@ func started*(table: ReportTable): bool {.inline.} =
   ## Whether the head and at least one row were drawn.
   table.started
 
-func heldHeight*(table: ReportTable, freshPage: bool): float64 =
-  ## The height of the held row, with the head when that is drawn above it: on a fresh
-  ## page, and before the first row on any.
-  result = table.held.get.height
+func heldRowHeight*(table: ReportTable): float64 {.inline.} =
+  ## The height of the held row in points, 0 when none is held.
+  if table.held.isSome: table.held.get.height else: 0.0
+
+func heldHeight*(table: ReportTable, freshPage: bool, total = none(TableRow)): float64 =
+  ## The height of the held row and of `total` below it, with the head when that is drawn
+  ## above them: on a fresh page, and before the first row on any.
+  result = table.heldRowHeight
+  if total.isSome:
+    result += total.get.height
   if freshPage or not table.started:
     result += table.head.height
 
@@ -244,20 +267,29 @@ proc hold*(table: var ReportTable, row: sink TableRow) =
   table.held = some(row)
 
 proc draw(table: ReportTable, c: var Content, row: TableRow, x, y: float64) =
-  ## Draws the text and the rule of a row or the head, its top at `y`.
-  let style = table.style
-  if style.ruleWidth > 0:
-    let middle = y - row.height + style.ruleWidth / 2
+  ## Draws the text and the rule of a row, the head or the total, its top at `y`.
+  let
+    style = table.style
+    rule = if row.isTotal: style.totalRuleWidth else: style.ruleWidth
+    textTop = y - style.cellAbove - (if row.isTotal: rule else: 0.0)
+  if rule > 0:
+    let middle =
+      if row.isTotal:
+        y - rule / 2
+      else:
+        y - row.height + rule / 2
     c.saved:
-      c.setStroke(style.ruleColor)
-      c.line(x, middle, x + table.width, middle, style.ruleWidth)
+      c.setStroke(if row.isTotal: style.headColor else: style.ruleColor)
+      c.line(x, middle, x + table.width, middle, rule)
   for i, column in table.columns:
-    c.draw(
-      row.cells[i], x + column.left, y - style.cellAbove, column.width, column.align
-    )
+    c.draw(row.cells[i], x + column.left, textTop, column.width, column.align)
 
 proc drawHeld*(
-    table: var ReportTable, c: var Content, x, y: float64, freshPage: bool
+    table: var ReportTable,
+    c: var Content,
+    x, y: float64,
+    freshPage: bool,
+    total = none(TableRow),
 ): float64 =
   ## Draws what `heldHeight` measures with its top left corner at (x, y), and returns the y
   ## below it. No row is held afterwards.
@@ -267,7 +299,11 @@ proc drawHeld*(
     c.fillRect(x, y - height, table.width, height, table.style.headFill)
     table.draw(c, table.head, x, y)
     result -= height
-  table.draw(c, table.held.get, x, result)
-  result -= table.held.get.height
-  table.held = none(TableRow)
+  if table.held.isSome:
+    table.draw(c, table.held.get, x, result)
+    result -= table.held.get.height
+    table.held = none(TableRow)
+  if total.isSome:
+    table.draw(c, total.get, x, result)
+    result -= total.get.height
   table.started = true
