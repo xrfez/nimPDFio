@@ -38,6 +38,12 @@ proc importPath(module, path: string): string =
       path
   result = normalizedPath(resolved).replace(DirSep, '/')
 
+proc unbroken(path: string): string =
+  ## A module path without the blanks and line ends that nph leaves where it breaks an import.
+  for c in path:
+    if c notin Whitespace:
+      result.add c
+
 proc imported(source, module: string, only = ""): OrderedTable[string, string] =
   ## Each module `source` imports, by the name it has there: `import a/[b, c as d]` gives
   ## b → a/b and d → a/c.
@@ -53,15 +59,15 @@ proc imported(source, module: string, only = ""): OrderedTable[string, string] =
         continue
       let words = item.strip(chars = {']', ' '}).split(" as ")
       if words[0].len > 0:
-        let path = importPath(module, folder & words[0].strip)
-        result[words[^1].strip.split('/')[^1]] = path
+        let path = importPath(module, unbroken(folder & words[0]))
+        result[unbroken(words[^1]).split('/')[^1]] = path
       if item.endsWith("]"):
         folder = ""
 
   for text in source.statements("from"):
     let keyword = text.find(" import ")
     if keyword >= 0:
-      let path = text[0 ..< keyword]
+      let path = unbroken(text[0 ..< keyword])
       let names = text.substr(keyword + " import ".len).split(',').mapIt(it.strip)
       if only.len == 0 or only in names:
         result[path.split('/')[^1]] = importPath(module, path)
@@ -192,8 +198,9 @@ proc collect(
   let source = readFile(src / module.addFileExt("nim"))
   let public = source.exported(module)
   for path, omitted in public.modules:
-    if path in available:
-      collect(src, path, available, sections, excluded & omitted, only)
+    doAssert path in available,
+      module & " exports " & path & ", which has no file in src/"
+    collect(src, path, available, sections, excluded & omitted, only)
   for (path, name) in public.symbols:
     if (only.len == 0 or name == only) and name notin excluded:
       if path.len > 0:
