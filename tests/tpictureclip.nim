@@ -24,6 +24,9 @@
 ## They fail as well when `begin` treats a clip without area like any other, or `fill`
 ## goes through a path under one. curveBytes fails when such a clip leaves no frame for a
 ## mask, and curveCorners when a side is passed over though no point was moved.
+## slantedMasks and slantedPictures fail when `moved` only holds the ends of a boundary
+## to that square, without a vertex where it leaves it: the boundary then turns off the
+## side of the clip, and ink shows beyond it.
 ## The turned rectangle fails without edge cutting. curveBytes fails when distant
 ## vertices are passed directly to the pixel edge loop.
 import std/[assertions, math, random]
@@ -105,15 +108,15 @@ proc clip(
 func alpha(rgba: openArray[byte], x, y: int, width = Size): int =
   rgba[4 * (y * width + x) + 3].int
 
-proc checkTiles(list: DrawList, whole: Picture, view: PictureView) =
-  for top in countup(0, view.height - 1, Tile):
-    for left in countup(0, view.width - 1, Tile):
+proc checkTiles(list: DrawList, whole: Picture, view: PictureView, size = Tile) =
+  for top in countup(0, view.height - 1, size):
+    for left in countup(0, view.width - 1, size):
       var tile = view
-      tile.width = min(Tile, view.width - left)
-      tile.height = min(Tile, view.height - top)
+      tile.width = min(size, view.width - left)
+      tile.height = min(size, view.height - top)
       tile.toPixels[4] -= left.float64
       tile.toPixels[5] -= top.float64
-      let part = picture(list, list.shown([]), tile, Tile * Tile)
+      let part = picture(list, list.shown([]), tile, size * size)
       for y in 0 ..< tile.height:
         let
           first = 4 * ((top + y) * view.width + left)
@@ -970,3 +973,260 @@ block movedPastTheSquare:
   doAssert mask(m, clip, list, id, whole = false) ==
     mask(m, clip, list, id, whole = true),
     "a curve that a clip moves past the square is held to its side"
+
+# Slanted views against a slow count of windings
+
+type
+  Ink = enum
+    inkFlood
+    inkFill
+    inkStrokes
+    inkLetters
+
+  Outline = object ## A polygon in the pixels of a view.
+    points: seq[Vec]
+    evenOdd: bool
+
+  Sketch = object ## A drawing in a slanted view, and what has to show of it.
+    b: DrawBuilder
+    rng: Rand
+    view: PictureView
+    scale: float64 ## Pixels a point, before the slant.
+    aim: Point ## What the middle of the picture shows.
+    clips: seq[Outline] ## A pixel shows when it lies in all of these
+    inks: seq[Outline] ## and in one of these.
+
+const Middle = 20 ## Pixels from a side of a slanted picture to its middle.
+
+func slantedView(scale, turn, lean: float64, mirrored: bool, aim: Point): PictureView =
+  ## Slant the page to the side, turn it, and put `aim` in the middle.
+  let
+    (co, si) = (cos(turn) * scale, sin(turn) * scale)
+    side = if mirrored: -1.0 else: 1.0
+  var m = [side * co, side * si, lean * co - si, lean * si + co, 0, 0]
+  let middle = m.pixel(aim)
+  m[4] = floor(Middle - middle.x)
+  m[5] = floor(Middle - middle.y)
+  PictureView(toPixels: m, width: 2 * Middle, height: 2 * Middle)
+
+func outline(s: Sketch, points: openArray[Vec], evenOdd = false): Outline =
+  let m = s.view.toPixels
+  result.evenOdd = evenOdd
+  for p in points:
+    result.points.add(m.linear(p) + Vec(x: m[4], y: m[5]))
+
+func outline(s: Sketch, points: openArray[Point], evenOdd = false): Outline =
+  var exact: seq[Vec] = @[]
+  for p in points:
+    exact.add(Vec(x: p.x, y: p.y))
+  s.outline(exact, evenOdd)
+
+proc beside(s: var Sketch, pixels: float64): Point =
+  ## A point of the page at most so far from the middle, before the slant.
+  let reach = pixels / s.scale
+  at(s.aim.x + s.rng.rand(-reach .. reach), s.aim.y + s.rng.rand(-reach .. reach))
+
+proc polygon(s: var Sketch): seq[Point] =
+  for _ in 0 .. s.rng.rand(2 .. 5):
+    result.add(s.beside(40))
+
+proc addRectClip(s: var Sketch, parent: ClipId): ClipId =
+  let
+    reach = s.rng.sample([15.0, 60, 1000])
+    (p, q) = (s.beside(reach), s.beside(reach))
+    box =
+      Box(x0: min(p.x, q.x), y0: min(p.y, q.y), x1: max(p.x, q.x), y1: max(p.y, q.y))
+  s.clips.add(s.outline(rect(box.x0, box.y0, box.x1, box.y1)))
+  result = s.b.addClip(parent, ckRect, box)
+
+proc addPathClip(s: var Sketch, parent: ClipId): ClipId =
+  ## Three of four reach around all that the picture shows.
+  let
+    points =
+      if s.rng.rand(3) == 0:
+        s.polygon
+      else:
+        rect(-1000, -1000, 1000, 1000)
+    evenOdd = s.rng.rand(1) == 0
+  s.clips.add(s.outline(points, evenOdd))
+  result = s.b.clip(@[points], parent, evenOdd)
+
+proc addStrokes(s: var Sketch, clip: ClipId) =
+  ## Lines with straight ends, each of which covers a rectangle of the page.
+  let width = 25 / s.scale
+  for _ in 0 .. 1:
+    let
+      (p, q) = (s.beside(40), s.beside(40))
+      length = hypot(q.x.float64 - p.x.float64, q.y.float64 - p.y.float64)
+      out1 = (q.y.float64 - p.y.float64) / length * width / 2
+      out2 = (p.x.float64 - q.x.float64) / length * width / 2
+    s.b.add(@[@[p, q]], close = false)
+    s.b.addItem(
+      DrawItem(
+        kind: dkStroke,
+        data: s.b.endPath().int32,
+        paint: s.b.addPaint(Paint(rgb: [255'u8, 100, 0])),
+        style: s.b.addStyle(StrokeStyle(width: width.float32)),
+        alpha: 1,
+        clip: clip,
+      )
+    )
+    s.inks.add(
+      s.outline(
+        [
+          Vec(x: p.x + out1, y: p.y + out2),
+          Vec(x: q.x + out1, y: q.y + out2),
+          Vec(x: q.x - out1, y: q.y - out2),
+          Vec(x: p.x - out1, y: p.y - out2),
+        ]
+      )
+    )
+
+proc addLetters(s: var Sketch, clip: ClipId) =
+  const Shape = [at(0, 0), at(1, 0.125), at(0.75, 1), at(0.125, 0.75)]
+  let em = float32(40 / s.scale)
+  s.b.add(@[@Shape])
+  let info = s.b.addGlyphInfo(GlyphInfo(outline: s.b.endPath().int32))
+  var glyphs: seq[Glyph] = @[]
+  for _ in 0 .. 2:
+    let pen = s.beside(40)
+    glyphs.add(Glyph(x: pen.x, y: pen.y, info: info))
+    var letter: seq[Vec] = @[]
+    for p in Shape:
+      letter.add(Vec(x: pen.x, y: pen.y) + Vec(x: p.x, y: p.y) * em)
+    s.inks.add(s.outline(letter))
+  let run = GlyphRun(font: s.b.addFont(DrawFont()), m: [em, 0, 0, em])
+  s.b.addItem(
+    DrawItem(
+      kind: dkGlyphs,
+      box: Page,
+      data: s.b.addGlyphRun(glyphs, run),
+      paint: s.b.addPaint(Paint(rgb: [255'u8, 100, 0])),
+      alpha: 1,
+      clip: clip,
+    )
+  )
+
+proc addInk(s: var Sketch, ink: Ink, clip: ClipId) =
+  case ink
+  of inkFlood:
+    let points = rect(-1000, -1000, 1000, 1000)
+    s.b.add(@[points])
+    s.b.fill(clip)
+    s.inks.add(s.outline(points))
+  of inkFill:
+    let points = s.polygon
+    s.b.add(@[points])
+    s.b.fill(clip)
+    s.inks.add(s.outline(points))
+  of inkStrokes:
+    s.addStrokes(clip)
+  of inkLetters:
+    s.addLetters(clip)
+
+func holds(o: Outline, p: Vec, clear: var bool): bool =
+  ## Whether the windings around a point put it inside. `clear` turns false when an edge
+  ## passes within 1.5 pixels.
+  var winding = 0
+  for i, a in o.points:
+    let
+      b = o.points[(i + 1) mod o.points.len]
+      way = b - a
+      along = (p - a).dot(way) / max(way.dot(way), 1e-300)
+      off = a + way * max(0.0, min(along, 1.0)) - p
+    clear = clear and off.dot(off) >= 1.5 * 1.5
+    if (a.y <= p.y) != (b.y <= p.y) and a.x + way.x * ((p.y - a.y) / way.y) > p.x:
+      winding += (if b.y > a.y: 1 else: -1)
+  result =
+    if o.evenOdd:
+      winding mod 2 != 0
+    else:
+      winding != 0
+
+proc wrongPixels(s: sink Sketch): int =
+  ## Count the pixels clear of every edge that differ from the slow count. The tiles have
+  ## to be the parts of the whole.
+  let
+    list = move(s.b).finish()
+    img = picture(list, list.shown([]), s.view, s.view.width * s.view.height)
+  doAssert img.skipped == default(typeof(img.skipped)), "everything is painted"
+  checkTiles(list, img, s.view, Middle)
+  for y in 0 ..< s.view.height:
+    for x in 0 ..< s.view.width:
+      let p = Vec(x: x.float64 + 0.5, y: y.float64 + 0.5)
+      var
+        clear = true
+        shown = false
+      for ink in s.inks:
+        shown = ink.holds(p, clear) or shown
+      for clip in s.clips:
+        shown = clip.holds(p, clear) and shown
+      if clear and img.rgba.alpha(x, y, s.view.width) != (if shown: 255 else: 0):
+        inc result
+
+proc initSketch(rng: Rand, scale, turn, lean: float64, mirrored: bool): Sketch =
+  let aim = at(3.25, -7.5)
+  Sketch(
+    b: initDrawBuilder(Page),
+    rng: rng,
+    view: slantedView(scale, turn, lean, mirrored, aim),
+    scale: scale,
+    aim: aim,
+  )
+
+block slantedMasks:
+  # A rectangle inside a path, or alone where the flood itself reaches past the square.
+  # One long side runs through the middle of the picture, and with the edge laid askew
+  # hundreds of pixels beyond that side showed.
+  for (scale, lean, nested) in [
+    (0.53, -2.07, true), (14.3, -2.18, true), (1e5, 3.0, true), (1e7, -2.18, false)
+  ]:
+    for step in 0 ..< 24:
+      for (x0, y0, x1, y1) in [(-150.0, -50.0, 300.0, 0.0), (-300.0, 0.0, 150.0, 50.0)]:
+        for mirrored in [false, true]:
+          var s =
+            initSketch(initRand(step), scale, step.float64 * PI / 12, lean, mirrored)
+          let
+            near = at(s.aim.x + x0 / scale, s.aim.y + y0 / scale)
+            far = at(s.aim.x + x1 / scale, s.aim.y + y1 / scale)
+            around =
+              if nested:
+                s.b.clip(@[rect(-1000, -1000, 1000, 1000)])
+              else:
+                WholePage
+            inner = Box(x0: near.x, y0: near.y, x1: far.x, y1: far.y)
+          s.clips.add(s.outline(rect(near.x, near.y, far.x, far.y)))
+          s.addInk(inkFlood, s.b.addClip(around, ckRect, inner))
+          let wrong = s.wrongPixels
+          doAssert wrong == 0,
+            "no ink outside a clip in a slanted view: " & $wrong & " pixels, scale " &
+              $scale & ", lean " & $lean & ", step " & $step & ", mirrored " & $mirrored &
+              ", nested " & $nested
+
+block slantedPictures:
+  # Every ink under every order of clips, with a mask and without one. Up to a million
+  # pixels a point, where a float32 near the middle is still good to half a pixel.
+  var rng = initRand(20261225)
+  for round in 0 ..< 1000:
+    let
+      scale = pow(10, rng.rand(-0.3 .. 6.0))
+      lean = rng.rand(-3.0 .. 3.0)
+      kinds = [
+        @[ckRect], @[ckRect, ckPath], @[ckPath, ckRect], @[ckRect, ckPath, ckRect]
+      ][round div 4 mod 4]
+      ink = Ink(round mod 4)
+    var
+      s = initSketch(rng, scale, rng.rand(-PI .. PI), lean, rng.rand(1) == 0)
+      clip = WholePage
+    for kind in kinds:
+      clip =
+        if kind == ckRect:
+          s.addRectClip(clip)
+        else:
+          s.addPathClip(clip)
+    s.addInk(ink, clip)
+    rng = s.rng
+    let wrong = s.wrongPixels
+    doAssert wrong == 0,
+      "a slanted picture is its slow count: " & $wrong & " pixels, round " & $round &
+        ", scale " & $scale & ", lean " & $lean & ", " & $kinds & ", " & $ink

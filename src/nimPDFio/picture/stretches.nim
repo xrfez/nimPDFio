@@ -112,7 +112,9 @@ func lie*(w: Window, q: Curve, sides: array[4, HalfPlane], sided, cornered: bool
                 return lUnseen # `onto` makes one vertex of them all.
               sound = sound and beyond > 0
   if sound:
-    # `line` holds what it is given to the square, wherever the frame lies.
+    # `moved` holds what the sides of the clip have moved to the square, wherever the
+    # frame lies. The vertex that it adds where a step leaves the square lies in the box
+    # too: on the step, to less than a coordinate can tell across it.
     lo = lo.held(Far)
     hi = hi.held(Far)
     if hi.y <= w.low.y or lo.y >= w.high.y or lo.x >= w.high.x:

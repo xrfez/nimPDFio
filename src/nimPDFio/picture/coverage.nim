@@ -256,11 +256,63 @@ func onto(c: Coverage, p: Vec, side: int, depth: float64): Vec {.noinline.} =
       if result.depth(c.sides[later]) < 0:
         return c.corners[side][later - 2]
 
+func crossing(a, b: Vec, x: float64): Vec {.inline.} =
+  # Where the line through two positions of different `x` reaches another `x`.
+  # Taking the intercept first keeps its height near the origin even if both ends are
+  # 1e30 pixels away.
+  let
+    slope = (b.y - a.y) / (b.x - a.x)
+    close = if abs(a.x) < abs(b.x): a else: b
+  Vec(x: x, y: (close.y - close.x * slope) + x * slope)
+
+iterator inSquare(a, b: Vec): Vec =
+  # The vertices after the first of a boundary whose outside parts are moved onto the
+  # sides of the square a Spot can hold. In between the crossings of the sides the moved
+  # line is straight again.
+  let
+    a = a.held(1e100)
+    b = b.held(1e100)
+  var
+    stops: array[5, tuple[share: float64, at: Vec]]
+    n = 0
+  template pass(part: float64, place: Vec) =
+    let share = part
+    var k = n
+    while k > 0 and stops[k - 1].share > share:
+      stops[k] = stops[k - 1]
+      dec k
+    stops[k] = (share, place)
+    inc n
+
+  for side in [-Far, Far]:
+    if (a.x < side) != (b.x < side):
+      pass((side - a.x) / (b.x - a.x), crossing(a, b, side))
+    if (a.y < side) != (b.y < side):
+      pass(
+        (side - a.y) / (b.y - a.y),
+        crossing(a.transposed, b.transposed, side).transposed,
+      )
+  pass(Inf, b)
+  for i in 0 ..< n:
+    yield stops[i].at.held(Far)
+
+proc moved(c: var Coverage, a, b: Vec) {.inline.} =
+  # Lay a boundary that the sides of a clip have moved. A point moved onto a slanted side
+  # can come to lie outside the square. Holding only the ends would turn the boundary
+  # off the side it runs along, so it also gets a vertex where it leaves the square.
+  if a.isNear and b.isNear:
+    c.line(a.spot(c.origin), b.spot(c.origin))
+  else:
+    var prev = a.held(Far)
+    for next in inSquare(a, b):
+      c.line(prev.spot(c.origin), next.spot(c.origin))
+      prev = next
+
 proc cut(c: var Coverage, a, b: Vec, side: int) =
   # Move what lies outside one side of a clip onto that side. The winding of the
   # points inside stays as it was, and that of the points outside is zero.
   if side == c.sides.len:
-    c.line(a.held(Far).spot(c.origin), b.held(Far).spot(c.origin))
+    c.moved(a, b)
   else:
     let
       da = a.depth(c.sides[side])
@@ -288,46 +340,11 @@ proc near(c: var Coverage, a, b: Vec) {.inline.} =
   else:
     c.line(a.spot(c.origin), b.spot(c.origin))
 
-func crossing(a, b: Vec, x: float64): Vec {.inline.} =
-  # Where the line through two positions of different `x` reaches another `x`.
-  # Taking the intercept first keeps its height near the origin even if both ends are
-  # 1e30 pixels away.
-  let
-    slope = (b.y - a.y) / (b.x - a.x)
-    close = if abs(a.x) < abs(b.x): a else: b
-  Vec(x: x, y: (close.y - close.x * slope) + x * slope)
-
 proc distant(c: var Coverage, a, b: Vec) =
-  # Move what lies outside the square a Spot can hold onto its sides, as `cut` does.
-  # In between the crossings of the sides the moved line is straight again.
-  # Past 2^33 pixels, an edge keeps its side of the picture only roughly.
-  let
-    a = a.held(1e100)
-    b = b.held(1e100)
-  var
-    stops: array[5, tuple[share: float64, at: Vec]]
-    n = 0
-  template pass(part: float64, place: Vec) =
-    let share = part
-    var k = n
-    while k > 0 and stops[k - 1].share > share:
-      stops[k] = stops[k - 1]
-      dec k
-    stops[k] = (share, place)
-    inc n
-
-  for side in [-Far, Far]:
-    if (a.x < side) != (b.x < side):
-      pass((side - a.x) / (b.x - a.x), crossing(a, b, side))
-    if (a.y < side) != (b.y < side):
-      pass(
-        (side - a.y) / (b.y - a.y),
-        crossing(a.transposed, b.transposed, side).transposed,
-      )
-  pass(Inf, b)
+  # Move what lies outside the square a Spot can hold onto its sides, as `cut` does with
+  # a clip's. Past 2^33 pixels, an edge keeps its side of the picture only roughly.
   var prev = a.held(Far)
-  for i in 0 ..< n:
-    let next = stops[i].at.held(Far)
+  for next in inSquare(a, b):
     c.near(prev, next)
     prev = next
 
@@ -612,7 +629,8 @@ proc begin*(c: var Coverage, area: PixelBox, clip: Box) =
 
 proc everywhere*(c: var Coverage) =
   ## Add a square around all that can be drawn, for a clip at an angle to cut.
-  # Its place depends on the page alone, so that tiles agree.
+  # Its place depends on the page alone, so that tiles agree: cut from a square around
+  # each tile, the same side would be rounded from other vertices in every one.
   c.polygon(
     [
       Vec(x: -Far, y: -Far),
