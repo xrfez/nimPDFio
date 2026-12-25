@@ -15,7 +15,7 @@ export
   reporttheme.bold, reporttheme.italic
 export
   textlayout.TextFont, textlayout.toTextFont, textlayout.TextRun, textlayout.textRun,
-  textlayout.TextAlign
+  textlayout.TextAlign, textlayout.breakable
 export options.Option, options.some, options.none # A caller writes margins with them.
 
 type

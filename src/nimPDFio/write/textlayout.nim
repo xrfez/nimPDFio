@@ -76,6 +76,7 @@ type
       ## Whether the ink since the last atom holds a substituted character.
 
 const
+  ZeroWidthSpace = "\u200B"
   Hair = 0.001 ## Points that text may pass the width by, since sums are rounded.
   TabBlanks = 4
   ShownCharacters = 40 ## How much of a long word an error message shows.
@@ -474,6 +475,52 @@ proc wrap(
       stop = -1
     inc i
 
+func mayPart(address: string, i: int): bool =
+  ## Whether `breakable` lets a line end between the bytes `i - 1` and `i`.
+  let
+    behind = address[i - 1]
+    ahead = address[i]
+  if behind in {'/', '\\'}:
+    result = ahead notin {'/', '\\'} # A run of them stays together.
+  elif behind == ':':
+    result = ahead notin {'/', '\\'} # As in `https://` and `C:\`.
+  elif behind in {'?', '&', '=', '#', ';', ','}:
+    result = true
+  else:
+    # In front, so that no line ends in what reads as the end of a sentence.
+    result = ahead in {'.', '-', '_', '~', '%', '@'}
+
+func markedAt(address: string, i: int): bool =
+  ## Whether a zero-width space of the text's own ends or starts at the byte `i`.
+  (
+    i >= ZeroWidthSpace.len and
+    address.continuesWith(ZeroWidthSpace, i - ZeroWidthSpace.len)
+  ) or address.continuesWith(ZeroWidthSpace, i)
+
+func breakable*(address: string): string =
+  ## The text with a zero-width space (U+200B) wherever a line may end in it, for a web
+  ## address, a file path, an e-mail address or other text without blanks. A report prints
+  ## and a reader copies the address, without a sign more.
+  ##
+  ## A line may end:
+  ## - behind a run of `/` or `\`, so `https://` stays whole;
+  ## - behind `?`, `&`, `=`, `#`, `;`, `,`, and behind a `:` that no `/` or `\` follows;
+  ## - in front of `.`, `-`, `_`, `~`, `%` and `@`, so that no line ends in a full stop or
+  ##   a hyphen that reads as the sentence's.
+  ##
+  ## No mark is added at the start or the end, between `%` and two hex digits, or beside a
+  ## zero-width space that the text holds, which stays. Nothing is checked and nothing
+  ## raises: bytes that are no UTF-8 stay, and are refused where the text is laid out.
+  ##
+  ## A piece without such a place that is wider than its line is still refused, by name.
+  ## Use the result where text is wrapped, as in a report: `Content.text` in a standard font
+  ## cannot encode U+200B.
+  result = newStringOfCap(address.len)
+  for i, c in address:
+    if i > 0 and address.mayPart(i) and not address.markedAt(i):
+      result.add ZeroWidthSpace
+    result.add c
+
 proc wrapped*(runs: openArray[TextRun], width: float64): seq[TextLine] =
   ## Fills lines of at most `width` points with the text of the runs, one after the other. A
   ## word that runs on from one run into the next stays whole. A thousandth of a point too
@@ -491,8 +538,9 @@ proc wrapped*(runs: openArray[TextRun], width: float64): seq[TextLine] =
   ##   keeps the word whole: a digit, an apostrophe, a quote, a bracket, a joiner (U+200C,
   ##   U+200D), a variation selector, an accent on the hyphen itself.
   ## - So `19,-`, `10–12`, `2024-12-24`, `A4-size` and `km/h` stay whole, and a web address
-  ##   breaks at no slash or dot. Put a zero-width space where such a word may break, as in
-  ##   `"https://\u200Bexample.org/\u200Binvoice"`: wider than the line, it is refused.
+  ##   breaks at no slash or dot. Put a zero-width space where such a word may break, as
+  ##   `breakable` does for a web address: wider than the line and without one, it is
+  ##   refused.
   ## - A no-break space (U+00A0, U+202F, U+2007) is no blank, and a no-break hyphen (U+2011)
   ##   no hyphen: no line breaks at them, in a font that has them.
   ## - The standard fonts, all but `sfSymbol` and `sfZapfDingbats`, print a no-break hyphen as

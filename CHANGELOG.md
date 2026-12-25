@@ -8,7 +8,10 @@
   numbers, laid out on as many pages as they need. See [the guide](docs/guide/write-a-report.md).
 - Text copied from Word, a web page or a Mac prints in the standard fonts of a report: a
   no-break hyphen as `-`, a letter and its accent stored apart as one letter, and nothing for
-  the invisible signs U+2060 and U+FEFF. No line breaks at any of them.
+  the invisible signs U+2060 and U+FEFF. No line breaks at any of them, unless a soft hyphen,
+  U+200B or a blank stands beside it.
+- `breakable` marks where a web address, a file path or an e-mail address may wrap in a
+  report, without a sign more in what is printed or copied.
 
 ## 0.2.0
 

@@ -49,8 +49,9 @@ func filled(text, page, pages: string): string =
         )
 
 func line(footer: ReportFooter, page, pages: string): string =
-  ## What the font prints for the line with its numbers.
-  footer.look.font.printed(footer.text.filled(page, pages))
+  ## What the font prints for the line with its numbers. The line does not wrap, so a
+  ## zero-width space, which only says where it might, is left out.
+  footer.look.font.printed(footer.text.filled(page, pages).replace("\u200B", ""))
 
 proc show(footer: ReportFooter, c: var Content, text: string) =
   let

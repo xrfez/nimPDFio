@@ -2900,6 +2900,26 @@ TextAlign = enum
 
 Where text or a picture stands in the width there is for it, such as that between the margins of a page.
 
+### `breakable`
+
+```text
+func breakable(address: string): string
+```
+
+The text with a zero-width space (U+200B) wherever a line may end in it, for a web address, a file path, an e-mail address or other text without blanks. A report prints and a reader copies the address, without a sign more.
+
+A line may end:
+
+- behind a run of `/` or ``, so `https://` stays whole;
+
+- behind `?`, `&`, `=`, `#`, `;`, `,`, and behind a `:` that no `/` or `` follows; - in front of `.`, `-`, `_`, `~`, `%` and `@`, so that no line ends in a full stop or a hyphen that reads as the sentence's.
+
+No mark is added at the start or the end, between `%` and two hex digits, or beside a zero-width space that the text holds, which stays. Nothing is checked and nothing raises: bytes that are no UTF-8 stay, and are refused where the text is laid out.
+
+A piece without such a place that is wider than its line is still refused, by name. Use the result where text is wrapped, as in a report: `Content.text` in a standard font cannot encode U+200B.
+
+Raises nothing.
+
 ## nimPDFio/xref
 
 ### `PdfNote`

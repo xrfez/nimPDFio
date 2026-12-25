@@ -70,7 +70,7 @@ A heading never stands alone at the foot of a page: it moves on with what follow
 
 Text copied from Word, a web page or a Mac may hold characters that the standard fonts lack. A
 no-break hyphen (`\u2011`) prints as `-`, the invisible `\u2060` and `\uFEFF` print nothing, and
-no line breaks at any of them. A letter and its accent stored apart (`e\u0301`) print as one, `é`.
+no line breaks at any of them, unless a soft hyphen, `\u200B` or a blank stands beside it. A letter and its accent stored apart (`e\u0301`) print as one, `é`.
 
 ## Tables, columns and the total
 
@@ -261,14 +261,18 @@ try:
   r.row("Superstructure", "https://example.com/parts")
 except PdfValueError as error:
   echo error.msg
-  r.row("Super\u00ADstructure", "https://example.com/\u200Bparts")
+  r.row("Super\u00ADstructure", breakable("https://example.com/parts"))
 r.endTable()
 r.finish()
 let pdf = r.take()
 ```
 
-It prints the first message of this table. The second row may break: at a soft hyphen (`\u00AD`),
-which shows a hyphen there, and at a zero-width space (`\u200B`), which shows nothing.
+It prints the first message of this table. The second row may break. A web address is not
+parted by itself: `breakable` gives it back with a zero-width space wherever a line may end,
+behind a `/` or `=` and in front of a `.` or `-` for instance, and what is printed and copied
+is the address. File paths and e-mail addresses take it too. By hand, a line may end at a soft
+hyphen (`\u00AD`), which shows a hyphen there, and at a zero-width space (`\u200B`), which
+shows nothing. A piece without such a place that is wider than its line is still refused.
 
 | The message says | What helps |
 |---|---|
