@@ -1,6 +1,6 @@
 ## Makes deterministic PDF fixtures for the benchmark.
 
-import std/[os, strformat, strutils, syncio]
+import std/[os, osproc, strformat, strutils, syncio]
 import nimDeflate/deflate
 import nimPDFio
 
@@ -161,8 +161,15 @@ proc writeObjects*(path: string, objects: Natural) =
   writeFile(path, w.take())
 
 proc packObjects*(qpdf, source, target: string) =
-  ## Copies a PDF file with its objects in object streams, as most programs write them.
+  ## Copies a PDF with its objects in object streams, as most programs write them.
   ## `qpdf` is the path of that program: the writer of nimPDFio makes no object streams.
-  let command = quoteShellCommand([qpdf, "--object-streams=generate", source, target])
-  if execShellCmd(command) != 0:
-    raise newException(IOError, command & " failed")
+  ## `--deterministic-id` keeps the trailer id the same on every run.
+  let args = @[qpdf, "--object-streams=generate", "--deterministic-id", source, target]
+  let command = "exec " & quoteShellCommand(args)
+  let ran = execCmdEx(command, {poEvalCommand, poStdErrToStdout})
+  if ran.exitCode != 0:
+    let reason = ran.output.strip()
+    if reason.len == 0:
+      raise newException(IOError, command & " exited " & $ran.exitCode)
+    else:
+      raise newException(IOError, command & " exited " & $ran.exitCode & ": " & reason)

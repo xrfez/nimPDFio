@@ -1,4 +1,5 @@
 ## Holds the files of `nim bench` to what their names say, and its choice of the fastest run.
+## Not on Windows: benchmark paths and command stubs require POSIX paths and `/bin/sh`.
 ## No time is measured here: the runs of the race are numbers written below.
 ##
 ## Seen to fail with the thing named broken in tools/:
@@ -13,8 +14,20 @@
 ## - "a failed packing was not told": packObjects ignored the exit code of qpdf.
 ## - "a job lost its files' maker": findPrograms kept the packed jobs without qpdf.
 ## - "a missing program got a call": initRow did not look for empty paths.
+## - "qpdf was a partner of an open job": initRow gave qpdf --show-npages.
+## - "a broken qpdf was launched": launchRow timed qpdf --version.
+## - "a broken qpdf was asked its version": partnerVersions ran qpdf --version.
+## - "a failure reason was hidden": checkExit dropped stderr.
+## - "a failed packing hid its reason": packObjects dropped stderr.
+## - "a partner version was hidden": partnerVersions discarded the version text.
+## - "packed files were not deterministic": packObjects omitted --deterministic-id.
+## - "the row count followed the generator": checkReport compared strokes to ReportRows.
+## - "segment counts followed the generator": the map expected used PathSegments.
+## - "letter counts followed the generator": the map expected used LabelLetters.
+## - "streams were called every object": the note said grep prints every object.
+## - "a missing qpdf still had a column": the message said its column is left out.
 
-import std/[assertions, os, tempfiles]
+import std/[assertions, os, strutils, tempfiles]
 import nimPDFio
 import nimPDFio/draw/[interpret, list, scan]
 import ../tools/[bench, benchfiles]
@@ -70,8 +83,9 @@ proc checkReport(path: string, pages: int, packed: bool) =
   for i in 0 ..< pages:
     let page = r.page(tree, i)
     let marks = r.marksByLayer(page)[0]
-    doAssert marks.strokes == ReportRows and marks.labels == 2 * ReportRows + 3,
-      "missing table"
+    # 67 and the label count are literals, not ReportRows: a generator change must fail here.
+    doAssert marks.strokes == 67, "the row count followed the generator"
+    doAssert marks.labels == 2 * 67 + 3, "the row count followed the generator"
     doAssert r.hasFilter(page) == packed, "wrong packing of the report"
 
 proc checkObjects(path: string, count: int) =
@@ -111,12 +125,12 @@ proc main() =
       Expected = Marks(
         strokes: 175,
         fills: 26,
-        segments: Paths * PathSegments,
+        segments: Paths * 6,
         clips: 1,
         colours: 5,
         widths: 2,
         labels: Labels,
-        letters: Labels * LabelLetters,
+        letters: Labels * 6,
       )
     for packed in [false, true]:
       let path = dir / "map.pdf"
@@ -129,7 +143,10 @@ proc main() =
         drawing = r.drawList(page, layers)
       doAssert pages.pageCount == 1 and layers.list.len == 3, "wrong map size or layers"
       doAssert r.hasFilter(page) == packed, "map stream has the wrong packing"
-      doAssert r.marksByLayer(page) == @[Marks(), Expected, Expected, Expected],
+      let seen = r.marksByLayer(page)
+      doAssert seen[1].segments == Paths * 6, "segment counts followed the generator"
+      doAssert seen[1].letters == Labels * 6, "letter counts followed the generator"
+      doAssert seen == @[Marks(), Expected, Expected, Expected],
         "wrong marks in a layer"
 
       for i in 0 ..< layers.list.len:
@@ -173,6 +190,10 @@ proc main() =
       checkReport(report, 3, packed = true)
       for path in [objects, report]:
         doAssert objectStreams(path) > 0, "objects are not packed"
+      let again = dir / "objects-again.pdf"
+      packObjects(qpdf, dir / "objects.pdf", again)
+      doAssert readFile(objects) == readFile(again),
+        "packed files were not deterministic"
 
 block fastestRun:
   var
@@ -215,5 +236,80 @@ block missingPrograms:
       "a missing program got a call"
     let full = initRow(job, "", [Ours: "bench", Qpdf: "qpdf", Mutool: "mutool"])
     doAssert full[Mutool].args.len > 0, "a job without a partner"
+    doAssert full[Qpdf].args.len == 0, "qpdf was a partner of " & $job
 
 main()
+
+proc writeStub(dir, name, body: string): string =
+  result = dir / name
+  writeFile(result, "#!/bin/sh\n" & body & "\n")
+  inclFilePermissions(result, {fpUserExec})
+
+block partners:
+  let exes = [Ours: "bench", Qpdf: "qpdf", Mutool: "mutool"]
+  var rows: seq[Row]
+  for job in Job:
+    let row = initRow(job, "/d", exes)
+    rows.add row
+    doAssert row[Qpdf].args.len == 0, "qpdf was a partner of " & $job
+    doAssert "show-npages" notin row[Mutool].args.join(" "), "qpdf was a partner"
+    doAssert row[Mutool].args.len > 0, "a job without a partner"
+  let open = initRow(OpenReport, "/d", exes)
+  doAssert open[Mutool].label == "mutool pages", "open job partner"
+  doAssert open[Mutool].args == @["mutool", "pages", "/d/report.pdf"],
+    "open job partner"
+  let packed = initRow(OpenReportPacked, "/d", exes)
+  doAssert packed[Mutool].args == @["mutool", "pages", "/d/report-packed.pdf"],
+    "qpdf was a partner of an open job"
+  doAssert tablePrograms(rows) == @[Mutool], "qpdf still had a column"
+
+block sentences:
+  let open = notes({OpenReport, OpenReportPacked}, mutool = true).join("\n")
+  doAssert "mutool pages" in open, "open jobs unnamed"
+  doAssert "visit every page" in open, "open jobs unnamed"
+  doAssert "show-npages" notin open, "qpdf counted as a partner"
+  doAssert "only counts" notin open, "qpdf counted as a partner"
+  let read = notes({ReadObjects, ReadReportPacked}, mutool = true).join("\n")
+  doAssert "stream dictionaries and markers" in read, "streams were called every object"
+  doAssert "not the stream bytes" in read, "streams were called every object"
+  doAssert "prints every object" notin read, "streams were called every object"
+  let said = qpdfMissing({OpenReportPacked, ReadObjectsPacked})
+  doAssert "column" notin said, "a missing qpdf still had a column"
+  doAssert "open-report-packed" in said, "a missing qpdf still had a column"
+  doAssert qpdfMissing({DrawPlain}) == "", "a missing qpdf still had a column"
+
+block launches:
+  let row = launchRow([Ours: "bench", Qpdf: "qpdf", Mutool: "mutool"])
+  doAssert row[Qpdf].args.len == 0, "a broken qpdf was launched"
+  doAssert row[Mutool].args == @["mutool", "-v"], "a broken qpdf was launched"
+  doAssert row[Ours].args == @["bench", "--launch"], "a broken qpdf was launched"
+
+block versionsAndFailures:
+  let dir = createTempDir("bench-stubs-", "")
+  defer:
+    removeDir(dir)
+  let
+    versioned = writeStub(dir, "mutool", "echo mutool version stub-9 >&2")
+    broken = writeStub(dir, "qpdf", "echo qpdf-broke >&2; exit 42")
+    failing = writeStub(dir, "fail", "echo not-a-partner >&2; exit 42")
+  var asked = ""
+  try:
+    let lines = partnerVersions([Ours: "", Qpdf: broken, Mutool: versioned])
+    doAssert lines == @["mutool version stub-9"],
+      "a partner version was hidden: " & $lines
+  except IOError as e:
+    asked = e.msg
+  doAssert asked.len == 0, "a broken qpdf was asked its version: " & asked
+  var told = ""
+  try:
+    discard timedRun(@[failing])
+  except IOError as e:
+    told = e.msg
+  doAssert "not-a-partner" in told, "a failure reason was hidden: " & told
+  doAssert "42" in told, "a failure reason was hidden: " & told
+  told = ""
+  try:
+    packObjects(broken, broken, dir / "out.pdf")
+  except IOError as e:
+    told = e.msg
+  doAssert "qpdf-broke" in told, "a failed packing hid its reason: " & told
