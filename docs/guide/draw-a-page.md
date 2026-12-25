@@ -178,7 +178,8 @@ for i in 0 ..< page.sources.len:
   for each page.
 - An image is asked for by the index of its source in `page.sources`. The index means
   nothing in another list: given one, `load` lets go of what does not agree with it, and
-  `picture` counts it in `skipped`.
+  `picture` counts it in `skipped`. Never use one `PageImages` for the pages of two files:
+  their lists can name alike what is not alike.
 - To paint a large view in tiles, call `load` once for the whole of it, then `picture` for
   each tile. A tile is always equal to its part of the whole.
 - Several threads may paint from one list and one `PageImages` at once. `load` changes the

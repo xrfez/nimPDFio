@@ -17,6 +17,8 @@
 ## view, missing rules, no inverse: `onlyWhatShows`; a clip, and one at an angle, which is
 ## not worked out twice: `randomPictures`, `uprightInATurnedPage`, `oneMaskForMany`.
 ##
+## A `load` that reads nothing copies no held image, by the allocations it makes: the loop
+## of `forgetStrangers` copied each held image, as `loadCopiesNothing` counts it.
 ## Images by their place in the list, each removed alone: what was held for another list
 ## let go by `load`, and only that: `byPlaceInTheList`, `refusedByPlace`, `walks`; not painted
 ## by `picture` without a `load`: `byPlaceInTheList`; a place that the list does not have:
@@ -36,7 +38,7 @@
 ## The pixels are held against a mean worked out slowly, one cell at a time, and each tile
 ## against the whole picture.
 
-import std/[assertions, math, options, os, random, sequtils, strutils]
+import std/[assertions, importutils, math, options, os, random, sequtils, strutils]
 import nimPDFio/[geometry, layerid, limits, objects, reader]
 import nimPDFio/draw/[build, list]
 import nimPDFio/images/dct
@@ -1486,3 +1488,30 @@ when compileOption("threads"):
     joinThreads(threads)
     for job in jobs:
       doAssert job.drawn == list.draw(images, view(60, 60))
+
+block loadCopiesNothing:
+  # A `load` that reads nothing copies no held image. The loop of `forgetStrangers` copied
+  # each one, with its pixels (3 MB here), at every call. Counted by allocations, which
+  # `nimAllocStats` (tpictureimage.nims) tallies: the list's bookkeeping takes 10 here and
+  # the loop with a copy of each held image takes 11. Peak bytes cannot be read from Nim.
+  privateAccess(AllocStats)
+  let
+    sample =
+      Sample(width: 1000, height: 1000, channels: 3, data: repeat('\x40', 3_000_000))
+    samples = [sample, sample, sample]
+  var b = initDrawBuilder(Page)
+  for i in 0 .. 2:
+    b.place(samples[i].source(i), [1000.0, 0, 0, 1000, 1000.0 * i.float64, 0])
+  let
+    list = b.finish()
+    shown = list.shown([])
+    whole = view(3000, 1000, [1.0, 0, 0, -1, 0, 1000])
+  var
+    r = openPdf(file(samples))
+    images: PageImages
+  images.load(r, list, shown, whole)
+  doAssert images[2].colour.bytes.len == 3_000_000
+  let before = getAllocStats()
+  images.load(r, list, shown, whole)
+  let used = (getAllocStats() - before).allocCount
+  doAssert used <= 10, "a held image was copied: " & $used & " allocations"

@@ -108,7 +108,7 @@ func needsFiner(image: ReducedImage, sides, held: PictureSides): bool =
 proc forgetStrangers(images: var PageImages, list: DrawList) =
   ## Lets go of what was held for a source that this list does not have at the same place.
   var strangers: seq[int] = @[]
-  for index, loaded in images.sources:
+  for index, loaded in images.sources.mpairs:
     if index >= list.sources.len or loaded.source != list.sources[index]:
       strangers.add index
   for index in strangers:

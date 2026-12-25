@@ -138,8 +138,8 @@ proc picture*(
   ## nothing and are not counted.
   ## Images come from `images`, as `load` read them for this view, and are painted in the
   ## order of the list. One that `images` holds for another list, with another source at
-  ## that place, counts in `skipped`. A pixel shows the mean of the image over its square, so an image
-  ## that is enlarged shows blocks. An opaque image takes every pixel it touches whole, by
+  ## that place, counts in `skipped`. A pixel shows the mean of the image over its square, so
+  ## an image that is enlarged shows blocks. An opaque image takes every pixel it touches whole, by
   ## the rule of an upright rectangle that clips, so images side by side show no joint. With
   ## an opacity, a soft mask or a colour key it takes the pixels whose centre it covers, and
   ## shows through the mean of its mask there. None is thinner than one column or row. Rows
