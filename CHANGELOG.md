@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Writing
+
+- Write a report with `initReport`: headings, text, tables with a total, pictures and page
+  numbers, laid out on as many pages as they need. See [the guide](docs/guide/write-a-report.md).
+
 ## 0.2.0
 
 ### Changed

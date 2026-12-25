@@ -33,7 +33,8 @@ const FenceProblem =
   "space, and none inside prose or code"
 
 const
-  WriteFilePages = ["README.md", "docs/guide/write-a-table.md"]
+  WriteFilePages =
+    ["README.md", "docs/guide/write-a-report.md", "docs/guide/write-a-table.md"]
   FileProblem =
     "use in-memory bytes in runnable examples or show file access in a ```nim fragment block"
   IndentProblem =
@@ -203,6 +204,7 @@ block example_rules:
     (Guide, stream, FileProblem),
     (NimPage.name, write, ""),
     (SavingGuide, write, ""),
+    ("docs/guide/write-a-report.md", write, ""),
     (OtherWritingGuide, write, FileProblem),
     (NimPage.name, read, FileProblem),
     (SavingGuide, openFile, FileProblem),

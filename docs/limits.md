@@ -49,7 +49,8 @@ Texts in objects are bytes as the file stores them, often not UTF-8:
 ### Write a file
 
 The messages about texts and fonts come with a `PdfUnsupportedError`, those about pictures
-with a `PdfValueError`.
+with a `PdfValueError`. What a report says of text, columns and pictures that do not fit stands
+in [its guide](guide/write-a-report.md#when-something-does-not-fit).
 
 | The message names | You gave | What helps |
 |---|---|---|
