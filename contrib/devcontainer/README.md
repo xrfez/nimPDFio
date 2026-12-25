@@ -3,7 +3,7 @@
 This folder holds a small, self-contained build environment: what the project's CI uses, and
 nothing more. CI builds it and runs the tests in it; to work in it yourself, put it where you need it.
 
-- `Dockerfile`: Ubuntu 24.04, gcc and clang, and Nim 2.4.2 (the version CI uses) with atlas, nimble
+- `Dockerfile`: Ubuntu 24.04, gcc and clang, and Nim 2.4.4 (the version CI uses) with atlas, nimble
   and nph, the formatter (on x86-64; nph has no program for arm64, such as Apple's processors).
   It includes qpdf, Poppler, MuPDF, the URW fonts and fontconfig for the PDF checks, and
   OpenSSL for the interoperability tests.

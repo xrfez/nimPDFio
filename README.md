@@ -93,7 +93,7 @@ nim test
 
 `nim depsSync` fetches the libraries pinned in `atlas.lock`.
 
-CI builds and tests the library with Nim 2.4.2 on Linux and Windows. On x86-64 processors
+CI builds and tests the library with Nim 2.4.4 on Linux and Windows. On x86-64 processors
 with AVX2, build your program with `--passC:-march=x86-64-v3`; the library does not set it.
 
 ## Licence
