@@ -2,7 +2,6 @@
 ## exact place.
 import std/options
 import ../geometry, ../draw/list
-from ../draw/build import strokeOutset
 import ./[clipmask, coverage, stroke]
 
 type

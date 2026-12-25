@@ -1,7 +1,7 @@
 ## Internal construction of a page drawing list.
 ## Invalid numbers and glyph references raise PdfValueError and leave the builder unchanged.
 ## PdfLimitError ends the page. Discard the builder when a limit is exceeded.
-import std/[fenv, importutils, math, options, tables]
+import std/[fenv, importutils, options, tables]
 import ../geometry
 from ../limits import PdfLimitError, limitError
 from ../objects import PdfRef, PdfValueError
@@ -311,24 +311,6 @@ proc addImage*(b: var DrawBuilder, image: ImagePlace): int32 =
 proc addMask*(b: var DrawBuilder, mask: Mask): int32 =
   ## Store a soft mask backed by a part and return its index.
   b.list.masks.append(mask, b.maxPoolLen)
-
-func strokeOutset*(style: StrokeStyle): float64 =
-  ## How far a stroke can reach from its path, with its joins and caps.
-  let
-    pen = style.pen
-    extent =
-      max(hypot(pen[0].float64, pen[2].float64), hypot(pen[1].float64, pen[3].float64))
-    join =
-      if style.join == 0:
-        max(1.0, style.miterLimit.float64)
-      else:
-        1.0
-    cap =
-      if style.cap == 2:
-        sqrt(2.0)
-      else:
-        1.0
-  style.width.float64 * 0.5 * extent * max(join, cap)
 
 proc prepared(b: DrawBuilder, item: DrawItem): DrawItem =
   requireFinite([item.alpha], "an alpha")
