@@ -140,11 +140,12 @@ proc picture*(
   ## order of the list. A pixel shows the mean of the image over its square, so an image
   ## that is enlarged shows blocks. An opaque image takes every pixel it touches whole, by
   ## the rule of an upright rectangle that clips, so images side by side show no joint. With
-  ## opacity it takes the pixels whose centre it covers. None is thinner than one column or
-  ## row. Rows that the file has no data for stay open. Images that were not read, stencils,
+  ## an opacity, a soft mask or a colour key it takes the pixels whose centre it covers, and
+  ## shows through the mean of its mask there. None is thinner than one column or row. Rows
+  ## that the file has no data for stay open. Images that were not read, stencils,
   ## and images that are skewed, at any angle but a quarter turn, or more than 2^33 pixels
   ## from the page's origin are counted in `skipped`. One without area counts nothing. An
-  ## image whose own mask was not read is painted whole: `images` tells of it in `faults`.
+  ## image whose own mask is not used is painted whole: `images` tells of it in `faults`.
   ## Beyond 2^30 pixels from the page's origin, rounding can make lines disappear.
   ## The work space takes about eight bytes for every pixel of the largest item's
   ## or clip's visible box, and 20 bytes for each entry of the list's `glyphInfo` once

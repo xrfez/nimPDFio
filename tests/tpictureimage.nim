@@ -17,6 +17,17 @@
 ## view, missing rules, no inverse: `onlyWhatShows`; a clip, and one at an angle, which is
 ## not worked out twice: `randomPictures`, `uprightInATurnedPage`, `oneMaskForMany`.
 ##
+## With a soft mask. The pixels by their centre, the colours not counted by their alpha, a
+## mask of another size laid by the image's size, or not cut to the rows of the image, its
+## missing rows, upright and turned, a clip and an opacity: `randomMasks`; a weight or a
+## rounding other than without a mask, the pixels that show: `nothingOrAll`; hidden black in
+## an edge: `noDarkRim`; rows of the mask taken for alike because those of the image are:
+## `fineMaskOverOnePixel`; a mask that is not as fine as the view needs, or is not halved
+## with it: `maskSizedForTheWindow`.
+##
+## With a colour key. Colours not averaged by what it leaves of them, an alpha that is not
+## halved with them: `randomKeys`; hidden ground in an edge: `noRimOfAKey`.
+##
 ## The pixels are held against a mean worked out slowly, one cell at a time, and each tile
 ## against the whole picture.
 
@@ -26,7 +37,7 @@ import nimPDFio/draw/[build, list]
 import nimPDFio/images/dct
 import nimPDFio/picture/[clipmask, coverage, imagerows, picture]
 from ./fuzz/fdocpages import fileOf
-from ./fuzz/freadimage import streamObject
+from ./fuzz/freadimage import slowMeans, streamObject
 
 const
   Gray8 = "/ColorSpace/DeviceGray/BitsPerComponent 8"
@@ -457,11 +468,13 @@ block maskNotRead:
   let
     sample = plain('\x40')
     list = sample.one(Whole)
-    images = list.read(file([sample], "/SMask 9 0 R"), view(20, 20))
-    drawn = list.draw(images, view(20, 20))
-  doAssert ifMask in images[sample.source.id].faults, "the caller can tell"
-  doAssert drawn.skipped[dkImage] == 0
-  doAssert drawn.column(20, 7) == repeat(255, 20), "painted whole"
+  for entry in ["/SMask 9 0 R", "/Mask 9 0 R"]:
+    let
+      images = list.read(file([sample], entry), view(20, 20))
+      drawn = list.draw(images, view(20, 20))
+    doAssert images[sample.source.id].faults == {ifMask}, "the caller can tell"
+    doAssert drawn.skipped[dkImage] == 0
+    doAssert drawn.column(20, 7) == repeat(255, 20), "painted whole"
 
 block fewerRows:
   # Ten rows are named, and four are there. The rest is left open, whichever way it lies.
@@ -483,6 +496,507 @@ block fewerRows:
       for x in 0 ..< 20:
         let shows = (if isTurned: x else: y) in filled
         doAssert drawn.alpha(20, x, y) == (if shows: 255 else: 0), $m & $x & "," & $y
+
+# Soft masks
+
+func masked(image, mask: Sample, entries = ""): string =
+  ## A file with the image as object 2 and its soft mask as object 3.
+  fileOf(
+    [
+      "<</Type/Catalog>>",
+      streamObject(
+        (if image.channels == 1: Gray8 else: Rgb8) & "/SMask 3 0 R", image.data
+      ),
+      streamObject(
+        "/Width " & $mask.width & "/Height " & $mask.height & Gray8 & entries, mask.data
+      ),
+    ]
+  )
+
+type Shares = array[4, float64] ## Of red, green and blue times the opacity, and of that.
+
+func putAt(m: Matrix, u, v: float64): tuple[x, y: float64] =
+  ## As `apply`, which rounds to a `float32`.
+  (m[0] * u + m[2] * v + m[4], m[1] * u + m[3] * v + m[5])
+
+func slowShares(image: ReducedImage, x, y: Stretch, m: Matrix): Shares =
+  ## What a pixel shows: the means of the cells, each weighed by the area that it shares with
+  ## the pixel and the rows of the image that are there.
+  let cut = 1 - image.rows / image.colour.fullHeight # Where they end in the unit square.
+
+  func area(plane: Plane, col, row: int): float64 =
+    let
+      size = 1 shl plane.halvings
+      u0 = col * size / plane.fullWidth
+      u1 = min((col + 1) * size, plane.fullWidth) / plane.fullWidth
+      v0 = 1 - row * size / plane.fullHeight
+      v1 = max(cut, 1 - min((row + 1) * size, plane.fullHeight) / plane.fullHeight)
+      a = m.putAt(u0, v0)
+      b = m.putAt(u1, v1)
+    if v1 < v0:
+      result =
+        shared((min(a.x, b.x), max(a.x, b.x)), x) *
+        shared((min(a.y, b.y), max(a.y, b.y)), y)
+
+  func alpha(col, row: int): float64 =
+    ## A mask is opaque where it has no rows.
+    let mask = image.alpha
+    if row < mask.height:
+      mask.bytes[row * mask.width + col].float64
+    else:
+      255.0
+
+  var colours, opacity: float64
+  let plane = image.colour
+  for row in 0 ..< plane.height:
+    for col in 0 ..< plane.width:
+      let
+        shared = plane.area(col, row)
+        weight =
+          if image.isByAlpha:
+            shared * alpha(col, row) / 255
+          else:
+            shared
+      colours += shared
+      for channel in 0 .. 2:
+        let at = (row * plane.width + col) * plane.channels
+        result[channel] +=
+          weight * plane.bytes[at + min(channel, plane.channels - 1)].float64
+  for channel in 0 .. 2:
+    result[channel] /= colours
+  for row in 0 ..< cellsOf(image.alpha.fullHeight, image.alpha.halvings):
+    for col in 0 ..< image.alpha.width:
+      let shared = image.alpha.area(col, row)
+      opacity += shared
+      result[3] += shared * alpha(col, row)
+  result[3] /= opacity
+  if not image.isByAlpha:
+    for channel in 0 .. 2:
+      result[channel] *= result[3] / 255
+
+proc maskOf(random: var Rand, image: Sample, rows: int): Sample =
+  ## Of the size of the image, one pixel or any size, its opacities any or 0 and 255 alone.
+  result = Sample(width: image.width, height: image.height, channels: 1)
+  case random.rand(4)
+  of 0:
+    (result.width, result.height) = (1, 1)
+  of 1, 2:
+    (result.width, result.height) = (1 + random.rand(60), 1 + random.rand(60))
+  else:
+    discard
+  let isSharp = random.rand(1) == 0
+  for _ in 0 ..< result.width * max(1, result.height * rows div 4):
+    result.data.add char(
+      if isSharp:
+        255 * random.rand(1)
+      else:
+        random.rand(255)
+    )
+
+block randomMasks:
+  # As `randomPictures`, 1,000 of them: each byte within 1 of the mean worked out slowly, and
+  # each tile equal to its part. Of some images and masks the last rows are missing.
+  const
+    Width = 30
+    Height = 22
+    Ways: array[6, array[4, float64]] = [
+      [1.0, 0, 0, 1],
+      [-1.0, 0, 0, 1],
+      [1.0, 0, 0, -1],
+      [0.0, 1, 1, 0],
+      [0.0, -1, 1, 0],
+      [0.0, 1, -1, 0],
+    ]
+  var random = initRand(41)
+  var seen, together, alone = 0
+  for i in 0 ..< 1000:
+    var sample =
+      random.noise(1 + random.rand(24), 1 + random.rand(24), [1, 3][random.rand(1)])
+    let mask = random.maskOf(sample, 2 + random.rand(2))
+    if random.rand(3) == 0:
+      let rows = 1 + random.rand(sample.height - 1)
+      sample.data.setLen(rows * sample.width * sample.channels)
+    let
+      way = Ways[random.rand(Ways.high)]
+      wide = exp(random.rand(-1.0 .. 3.8))
+      high = exp(random.rand(-1.0 .. 3.8))
+      x = random.rand(3.0 .. 26.0)
+      y = random.rand(-20.0 .. -2.0)
+      m: Matrix = [
+        way[0] * wide,
+        way[1] * high,
+        way[2] * wide,
+        way[3] * high,
+        x - (way[0] + way[2]) * wide / 2,
+        y - (way[1] + way[3]) * high / 2,
+      ]
+      alpha =
+        if i mod 3 == 0:
+          random.rand(1.0).float32.float64
+        else:
+          1.0
+      view = view(Width, Height, [1.0, 0, 0, -1, random.rand(3.0), random.rand(3.0)])
+      clip = Box(x0: 4, y0: -20, x1: 21, y1: -3)
+      isClipped = i mod 4 == 0
+    var b = initDrawBuilder(Page)
+    b.place(
+      sample.source,
+      m,
+      (if isClipped: b.addClip(WholePage, ckRect, clip) else: WholePage),
+      alpha,
+    )
+    let
+      list = b.finish()
+      images = list.read(sample.masked(mask), view)
+      drawn = list.draw(images, view)
+    doAssert drawn.skipped[dkImage] == 0
+    if sample.source.id notin images: # Beside its clip.
+      doAssert drawn.rgba.allIt(it == 0)
+    else:
+      let
+        image = images[sample.source.id]
+        put = view.toPixels * m
+        # Down to where its data ends, which is another end of the box for each way.
+        ends = put.putAt(0, 1 - image.rows / image.colour.fullHeight)
+        starts = put.putAt(1, 1)
+        columns = (min(ends.x, starts.x), max(ends.x, starts.x)).Stretch.taken(false)
+        rows = (min(ends.y, starts.y), max(ends.y, starts.y)).Stretch.taken(false)
+        cut = view.toPixels
+      if image.isByAlpha:
+        inc together
+      else:
+        inc alone
+      doAssert image.alpha.bytes.len > 0
+      list.checkTiles(images, drawn, view, 9)
+      let level = byte(int(alpha * 255 + 0.5)).float64 / 255
+      for y in 0 ..< Height:
+        for x in 0 ..< Width:
+          let
+            at = 4 * (y * Width + x)
+            inClip =
+              not isClipped or (
+                x.float64 + 1 > 4 + cut[4] + 0.001 and x.float64 < 21 + cut[4] - 0.001 and
+                y.float64 + 1 > 3 + cut[5] + 0.001 and y.float64 < 20 + cut[5] - 0.001
+              )
+            name = $i & ": " & $x & "," & $y & " of " & $put
+          if columns.len > 0 and rows.len > 0:
+            if x in columns and y in rows and inClip:
+              inc seen
+              let shares = image.slowShares(
+                (x.float64, x.float64 + 1), (y.float64, y.float64 + 1), put
+              )
+              for channel in 0 .. 3:
+                let got = drawn.rgba[at + channel].float64
+                doAssert abs(got - shares[channel] * level) <= 1.01,
+                  name & ": " & $got & ", not " & $(shares[channel] * level)
+            else:
+              doAssert drawn.rgba[at + 3] == 0, name
+  doAssert seen > 40_000 and together > 300 and alone > 300, $(seen, together, alone)
+
+block nothingOrAll:
+  # A mask of 0 leaves nothing. One of 255 gives the bytes of the image without a mask,
+  # where that takes the same pixels: with an opacity, or with edges between pixels.
+  var random = initRand(17)
+  for i in 0 ..< 60:
+    let
+      sample = random.noise(1 + random.rand(40), 1 + random.rand(40), [1, 3][i mod 2])
+      size = [sample.width, 1, 90][i mod 3]
+      height = [sample.height, 1, 70][i mod 3]
+      m: Matrix =
+        if i mod 5 == 0:
+          [0.0, 17, 14, 0, 2, -19]
+        else:
+          [17.0, 0, 0, 14, 2, -19]
+      alpha = [1.0, 0.3, 0.77][random.rand(2)]
+      list = sample.one(m, alpha)
+      view = view(20, 20)
+      bare = list.draw(list.read(file([sample]), view), view)
+    for (value, rows) in [('\0', height), ('\xFF', height), ('\xFF', 1)]:
+      let
+        mask = plain(value, size, rows)
+        named = Sample(width: size, height: height, channels: 1, data: mask.data)
+        drawn = list.draw(list.read(sample.masked(named), view), view)
+      if value == '\0':
+        doAssert drawn.rgba.allIt(it == 0)
+      else:
+        doAssert drawn == bare, $i
+  # The edge rule is another one: a see-through image takes the pixels whose centre it
+  # covers, an opaque one all that it touches.
+  let
+    dot = plain('\x40')
+    list = dot.one([3.0, 0, 0, 3, 4.4, -10])
+    view = view(12, 12)
+    drawn = list.draw(list.read(dot.masked(plain('\xFF')), view), view)
+    bare = list.draw(list.read(file([dot]), view), view)
+  for x in 0 ..< 12:
+    doAssert drawn.alpha(12, x, 8) == (if x in 4 .. 6: 255 else: 0), $x
+    doAssert bare.alpha(12, x, 8) == (if x in 4 .. 7: 255 else: 0), $x
+
+func disc(side: int, inside, outside: char): Sample =
+  result = Sample(width: side, height: side, channels: 1)
+  for y in 0 ..< side:
+    for x in 0 ..< side:
+      let
+        dx = 2 * x + 1 - side
+        dy = 2 * y + 1 - side
+      result.data.add(if dx * dx + dy * dy < (side - 4) ^ 2: inside else: outside)
+
+block noDarkRim:
+  # A white disc in a black square, the disc as its mask, over white: reduced 1 to 40 times
+  # nothing of the black shows, as nothing of it is seen in the file.
+  const Side = 120
+  let
+    sample = disc(Side, '\xFF', '\0')
+    file = sample.masked(sample)
+  for reduced in 1 .. 40:
+    let size = Side / reduced
+    var b = initDrawBuilder(Page)
+    b.flood([255'u8, 255, 255])
+    b.place(sample.source, [size, 0, 0, size, 0.3, -size - 0.4])
+    let
+      list = b.finish()
+      view = view(122, 122)
+      drawn = list.draw(list.read(file, view), view)
+    doAssert drawn.rgba.allIt(it == 255), "a rim, reduced " & $reduced & " times"
+    # And it is there: over nothing its middle shows.
+    let alone = sample.one([size, 0, 0, size, 0.3, -size - 0.4])
+    let middle = int(size / 2)
+    doAssert alone.draw(alone.read(file, view), view).alpha(122, middle, middle) > 200
+
+# Colour keys
+
+func packed(samples: openArray[int], perRow, bits: int): string =
+  ## Rows of samples, each filled up to a whole byte.
+  result = ""
+  for first in countup(0, samples.high, perRow):
+    var written = 0
+    for i in first ..< first + perRow:
+      for bit in countdown(bits - 1, 0):
+        if written mod 8 == 0:
+          result.add '\0'
+        let value =
+          result[^1].int or ((samples[i] shr bit and 1) shl (7 - written mod 8))
+        result[^1] = char(value)
+        inc written
+
+type Keyed = object ## An image with a colour key, worked out slowly.
+  width, height: int
+  entries, data: string
+  key: string
+  alpha: seq[byte] ## Of each pixel.
+
+proc keyed(random: var Rand, channels, bits: int): Keyed =
+  ## A few colours at random places, and a key around one of them.
+  result = Keyed(width: 1 + random.rand(39), height: 1 + random.rand(39))
+  let highest = 1 shl bits - 1
+  var
+    colours: array[4, seq[int]]
+    ranges: seq[Slice[int]] = @[]
+    samples: seq[int] = @[]
+  for colour in colours.mitems:
+    for _ in 1 .. channels:
+      colour.add random.rand(highest)
+  for value in colours[0]:
+    ranges.add value - random.rand(highest div 4) .. value + random.rand(highest div 4)
+  for _ in 1 .. result.width * result.height:
+    let colour = colours[random.rand(3)]
+    samples.add colour
+    var isHidden = true
+    for i, value in colour:
+      isHidden = isHidden and value in ranges[i]
+    result.alpha.add(if isHidden: 0 else: 255)
+  result.entries =
+    "/BitsPerComponent " & $bits & "/ColorSpace/" &
+    ["DeviceGray", "", "DeviceRGB", "DeviceCMYK"][channels - 1]
+  result.data = samples.packed(result.width * channels, bits)
+  result.key = "/Mask[" & ranges.mapIt($it.a & " " & $it.b).join(" ") & "]"
+
+proc file(image: Keyed, key: string): string =
+  fileOf(["<</Type/Catalog>>", streamObject(image.entries & key, image.data)])
+
+block randomKeys:
+  # 300 pictures. The cells are the means of the pixels by what the key leaves of them, read
+  # so and halved in steps where they are held. The picture is within 1 of the mean of
+  # these worked out slowly, and each tile is its part of it.
+  var
+    random = initRand(53)
+    seen, mixed = 0
+  for i in 0 ..< 300:
+    let
+      channels = [1, 3, 4][i mod 3]
+      sample = random.keyed(channels, 1 + i mod 16)
+      source = DrawImage(
+        id: PdfRef(num: First), width: sample.width.int32, height: sample.height.int32
+      )
+      name = $i & ": " & sample.entries & sample.key
+      wide = exp(random.rand(0.5 .. 3.0))
+      high = exp(random.rand(0.5 .. 3.0))
+      m: Matrix = [wide, 0, 0, high, random.rand(3.0), -2 - high - random.rand(2.0)]
+      far = view(24, 26)
+      near = view(240, 260, [8.0, 0, 0, -8, 0, 0])
+    var b = initDrawBuilder(Page)
+    b.place(source, m)
+    let
+      list = b.finish()
+      shown = list.shown([])
+      images = list.read(sample.file(sample.key), far)
+      image = images[source.id]
+      plain = list.read(sample.file(""), near)[source.id].colour
+      times = image.colour.halvings
+    if 0'u8 in sample.alpha and 255'u8 in sample.alpha:
+      inc mixed
+    doAssert image.isByAlpha and image.faults == {}, name
+    doAssert image.alpha.bytes == sample.alpha.slowMeans(sample.width, 1, times), name
+    if plain.halvings == 0:
+      doAssert image.colour.bytes ==
+        plain.bytes.slowMeans(sample.alpha, sample.width, plain.channels, times), name
+    var
+      held: PageImages
+      r = openPdf(sample.file(sample.key))
+      nothing = openPdf(fileOf(["<</Type/Catalog>>"]))
+    held.load(r, list, shown, near)
+    for scale in [4.0, 2.0, 1.0]:
+      held.load(nothing, list, shown, view(24, 26, [scale, 0, 0, -scale, 0, 0]))
+    doAssert held.refusal(source.id) == "" and held[source.id] == image, name
+    let
+      drawn = list.draw(images, far)
+      put = far.toPixels * m
+      columns = (put[4], put[4] + put[0]).Stretch.taken(false)
+      rows = (put[5] + put[3], put[5]).Stretch.taken(false)
+    list.checkTiles(images, drawn, far, 9)
+    for y in rows:
+      for x in columns:
+        if x in 0 ..< far.width and y in 0 ..< far.height:
+          inc seen
+          let shares = image.slowShares(
+            (x.float64, x.float64 + 1), (y.float64, y.float64 + 1), put
+          )
+          for channel in 0 .. 3:
+            let got = drawn.rgba[4 * (y * far.width + x) + channel].float64
+            doAssert abs(got - shares[channel]) <= 1.01, name
+  doAssert seen > 10_000 and mixed > 200, $(seen, mixed)
+
+block noRimOfAKey:
+  # A white disc on a ground of (1, 2, 3), which the key names, over white. The symbol of 96
+  # pixels shows nothing of the ground at 12 pixels, nor at any other size.
+  const Side = 96
+  let shape = disc(Side, '\1', '\0')
+  var data = ""
+  for inside in shape.data:
+    data.add(if inside == '\1': "\xFF\xFF\xFF" else: "\1\2\3")
+  let
+    symbol = Sample(width: Side, height: Side, channels: 3, data: data)
+    file = file([symbol], "/Mask[1 1 2 2 3 3]")
+  for size in [12.0, 96, 48, 31.7, 20, 7.3, 3]:
+    var b = initDrawBuilder(Page)
+    b.flood([255'u8, 255, 255])
+    b.place(symbol.source, [size, 0, 0, size, 0.3, -size - 0.4])
+    let
+      list = b.finish()
+      view = view(98, 98)
+      drawn = list.draw(list.read(file, view), view)
+      alone = symbol.one([size, 0, 0, size, 0.3, -size - 0.4])
+      middle = int(size / 2)
+      shown = alone.draw(alone.read(file, view), view)
+    doAssert drawn.rgba.allIt(it == 255), "a rim at " & $size & " pixels"
+    doAssert shown.alpha(98, middle, middle) > 200, "and the disc is there"
+    if size == 12:
+      doAssert shown.alpha(98, 0, 0) == 0, "the corner is seen through"
+
+block fineMaskOverOnePixel:
+  # One gray pixel with a mask of 8 rows: the rows of the picture are not alike.
+  let
+    sample = plain('\xFF')
+    mask =
+      Sample(width: 1, height: 8, channels: 1, data: "\0\x20\x40\x60\x80\xA0\xC0\xFF")
+    list = sample.one([8.0, 0, 0, 8, 0, -8])
+    drawn = list.draw(list.read(sample.masked(mask), view(8, 8)), view(8, 8))
+  doAssert drawn.column(8, 3) == @[0, 32, 64, 96, 128, 160, 192, 255]
+
+block maskSizedForTheWindow:
+  # The mask is as fine as the view needs by its own size. A nearer view reads it finer
+  # although the image is whole already, and a farther one halves both where they are held.
+  var random = initRand(6)
+  let
+    sample = random.noise(10, 10, 3)
+    mask = random.noise(300, 200, 1)
+    id = sample.source.id
+    list = sample.one([20.0, 0, 0, 20, 0, -20])
+    shown = list.shown([])
+    file = sample.masked(mask)
+    middle = view(20, 20)
+    near = view(20, 20, [4.0, 0, 0, -4, 0, 0])
+    far = view(20, 20, [0.1, 0, 0, -0.1, 0, 0])
+  var
+    r = openPdf(file)
+    other = openPdf(fileOf(["<</Type/Catalog>>"]))
+    images: PageImages
+  proc sizes(images: PageImages): (int, int) =
+    (images[id].colour.halvings, images[id].alpha.halvings)
+
+  images.load(r, list, shown, middle)
+  doAssert images.sizes == (0, 2), $images.sizes
+  images.load(other, list, shown, near)
+  doAssert images.refusal(id) != "" and images.sizes == (0, 2), "a nearer view reads"
+  # Refused once, it is never asked for finer: not even by a file that has it.
+  images.load(r, list, shown, near)
+  doAssert images.sizes == (0, 2)
+  images.load(r, list, shown, far)
+  images.load(r, list, shown, near)
+  doAssert images.sizes == (0, 2), "as fine as it was held, and no finer"
+  images = PageImages()
+  images.load(r, list, shown, near)
+  doAssert images.sizes == (0, 0)
+  for view in [middle, far]:
+    images.load(other, list, shown, view)
+    doAssert images.refusal(id) == "", "a farther view reads nothing"
+    var alone: PageImages
+    alone.load(r, list, shown, view)
+    doAssert images[id] == alone[id]
+    doAssert list.draw(images, view) == list.draw(alone, view)
+  doAssert images.sizes == (1, 5), $images.sizes
+  # A mask of the image's size goes with it, step by step.
+  let
+    large = random.noise(200, 120, 3)
+    same = random.noise(200, 120, 1)
+    second = large.one([40.0, 0, 0, 24, 0, -24])
+  var
+    reader = openPdf(large.masked(same))
+    held: PageImages
+  for scale in [6.0, 2.4, 1.0, 0.3, 0.05]:
+    let view = view(20, 20, [scale, 0, 0, -scale, 0, 0])
+    if scale == 6:
+      held.load(reader, second, shown, view)
+    else:
+      held.load(other, second, shown, view)
+    var alone: PageImages
+    alone.load(reader, second, shown, view)
+    doAssert held.refusal(id) == "" and held[id] == alone[id], $scale
+    doAssert held[id].isByAlpha
+
+block oneMaskUnderMany:
+  # Three images of three sizes with one mask. Each has it by its own size or not.
+  var random = initRand(9)
+  let mask = random.noise(6, 6, 1)
+  var
+    bodies = @["<</Type/Catalog>>"]
+    b = initDrawBuilder(Page)
+    sources: seq[DrawImage]
+  for i, side in [6, 3, 30]:
+    let sample = random.noise(side, side, 1)
+    bodies.add streamObject(Gray8 & "/SMask 5 0 R", sample.data)
+    sources.add sample.source(i)
+    b.place(sources[i], [6.0, 0, 0, 6, 7 * i.float64, -6])
+  bodies.add streamObject("/Width 6/Height 6" & Gray8, mask.data)
+  let
+    list = b.finish()
+    images = list.read(fileOf(bodies), view(20, 6))
+    drawn = list.draw(images, view(20, 6))
+  for i, source in sources:
+    doAssert images[source.id].isByAlpha == (i == 0) and images[source.id].faults == {}
+    for y in 0 ..< 6:
+      for x in 0 ..< 6:
+        doAssert drawn.alpha(20, 7 * i + x, y) == mask.data[6 * y + x].int
 
 # Sizes
 

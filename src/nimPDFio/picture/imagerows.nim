@@ -3,6 +3,9 @@
 ##
 ## Everything is placed in 1/65536 of a pixel before the whole pixels of a tile's own corner
 ## are taken off, so that a tile is always equal to its part of the whole picture.
+##
+## A row of the image is worked out as premultiplied RGBA before it is laid over the picture.
+## Where its alpha is 255 all over, the bytes are those of the image without a mask.
 import ../geometry, ../paint/planes
 import ./[composite, coverage, curves]
 
@@ -33,11 +36,18 @@ type
     cells, starts: seq[int]
     weights: seq[uint32] ## They add up to `Full` for each pixel.
 
-  ImagePainter* = object ## Work space for the images of one picture.
+  Layer = object
+    ## The colours of an image, or its alpha, under the pixels of a picture.
     across, down: Spans
+    first, stop: int ## The cells that any pixel of a row shows.
+    means: seq[uint16] ## Of these cells under a row of pixels, in 1/256 of a byte.
+
+  ImagePainter* = object ## Work space for the images of one picture.
+    colour, alpha: Layer
     sums: seq[uint32] ## Of the cells under a row of pixels, each times its weight.
-    means: seq[uint16] ## The same in 1/256 of a byte.
-    line: seq[byte] ## A row of the image as RGBA pixels.
+    shares: seq[uint16] ## Of a row of cells: the colours times their alpha, in 1/256.
+    products: seq[uint64] ## Of these under a row of pixels, each times its weight.
+    line: seq[byte] ## A row of the image as premultiplied RGBA pixels.
     worked*: int ## Rows of pixels worked out since the start, to bound the work.
 
 const
@@ -47,6 +57,8 @@ const
   Half = Pixel div 2
   FullBits = 24 ## A byte times such a weight fills 32 bits.
   Full = 1'i64 shl FullBits
+  SumBits = FullBits + 8 ## Of a sum of means, each times its weight, below a whole byte.
+  HalfSum = 1'u64 shl (SumBits - 1)
 
 # Where an image lies
 
@@ -89,6 +101,7 @@ func take(side: var Side, isOpaque: bool) =
 
 func lay*(image: ReducedImage, place, toPixels: Matrix, alpha: float64): ImageLay =
   ## Finds the pixels of an image that has colours. `place` puts the unit square on the page.
+  ## With a soft mask or a colour key an image is never opaque, whatever that leaves out.
   let
     plane = image.colour
     corner = toPixels.linear(Vec(x: place[4], y: place[5])) # The lower left one.
@@ -96,7 +109,8 @@ func lay*(image: ReducedImage, place, toPixels: Matrix, alpha: float64): ImageLa
     up = toPixels.linear(Vec(x: place[2], y: place[3]))
     top = corner + up
     other = corner + right
-  result = ImageLay(stance: stOther, isOpaque: alpha >= 1)
+  result =
+    ImageLay(stance: stOther, isOpaque: alpha >= 1 and image.alpha.bytes.len == 0)
   if right.x * up.y - right.y * up.x == 0:
     result.stance = stFlat
   elif corner.isNear and top.isNear and other.isNear:
@@ -166,14 +180,19 @@ func add(spans: var Spans, low, high: float64, halvings: int) =
   spans.weights.add(uint32(Full - done))
   spans.starts.add(spans.weights.len)
 
-func set(spans: var Spans, side: Side, first, stop, halvings: int) =
-  ## Finds the cells under the pixels from `first` to before `stop`.
+func set(spans: var Spans, side: Side, first, stop, halvings, own, full: int) =
+  ## Finds the cells under the pixels from `first` to before `stop`. A mask can have another
+  ## size than its image: `own` pixels lie along the `full` ones of the image.
   spans.cells.setLen(0)
   spans.starts.setLen(0)
   spans.starts.add(0)
   spans.weights.setLen(0)
   for pixel in first ..< stop:
-    let (low, high) = side.under(pixel)
+    var (low, high) = side.under(pixel)
+    if own != full:
+      # In this order, so that the end of the image is exactly that of its mask.
+      low = low / full.float64 * own.float64
+      high = high / full.float64 * own.float64
     spans.add(low, high, halvings)
 
 func count(spans: Spans, i: int): int {.inline.} =
@@ -210,6 +229,17 @@ func setMeans(means: var openArray[uint16], sums: openArray[uint32]) =
     means[i] = uint16((sums[i] + (1'u32 shl (Shift - 1))) shr Shift)
   {.pop.}
 
+{.push boundChecks: off, overflowChecks: off, rangeChecks: off.}
+
+template addUnder(sums, means, spans, first, x: untyped, channels: static int) =
+  ## Adds to `sums` the cells under pixel `x` of a row, the first of `means` being cell `first`.
+  var at = (spans.cells[x] - first) * channels
+  for i in spans.starts[x] ..< spans.starts[x + 1]:
+    let weight = spans.weights[i].uint64
+    for channel in 0 ..< channels:
+      sums[channel] += means[at + channel].uint64 * weight
+    at += channels
+
 func setLine(
     line: var openArray[byte],
     means: openArray[uint16],
@@ -217,24 +247,47 @@ func setLine(
     first: int,
     channels: static int,
 ) =
-  ## Sums the cells under each pixel of a row, the first of `means` being cell `first`.
-  const Shift = FullBits + 8
+  ## Sets a row of pixels to the means of the cells under them.
   doAssert line.len == 4 * spans.cells.len
-  {.push boundChecks: off, overflowChecks: off, rangeChecks: off.}
+  for x in 0 ..< spans.cells.len:
+    var sums: array[channels, uint64]
+    sums.addUnder(means, spans, first, x, channels)
+    for channel in 0 .. 2:
+      line[4 * x + channel] =
+        byte((sums[min(channel, channels - 1)] + HalfSum) shr SumBits)
+    line[4 * x + 3] = 255
+
+func setLineThrough(
+    line: var openArray[byte],
+    means, alphaMeans: openArray[uint16],
+    spans, alphaSpans: Spans,
+    first, alphaFirst: int,
+    isByAlpha: bool,
+    channels: static int,
+) =
+  ## The same through a soft mask. The means of colours that count by their alpha are
+  ## premultiplied, others are here, and rounded once.
+  doAssert line.len == 4 * spans.cells.len and alphaSpans.cells.len == spans.cells.len
   for x in 0 ..< spans.cells.len:
     var
       sums: array[channels, uint64]
-      at = (spans.cells[x] - first) * channels
-    for i in spans.starts[x] ..< spans.starts[x + 1]:
-      let weight = spans.weights[i].uint64
-      for channel in 0 ..< channels:
-        sums[channel] += means[at + channel].uint64 * weight
-      at += channels
+      opacities: array[1, uint64]
+    sums.addUnder(means, spans, first, x, channels)
+    opacities.addUnder(alphaMeans, alphaSpans, alphaFirst, x, 1)
+    let opacity = opacities[0]
     for channel in 0 .. 2:
       let sum = sums[min(channel, channels - 1)]
-      line[4 * x + channel] = byte((sum + (1'u64 shl (Shift - 1))) shr Shift)
-    line[4 * x + 3] = 255
-  {.pop.}
+      line[4 * x + channel] =
+        if isByAlpha:
+          byte((sum + HalfSum) shr SumBits)
+        else:
+          # Both in 1/65536 of a byte, so that the product fits.
+          byte(
+            ((sum shr 16) * (opacity shr 16) + 255 * HalfSum) div (255'u64 shl SumBits)
+          )
+    line[4 * x + 3] = byte((opacity + HalfSum) shr SumBits)
+
+{.pop.}
 
 func addAlong(
     sums: var openArray[uint32],
@@ -257,45 +310,192 @@ func addAlong(
           uint32(cells[i * stride + k * channels + channel]) * weights[k]
   {.pop.}
 
-proc setRow(painter: var ImagePainter, plane: Plane, isTurned: bool, row: int) =
-  ## Works out a row of the picture: the mean of the cells under each of its pixels.
+func share(colour, alpha: byte): uint16 {.inline.} =
+  ## A colour times its alpha in 1/256 of a byte, rounded: 256 times the colour at 255. No
+  ## step passes 16 bits.
   let
-    (first, stop) = painter.across.reached
-    size = (stop - first) * plane.channels
-    start = painter.down.starts[row]
-    count = painter.down.count(row)
-  inc painter.worked
-  painter.sums.setLen(size)
-  painter.means.setLen(size)
-  zeroMem(addr painter.sums[0], size * sizeof(painter.sums[0]))
+    product = colour.uint16 * alpha
+    part = product + 127 # A byte times 255 and more, for the quotient by 255.
+  product + (part + 1 + (part shr 8)) shr 8
+
+func setShares(
+    shares: var openArray[uint16], cells, alpha: openArray[byte], channels: static int
+) =
+  ## Multiplies the colours of a row of cells by their alpha.
+  doAssert shares.len == cells.len and cells.len == alpha.len * channels
+  {.push boundChecks: off, overflowChecks: off.}
+  for i in 0 ..< alpha.len:
+    for channel in 0 ..< channels:
+      shares[i * channels + channel] = share(cells[i * channels + channel], alpha[i])
+  {.pop.}
+
+func addShares(
+    products: var openArray[uint64], shares: openArray[uint16], weight: uint32
+) =
+  doAssert products.len == shares.len
+  {.push boundChecks: off, overflowChecks: off.}
+  for i in 0 ..< products.len:
+    products[i] += shares[i].uint64 * weight
+  {.pop.}
+
+func addSharesAlong(
+    products: var openArray[uint64],
+    cells, alpha: openArray[byte],
+    width: int,
+    weights: openArray[uint32],
+    channels: static int,
+) =
+  ## As `addAlong`, for an image turned by a quarter whose colours count by their alpha. Both
+  ## planes have `width` cells in a row.
+  let rows = products.len div channels
+  doAssert rows == 0 or (rows - 1) * width + weights.len <= alpha.len
+  doAssert cells.len == alpha.len * channels
+  {.push boundChecks: off, overflowChecks: off.}
+  for i in 0 ..< rows:
+    for k in 0 ..< weights.len:
+      let at = i * width + k
+      for channel in 0 ..< channels:
+        products[i * channels + channel] +=
+          share(cells[at * channels + channel], alpha[at]).uint64 * weights[k]
+  {.pop.}
+
+func setMeans(means: var openArray[uint16], products: openArray[uint64]) =
+  doAssert means.len == products.len
+  {.push boundChecks: off, overflowChecks: off.}
+  for i in 0 ..< means.len:
+    means[i] = uint16((products[i] + (1'u64 shl (FullBits - 1))) shr FullBits)
+  {.pop.}
+
+template withChannels(plane: Plane, body: untyped) =
+  ## Runs `body` with the constant `channels`, the number of a plane.
+  if plane.channels == 1:
+    const channels {.inject.} = 1
+    body
+  else:
+    const channels {.inject.} = 3
+    body
+
+func set(layer: var Layer, plane, image: Plane, lay: ImageLay, part: PixelBox) =
+  ## Finds the cells of `plane` under the pixels of `part`. `image` has the size of the image.
+  let (across, down) =
+    if lay.isTurned:
+      ((plane.fullHeight, image.fullHeight), (plane.fullWidth, image.fullWidth))
+    else:
+      ((plane.fullWidth, image.fullWidth), (plane.fullHeight, image.fullHeight))
+  layer.across.set(
+    lay.across, part.left, part.right, plane.halvings, across[0], across[1]
+  )
+  layer.down.set(lay.down, part.top, part.bottom, plane.halvings, down[0], down[1])
+  if part.width > 0:
+    (layer.first, layer.stop) = layer.across.reached
+
+func addRow(
+    sums: var openArray[uint32], layer: Layer, plane: Plane, isTurned: bool, row: int
+) =
+  ## Sums the cells of a plane under a row of the picture, down the picture. Rows of cells
+  ## that a mask lacks are opaque.
+  let
+    start = layer.down.starts[row]
+    count = layer.down.count(row)
+    stride = plane.width * plane.channels
   if isTurned:
     # Across the picture lie rows of the plane, down it the columns from this one on.
     let
-      stride = plane.width * plane.channels
-      at = first * stride + painter.down.cells[row] * plane.channels
-    template along(channels: static int) =
-      painter.sums.addAlong(
-        plane.bytes.toOpenArray(at, plane.bytes.high),
-        stride,
-        painter.down.weights.toOpenArray(start, start + count - 1),
-        channels,
-      )
-
-    if plane.channels == 1:
-      along(1)
-    else:
-      along(3)
+      there = clamp(plane.height - layer.first, 0, layer.stop - layer.first)
+      at = layer.first * stride + layer.down.cells[row] * plane.channels
+    if there > 0:
+      plane.withChannels:
+        sums.toOpenArray(0, there * channels - 1).addAlong(
+          plane.bytes.toOpenArray(at, plane.bytes.high),
+          stride,
+          layer.down.weights.toOpenArray(start, start + count - 1),
+          channels,
+        )
+    for i in there * plane.channels ..< sums.len:
+      sums[i] = 255 * uint32(Full)
   else:
     for i in 0 ..< count:
       let
-        at = ((painter.down.cells[row] + i) * plane.width + first) * plane.channels
-        weight = painter.down.weights[start + i]
-      painter.sums.addCells(plane.bytes.toOpenArray(at, at + size - 1), weight)
-  painter.means.setMeans(painter.sums)
-  if plane.channels == 1:
-    painter.line.setLine(painter.means, painter.across, first, 1)
+        y = layer.down.cells[row] + i
+        weight = layer.down.weights[start + i]
+      if y < plane.height:
+        let at = y * stride + layer.first * plane.channels
+        sums.addCells(plane.bytes.toOpenArray(at, at + sums.len - 1), weight)
+      else:
+        for sum in sums.mitems:
+          sum += 255 * weight
+
+proc addProducts(
+    painter: var ImagePainter, image: ReducedImage, isTurned: bool, row: int
+) =
+  ## The same for the colours of an image that count by their alpha.
+  let
+    start = painter.colour.down.starts[row]
+    count = painter.colour.down.count(row)
+    cell = painter.colour.down.cells[row]
+    width = image.colour.width
+    first = painter.colour.first
+    size = painter.colour.stop - first
+  image.colour.withChannels:
+    if isTurned:
+      let at = first * width + cell
+      painter.products.addSharesAlong(
+        image.colour.bytes.toOpenArray(at * channels, image.colour.bytes.high),
+        image.alpha.bytes.toOpenArray(at, image.alpha.bytes.high),
+        width,
+        painter.colour.down.weights.toOpenArray(start, start + count - 1),
+        channels,
+      )
+    else:
+      painter.shares.setLen(size * channels)
+      for i in 0 ..< count:
+        let at = (cell + i) * width + first
+        painter.shares.setShares(
+          image.colour.bytes.toOpenArray(at * channels, (at + size) * channels - 1),
+          image.alpha.bytes.toOpenArray(at, at + size - 1),
+          channels,
+        )
+        painter.products.addShares(
+          painter.shares, painter.colour.down.weights[start + i]
+        )
+
+proc setMeans(
+    painter: var ImagePainter, layer: var Layer, plane: Plane, isTurned: bool, row: int
+) =
+  ## Works out the means of the cells of a plane under a row of the picture.
+  let size = (layer.stop - layer.first) * plane.channels
+  painter.sums.setLen(size)
+  zeroMem(addr painter.sums[0], size * sizeof(painter.sums[0]))
+  painter.sums.addRow(layer, plane, isTurned, row)
+  layer.means.setLen(size)
+  layer.means.setMeans(painter.sums)
+
+proc setRow(painter: var ImagePainter, image: ReducedImage, isTurned: bool, row: int) =
+  ## Works out a row of the picture: the mean of the image under each of its pixels.
+  inc painter.worked
+  let isByAlpha = image.isByAlpha
+  if isByAlpha:
+    let size = (painter.colour.stop - painter.colour.first) * image.colour.channels
+    painter.products.setLen(size)
+    zeroMem(addr painter.products[0], size * sizeof(painter.products[0]))
+    painter.addProducts(image, isTurned, row)
+    painter.colour.means.setLen(size)
+    painter.colour.means.setMeans(painter.products)
   else:
-    painter.line.setLine(painter.means, painter.across, first, 3)
+    painter.setMeans(painter.colour, image.colour, isTurned, row)
+  if image.alpha.bytes.len > 0:
+    painter.setMeans(painter.alpha, image.alpha, isTurned, row)
+    image.colour.withChannels:
+      painter.line.setLineThrough(
+        painter.colour.means, painter.alpha.means, painter.colour.across,
+        painter.alpha.across, painter.colour.first, painter.alpha.first, isByAlpha,
+        channels,
+      )
+  else:
+    image.colour.withChannels:
+      painter.line.setLine(
+        painter.colour.means, painter.colour.across, painter.colour.first, channels
+      )
 
 # Onto the picture
 
@@ -304,7 +504,7 @@ func levels(alpha: float64): array[256, byte] =
   for mask in 0 .. 255:
     result[mask] = byte(int(alpha.within(0.0, 1.0) * mask.float64 + 0.5))
 
-# These three run without checks: the lengths are compared before each loop.
+# These run without checks: the lengths are compared before each loop.
 {.push boundChecks: off, overflowChecks: off, rangeChecks: off.}
 
 func over(source, backdrop: byte, level: uint16): byte {.inline.} =
@@ -329,6 +529,32 @@ func blendThrough(
     for i in 4 * x .. 4 * x + 3:
       rgba[i] = line[i].over(rgba[i], level)
 
+func overBy(source, backdrop: byte, level, opacity: uint32): byte {.inline.} =
+  ## A premultiplied byte over another one, rounded once. `opacity` is that of its pixel times
+  ## `level`. At 255 times `level` it gives what `over` gives. The most is 255 * 65025.
+  byte((255 * level * source + (65025 - opacity) * backdrop + 32512) div 65025)
+
+func blendByAlpha(rgba: var openArray[byte], line: openArray[byte], level: byte) =
+  ## Lays pixels that have an opacity of their own over those of the picture.
+  doAssert rgba.len == line.len and rgba.len mod 4 == 0
+  let level = level.uint32
+  for x in 0 ..< rgba.len div 4:
+    let opacity = line[4 * x + 3] * level
+    for i in 4 * x .. 4 * x + 3:
+      rgba[i] = line[i].overBy(rgba[i], level, opacity)
+
+func blendByAlpha(
+    rgba: var openArray[byte], line, mask: openArray[byte], levels: array[256, byte]
+) =
+  ## The same through a clip, which has a byte for each pixel.
+  doAssert rgba.len == line.len and rgba.len == 4 * mask.len
+  for x in 0 ..< mask.len:
+    let
+      level = levels[mask[x]].uint32
+      opacity = line[4 * x + 3] * level
+    for i in 4 * x .. 4 * x + 3:
+      rgba[i] = line[i].overBy(rgba[i], level, opacity)
+
 {.pop.}
 
 proc paint*(
@@ -349,12 +575,17 @@ proc paint*(
     part = lay.pixels.intersection(area) # Without rows when it is empty.
     levels = alpha.levels
     size = 4 * part.width
-  painter.across.set(lay.across, part.left, part.right, image.colour.halvings)
-  painter.down.set(lay.down, part.top, part.bottom, image.colour.halvings)
+  painter.colour.set(image.colour, image.colour, lay, part)
+  let hasAlpha = image.alpha.bytes.len > 0
+  if hasAlpha:
+    painter.alpha.set(image.alpha, image.colour, lay, part)
   painter.line.setLen(size)
   for row in 0 ..< part.height:
-    if not painter.down.repeats(row):
-      painter.setRow(image.colour, lay.isTurned, row)
+    if not (
+      painter.colour.down.repeats(row) and
+      (not hasAlpha or painter.alpha.down.repeats(row))
+    ):
+      painter.setRow(image, lay.isTurned, row)
     let
       y = part.top + row
       at = 4 * (y * width + part.left)
@@ -363,9 +594,15 @@ proc paint*(
 
     if mask.len > 0:
       let start = (y - masked.top) * masked.width + part.left - masked.left
-      shown.blendThrough(
-        painter.line, mask.toOpenArray(start, start + part.width - 1), levels
-      )
+      template clip(): untyped =
+        mask.toOpenArray(start, start + part.width - 1)
+
+      if hasAlpha:
+        shown.blendByAlpha(painter.line, clip, levels)
+      else:
+        shown.blendThrough(painter.line, clip, levels)
+    elif hasAlpha:
+      shown.blendByAlpha(painter.line, levels[255])
     elif levels[255] == 255:
       copyMem(addr rgba[at], addr painter.line[0], size)
     else:
