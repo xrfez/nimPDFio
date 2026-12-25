@@ -38,6 +38,10 @@
 ## removed kind of a part (nametree.nim:74): nodes
 ## removed note on a part of another kind (nametree.nim:77): nothingOfItsOwn
 ## removed note on half a pair (nametree.nim:99): keys
+## removed --no-warn (tests/tdocpagelabels.nim:566): qpdfExitCodes failed with "qpdf exit 4"
+## removed --warning-exit-0 (tests/tdocpagelabels.nim:566): qpdfExitCodes failed with "qpdf exit 3"
+## removed exit check (tests/tdocpagelabels.nim:572): qpdfExitCodes, nothing was raised
+## removed readToEnd for readAll (tests/tdocpagelabels.nim:558): shortReads cut the output
 
 import
   std/[
@@ -541,12 +545,31 @@ proc randomRange(rand: var Rand, count: int): Range =
     start: rand.sample([1, 1, 1, 0, -3, 25, 3998, rand.rand(5000)]),
   )
 
+type ShortReads = ref object of Stream
+  inner: Stream
+
+proc shortRead(s: Stream, buffer: pointer, bufLen: int): int =
+  # At most 3 bytes a read, as a pipe on Windows gives them.
+  ShortReads(s).inner.readData(buffer, min(bufLen, 3))
+
+proc readToEnd(stream: Stream): string =
+  ## `readAll` stops at the first short read, and a pipe on Windows gives one before its end.
+  var piece = stream.readStr(4096)
+  while piece.len > 0:
+    result.add piece
+    piece = stream.readStr(4096)
+
 proc qpdfRanges(tool, path: string): seq[Range] =
-  let process =
-    startProcess(tool, args = ["--json=1", "--json-key=pagelabels", path], options = {})
-  let output = process.outputStream.readAll()
-  doAssert process.waitForExit() == 0, output
+  # Exit 3 only reports warnings about the small files, so it is not a failure.
+  let process = startProcess(
+    tool,
+    args = ["--no-warn", "--warning-exit-0", "--json=1", "--json-key=pagelabels", path],
+    options = {},
+  )
+  let output = process.outputStream.readToEnd()
+  let code = process.waitForExit()
   process.close()
+  doAssert code == 0, "qpdf exit " & $code & "\n" & output
   for item in parseJson(output)["pagelabels"]:
     let label = item["label"]
     result.add Range(
@@ -555,6 +578,35 @@ proc qpdfRanges(tool, path: string): seq[Range] =
       prefix: label{"/P"}.getStr,
       start: label{"/St"}.getInt(1),
     )
+
+block shortReads:
+  # Output that comes in short pieces is read whole: readToEnd goes on past each short read.
+  let text = "a short read is no end of the output\n"
+  let stream = ShortReads(readDataImpl: shortRead, inner: newStringStream(text))
+  doAssert stream.readToEnd() == text, "readToEnd cut the output"
+
+block qpdfExitCodes:
+  # Fake qpdf scripts, so POSIX only: exit 4 unless --no-warn and exit 3 unless
+  # --warning-exit-0 are given (a warning is no failure), and exit 2 always (an error is
+  # one). Each prints a valid answer.
+  when defined(posix):
+    let dir = createTempDir("tdocpagelabels", "")
+    let warns = dir / "warns"
+    writeFile(
+      warns,
+      "#!/bin/sh\ncase \" $* \" in *\" --no-warn \"*) ;; *) exit 4 ;; esac\n" &
+        "case \" $* \" in *\" --warning-exit-0 \"*) ;; *) exit 3 ;; esac\n" &
+        "echo '{\"pagelabels\": []}'\n",
+    )
+    let fails = dir / "fails"
+    writeFile(fails, "#!/bin/sh\necho '{\"pagelabels\": []}'\nexit 2\n")
+    for script in [warns, fails]:
+      setFilePermissions(script, {fpUserExec, fpUserRead, fpUserWrite})
+    doAssert qpdfRanges(warns, "unused.pdf").len == 0,
+      "a warning of qpdf failed the test"
+    doAssertRaises(AssertionDefect):
+      discard qpdfRanges(fails, "unused.pdf")
+    removeDir(dir)
 
 block randomTrees:
   var rand = initRand(20261225)
