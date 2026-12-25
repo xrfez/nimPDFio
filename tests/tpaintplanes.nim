@@ -13,7 +13,12 @@
 ## cells taken as whole: `byAlpha`; missing rows of a mask left out instead of opaque, in a
 ## plane that is held or while its rows arrive: `rowsOfAMask`; the check of its rows:
 ## `wrongRows`; both planes of one size halved apart, or a mask of another size not halved:
-## `imageWithItsMask`.
+## `imageWithItsMask`. In the loop for three channels, by `means`, and by the block named here
+## when that one is left out: a mean of four that is not lowered where it was rounded up
+## twice, or once before the last: `packedRows` and `everyMean`; the byte of another channel
+## taken, the last cell of a row left out, or the first cells written again for the next
+## ones: `packedRows`. Two rows taken at once though one waits, or though only one is left:
+## `means`. The check of the channels, in the builder or for a plane held: `wrongChannels`.
 
 import std/[assertions, random, sequtils]
 import nimPDFio/paint/planes
@@ -109,6 +114,91 @@ block brightest:
   for value in white.mitems:
     value = 255
   doAssert white.halved(256, 256, 1, 8, [256]).bytes == @[byte 255]
+
+func plainHalf(pixels: openArray[byte], width, channels: int): seq[byte] =
+  ## A row of cells from one row of pixels, or from two, one cell at a time.
+  let rows = pixels.len div (width * channels)
+  for left in countup(0, width - 1, 2):
+    for channel in 0 ..< channels:
+      var sum, count = 0
+      for y in 0 ..< rows:
+        for x in left .. min(left + 1, width - 1):
+          sum += pixels[(y * width + x) * channels + channel].int
+          inc count
+      let twice = 2 * (sum mod count)
+      result.add byte(
+        sum div count +
+          ord(twice > count or (twice == count and sum div count mod 2 == 1))
+      )
+
+proc checkHalf(pixels: openArray[byte], width, channels: int) =
+  ## Halves one row of pixels or two, of an image of two, as they come in and when they are held.
+  let
+    rows = pixels.len div (width * channels)
+    wanted = pixels.plainHalf(width, channels)
+    name = $width & " wide, rows " & $rows & ", channels " & $channels
+  var
+    coming = initPlaneBuilder(width, 2, rows, channels, 1)
+    held = initPlaneBuilder(width, 2, rows, channels, 0)
+  coming.add pixels
+  held.add pixels
+  var plane = held.finish()
+  plane.halve(rows)
+  doAssert coming.finish().bytes == wanted, name & ", coming in"
+  doAssert plane.bytes == wanted, name & ", held"
+
+block packedRows:
+  # Three channels are halved by a loop of their own from a width of 48 on, 256 pixels at a
+  # time.
+  var random = initRand(48)
+  for i in 0 ..< 20_000:
+    let
+      width = 1 + i mod 70
+      channels = [1, 3][random.rand(1)]
+      rows = 1 + ord(random.rand(4) > 0)
+    var pixels = newSeq[byte](width * rows * channels)
+    let most = [255, 3][random.rand(1)] # Close values make more halves.
+    for value in pixels.mitems:
+      value = byte(random.rand(most))
+    pixels.checkHalf(width, channels)
+  for width in [255, 256, 257, 258, 511, 512, 514, 5000, 5001]:
+    for channels in [1, 3]:
+      for rows in [1, 2]:
+        var pixels = newSeq[byte](width * rows * channels)
+        for value in pixels.mitems:
+          value = byte(random.rand(255))
+        pixels.checkHalf(width, channels)
+
+block everyMean:
+  # Four bytes of 0 to 15 each, in every order, meet every way of rounding.
+  const Width = 2 * 16 * 16 * 16 * 16
+  for channels in [1, 3]:
+    var pixels = newSeq[byte](2 * Width * channels)
+    for x in 0 ..< Width div 2:
+      for channel in 0 ..< channels:
+        let at = 2 * x * channels + channel
+        pixels[at] = byte(x and 15)
+        pixels[at + channels] = byte(x shr 4 and 15)
+        pixels[at + Width * channels] = byte(x shr 8 and 15)
+        pixels[at + (Width + 1) * channels] = byte(x shr 12)
+    pixels.checkHalf(Width, channels)
+
+block wrongChannels:
+  # Six cells of 2 or 4 bytes are as long as a row of three channels: without the checks they
+  # gave wrong bytes, and nothing else failed.
+  for channels in [2, 4]:
+    doAssertRaises AssertionDefect:
+      discard initPlaneBuilder(6, 2, 2, channels, 1)
+    var plane = Plane(
+      width: 6,
+      height: 2,
+      channels: channels,
+      fullWidth: 6,
+      fullHeight: 2,
+      bytes: newSeq[byte](12 * channels),
+    )
+    doAssertRaises AssertionDefect:
+      plane.halve(2)
 
 block rowsThatAreThere:
   let plane = newSeq[byte](30_000 * 3).halved(10_000, 30_000, 3, 1, [1])
