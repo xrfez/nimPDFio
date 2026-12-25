@@ -259,6 +259,7 @@ proc writesReport(text: string): string {.anyThread.} =
   var r = initReport(PageA4, text, theme)
   r.heading(text, 2)
   r.paragraph(text, bold(text), italic(text))
+  r.paragraph(breakable(text))
   r.paragraph(toReportPart(textRun(text, sfHelvetica, 10)))
   r.beginTable([column(text), column(text, 90), numberColumn(text, share(2))])
   r.row(text, text, 3)

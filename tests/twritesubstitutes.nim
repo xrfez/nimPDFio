@@ -1,6 +1,9 @@
 ## What the standard fonts print for characters that they lack and that come along with text
 ## copied from elsewhere. Without the module it did not compile.
 ##
+## `breakable`: without it the file did not compile. Each of its rules, and the drop of U+200B
+## in the footer, was removed alone and failed everyMark, oddInput or reportLines.
+##
 ## Removed one at a time from substitutes.nim: the drop of the invisible signs failed
 ## invisible, the hyphen for U+2011 noBreakHyphen, the joining of an accent allPairs. From
 ## textlayout.nim: leaving out ink that prints nothing failed invisible; the same font for a
@@ -390,6 +393,104 @@ proc popplerText(): string =
   if result.len > 0 and
       "Poppler" notin execCmdEx(quoteShellCommand([result, "-v"])).output:
     result = ""
+
+func marked(address: string): string =
+  ## `breakable`, with its marks shown as `|`.
+  breakable(address).replace("\u200B", "|")
+
+const
+  Address = "https://example.com/a/b?x=1&y=%20z#top"
+  Parted = "https://|example|.com/|a/|b?|x=|1&|y=|%20z#|top"
+
+block everyMark:
+  doAssert marked(Address) == Parted, marked(Address)
+  # Behind each sign, and behind a run of slashes of either kind.
+  for sign in ["/", "\\", "//", "\\\\", "/\\", "?", "&", "=", "#", ":", ";", ","]:
+    doAssert marked("a" & sign & "b") == "a" & sign & "|b", sign
+  # In front of each sign.
+  for sign in [".", "-", "_", "~", "%", "@"]:
+    doAssert marked("a" & sign & "b") == "a|" & sign & "b", sign
+  doAssert marked("a://b") == "a://|b"
+  doAssert marked("a:\\b") == "a:\\|b"
+  doAssert marked("C:\\Users\\Ada\\file.txt") == "C:\\|Users\\|Ada\\|file|.txt"
+  doAssert marked("/usr/share/x") == "/|usr/|share/|x"
+  doAssert marked("ada@example.com") == "ada|@example|.com"
+  doAssert marked("a%2Fb%%41") == "a|%2Fb|%|%41"
+  doAssert marked("a/.-b?/c") == "a/|.|-b?|/|c"
+
+block oddInput:
+  doAssert breakable("") == ""
+  for sign in [
+    "/", "\\", "?", "&", "=", "#", ":", ";", ",", ".", "-", "_", "~", "%", "@"
+  ]:
+    doAssert marked(sign) == sign, sign
+  # Never at the start or the end.
+  doAssert marked(".a/") == ".a/"
+  doAssert marked("?&=#;,:.-_~%@") == "?|&|=|#|;|,|:|.|-|_|~|%|@"
+  doAssert marked("a b. c/ d") == "a b|. c/| d"
+  # A mark that the text has stays, and gets no second one beside it.
+  for text in ["a/\u200Bb", "a\u200B.b", "a.\u200B.b"]:
+    doAssert breakable(text).count("\u200B") == (if text == "a.\u200B.b": 2 else: 1),
+      text
+  doAssert marked("\u200B") == "|"
+  # No letter is parted, and bytes that are no UTF-8 stay, to be refused as they were.
+  doAssert marked("Zoë/Ærø.Ω") == "Zoë/|Ærø|.Ω"
+  doAssert marked("\xC3/\xA4.\xFF") == "\xC3/|\xA4|.\xFF"
+  doAssertRaises PdfValueError:
+    discard report(breakable("\xC3/\xA4"), "")
+
+block longInput:
+  # Time in step with the length: a scan back over the run would not end in the test's time.
+  let slashes = repeat('/', 1_000_000)
+  doAssert breakable(slashes) == slashes
+  doAssert breakable(repeat("a.", 500_000)).len == 1_000_000 + 500_000 * 3
+
+block reportLines:
+  # A column of 100 points: the address wraps and every line fits, in both kinds of font.
+  let lines = wrapped([plain(breakable(Address))], 100)
+  doAssert lines.len > 1
+  for line in lines:
+    doAssert line.width <= 100.001, $line.width
+  doAssert lines.mapIt(it.pieces.mapIt(it.run.text).join).join == Address
+  doAssertRaises PdfValueError:
+    discard wrapped([plain(Address)], 100)
+  doAssertRaises PdfValueError:
+    discard wrapped([plain(breakable(repeat('a', 40) & "/b"))], 100)
+
+  # A font file needs no glyph for the mark, which is never printed.
+  let bare = triangleFont((0x21 .. 0x7E).toSeq.mapIt((it, 1)))
+  let filed = wrapped([textRun(breakable(Address), bare, Size)], 100)
+  doAssert filed.len > 1
+  doAssert filed.mapIt(it.pieces.mapIt(it.run.text).join).join == Address
+
+  # The footer does not wrap: the marks are left out of it.
+  for numbers in ["", " $page of $pages"]:
+    doAssert report("a", breakable(Address) & numbers) == report("a", Address & numbers)
+
+  # A heading, a paragraph, bold, a run of its own and a cell.
+  let parted = breakable(Address)
+  var r = initReport(PageA4, footer = "")
+  r.heading(parted)
+  r.paragraph(parted, " ", bold(parted), " ", textRun(parted, Plain, Size))
+  r.beginTable([column("Address", 100)])
+  r.row(parted)
+  r.row(bold(parted))
+  r.endTable()
+  r.finish()
+  let tool = popplerText()
+  if tool.len == 0:
+    echo "Skipping Poppler's pdftotext (absent)"
+  else:
+    let folder = createTempDir("breakable", "")
+    defer:
+      removeDir(folder)
+    let file = folder / "report.pdf"
+    writeFile(file, r.take())
+    let (output, code) = execCmdEx(quoteShellCommand([tool, file, "-"]))
+    doAssert code == 0, output
+    let flat = output.multiReplace(("\n", ""), ("\f", ""), (" ", ""))
+    doAssert flat.count(Address) == 6, output
+    doAssert "\u200B" notin output
 
 block copiedText:
   let tool = popplerText()
