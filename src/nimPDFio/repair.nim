@@ -49,14 +49,23 @@ type
       ## Before this position `(` starts a string: the parser has read these bytes as
       ## a part of a damaged object or trailer. Elsewhere it is stray text.
     spare: int ## Bytes that may still be read again.
-    nextEndobj, nextEndstream, nextHandler: NextPlace
+    nextEndobj, nextEndstream: NextPlace
     numbers: Table[int32, int64] ## The objects that are integers, for `/Length`.
     objects: seq[FoundObject]
     trailers: seq[FoundTrailer]
     tables: seq[int]
     searched: seq[SearchedStream]
     hasXrefStream, hasObjectStream: bool
-    hasLock: bool ## An encryption dictionary, or a part of one, stands in the file.
+    hasLock: bool ## An encryption dictionary, or the start of one, stands in the file.
+
+when defined(countScannedBytes):
+  var scannedBytes* = 0
+    ## How many bytes the searches and the parser went over, for the tests of growth.
+
+template countScanned(bytes: int) =
+  when defined(countScannedBytes):
+    {.cast(noSideEffect).}:
+      scannedBytes += bytes
 
 template place(next: var NextPlace, start: int, search: untyped): int =
   ## Runs `search` only when the place found last does not answer for `start`.
@@ -72,6 +81,7 @@ func findKeyword(data, word: string, start: int): int =
     result = data.find(word, result + word.len)
   if result < 0:
     result = data.len
+  countScanned(result - start)
 
 func endobjAfter(s: var Scanner, data: string, start: int): int =
   ## The position of the next `endobj`, or the end of the file.
@@ -95,11 +105,13 @@ func stringEnd(data: string, start, bound: int): int =
     else:
       discard
     inc pos
+  countScanned(pos - start)
 
 proc readPart(
     data: string, pos: var int, stop: int, limits: PdfLimits, value: var PdfObject
 ): tuple[outcome: Outcome, reached: int] =
   ## Reads a value from the bytes before `stop`. `reached` is how far this looked.
+  let start = pos
   try:
     value = parseObject(data.toOpenArrayByte(0, stop - 1), pos, limits)
     result = (whole, pos)
@@ -111,6 +123,7 @@ proc readPart(
         (unfinished, stop)
   except PdfLimitError:
     result = (faulty, stop)
+  countScanned(result.reached - start)
 
 func isClosed(data: string, pos: int): bool =
   ## Checks that an object goes on after its value as it should.
@@ -174,30 +187,14 @@ proc skipStream(s: var Scanner, data: string, dict: PdfDict, afterMark: int): bo
   result = stop >= 0
   s.pos = if result: stop else: afterMark
 
+func hasStandardFilter(dict: PdfDict): bool =
+  let filter = dict.getOrDefault("Filter")
+  filter.kind == pkName and string(filter.nameVal) == "Standard"
+
 func isEncryptionDict(dict: PdfDict): bool =
   ## The dictionary of the standard security handler: `/Filter/Standard`, `/O` and `/U`.
   ## A signature has a `/Filter` and `/R` as well, and a hint stream `/Filter` and `/V`.
-  let filter = dict.getOrDefault("Filter")
-  result =
-    filter.kind == pkName and string(filter.nameVal) == "Standard" and "O" in dict and
-    "U" in dict
-
-func findHandler(data: string, start: int): int =
-  ## Finds the name `/Standard` behind the key `/Filter`, or returns `data.len`.
-  const
-    Key = "/Filter"
-    Handler = "/Standard"
-  result = data.find(Handler, start)
-  while result >= 0:
-    var keyEnd = result
-    while keyEnd > start and data[keyEnd - 1] in PdfWhite:
-      dec keyEnd
-    let after = result + Handler.len
-    if data.continuesWith(Key, max(start, keyEnd - Key.len)) and
-        (after == data.len or data[after] in TokenBoundary):
-      return
-    result = data.find(Handler, after)
-  result = data.len
+  dict.hasStandardFilter and "O" in dict and "U" in dict
 
 func wordStop(data: string, start: int): tuple[stop: int, isNumber: bool] =
   ## Finds the end of a word, and whether it holds nothing but digits.
@@ -226,11 +223,7 @@ proc readBody(s: var Scanner, data: string, found: var FoundObject) =
   var value = toPdf()
   if not s.readValue(data, value):
     # An empty object comes here as well.
-    let stop = s.endobjAfter(data, start)
-    found.isCut = stop == data.len
-    # The encryption dictionary is often the last object, where a cut leaves a part of it.
-    if s.nextHandler.place(start, findHandler(data, start)) < stop:
-      s.hasLock = true
+    found.isCut = s.endobjAfter(data, start) == data.len
   else:
     let next = afterTrivia(data, s.pos, data.len)
     if value.kind == pkDict:
@@ -341,6 +334,24 @@ proc walk(s: var Scanner, data: string) =
         first = -1
         second = -1
 
+proc endsInLock(s: Scanner, data: string): bool =
+  ## Checks whether the file is cut inside an encryption dictionary, often its last object:
+  ## closed behind the name `/Standard`, that object has the entry `/Filter/Standard`.
+  ## Words in a string or a comment do not pass, as closing leaves those open.
+  const Handler = "/Standard"
+  result = false
+  # Behind another object that is cut, the last one may be a part of its string or stream.
+  if s.objects.countIt(it.isCut) == 1 and s.objects[^1].isCut:
+    var pos = s.objects[^1].start
+    discard readObjectHeader(data, pos, s.limits)
+    let nameAt = data.find(Handler, pos)
+    if nameAt >= 0:
+      let closed = data.substr(pos, nameAt + Handler.len - 1) & ">>"
+      pos = 0
+      var value = toPdf()
+      discard readPart(closed, pos, closed.len, s.limits, value) # Else it stays null.
+      result = value.kind == pkDict and value.dictVal.hasStandardFilter
+
 proc scan(
     data: string, start: int, limits: PdfLimits, numbers = initTable[int32, int64]()
 ): Scanner =
@@ -348,6 +359,7 @@ proc scan(
     limits: limits, pos: start, spare: RepeatedReads * data.len, numbers: numbers
   )
   result.walk(data)
+  result.hasLock = result.hasLock or result.endsInLock(data)
 
 func missedLength(s: Scanner, data: string): bool =
   ## Checks for a `/Length` met later that ends its stream elsewhere than the search did.
@@ -445,6 +457,9 @@ proc followLock(
     result.value = parseObject(data.bytes, pos, s.limits)
     if data.continuesWith(StreamMark, afterTrivia(data, pos, data.len)):
       result.value = toPdf() # A stream is no dictionary that could be a lock.
+    elif result.value.kind != pkDict and not isClosed(data, pos):
+      # The rest of a dictionary that has lost its `<<`, for example.
+      refuse("encryption")
 
 func hasOtherLockBehind(s: Scanner, chosen: int, lockNum: int32): bool =
   ## Checks whether an update behind the trailer `chosen` changed or dropped its lock, the
@@ -519,13 +534,18 @@ proc rebuildXref*(data: string, limits = PdfLimits()): XrefTable =
   ## Raises `PdfUnsupportedError` for a file with cross-reference or object streams, and
   ## for a protected one when the trailer does not tell its lock: another trailer names an
   ## `/Encrypt`, or a dictionary with `/Filter/Standard`, `/O` and `/U` stands in the
-  ## file, whole or damaged, but the trailer has no `/Encrypt`, or one that leads to no
-  ## dictionary. Raises it also when the scan does not find the object of the `/Encrypt`,
+  ## file, or the file ends inside one behind its `/Filter/Standard`, but the trailer has no
+  ## `/Encrypt`, or one that leads to no dictionary. Raises it also when the scan does not
+  ## find the object of the `/Encrypt`, or finds a damaged one that starts as no dictionary,
   ## and when a trailer or an encryption dictionary behind that trailer tells of an update
-  ## that changed the lock. A file that lost its trailer and its encryption dictionary, or
-  ## that is encrypted for certificates and lost its trailer, is not recognised, and its
-  ## strings come back as stored. Raises `PdfSyntaxError` when the object of the
-  ## `/Encrypt` is damaged, and `PdfLimitError` for an object number above `maxObjects`.
+  ## that changed the lock.
+  ## Two kinds of protected files are not recognised. One without a trailer, whose
+  ## encryption dictionary is lost, damaged, cut before the end of `/Filter/Standard` or
+  ## made for certificates: its strings come back as stored. And one that an update saved
+  ## without its lock, when the trailer of that update is lost: the strings of the update,
+  ## which are clear, are decrypted into wrong text.
+  ## Raises `PdfSyntaxError` when the object of the `/Encrypt` is a damaged dictionary, and
+  ## `PdfLimitError` for an object number above `maxObjects`.
   rebuild(data, limits, isLockKnown = false)
 
 proc correct*(table: var XrefTable, data: string, limits = PdfLimits()): bool =

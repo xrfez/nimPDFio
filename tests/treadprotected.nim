@@ -1232,6 +1232,12 @@ block lostTableAndOddLock:
     unknown.checkRefused()
   raises(PdfSyntaxError, "dictionary"):
     openPdf(fileWith("9 0 R", (DictNum, lock[0 .. ^3])))
+  # Without its `<<` it starts with a name, and does not end behind it.
+  fileWith("9 0 R", (DictNum, lock[2 .. ^1])).checkRefused()
+  # A whole dictionary needs no `endobj`.
+  fileWith("9 0 R", (DictNum, lock)).replacedOnce(lock & "\nendobj", lock).checkOpened(
+    "user", [Unreadable, note(nkEndobjMissing, DictNum)]
+  )
 
 func literal(bytes: string): string =
   ## A string between parentheses, with a backslash only where one is needed.

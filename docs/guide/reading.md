@@ -186,10 +186,11 @@ streams, because the scan does not look for the objects inside, and for encrypti
 trailer does not tell how the file is protected, so that nothing encrypted is taken for clear:
 
 - The trailer has no `/Encrypt`, or one that leads to no dictionary, but another trailer
-  names one, or a dictionary with `/Filter /Standard`, `/O` and `/U` stands in the file, or a
-  damaged object with `/Filter /Standard`. This is so when an update dropped the protection,
-  or when the end of the file with its trailer is lost.
-- `/Encrypt` leads to an object that the scan does not find.
+  names one, or a dictionary with `/Filter /Standard`, `/O` and `/U` stands in the file, or
+  the file ends inside one, behind its `/Filter /Standard`. This is so when an update dropped
+  the protection, or when the end of the file with its trailer is lost.
+- `/Encrypt` leads to an object that the scan does not find, or to a damaged one that does
+  not start as a dictionary.
 - Something behind that trailer tells of an update that changed the protection: a trailer
   that leads to no catalog and has another `/Encrypt`, or a `/Root` and no `/Encrypt`, or an
   encryption dictionary that is not the trailer's.
@@ -200,9 +201,14 @@ in a file saved without its encryption. If an entry of such a file is wrong and 
 would raise one of these errors, nothing is corrected and nothing is raised for the file:
 loading that object raises `PdfSyntaxError`. A file whose newest trailer names `/Encrypt`
 has its wrong entries corrected, unless the scan meets a cross-reference stream, an object
-stream or an object number above `maxObjects`. A file that lost its trailer is not recognised
-as protected when it is encrypted for certificates, or when its encryption dictionary is lost
-as well, and its strings come back as stored.
+stream or an object number above `maxObjects`.
+
+Two kinds of protected files are not recognised, and give wrong text without an error:
+
+- The trailer is lost, and so is the encryption dictionary, or it is damaged, cut before the
+  end of `/Filter /Standard`, or made for certificates. Strings come back as stored.
+- An update saved the file without its protection, and the trailer of that update is lost.
+  The strings of the update, which are clear, are decrypted with the older trailer's key.
 
 ### Faults that are worked around
 
