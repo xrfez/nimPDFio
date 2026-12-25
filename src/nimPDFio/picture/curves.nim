@@ -8,6 +8,28 @@ type
 
   Curve* = array[4, Vec] ## The control points of a cubic.
 
+const Far* = float64(1'i64 shl 33)
+  ## Pixels from the page's origin that a Spot can hold. A boundary is then no longer
+  ## than 2^50 units, and a point worked out on it never rounds to beyond its ends.
+
+func isNear*(p: Vec): bool {.inline.} =
+  # False for NaN too.
+  abs(p.x) <= Far and abs(p.y) <= Far
+
+func within*[T](v, least, most: T): T {.inline.} =
+  # `clamp` is a call, which the short boundaries of a page would make by the million.
+  max(least, min(v, most))
+
+func held*(v, limit: float64): float64 {.inline.} =
+  if v == v:
+    v.within(-limit, limit)
+  else:
+    0.0
+
+func held*(p: Vec, limit: float64): Vec {.inline.} =
+  # NaN becomes zero, so that both boundaries at a vertex still meet there.
+  Vec(x: held(p.x, limit), y: held(p.y, limit))
+
 func `+`*(a, b: Vec): Vec {.inline.} =
   ## Translate a point by an offset.
   Vec(x: a.x + b.x, y: a.y + b.y)
@@ -106,15 +128,6 @@ iterator contours*(
 func transposed*(v: Vec): Vec {.inline.} =
   ## Swap the coordinates.
   Vec(x: v.y, y: v.x)
-
-func crossing*(a, b: Vec, x: float64): Vec {.inline.} =
-  ## Where the line through two positions of different `x` reaches another `x`.
-  # Taking the intercept first keeps its height near the origin even if both ends are
-  # 1e30 pixels away.
-  let
-    slope = (b.y - a.y) / (b.x - a.x)
-    close = if abs(a.x) < abs(b.x): a else: b
-  Vec(x: x, y: (close.y - close.x * slope) + x * slope)
 
 func part*(q: Curve, t0, t1: float64): Curve =
   ## The control points of the stretch of a curve between two parameters.
