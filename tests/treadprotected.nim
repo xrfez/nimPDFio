@@ -31,10 +31,22 @@
 ## `dictionaryOfAnotherGeneration`; the number in the header, the largest generation, the scan
 ## for a header that is neither what the reference nor what the entry says, and no scan for
 ## one that is: `wrongEntryOfAnotherGeneration`.
+##
+## The scan refused every protected file, and all blocks from `lostTable` on failed. Of the
+## checks in repair.nim, each removed alone: an object that the scan did not find, a stream,
+## a dictionary or a part of one anywhere, and one in a trailer: `lostLock`; another trailer
+## that names a lock: `lostLock`, and that it names one, and another: `lostTableAndOddLock`,
+## as for too many references; a trailer passed over that has a /Root, or an /Encrypt, that is
+## none or another, a dictionary behind the chosen trailer, that is not the chosen one, and
+## leaving a table that was read alone: `lostTrailerOfAnUpdate`; that this dictionary stands
+## behind: `lostTableAfterUpdates`; that a trailer without either entry is no update:
+## `lostTableOfALinearizedFile`; the note on an added lock: `lostTableAfterUpdates`, and that
+## the older trailer has a /Root: `lostTableOfALinearizedFile`.
 
-import std/[assertions, options, random, strutils]
-import nimPDFio/[filters, limits, objects, reader, xref]
+import std/[assertions, importutils, options, random, strutils]
+import nimPDFio/[filters, limits, objects, reader, repair, xref]
 import nimPDFio/crypto/standard
+import nimPDFio/edit/update
 import ./cryptsamples
 
 type
@@ -48,8 +60,8 @@ const
   Head = "%PDF-1.7\n"
   Iv = default(array[16, byte])
   Names = [
-    "rc40", "rc40r3", "rc128", "rc128v4", "rc128empty", "aes128", "aes256r5", "aes256",
-    "aes256empty",
+    "rc40", "rc40r3", "rc128", "rc128v4", "rc128empty", "aes128", "aes128empty",
+    "aes256r5", "aes256", "aes256empty",
   ]
   Hello = "BT (Hello) Tj ET"
   DictNum = 9 ## The object of the /Encrypt dictionary in the files that have one.
@@ -943,3 +955,437 @@ block newestTrailerDecides:
   doAssert updated.load(at(2)) == toPdf(Title)
   doAssert updated.load(at(3)) == toPdf("new")
   doAssert updated.notes.len == 0, $updated.notes
+
+# A file whose table is lost, so that only a scan finds the objects and the lock.
+
+const
+  Locks = ["rc128", "rc128empty", "aes128", "aes128empty", "aes256", "aes256empty"]
+  LostEntries = "/Root 1 0 R/Info 2 0 R"
+  Unreadable = note(nkRebuiltUnreadable)
+
+func passwordOf(name: string): string =
+  if "empty" in name: "" else: "user"
+
+proc titled(l: Lock, num: int, title: string): Body =
+  (num, "<</Title" & l.text(num, title) & ">>")
+
+proc document(l: Lock): seq[Body] =
+  ## A catalog, a title, and a text whose length stands behind it in another object.
+  let text = l.encrypted(5, Hello)
+  @[
+    (1, "<</Type/Catalog>>"),
+    l.titled(2, Title),
+    (5, "<</Length 6 0 R>>\nstream\n" & text & "\nendstream"),
+    (6, $text.len),
+  ]
+
+proc documentFile(name: string): string =
+  closed(
+    document(lockOf(name)) & @[(DictNum, sample(name).encrypt)],
+    LostEntries & "/Encrypt 9 0 R" & Id,
+  )
+
+func startPlace(pdf: string): int =
+  ## Where the number behind the last `startxref` stands.
+  pdf.rfind("startxref\n") + "startxref\n".len
+
+func pointedAt(pdf: string, place: int): string =
+  pdf[0 ..< pdf.startPlace] & $place & "\n%%EOF\n"
+
+func lost(pdf: string): string =
+  ## The file with a startxref that leads past its end, or as it is without one.
+  if "startxref\n" in pdf:
+    pdf.pointedAt(99_999_999)
+  else:
+    pdf
+
+func lastTable(pdf: string): int =
+  pdf.rfind("xref\n", last = pdf.rfind("startxref") - 1)
+
+proc titleOf(r: var PdfReader): PdfObject =
+  let info = r.resolve(r.trailer.getOrDefault("Info"))
+  if info.kind == pkDict:
+    result = r.resolve(info.dictVal.getOrDefault("Title"))
+  else:
+    result = toPdf()
+
+proc checkOpened(
+    pdf, password: string, notes: openArray[PdfNote], title = Title, text = Hello
+) =
+  var r = openPdf(pdf, password = password)
+  doAssert r.isProtected
+  doAssert r.notes == @notes, $r.notes
+  doAssert r.titleOf == toPdf(title), $r.titleOf
+  doAssert r.bytesOf(5) == text
+  doAssert r.notes == @notes, $r.notes
+
+proc checkRefused(pdf: string) =
+  ## Refused by name, by the scan alone and before a password is asked for.
+  refusedAs("encryption"):
+    rebuildXref(pdf)
+  refusedAs("encryption"):
+    openPdf(pdf, password = "wrong")
+
+block lostTable:
+  for name in Locks:
+    let
+      pdf = documentFile(name)
+      password = name.passwordOf
+      rows = pdf.lastTable + "xref\n1 1\n0000".len
+      trailer = pdf.rfind("trailer")
+      shifted = pdf.replace(Head, Head & "% a line put in\n")
+    pdf.checkOpened(password, [])
+    for damaged in [
+      pdf[0 ..< pdf.rfind("startxref")] & "%%EOF\n",
+      pdf.lost,
+      pdf.pointedAt(pdf.find("stream")),
+      pdf[0 ..< rows] & "\n" & pdf[trailer .. ^1],
+      shifted,
+    ]:
+      damaged.checkOpened(password, [Unreadable])
+      doAssert rebuildXref(damaged).trailer["Encrypt"] == toPdf(at(DictNum))
+      if password.len > 0:
+        for wrong in ["", "wrong"]:
+          doAssertRaises PdfPasswordError:
+            discard openPdf(damaged, password = wrong)
+      raises(PdfUnsupportedError, "had to be rebuilt"):
+        initPdfUpdate(openPdf(damaged, password = password))
+    # The table is found again, and each of its entries is wrong.
+    var r = openPdf(shifted.pointedAt(shifted.lastTable), password = password)
+    doAssert r.titleOf == toPdf(Title)
+    doAssert r.bytesOf(5) == Hello
+    doAssert r.notes == @[note(nkRebuiltMisplaced)], $r.notes
+
+block lostLock:
+  # Something in the file is encrypted, but the trailer that the scan chooses does not say
+  # by what.
+  for name in Locks:
+    let
+      pdf = documentFile(name)
+      dropped =
+        closed({3: "(new)"}, LostEntries & Id, before = pdf, prev = pdf.lastTable)
+      direct = closed(
+        document(lockOf(name)), LostEntries & "/Encrypt" & sample(name).encrypt & Id
+      )
+      header = "\n9 0 obj"
+    for unknown in [
+      dropped, # An update that names no lock.
+      # The same behind a file that names its lock in the trailer itself.
+      closed({3: "(new)"}, LostEntries & Id, before = direct),
+      pdf.replace("/Encrypt 9 0 R", ""),
+      # Nothing but the older trailer tells: the dictionary has lost its header.
+      dropped.replace(header, "\n9 0 xbj"),
+      pdf.replace("/Encrypt 9 0 R", "/Encrypt 5 0 R"), # A stream.
+      # The scan did not find the dictionary, which does not say that there is none.
+      pdf.replace(header, "\n9 0 xbj"),
+      pdf[0 ..< pdf.rfind("trailer") + "trailer\n<</Root".len], # A trailer cut.
+      pdf.replace("trailer", ""),
+      pdf[0 ..< pdf.lastTable], # Cut behind the last object,
+      pdf[0 ..< pdf.rfind(" /U <")], # and in it: the dictionary is not whole.
+    ]:
+      unknown.lost.checkRefused()
+
+block lostTrailerOfAnUpdate:
+  # The trailer of the update leads to no catalog or cannot be read, so the scan chooses
+  # the older one. Its lock is not the one that the update used.
+  let
+    l = lockOf("aes128")
+    pdf = documentFile("aes128")
+    other = encryptOf("aes128", ("/P -20", "/P  -20"))
+  proc updated(entries: string, bodies: varargs[Body]): string =
+    closed(@[l.titled(2, "new")] & @bodies, entries, before = pdf).lost
+
+  for passedOver in [
+    updated("/Root 8 0 R" & Id), # It drops the lock,
+    updated("/Root 8 0 R/Encrypt 7 0 R" & Id, (7, "<</Filter/Other>>")), # has another,
+    updated("/Encrypt 7 0 R" & Id, (7, "<</Filter/Other>>")),
+    updated("/Root 8 0 R/Encrypt" & other & Id), # or has it in the trailer.
+    updated("/Root 1 0 R/Encrypt 7 0 R" & Id & " (", (7, other)), # Cannot be read.
+  ]:
+    passedOver.checkRefused()
+  # The same lock, in the same object or in a later one of its number.
+  for same in [
+    updated("/Root 8 0 R/Encrypt 9 0 R" & Id),
+    updated("/Root 8 0 R/Encrypt 9 0 R" & Id, (DictNum, other)),
+    updated("(", (DictNum, other)),
+  ]:
+    same.checkOpened("user", [Unreadable], title = "new")
+  # A table that can be read says which trailer is the newest, so a wrong entry is mended.
+  let read = closed(
+    [l.titled(2, "new"), (7, other)],
+    "/Root 8 0 R/Info 2 0 R/Encrypt 7 0 R" & Id,
+    before = pdf,
+    prev = pdf.lastTable,
+  )
+  let place = read.rfind("2 0 obj")
+  let wrong = read.replacedOnce(align($place, 10, '0'), align($(place + 3), 10, '0'))
+  var r = openPdf(wrong, password = "user")
+  doAssert r.titleOf == toPdf("new")
+  doAssert r.notes == @[note(nkRebuiltMisplaced)], $r.notes
+
+block lostTableAfterUpdates:
+  for name in Locks:
+    let
+      l = lockOf(name)
+      password = name.passwordOf
+      pdf = documentFile(name)
+      entries = LostEntries & "/Encrypt 9 0 R" & Id
+      later = closed([l.titled(2, "new")], entries, before = pdf)
+    later.lost.checkOpened(password, [Unreadable], title = "new")
+    # The lock itself is defined twice: the last one counts.
+    let first = pdf.replace(sample(name).encrypt, "<</Filter/Other>>")
+    closed({DictNum: sample(name).encrypt}, entries, before = first).lost.checkOpened(
+      password, [Unreadable]
+    )
+    # An update added the lock.
+    let plain = closed(document(l), LostEntries & Id)
+    closed({DictNum: sample(name).encrypt}, entries, before = plain).lost.checkOpened(
+      password, [note(nkCryptAdded), Unreadable]
+    )
+    # An older lock is still in the file, and the newest trailer names another object.
+    closed({8: sample(name).encrypt}, LostEntries & "/Encrypt 8 0 R" & Id, before = pdf).lost
+      .checkOpened(password, [Unreadable])
+
+block lostTableOfALinearizedFile:
+  # Its last trailer has neither /Root nor /Encrypt, and the first one counts. That is no
+  # update which added or dropped a lock, nor is there one after an ordinary update.
+  let
+    l = lockOf("aes128")
+    entries = LostEntries & "/Encrypt 9 0 R" & Id
+    front = closed(@[(1, "<</Type/Catalog>>")], entries)
+    rest = document(l)[1 .. ^1] & @[(DictNum, sample("aes128").encrypt)]
+    linear = closed(rest, "/Size 10", before = front)
+  linear.lost.checkOpened("user", [Unreadable])
+  closed([l.titled(2, "new")], entries, before = linear).lost.checkOpened(
+    "user", [Unreadable], title = "new"
+  )
+
+block lostTableAndClearTwin:
+  # The last object of a number counts, although it was never encrypted.
+  let l = lockOf("aes128")
+  const Twin: Body = (2, "<</Title(a clear title)>>")
+  let entries = LostEntries & "/Encrypt 9 0 R" & Id
+  let lock: Body = (DictNum, sample("aes128").encrypt)
+  closed(@[Twin] & document(l) & @[lock], entries).lost.checkOpened(
+    "user", [Unreadable]
+  )
+  var r = openPdf(closed(document(l) & @[Twin, lock], entries).lost, password = "user")
+  doAssert r.titleOf != toPdf("a clear title")
+  doAssert r.bytesOf(5) == Hello
+  doAssert r.notes == @[Unreadable, note(nkCryptCut, 2)], $r.notes
+
+block lostTableWithoutId:
+  # Only the older trailer has /ID. It counts for as little as in the file with its table.
+  for name in Locks:
+    let
+      pdf = documentFile(name)
+      sound = closed(
+        newSeq[Body](),
+        LostEntries & "/Encrypt 9 0 R",
+        before = pdf,
+        prev = pdf.lastTable,
+      )
+    if name.startsWith("aes256"):
+      sound.checkOpened(name.passwordOf, [])
+      sound.lost.checkOpened(name.passwordOf, [Unreadable])
+    else:
+      for opened in [sound, sound.lost]:
+        doAssertRaises PdfPasswordError:
+          discard openPdf(opened, password = name.passwordOf)
+
+block lostTableAndOddLock:
+  let l = lockOf("aes128")
+  proc fileWith(value: string, bodies: varargs[Body]): string =
+    closed(document(l) & @bodies, LostEntries & "/Encrypt " & value & Id).lost
+
+  let lock = sample("aes128").encrypt
+  for whole in [fileWith(lock), fileWith("8 0 R", (8, "9 0 R"), (DictNum, lock))]:
+    whole.checkOpened("user", [Unreadable])
+  # Found under another generation, as with a sound table.
+  fileWith("9 1 R", (DictNum, lock)).checkOpened(
+    "user", [Unreadable, note(nkCryptEntry, DictNum)]
+  )
+  # Another protection is refused by its name.
+  refusedAs("/Filter /Adobe.PubSec"):
+    openPdf(fileWith("9 0 R", (DictNum, "<</Filter/Adobe.PubSec/V 1>>")))
+  # No dictionary, and nothing in the file tells of one: it says that it has no lock.
+  for value in ["null", "5", "(x)"]:
+    var r = openPdf(fileWith("9 0 R", (2, "(two)"), (DictNum, value)))
+    doAssert not r.isProtected
+    doAssert r.load(at(2)) == toPdf("two")
+    doAssert r.notes == @[Unreadable, note(nkCryptAbsent, DictNum)], $r.notes
+  # Nor does an older trailer without an /Encrypt tell of one.
+  let older = closed({1: "<</Type/Catalog>>", DictNum: "null"}, LostEntries)
+  let unlocked = closed({2: "(two)"}, LostEntries & "/Encrypt 9 0 R", before = older)
+  doAssert not openPdf(unlocked.lost).isProtected
+  # Not so with a dictionary elsewhere, a circle, a chain that is too long, or an object
+  # that cannot be read.
+  var chain: seq[Body] = @[(DictNum, lock)]
+  for num in DictNum + 1 .. DictNum + PdfLimits().maxReferenceHops:
+    chain.add (num, $(num - 1) & " 0 R")
+  fileWith($chain[^1].num & " 0 R", chain).checkRefused()
+  for unknown in [
+    fileWith("9 0 R", (DictNum, "null"), (8, lock)),
+    fileWith("9 0 R", (DictNum, lock), (DictNum, "null")),
+    fileWith("9 0 R", (DictNum, "9 0 R")),
+  ]:
+    unknown.checkRefused()
+  raises(PdfSyntaxError, "dictionary"):
+    openPdf(fileWith("9 0 R", (DictNum, lock[0 .. ^3])))
+
+func literal(bytes: string): string =
+  ## A string between parentheses, with a backslash only where one is needed.
+  "(" & bytes.multiReplace(("\\", "\\\\"), ("(", "\\("), (")", "\\)"), ("\r", "\\r")) &
+    ")"
+
+block wordsInEncryptedBytes:
+  # What looks like an object, a trailer or an end is what the cipher made of other bytes.
+  const Words = "endobj ( ) trailer<</Root 5 0 R>> endstream 1 0 obj (x) endobj"
+  for name in Locks:
+    let l = lockOf(name)
+    var title, text = Hello
+    var stored: array[2, string] = ["", ""]
+    if name.startsWith("rc"):
+      # RC4 undoes itself, so the words are what these bytes become.
+      title = l.encrypted(2, Words)
+      text = l.encrypted(5, Words)
+      stored = [Words, Words]
+    else:
+      # AES begins with 16 bytes that a writer chooses.
+      for i, num in [2, 5]:
+        for start in ["endobj ( trailer", "endstream endobj"]:
+          var iv = default(array[16, byte])
+          for j, c in start:
+            iv[j] = byte(c)
+          stored[i] = l.key.encrypt(
+            l.cipher, int32(num), 0, Hello.toOpenArrayByte(0, Hello.high), iv
+          )
+    let bodies = {
+      1: "<</Type/Catalog>>",
+      2: "<</Title" & stored[0].literal & ">>",
+      5: "<</Length 6 0 R>>\nstream\n" & stored[1] & "\nendstream",
+      6: $stored[1].len,
+      DictNum: sample(name).encrypt,
+    }
+    closed(bodies, LostEntries & "/Encrypt 9 0 R" & Id).lost.checkOpened(
+      name.passwordOf, [Unreadable], title, text
+    )
+
+block costOfTheLock:
+  # The scan of a protected file allocates as often as that of an unprotected one, but for
+  # a fixed number, however many objects, trailers and dictionaries there are. Nor does it
+  # hold more.
+  privateAccess(AllocStats)
+  proc fileOf(count: int, isLocked: bool): string =
+    let lock =
+      if isLocked:
+        sample("aes128").encrypt
+      else:
+        encryptOf("aes128", ("/Standard", "/Nostands"))
+    let trailer =
+      "trailer\n<</Root 1 0 R" & (if isLocked: "/Encrypt" else: "/Nostands") &
+      " 9 0 R>>\n"
+    result = Head & "1 0 obj\n<</Type/Catalog>>\nendobj\n"
+    for i in 1 .. count:
+      result.add "9 0 obj\n" & lock & "\nendobj\n" & trailer
+
+  proc cost(pdf: string): int =
+    let before = getAllocStats()
+    discard rebuildXref(pdf)
+    result = (getAllocStats() - before).allocCount
+
+  var more: seq[int] = @[]
+  for count in [100, 1000]:
+    more.add fileOf(count, isLocked = true).cost - fileOf(count, isLocked = false).cost
+  doAssert more[0] == more[1] and more[0] in 1 .. 60, $more
+  let before = getMaxMem()
+  let pdf = fileOf(4000, isLocked = true)
+  discard rebuildXref(pdf)
+  doAssert getMaxMem() - before < 30 * pdf.len
+
+type Reading = enum ## What a changed file gives.
+  allRight ## The title and the text.
+  partRight ## One of them, or none, and nothing else.
+  asksForPassword
+  isRefused
+  saidUnlocked
+    ## Its own table was read and its trailer says that there is no lock (`saysNoLock`).
+  lockCutAway ## Neither a trailer nor an encryption dictionary is left in the file.
+
+proc readingOf(pdf: string, l: Lock, password: string): Reading =
+  ## Fails for bytes as they are stored in a file that tells of its lock, and for any
+  ## others that are not the title and the text.
+  var title, text = toPdf()
+  try:
+    var r = openPdf(pdf, password = password)
+    let isRebuilt = Unreadable in r.notes or note(nkRebuiltTooLarge) in r.notes
+    # A second file that opens says whether an object that is asked for cannot be read.
+    try:
+      title = r.titleOf
+      text = r.load(at(5))
+    except PdfSyntaxError, PdfLimitError:
+      discard
+    let values =
+      [title == toPdf(Title), text.kind == pkStream and text.streamData == Hello]
+    if r.isProtected:
+      doAssert values[0] or title.kind == pkNull, pdf
+      doAssert values[1] or text.kind == pkNull, pdf
+      result = if values == [true, true]: allRight else: partRight
+    elif isRebuilt:
+      doAssert "trailer\n<<" notin pdf and "/Filter /Standard" notin pdf, pdf
+      result = lockCutAway
+    else:
+      doAssert pdf.saysNoLock, pdf
+      result = saidUnlocked
+  except PdfPasswordError:
+    result = asksForPassword
+  except PdfError:
+    result = isRefused
+
+proc damaged(rng: var Rand, pdf: string): string =
+  ## One change to the table, the trailer, the startxref or the places of all objects, or
+  ## a cut.
+  let
+    table = pdf.lastTable
+    trailer = pdf.rfind("trailer")
+    start = pdf.rfind("startxref")
+  result = pdf
+  let kind = rng.rand(0 .. 5)
+  case kind
+  of 0, 1, 2:
+    let (first, stop) =
+      [(table, trailer - 1), (trailer, start - 1), (start, pdf.high)][kind]
+    for change in 1 .. rng.rand(1 .. 3):
+      result[rng.rand(first .. stop)] = rng.sample("0123456789 nfR>/(")
+  of 3:
+    result.setLen(rng.rand(Head.len .. pdf.high))
+  of 4:
+    let first = rng.rand(table .. start)
+    result = pdf[0 ..< first] & pdf[rng.rand(first .. pdf.high) .. ^1]
+  else:
+    result = Head & '%' & repeat('x', rng.rand(0 .. 40)) & "\n" & pdf[Head.len .. ^1]
+
+block damagedAtRandom:
+  var rng = initRand(20261226)
+  var counts: array[Reading, int]
+  for round in 1 .. 2000:
+    let name = rng.sample(Locks)
+    let l = lockOf(name)
+    var pdf = documentFile(name)
+    if rng.rand(1) == 0:
+      # The lock stands first, so that a cut leaves it.
+      pdf = closed(
+        @[(DictNum, sample(name).encrypt)] & document(l),
+        LostEntries & "/Encrypt 9 0 R" & Id,
+      )
+    if rng.rand(2) == 0:
+      pdf = closed(
+        {3: l.text(3, "new")},
+        LostEntries & "/Encrypt 9 0 R" & Id,
+        before = pdf,
+        prev = pdf.lastTable,
+      )
+    inc counts[rng.damaged(pdf).readingOf(l, name.passwordOf)]
+  doAssert counts[allRight] > 1000 and counts[isRefused] > 300, $counts
+  doAssert counts[partRight] < 50 and counts[asksForPassword] < 150, $counts
+  doAssert counts[saidUnlocked] < 50 and counts[lockCutAway] < 150, $counts

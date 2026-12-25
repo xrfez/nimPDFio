@@ -89,13 +89,14 @@ proc openPdf*(data: sink string, limits = PdfLimits(), password = ""): PdfReader
   ##
   ## If these cannot be read or exceed a limit, the whole file is scanned for its objects
   ## and its trailer, and `notes` says so. The last object of a number counts, and an
-  ## object that an update freed is there again.
+  ## object that an update freed is there again. A protected file opens like any other
+  ## when that trailer leads to its `/Encrypt` dictionary.
   ## Up to 1,024 bytes may precede the header. Offsets in the file count from the
   ## header, while the `offset` of a `PdfSyntaxError` counts from the start of `data`.
   ## Raises the first error, a `PdfSyntaxError` or `PdfLimitError`, when the scan finds
   ## no object, and `PdfLimitError` for an object number above `maxObjects`. Raises
-  ## `PdfUnsupportedError` for a damaged file that is protected or has cross-reference
-  ## streams or object streams.
+  ## `PdfUnsupportedError` for a damaged file that has cross-reference streams or object
+  ## streams, or whose trailer does not lead to the `/Encrypt` that something else tells of.
   ##
   ## For a protected file, raises `PdfPasswordError` when neither password fits,
   ## `PdfUnsupportedError` for a protection that is not known, whose `feature` names it, and

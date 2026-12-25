@@ -93,7 +93,7 @@ older table does not, and that table stands before the one whose `/Prev` names i
 added the protection: the file opens with the newest, and `notes` has `nkCryptAdded`. The two
 tables of a linearized file are one writing, not that update: the named one stands behind
 the one that names it, and there is no note, also after the file was updated. A protected
-file whose tables cannot be read is refused as well, as told under "Damaged files".
+file whose tables cannot be read opens with its password too, as told under "Damaged files".
 
 ### Updates and tables
 
@@ -174,21 +174,35 @@ What the scan takes from the file:
 - The trailer is the last one whose `/Root` leads to a dictionary of the type `Catalog`.
   If none does, `/Root` is set to the last catalog in the file. In a file without a
   catalog the last trailer stays as it is, or is empty.
+- That trailer also tells how the file is protected. When its `/Encrypt` leads to a
+  dictionary, `openPdf` asks for the password as for a sound file, and `notes` has the same
+  notes about the protection beside that of the scan. Its `/ID` counts, not that of an older
+  trailer: a file with RC4 or 128-bit AES that was made with an `/ID` does not open without it.
+  `nkCryptAdded` stands here for a trailer with a `/Root` and no `/Encrypt` before that one.
 
 These errors belong to a file whose tables cannot be read: `PdfLimitError` for an object
 number above `maxObjects`, `PdfUnsupportedError` for cross-reference streams and object
-streams, because the scan does not look for the objects inside, and for encryption: a
-trailer `/Encrypt` entry, or a dictionary with `/Filter /Standard`, `/O` and `/U`
-anywhere in the file, whether a trailer names it or not, because the scan cannot know
-that it met every trailer (the last trailer of a linearized file never has the entry).
+streams, because the scan does not look for the objects inside, and for encryption when the
+trailer does not tell how the file is protected, so that nothing encrypted is taken for clear:
+
+- The trailer has no `/Encrypt`, or one that leads to no dictionary, but another trailer
+  names one, or a dictionary with `/Filter /Standard`, `/O` and `/U` stands in the file, or a
+  damaged object with `/Filter /Standard`. This is so when an update dropped the protection,
+  or when the end of the file with its trailer is lost.
+- `/Encrypt` leads to an object that the scan does not find.
+- Something behind that trailer tells of an update that changed the protection: a trailer
+  that leads to no catalog and has another `/Encrypt`, or a `/Root` and no `/Encrypt`, or an
+  encryption dictionary that is not the trailer's.
+
 When the tables can be read, their trailers alone decide: a file whose trailers name no
 `/Encrypt` opens with its strings as stored, also when such a dictionary stands in it, as
 in a file saved without its encryption. If an entry of such a file is wrong and the scan
 would raise one of these errors, nothing is corrected and nothing is raised for the file:
 loading that object raises `PdfSyntaxError`. A file whose newest trailer names `/Encrypt`
 has its wrong entries corrected, unless the scan meets a cross-reference stream, an object
-stream or an object number above `maxObjects`. A file encrypted for certificates that lost
-its trailer is not recognised, and its strings come back as stored.
+stream or an object number above `maxObjects`. A file that lost its trailer is not recognised
+as protected when it is encrypted for certificates, or when its encryption dictionary is lost
+as well, and its strings come back as stored.
 
 ### Faults that are worked around
 

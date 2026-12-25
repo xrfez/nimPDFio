@@ -20,6 +20,11 @@
 ## instead raised 'PdfUnsupportedError'
 ## removed isEncryptionDict (repair.nim:216): trailersThatWereReadDecide failed with
 ## nothing was raised
+## removed the key, the end of the word or the end of the object in the search for a part of
+## an encryption dictionary (findHandler): unsupportedFiles failed with
+## unsupported PDF feature: encryption
+## removed nextHandler.place: growth failed with
+## strings that are not closed before endobj grow too fast
 ## removed isClosed (repair.nim:126): stringsThatAreNotClosed failed with @[(1, 9)]
 ## removed takenFromNextHeader (repair.nim:229): numberTakenFromTheNextHeader failed with
 ## @[(1, 9), (2, 127), (67, 135)] instead of @[(1, 9), (2, 127), (3, 62), (4, 85), (67, 135)]
@@ -310,9 +315,19 @@ block unsupportedFiles:
   unsupported(handler & trailer("<</Root 1 0 R>>"), "encryption")
   unsupported(one & obj(2, "<</Filter/Standard/O(o)/U(u)>>"), "encryption")
   let pubsec = "<</Filter/Adobe.PubSec/V 1/SubFilter/adbe.pkcs7.s4>>"
-  unsupported(
-    one & obj(2, pubsec) & trailer("<</Root 1 0 R/Encrypt 2 0 R>>"), "encryption"
-  )
+  # The trailer leads to its dictionary, so the table is rebuilt, whatever protects the file.
+  for lock in [pubsec, "<</Filter/Standard/V 1/R 2/O(o)/U(u)/P -4>>"]:
+    let pdf = one & obj(2, lock) & trailer("<</Root 1 0 R/Encrypt 2 0 R>>")
+    doAssert rebuildXref(pdf).trailer["Encrypt"] == toPdf(PdfRef(num: 2))
+  # A part of the dictionary tells as well, but no other name and no other key.
+  let broken = one & "2 0 obj\n<</V 1/Filter\n /Standard"
+  for ending in ["", "/O(o", "/O(o)endobj\n", " " & obj(3, "(three)")]:
+    unsupported(broken & ending, "encryption")
+  for body in ["<</Filter/Standards", "<</S/Standard", "<</Standard"]:
+    doAssert rebuildXref(one & "2 0 obj\n" & body).entries.len == 2, body
+  # Nor do they count behind the end of the damaged object, here in the data of a stream.
+  let behind = obj(3, stream("<</Filter/Standard/O(o)/U(u)>>"))
+  doAssert rebuildXref(one & obj(2, "<</V") & behind).entries.len == 3
   # Any other dictionary is none of the standard handler, nor are those words in data.
   for body in [
     "<</Filter/Standard/R 4>>",

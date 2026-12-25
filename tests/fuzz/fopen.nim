@@ -98,6 +98,16 @@ proc protectedSeed(): string =
   result =
     streamTable(result, rows, "/Index[2 1 6 1]" & id & "/Encrypt" & known.encrypt)
 
+proc lostTableSeed(): string =
+  ## A file that opens with the empty password and has an update, both with a classic
+  ## trailer. The last startxref leads past its end, so only a scan finds the lock.
+  let known = sample("rc128empty")
+  let trailer = "trailer\n<</Root 1 0 R/Encrypt 9 0 R/ID[<" & FileId.toHex & ">]>>\n"
+  result = "%PDF-1.5\n1 0 obj\n<</Type/Catalog>>\nendobj\n9 0 obj\n"
+  result.add known.encrypt & "\nendobj\n" & trailer
+  result.add "2 0 obj\n<</Title<" & known.title.toHex & ">>>\nendobj\n"
+  result.add "xref\n0 0\n" & trailer & "startxref\n99999\n%%EOF\n"
+
 proc pageSeed(): string =
   var d = initPdfDocument("Title")
   d.addPage(PageSize(width: 10, height: 20), "0 0 m")
@@ -106,7 +116,7 @@ proc pageSeed(): string =
 
 proc openSeeds*(): seq[string] =
   ## Small files made by the writer, two with tables that are streams, one with an object
-  ## stream, one with a damaged table, and one that is protected.
+  ## stream, one with a damaged table, and two that are protected, one with a lost table.
   @[
     objectsSeed(),
     updatedSeed(),
@@ -116,6 +126,7 @@ proc openSeeds*(): seq[string] =
     objectStreamSeed(),
     brokenTableSeed(),
     protectedSeed(),
+    lostTableSeed(),
   ]
 
 proc tryOpen(data: string, options: PdfLimits): Option[PdfReader] {.raises: [].} =

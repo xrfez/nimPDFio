@@ -150,6 +150,20 @@ const Samples* = [
     page: hex"6c4f54a5ae03bcc613d0d92a75ecd95bee9220cd53",
   ),
   Sample(
+    name: "aes128empty",
+    # '' owner 128 --use-aes=y
+    encrypt: """<<
+        /CF << /StdCF << /AuthEvent /DocOpen /CFM /AESV2 /Length 16 >> >>
+        /Filter /Standard /Length 128
+        /O <566fa873ee33c797cd3b904fdadf814afa34df9a38f6ed41b984e2c6da2aa6f5>
+        /P -4 /R 4
+        /StmF /StdCF /StrF /StdCF
+        /U <e21cc3d13b0faa9934db7d20f11e333e0122456a91bae5134273a6db134c87c4> /V 4 >>""",
+    title: hex"0e1c2a38465462707e8c9aa8b6c4d2e0d9df099229dbc0d71a3eb2fea1457f91",
+    page:
+      hex"0e1c2a38465462707e8c9aa8b6c4d2e056d3ad04fb29c9de2c76d1cf9e7f01925de057c7c63c23531e5e2145997a1841",
+  ),
+  Sample(
     name: "aes256empty",
     # '' owner 256
     encrypt: """<<
