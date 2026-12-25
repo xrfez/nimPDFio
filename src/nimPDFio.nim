@@ -20,5 +20,5 @@ export fontface except characterOf, glyphs, parsed, rankedGlyphs
 export image.ImageHandle
 export layer.LayerHandle
 export limits except limitError, syntaxError
-export reader except addNote, isProtected, keepSpace, memoryBytes, spaces
+export reader except addNote, countImage, isProtected, keepSpace, memoryBytes, spaces
 export catalog, filters, info, layers, mapposition, mapread, pages, targets

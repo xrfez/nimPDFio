@@ -1,0 +1,499 @@
+## Checks the way from an image of a file to halved cells. Before the module existed, importing
+## it failed.
+##
+## The cells are held against `decodeImage` of the whole image, whose own test has the colours,
+## and means worked out slowly.
+##
+## Guards, each removed alone, and the block that then failed. The whole rows, what is told of
+## missing ones: `rowsOfData`; of damage: `jpegsCutAndDamaged`; a size below 1: `sizes`; the
+## range of the bits, whole numbers of 32 bits, the word on bits: `bits`; the missing colour
+## space, the ink None, the word on tints: `noColourToGoBy`; the word on a space:
+## `coloursBitsAndHalvings`; an entry and a word on `/Decode`: `decodes`; the four entries, the
+## table and each word on a palette, its bytes: `palettes`; a stencil, the size, the components
+## and the missing space of a JPEG: `jpegs`; the limits on samples, cells and rows, four inks
+## in a row, the count of a JPEG: `limitsOfOneImage`; the count of unpacked data:
+## `countedOnce`, as for the check before unpacking ("unpacked past the limit"), counting
+## again, an image read before the limit, and one refused at it; the other filters:
+## `packedOtherwise`; the word on masks: `masks`; no stream: `noStream`.
+
+import std/[assertions, options, os, random, sequtils, strutils]
+import nimDeflate/deflate
+import nimPDFio/[limits, objects, reader]
+import nimPDFio/doc/pages
+import nimPDFio/draw/[interpret, list, readimage]
+import nimPDFio/images/[dct, raw]
+import nimPDFio/paint/[color, images]
+from ./fuzz/fdocpages import fileOf
+from ./fuzz/fdrawpage import limited, pageFile
+from ./fuzz/freadimage import checkImage, imageSeeds, slowMeans, streamObject
+
+const
+  Jpegs = currentSourcePath().parentDir / "data" / "jpeg"
+  Gray8 = "/ColorSpace/DeviceGray/BitsPerComponent 8"
+  Rgb8 = "/ColorSpace/DeviceRGB/BitsPerComponent 8"
+  Image = PdfRef(num: 2) ## Where `imageFile` puts it.
+
+func bytes(text: string): seq[byte] =
+  @(text.toOpenArrayByte(0, text.high))
+
+func text(data: openArray[byte]): string =
+  substr(data.toOpenArrayChar(0, data.high))
+
+func imageFile(entries, data: string, more: openArray[string] = []): string =
+  ## A file with the image as object 2 and `more` from object 3 on.
+  fileOf(@["<</Type/Catalog>>", streamObject(entries, data)] & @more)
+
+proc read(
+    entries, data: string,
+    width, height: int,
+    halvings = 0,
+    more: openArray[string] = [],
+    isStencil = false,
+    limits = PdfLimits(),
+): ReducedImage =
+  var r = openPdf(imageFile(entries, data, more), limits)
+  let image = DrawImage(
+    id: Image, width: int32(width), height: int32(height), isStencil: isStencil
+  )
+  result = r.readImage(image, halvings)
+
+template leftOut(E: typedesc, words: string, body: untyped) =
+  ## Checks that `body` raises exactly this error, with these words in its message.
+  block:
+    var said = "nothing"
+    try:
+      discard body
+    except PdfError as error:
+      said = $error.name & ": " & error.msg
+    doAssert said.startsWith($E & ": ") and words in said, said
+
+func noise(count: int): string =
+  var random = initRand(11)
+  result = newString(count)
+  for value in result.mitems:
+    value = char(random.rand(255))
+
+block fromTheList:
+  const Entries = "/Subtype/Image/Width 2/Height 2" & Rgb8 & "/Filter/FlateDecode"
+  let packed = deflate(bytes("\x00\x10\x20\x02\x10\x20\x04\x10\x20\x06\x10\x20")).text
+  var r = openPdf(
+    pageFile(
+      ["9 0 0 9 0 0 cm /Im0 Do"],
+      "<</XObject<</Im0 8 0 R>>>>",
+      [streamObject(Entries, packed)],
+    )
+  )
+  let page = r.drawList(r.page(r.readPages, 0))
+  let image = r.readImage(page.list.sources[0], 1)
+  doAssert image.colour ==
+    Plane(
+      width: 1,
+      height: 1,
+      channels: 3,
+      halvings: 1,
+      fullWidth: 2,
+      fullHeight: 2,
+      bytes: @[byte 3, 16, 32],
+    )
+  doAssert image.rows == 2 and image.faults == {} and image.alpha == Plane()
+  doAssert r.notes.len == 0
+
+block coloursBitsAndHalvings:
+  # More pixels than are converted at a time, so that the bands have to join.
+  const (Width, Height) = (301, 230)
+  let tint =
+    "[/Separation/Spot/DeviceRGB<</FunctionType 2/Domain[0 1]/N 1/C0[1 1 1]/C1[1 0 0]>>]"
+  for (name, space, faults) in [
+    ("/DeviceGray", DeviceGray, {}),
+    ("/DeviceRGB", DeviceRgb, {}),
+    ("/DeviceCMYK", DeviceCmyk, {}),
+    ("[/CalGray<</WhitePoint[1 1 1]/Gamma 2>>]", initCalGray([1.0, 1, 1], 2), {}),
+    ("[/CalRGB<</WhitePoint[1 1 1]>>]", initCalRgb([1.0, 1, 1]), {}),
+    ("[/Lab<</WhitePoint[.9 1 .8]>>]", initLab([0.9, 1, 0.8]), {}),
+    ("[/ICCBased 3 0 R]", DeviceRgb, {ifColourSpace}),
+    ("4 0 R", DeviceGray, {}),
+    (
+      "[/Indexed/DeviceRGB 2<102030405060708090>]",
+      initIndexed(DeviceRgb, 2, [byte 16, 32, 48, 64, 80, 96, 112, 128, 144]),
+      {},
+    ),
+  ]:
+    for bits in [1, 2, 3, 4, 8, 16]:
+      let
+        rowBytes = (Width * space.componentCount * bits + 7) div 8
+        samples = noise(rowBytes * Height)
+        whole = decodeImage(
+          RawImage(
+            width: Width,
+            height: Height,
+            components: space.componentCount,
+            bitsPerComponent: bits,
+            samples: samples,
+            decodedRows: Height,
+          ),
+          space,
+          [],
+          [],
+          high(int),
+        )
+      for halvings in [0, 3]:
+        let
+          entries = "/ColorSpace " & name & "/BitsPerComponent " & $bits
+          image = read(
+            entries,
+            samples,
+            Width,
+            Height,
+            halvings,
+            [streamObject("/N 3", ""), "/DeviceGray"],
+          )
+          wanted =
+            if halvings == 0:
+              whole.pixels
+            else:
+              whole.pixels.slowMeans(Width, whole.channels, halvings)
+        doAssert image.colour.bytes == wanted, name & " of " & $bits & " bits"
+        doAssert image.colour.channels == whole.channels
+        doAssert image.faults == faults, name & ": " & $image.faults
+  let spot = read("/BitsPerComponent 8/ColorSpace" & tint, "\x00\xFF\x33", 3, 1)
+  doAssert spot.colour.bytes == @[byte 255, 255, 255, 255, 0, 0, 255, 204, 204]
+
+block palettes:
+  const Three = "[/Indexed/DeviceGray 2 "
+  # Index 3 and 255 lie past the table and take its last colour.
+  for table in ["<0A141E>]", "3 0 R]"]:
+    let image = read(
+      "/BitsPerComponent 8/ColorSpace" & Three & table,
+      "\x00\x01\x02\x03\xFF",
+      5,
+      1,
+      more = [streamObject("", "\x0A\x14\x1E")],
+    )
+    doAssert image.colour.bytes ==
+      @[byte 10, 10, 10, 20, 20, 20, 30, 30, 30, 30, 30, 30, 30, 30, 30]
+    doAssert image.faults == {}
+  for spec in [
+    "[/Indexed/DeviceGray/None<0A141E>]", # No highest index.
+    "[/Indexed/DeviceGray 9<0A141E>]", # A table that ends early.
+    "[/I/DeviceGray 2<0A141E>]",
+    "[/Indexed/G 2<0A141E>]",
+  ]:
+    let image = read("/BitsPerComponent 8/ColorSpace" & spec, "\x02\x01", 2, 1)
+    doAssert image.colour.bytes == @[byte 30, 30, 30, 20, 20, 20], spec
+    doAssert image.faults == {ifColourSpace}, spec
+  leftOut PdfSyntaxError, "fewer than four entries":
+    read("/BitsPerComponent 8/ColorSpace[/Indexed/DeviceGray 2]", "\x00", 1, 1)
+  leftOut PdfSyntaxError, "without a table":
+    read("/BitsPerComponent 8/ColorSpace[/Indexed/DeviceGray 2 null]", "\x00", 1, 1)
+  limited("maxColourBytes"):
+    discard read(
+      "/BitsPerComponent 8/ColorSpace" & Three & "3 0 R]",
+      "\x00",
+      1,
+      1,
+      more = [streamObject("", newString(2000))],
+      limits = PdfLimits(maxColourBytes: 1000),
+    )
+
+block rowsOfData:
+  for (data, rows, faults) in [
+    ("\x01\x02\x03\x04\x05\x06\x07\x08", 4, {}),
+    ("\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0A\x0B", 4, {}), # Too much.
+    ("\x01\x02\x03\x04\x05\x06", 3, {ifSamples}),
+    ("\x01\x02\x03\x04\x05", 2, {ifSamples}), # Half a row counts as none.
+  ]:
+    let image = read(Gray8, data, 2, 4)
+    doAssert image.rows == rows and image.colour.fullHeight == 4
+    doAssert image.colour.height == rows, "rows without data were made up"
+    doAssert image.colour.bytes == bytes(data[0 ..< 2 * rows])
+    doAssert image.faults == faults
+  # The mean of the rows that are there, without white from below.
+  let halved = read(Gray8, "\x01\x03\x05\x07\x0A\x0C", 2, 4, 1)
+  doAssert halved.colour.bytes == @[byte 4, 11] and halved.colour.height == 2
+  for data in ["", "\x01"]:
+    leftOut PdfSyntaxError, "no whole row":
+      read(Gray8, data, 2, 4)
+
+block cutFlate:
+  let
+    samples = noise(100 * 80)
+    packed = deflate(bytes(samples)).text
+  var r =
+    openPdf(imageFile(Gray8 & "/Filter/FlateDecode", packed[0 ..< packed.len div 2]))
+  let image = r.readImage(DrawImage(id: Image, width: 100, height: 80), 0)
+  doAssert image.rows in 30 .. 40 and image.faults == {ifSamples}
+  doAssert image.colour.bytes == bytes(samples[0 ..< 100 * image.rows])
+  doAssert r.notes == @[PdfNote(what: nkDataCut, num: 2)]
+
+block sizes:
+  for halvings in [0, 1, 8, 1000]:
+    let dot = read(Gray8, "\x07", 1, 1, halvings).colour
+    doAssert dot.bytes == @[byte 7] and dot.halvings == 0
+  let line = read(Gray8, noise(4000), 1, 4000, 8).colour
+  doAssert (line.width, line.height, line.halvings) == (1, 16, 8)
+  doAssert line.bytes == bytes(noise(4000)).slowMeans(1, 1, 8)
+  doAssert read(Gray8, noise(1000), 100, 10, 20).colour.halvings == 7
+  for (width, height) in [(0, 5), (5, 0), (-1, 5)]:
+    leftOut PdfSyntaxError, "size of " & $width & " x " & $height:
+      read(Gray8, "\x00\x00\x00\x00\x00", width, height)
+
+block farTooLarge:
+  # Some 100 bytes that say to be 2.7 GB. A row takes 90,000, so that what is there is one.
+  let packed = deflate(newSeq[byte](95_000)).text
+  doAssert packed.len < 150
+  let before = getMaxMem()
+  let image = read(Rgb8 & "/Filter/FlateDecode", packed, 30_000, 30_000)
+  doAssert image.rows == 1 and image.colour.bytes.len == 90_000
+  doAssert image.colour.fullHeight == 30_000 and image.faults == {ifSamples}
+  doAssert getMaxMem() - before < 16 * 1024 * 1024, "memory for rows that are not there"
+  # A JPEG of a few bytes that says the same.
+  var jpeg = readFile(Jpegs / "enc_grey_h2v2_20x20.jpg")
+  let frame = jpeg.find("\xFF\xC0")
+  for at in [frame + 5, frame + 7]:
+    jpeg[at] = char(9_000 shr 8)
+    jpeg[at + 1] = char(9_000 and 255)
+  leftOut PdfError, "9000 x 9000 pixels in":
+    read("/Filter/DCTDecode", jpeg, 9_000, 9_000)
+  doAssert getMaxMem() - before < 16 * 1024 * 1024,
+    "memory for a JPEG that is not there"
+
+block bits:
+  for entry in [
+    "", "/BitsPerComponent null", "/BitsPerComponent/Eight", "/BitsPerComponent 7.5",
+    "/BitsPerComponent 99999999999999999999999",
+  ]:
+    let image = read("/ColorSpace/DeviceGray" & entry, "\x01\x02", 2, 1)
+    doAssert image.colour.bytes == @[byte 1, 2] and image.faults == {ifBits}, entry
+  for wrong in ["0", "17", "-8", "2147483647"]:
+    leftOut PdfSyntaxError, wrong & " bits a component":
+      read("/ColorSpace/DeviceGray/BitsPerComponent " & wrong, "\x01\x02", 2, 1)
+
+block decodes:
+  for (decode, first, faults) in [
+    ("[1 0]", 254, {}),
+    ("[1 0 9 9 9]", 254, {}),
+    ("[0 .5]", 0, {}),
+    ("null", 1, {}),
+    ("[1]", 1, {ifDecode}),
+    ("[]", 1, {ifDecode}),
+    ("[1/x]", 1, {ifDecode}),
+    ("7", 1, {ifDecode}),
+  ]:
+    let image = read(Gray8 & "/Decode " & decode, "\x01\xFF", 2, 1)
+    doAssert image.colour.bytes[0] == byte(first), decode & ": " & $image.colour.bytes
+    doAssert image.faults == faults, decode
+
+block noColourToGoBy:
+  leftOut PdfSyntaxError, "no colour space":
+    read("/BitsPerComponent 8", "\x00", 1, 1)
+  leftOut PdfSyntaxError, "no colour space":
+    read("/BitsPerComponent 8/ColorSpace 9 0 R", "\x00", 1, 1)
+  leftOut PdfSyntaxError, "PDF has no colour space /CS0":
+    read("/BitsPerComponent 8/ColorSpace/CS0", "\x00", 1, 1)
+  leftOut PdfUnsupportedError, "DeviceN":
+    read("/BitsPerComponent 8/ColorSpace[/DeviceN[/A]/DeviceRGB<<>>]", "\x00", 1, 1)
+  leftOut PdfSyntaxError, "None":
+    read(
+      "/BitsPerComponent 8/ColorSpace[/Separation/None/DeviceGray<<>>]", "\x00", 1, 1
+    )
+  # A calculator that has no colour for the tints above a half.
+  let program = streamObject(
+    "/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1]",
+    "{0.5 gt {1 1 add copy 1} {1 0 1} ifelse}",
+  )
+  let image = read(
+    "/BitsPerComponent 8/ColorSpace[/Separation/S/DeviceRGB 3 0 R]",
+    "\x00\xFF",
+    2,
+    1,
+    more = [program],
+  )
+  doAssert image.colour.bytes == @[byte 255, 0, 255, 0, 0, 0]
+  doAssert image.faults == {ifColours}
+
+block jpegs:
+  proc jpeg(name, entries: string, width, height: int, halvings = 0): ReducedImage =
+    read(
+      entries & "/Filter/DCTDecode",
+      readFile(Jpegs / name & ".jpg"),
+      width,
+      height,
+      halvings,
+    )
+
+  let gray = bytes(readFile(Jpegs / "grey_64x48_rst3.stored"))
+  let colour = bytes(readFile(Jpegs / "progressive_64x48.rgb"))
+  for halvings in [0, 2]:
+    let image = jpeg("progressive_64x48", Rgb8, 64, 48, halvings)
+    doAssert image.colour.bytes == colour.slowMeans(64, 3, halvings)
+    doAssert image.faults == {} and image.rows == 48
+  # Its own size, colours and depth, whatever the dictionary says or lacks.
+  let own = jpeg("grey_64x48_rst3", "", 0, 0)
+  doAssert own.colour.bytes == gray and own.colour.fullWidth == 64
+  doAssert own.faults == {ifSize, ifOwnColours}
+  doAssert jpeg("grey_64x48_rst3", Gray8, 64, 47).faults == {ifSize}
+  doAssert jpeg("grey_64x48_rst3", Gray8, 63, 48).faults == {ifSize}
+  doAssert jpeg("grey_64x48_rst3", "/ColorSpace/DeviceGray/BitsPerComponent 1", 64, 48).colour.bytes ==
+    gray
+  let unfit = jpeg("progressive_64x48", Gray8, 64, 48)
+  doAssert unfit.colour.bytes == colour and unfit.faults == {ifOwnColours}
+  let inks =
+    jpegDecode(bytes(readFile(Jpegs / "cmyk_32x24_q90.jpg")), none(int), 1 shl 20)
+  const Inverted = [1.0, 0, 1, 0, 1, 0, 1, 0]
+  for entries in ["", "/ColorSpace/DeviceCMYK"]:
+    let image = jpeg("cmyk_32x24_q90", entries & "/Decode[1 0 1 0 1 0 1 0]", 32, 24)
+    doAssert image.colour.bytes ==
+      decodeImage(inks, DeviceCmyk, Inverted, [], 1 shl 20).pixels
+  # The stream's parameters say that the three components are red, green and blue.
+  doAssert jpeg("enc_prog_420_7x3", Rgb8 & "/DecodeParms<</ColorTransform 0>>", 7, 3).colour.bytes ==
+    bytes(readFile(Jpegs / "enc_prog_420_7x3.stored"))
+  leftOut PdfSyntaxError, "a stencil of JPEG data":
+    read(
+      "/Filter/DCTDecode",
+      readFile(Jpegs / "grey_64x48_rst3.jpg"),
+      64,
+      48,
+      isStencil = true,
+    )
+  leftOut PdfError, "JPEG: ":
+    read("/Filter/DCTDecode", "no JPEG", 1, 1)
+
+block jpegsCutAndDamaged:
+  let
+    whole = readFile(Jpegs / "grey_64x48_rst3.jpg")
+    scan = whole.find("\xFF\xDA")
+    entries = Gray8 & "/Filter/DCTDecode"
+  let cut = read(entries, whole[0 ..< scan + (whole.len - scan) div 2], 64, 48)
+  doAssert cut.rows in 8 .. 40 and cut.faults == {ifSamples}
+  doAssert cut.colour.bytes.len == 64 * cut.rows and cut.colour.fullHeight == 48
+  # A restart marker out of order leaves the last rows, so that only the status tells of it.
+  var broken = whole
+  broken[whole.find("\xFF\xD3", scan) + 1] = '\xD5'
+  let damaged = read(entries, broken, 64, 48)
+  doAssert damaged.rows == 48 and damaged.faults == {ifSamples}
+  leftOut PdfSyntaxError, "no whole row":
+    read(entries, whole[0 ..< scan + 10], 64, 48)
+
+block packedOtherwise:
+  for (filter, feature) in [
+    ("/JPXDecode", "JPXDecode"),
+    ("/CCITTFaxDecode", "CCITTFaxDecode"),
+    ("/JBIG2Decode", "JBIG2Decode"),
+    ("/LZWDecode", "LZWDecode"),
+  ]:
+    var name = ""
+    try:
+      discard read("/Filter" & filter, "\x00", 1, 1)
+    except PdfUnsupportedError as error:
+      name = error.feature
+    doAssert name == feature
+
+block masks:
+  for entry in ["/SMask 3 0 R", "/SMask 9 0 R", "/Mask 3 0 R", "/Mask[1 1]"]:
+    let image = read(Gray8 & entry, "\x01", 1, 1, more = [streamObject(Gray8, "\x00")])
+    doAssert image.colour.bytes == @[byte 1] and image.alpha == Plane(), entry
+    doAssert image.faults == {ifMask}, entry
+  doAssert read(Gray8 & "/SMask null", "\x01", 1, 1).faults == {}
+
+block stencils:
+  # 0 paints. Ten columns, so that the rest of the second byte is padding.
+  for (decode, painted) in [("", 0'u8), ("/Decode[0 1]", 0), ("/Decode[1 0]", 255)]:
+    let entries = "/BitsPerComponent 8" & decode # The depth is that of a stencil.
+    let image = read(entries, "\xFF\x00\x0F\xFF", 10, 2, isStencil = true)
+    let open = 255'u8 - painted
+    var wanted =
+      repeat(painted, 8) & repeat(open, 2) & repeat(open, 4) & repeat(painted, 6)
+    doAssert image.alpha.bytes == wanted, decode
+    doAssert image.colour == Plane() and image.faults == {}
+  let half = read("", "\x40\x80", 2, 2, 1, isStencil = true)
+  doAssert half.alpha.bytes == @[byte 128] and half.alpha.channels == 1
+
+block countedOnce:
+  const Limits = PdfLimits(maxImageBytes: 150)
+  let
+    gray = streamObject(Gray8, noise(100))
+    # Unpacking it leaves a note.
+    cut = streamObject(
+      Gray8 & "/Filter/FlateDecode", deflate(bytes(noise(50))).text[0 .. 40]
+    )
+  var r = openPdf(fileOf(["<</Type/Catalog>>", gray, gray, cut]), Limits)
+  proc ask(num: int, side = 10): ReducedImage =
+    r.readImage(
+      DrawImage(id: PdfRef(num: int32(num)), width: int32(side), height: int32(side)), 0
+    )
+
+  for _ in 1 .. 5:
+    doAssert ask(2).rows == 10
+  for _ in 1 .. 2:
+    limited("maxImageBytes"):
+      discard ask(3)
+  # From then on nothing new is unpacked, but what was read before still is.
+  limited("maxImageBytes"):
+    discard ask(4, 1)
+  doAssert r.notes.len == 0, "unpacked past the limit"
+  doAssert ask(2).rows == 10
+
+block countedBeforeItFails:
+  # What cannot be shown was unpacked all the same.
+  let useless = streamObject("/BitsPerComponent 8", noise(100))
+  var r = openPdf(
+    fileOf(["<</Type/Catalog>>", useless, useless]), PdfLimits(maxImageBytes: 150)
+  )
+  leftOut PdfSyntaxError, "no colour space":
+    r.readImage(DrawImage(id: Image, width: 10, height: 10), 0)
+  limited("maxImageBytes"):
+    discard r.readImage(DrawImage(id: PdfRef(num: 3), width: 10, height: 10), 0)
+
+block limitsOfOneImage:
+  # A JPEG counts what it unpacks to, not its packed data.
+  let jpeg = readFile(Jpegs / "progressive_64x48.jpg")
+  const Entries = Rgb8 & "/Filter/DCTDecode"
+  doAssert jpeg.len < 64 * 48 * 3 - 1
+  limited("maxImageBytes"):
+    discard
+      read(Entries, jpeg, 64, 48, limits = PdfLimits(maxImageBytes: 64 * 48 * 3 - 1))
+  discard read(Entries, jpeg, 64, 48, limits = PdfLimits(maxImageBytes: 64 * 48 * 3))
+  limited("maxDecodedStreamBytes"):
+    discard read(
+      Entries,
+      jpeg,
+      64,
+      48,
+      8,
+      limits = PdfLimits(maxDecodedStreamBytes: 64 * 48 * 3 - 1),
+    )
+  # 1,000 bytes of samples become 24,000 of colours, unless they are halved.
+  const Two = "/BitsPerComponent 1/ColorSpace[/Indexed/DeviceRGB 1<000000FFFFFF>]"
+  const Small = PdfLimits(maxDecodedStreamBytes: 23_999)
+  limited("maxDecodedStreamBytes"):
+    discard read(Two, noise(1000), 80, 100, limits = Small)
+  doAssert read(Two, noise(1000), 80, 100, 1, limits = Small).rows == 100
+  # One row of them, halved or not.
+  limited("maxPredictorRowBytes"):
+    discard read(
+      Two, noise(1000), 8000, 1, 8, limits = PdfLimits(maxPredictorRowBytes: 23_999)
+    )
+  # Four inks take more room than three colours.
+  limited("maxPredictorRowBytes"):
+    discard read(
+      "/ColorSpace/DeviceCMYK/BitsPerComponent 8",
+      noise(400),
+      100,
+      1,
+      limits = PdfLimits(maxPredictorRowBytes: 399),
+    )
+
+block noStream:
+  var r = openPdf(imageFile("", "", ["7"]))
+  for num in [1, 3, 9]:
+    leftOut PdfSyntaxError, "object " & $num & " is no stream":
+      r.readImage(DrawImage(id: PdfRef(num: int32(num)), width: 1, height: 1), 0)
+
+block seeds:
+  # The inputs that the fuzzer starts from, and each cut and changed a little.
+  for seed in imageSeeds():
+    for i in 0 .. seed.high:
+      checkImage(bytes(seed[0 .. i]))
+      var changed = bytes(seed)
+      changed[i] = changed[i] xor 0x11
+      checkImage(changed)
