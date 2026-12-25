@@ -174,6 +174,8 @@ The message is what the compiler or the library says. "Nothing" means that it ru
 | `var other = r` | `'=copy' is not available for type <PdfReader>; requires a copy because it's not the last read of 'r'` | `var other = move(r)`, or pass `r` on as `var`. |
 | `r.trailer["Root"].dictVal` | `field 'dictVal' is not accessible for type 'PdfObject' using 'kind = pkRef'` | `r.catalog.dict` finds the catalog even if `/Root` is missing. A PDF value may be a reference. |
 | `writeFile("a.pdf", doc.take())` before `doc.finish()` | Nothing. Viewers call the file damaged. | `finish` first. `take` gives each byte once: when you call it more than once, write all the pieces in order. |
+| `fonts.ask = proc(wish: FontWish): Option[StandIn] = some(initStandIn(readFile(path)))` | `.raise effects differ` | Put `try` around it and `except IOError`: [`ask`](guide/draw-a-page.md#fonts-that-the-file-lacks) may raise `PdfError` alone. |
+| The same with a font from a global variable | `Pragma mismatch: got '{..}', but expected '{.gcsafe.}'.` | Set `ask` in a proc that gets the font as a parameter. |
 | `c.text(72, 72, ...)` for a line at the top | Nothing. It is at the bottom. | `c.text(72, height - 72, ...)`: y counts from the bottom edge, upwards. |
 | `c.text(72, 700, sfHelvetica, 12, "n ≤ 10")` | `Helvetica cannot encode U+2264` | Another text, or a font file: [write text in a TrueType font](guide/write-text-in-a-font.md). `U+000A` is a line end: call `text` once for each line. |
 | `c.image(photo, 72, 72, 4000, 3000)` for 4000 by 3000 pixels | Nothing. The page shows only its lower left corner. | `c.image(photo, 72, 72, 400, 300)`: the size is in points, 72 to an inch. |

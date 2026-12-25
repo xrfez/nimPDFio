@@ -20,10 +20,11 @@
 ## nothingMissing: that a sound blank does not ask
 ## askedForItsName: that draw/interpret.nim exports what `StandIns` and `StandIn` are asked
 ##   with (without it this file did not compile), and nothing about glyph shapes
+## asksForTheMissing: that a refused font is listed when there is `ask` alone
 ## byHand: that `setStandIn` refuses a font that was not added, and a count below 0
 ## formTwice: that a code of a font has one shape however often a form shows it
 
-import std/[assertions, sequtils, strformat, strutils]
+import std/[assertions, options, sequtils, strformat, strutils]
 import nimPDFio/[geometry, limits, objects, reader]
 import nimPDFio/doc/pages
 import nimPDFio/draw/[build, interpret, list]
@@ -375,6 +376,35 @@ block askedForItsName:
   doAssert Fonts.len == 1 and Fonts[0].name == "Handy" and Fonts[0].styles == {}
   # What a drawing program does not need stays with the font modules.
   doAssert not declared(interpret.GlyphOutline) and not declared(interpret.outline)
+
+proc questionsFor(
+    font, content: string, program = ""
+): tuple[count: int, listed: bool] =
+  ## How often a page asks for its font F, and whether the list has a font.
+  type Counter = ref object
+    count: int
+
+  let counter = Counter()
+  var asked = StandIns()
+  asked.ask = proc(wish: FontWish): Option[StandIn] =
+    inc counter.count
+    result = none(StandIn)
+  let d = draw(font, At & content & " ET", asked, program)
+  result = (counter.count, d.list.fonts.len > 0)
+
+block asksForTheMissing:
+  const Font = "/FontFile2 8 0 R"
+  doAssert questionsFor(simple(), "(AB) Tj (BA) Tj") == (1, true)
+  doAssert questionsFor(simple(), "3 Tr (A) Tj") == (1, true)
+  doAssert questionsFor(simple(), "() Tj") == (0, false)
+  doAssert questionsFor(simple(Font), "(ABC A) Tj", Own) == (0, true)
+  # Of a cut program only B is gone.
+  doAssert questionsFor(simple(Font), "(ACA) Tj", CutOwn) == (0, true)
+  doAssert questionsFor(simple(Font), "(ABB) Tj", CutOwn) == (1, true)
+  doAssert questionsFor(simple(Font), "(AB) Tj", "no font") == (1, true)
+  doAssert questionsFor(Type3, "(A) Tj") == (0, true)
+  # No font could give letters to one whose encoding is not read.
+  doAssert questionsFor(Refused, "(A) Tj") == (0, true)
 
 block byHand:
   var b = initDrawBuilder(Box(x1: 1, y1: 1))

@@ -107,6 +107,14 @@ func wishedStyles*(name: string, flags: int, weight: float64): set[FaceStyle] =
     if weight >= BoldWeight:
       result.incl fsBold
 
+func wish*(font: PdfFont): FontWish =
+  ## Describes a font that is missing, for `ask` of `StandIns`.
+  FontWish(
+    name: font.name.withoutMark,
+    standard: findStd14Font(font.name),
+    styles: wishedStyles(font.name, font.flags, font.fontWeight),
+  )
+
 func lettersFor(face: StandIn, font: PdfFont): int =
   ## For how many of the one-byte codes of a font the face has a letter.
   for value in 0'u32 .. 255'u32:
@@ -119,9 +127,8 @@ func faceFor*(fonts: StandIns, font: PdfFont): int =
   ## ZapfDingbats, whose characters not every font has, one with more of their letters comes
   ## before all that. `fonts` must hold at least one.
   let
-    wished = wishedStyles(font.name, font.flags, font.fontWeight)
-    standard = findStd14Font(font.name)
-    isPictorial = standard in [some(Symbol), some(ZapfDingbats)]
+    wish = font.wish
+    isPictorial = wish.standard in [some(Symbol), some(ZapfDingbats)]
   var best = (letters: -1, wished: 0, others: 0)
   for i in 0 ..< fonts.len:
     let
@@ -132,8 +139,8 @@ func faceFor*(fonts: StandIns, font: PdfFont): int =
             fonts[i].lettersFor(font)
           else:
             0,
-        wished: card(styles * wished),
-        others: -card(styles - wished),
+        wished: card(styles * wish.styles),
+        others: -card(styles - wish.styles),
       )
     if rank > best:
       best = rank

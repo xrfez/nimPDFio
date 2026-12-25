@@ -10,9 +10,19 @@
 ## choice: that more of the wished styles win, then fewer others, then the first
 ## pictorial: that Symbol and ZapfDingbats get the font with their letters
 ## chosenForEach: that each missing font gets its own choice, which the list names
-
-import std/[assertions, sequtils, strformat, strutils]
-import nimPDFio/[objects, reader]
+##
+## Of the program that is asked for a font (before `ask`, this file did not compile):
+##
+## whatIsAsked: that the mark of a subset is taken off the name, and that the names of
+##   `Std14Font` come with draw/interpret.nim (without them this file did not compile)
+## askedOnce: that the answer is kept for the other codes of a font
+## answers: that none leads to the set, that a page without a set goes on without a font,
+##   that this is kept too, and that the fonts given are told from those of the set
+## thousandFonts: that equal answers are kept once
+## whatItRaises: that `drawList` turns the `ValueError` of its builder into a `PdfError`,
+##   and that `ask` can raise nothing else (without either this file did not compile)
+import std/[assertions, options, os, sequtils, strformat, strutils, tempfiles]
+import nimPDFio/[limits, objects, reader]
 import nimPDFio/doc/pages
 import nimPDFio/draw/[interpret, list]
 import nimPDFio/text/[font, fontwish]
@@ -246,3 +256,234 @@ block chosenForEach:
   doAssert got.len == 1000
   for i, name in got:
     doAssert name == ["Sans", "Bold", "Serif", "Mono"][i mod 4], $i & " " & name
+
+# A program that is asked
+
+type
+  Questions = ref object
+    wishes: seq[FontWish]
+
+  NoFontError = object of PdfError
+
+proc asking(
+    questions: Questions, answers: seq[(string, StandIn)] = @[], faces = StandIns()
+): StandIns =
+  ## Writes down each question, and answers with the font that has the wished name.
+  result = faces
+  result.ask = proc(wish: FontWish): Option[StandIn] =
+    result = none(StandIn)
+    questions.wishes.add wish
+    for (name, face) in answers:
+      if name == wish.name:
+        result = some(face)
+
+func names(questions: Questions): seq[string] =
+  questions.wishes.mapIt(it.name)
+
+proc draw(r: var PdfReader, fonts: StandIns): PageDrawing =
+  r.drawList(r.page(r.readPages, 0), fonts = fonts)
+
+block whatIsAsked:
+  let questions = Questions()
+  discard questions.asking.given(
+    [
+      simple("ABCDEF+Arial,Bold"),
+      simple("Qwertz-Italic", "/FontDescriptor<</Flags 2>>"),
+      simple("", "/FontDescriptor<</Flags 1/FontWeight 700>>"),
+      fontDict(true, "Two", "/FontDescriptor<</Flags 64>>"),
+      # One name, and another look.
+      simple("Verdana", "/FontDescriptor<</Flags 2>>"),
+      simple("Verdana", "/FontDescriptor<</Flags 64>>"),
+    ]
+  )
+  doAssert questions.wishes ==
+    @[
+      FontWish(name: "Arial,Bold", standard: some(HelveticaBold), styles: B),
+      FontWish(name: "Qwertz-Italic", styles: S + I),
+      FontWish(name: "", styles: F + B),
+      FontWish(name: "Two", styles: I),
+      FontWish(name: "Verdana", styles: S),
+      FontWish(name: "Verdana", styles: I),
+    ], $questions.wishes
+
+block askedOnce:
+  # The page has the font under two names, and a form that is drawn twice has it as well.
+  let form = "BT /H 9 Tf (AB) Tj ET"
+  var r = openPdf(
+    pageFile(
+      ["BT /F 9 Tf (A) Tj (BA) Tj /G 9 Tf (AB) Tj ET /X Do /X Do"],
+      "<</Font<</F 8 0 R/G 8 0 R/Unused 10 0 R>>/XObject<</X 9 0 R>>>>",
+      [
+        simple("Arial"),
+        "<</Subtype/Form/BBox[0 0 100 100]/Resources<</Font<</H 8 0 R>>>>/Length " &
+          &"{form.len}>>stream\n{form}\nendstream",
+        simple("Courier"),
+      ],
+    )
+  )
+  # Whatever the answer is, it holds for the page.
+  for (answers, name) in {@[("Arial", styled("Mine"))]: "Mine", @[]: ""}:
+    let questions = Questions()
+    let fonts = questions.asking(answers)
+    doAssert r.draw(fonts).list.fonts.mapIt(it.standIn) == @[name]
+    doAssert questions.names == @["Arial"], $questions.names
+    discard r.draw(fonts)
+    doAssert questions.names == @["Arial", "Arial"], "the next page asks again"
+
+block answers:
+  let
+    faces = standIns(styled("Sans"), styled("Serif", S))
+    dicts = [simple("Arial"), simple("Times-Roman"), simple("Courier")]
+    mine = @[("Arial", styled("Mine", S + B)), ("Courier", styled("Other"))]
+  # What it gives is taken, whatever its style. None leaves the font to the set, if any.
+  doAssert Questions().asking(mine, faces).given(dicts) == @["Mine", "Serif", "Other"]
+  doAssert Questions().asking(mine).given(dicts) == @["Mine", "", "Other"]
+  doAssert Questions().asking(faces = faces).given(dicts) == @["Sans", "Serif", "Sans"]
+  doAssert Questions().asking.given(dicts) == @["", "", ""]
+
+block noneChangesNothing:
+  var r = openPdf(
+    pageFile(
+      ["BT /F 9 Tf (AB) Tj /G 9 Tf (AC) Tj ET"],
+      "<</Font<</F " & simple("Arial") & "/G " & simple("Times-Bold") & ">>>>",
+    )
+  )
+  for faces in [StandIns(), standIns(styled("Sans"), styled("Serif", S))]:
+    doAssert r.draw(Questions().asking(faces = faces)) == r.draw(faces)
+
+block answerWithoutTheLetters:
+  var r = openPdf(
+    pageFile(["BT /F 9 Tf (ACD) Tj ET"], "<</Font<</F " & simple("Arial") & ">>>>")
+  )
+  let fonts = Questions().asking(@[("Arial", styled("Mine"))], standIns(styled("Sans")))
+  let font = r.draw(fonts).list.fonts[0]
+  doAssert font.standIn == "Mine" and font.unshaped == 2, $font
+
+proc largestMemory(fonts: int): int =
+  ## The memory in use, at most, while a page asks for so many fonts and gets one of 1 MB.
+  type Peak = ref object
+    questions, bytes: int
+
+  let
+    peak = Peak()
+    large = initStandIn(
+      fontFile(
+        triangleTables([(0x41, 3)]) & @[(tag: "zzzz", bytes: repeat('z', 1_000_000))]
+      )
+    )
+  var asked = StandIns()
+  asked.ask = proc(wish: FontWish): Option[StandIn] =
+    inc peak.questions
+    peak.bytes = max(peak.bytes, getOccupiedMem())
+    result = some(large)
+  let before = getOccupiedMem()
+  discard asked.given(newSeqWith(fonts, simple("Arial")))
+  doAssert peak.questions == fonts, $peak.questions
+  result = peak.bytes - before
+
+block thousandFonts:
+  # Each is asked for. The one answer is kept once, not a thousand times.
+  let bytes = largestMemory(1000)
+  doAssert bytes < 100_000_000, $bytes
+
+proc drawsOrRaisesPdfError(
+    r: var PdfReader, fonts: StandIns
+): PageDrawing {.gcsafe, raises: [PdfError].} =
+  r.draw(fonts)
+
+block whatItRaises:
+  proc refusing(name: string): StandIns =
+    result = StandIns()
+    result.ask = proc(wish: FontWish): Option[StandIn] =
+      if wish.name == name:
+        raise newException(NoFontError, "no " & name)
+      result = some(styled("Mine"))
+
+  var r = openPdf(
+    pageFile(
+      ["BT /F 9 Tf (AB) Tj /G 9 Tf (AB) Tj ET"],
+      "<</Font<</F " & simple("Arial") & "/G " & simple("Courier") & ">>>>",
+    )
+  )
+  let before = r.drawsOrRaisesPdfError(refusing("Times"))
+  var raised = ""
+  try:
+    discard r.drawsOrRaisesPdfError(refusing("Courier"))
+  except NoFontError as error:
+    raised = error.msg
+  doAssert raised == "no Courier"
+  doAssert r.drawsOrRaisesPdfError(refusing("Times")) == before
+  # An error of another kind has to be turned into one of these first.
+  doAssert not compiles(
+    StandIns(
+      ask: proc(wish: FontWish): Option[StandIn] =
+        some(initStandIn(readFile(wish.name)))
+    )
+  )
+
+proc drawsWhileAsked(): tuple[outer, inner: PageDrawing, questions: int] =
+  ## Draws a page, and once more each time it is asked for a font, with the same reader.
+  type Seen = ref object
+    r: PdfReader
+    inner: PageDrawing
+    questions: int
+
+  let seen = Seen(
+    r: openPdf(
+      pageFile(
+        ["BT /F 9 Tf (A) Tj /G 9 Tf (AB) Tj ET /X Do"],
+        "<</Font<</F " & simple("Arial") & "/G 8 0 R>>/XObject<</X 9 0 R>>>>",
+        [
+          simple("Courier"),
+          "<</Subtype/Form/BBox[0 0 100 100]/Length 20>>stream\n" &
+            "BT /G 9 Tf (B) Tj ET\nendstream",
+        ],
+      ),
+      PdfLimits(maxCachedBytes: 0),
+    )
+  )
+  let faces = standIns(styled("Sans"))
+  var fonts = faces
+  fonts.ask = proc(wish: FontWish): Option[StandIn] =
+    inc seen.questions
+    seen.inner = seen.r.draw(faces)
+    result = none(StandIn)
+  result.outer = seen.r.draw(fonts)
+  result.inner = seen.inner
+  result.questions = seen.questions
+
+block sameReader:
+  let drawn = drawsWhileAsked()
+  doAssert drawn.questions == 2
+  doAssert drawn.outer.list.glyphs.len == 4 and drawn.outer.notes.len == 1
+  doAssert drawn.outer == drawn.inner
+
+proc fontsIn(folder: string): StandIns =
+  ## As in docs/guide/draw-a-page.md.
+  result = StandIns()
+  result.ask = proc(wish: FontWish): Option[StandIn] =
+    result = none(StandIn)
+    for path in walkFiles(folder / "*.ttf"):
+      if path.splitFile.name == wish.name:
+        try:
+          result = some(initStandIn(readFile(path), wish.styles))
+        except IOError, PdfError:
+          echo "cannot use ", path, ": ", getCurrentExceptionMsg()
+
+block folder:
+  let dir = createTempDir("ttextwish-", "")
+  defer:
+    removeDir(dir)
+  createDir(dir / "fonts")
+  let file = fontFile(
+    @[(tag: "cmap", bytes: charTable(letters([0x41])))] &
+      glyphFontTables(["", simpleGlyph(@[(0, 0, true), (9, 0, true), (0, 9, true)])])
+  )
+  writeFile(dir / "fonts" / "Verdana.ttf", file)
+  writeFile(dir / "fonts" / "Broken.ttf", "no font")
+  writeFile(dir / "Outside.ttf", file)
+  # A name out of the file never leads out of the folder. #2F is the slash.
+  let got = fontsIn(dir / "fonts").given(
+      [simple("Verdana"), simple("Broken"), simple("Arial"), simple("..#2FOutside")]
+    )
+  doAssert got == @["unnamed font", "", "", ""], $got

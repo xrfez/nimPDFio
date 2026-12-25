@@ -12,6 +12,7 @@
 ## `gcsafe` in reader.nim, `unlock`: `openPdf`
 ## `gcsafe` in doc/layers.nim, `readOrder`: `layers`; `addExpression`: `layerRule`
 ## `gcsafe` in draw/interpret.nim, `run`: `drawList`
+## `gcsafe` in text/standin.nim, `ask`: `drawList`
 ## `gcsafe` in draw/spaces.nim, `build`: `readSpace`
 ## `gcsafe` in paint/calculator.nim, `parseProcedure`: `parseFunction`
 ## `gcsafe` in paint/functions.nim, `parsePart`: `parseFunction`; `eval`: `eval`
@@ -27,7 +28,9 @@
 ## What may pass between threads:
 ## - A `PdfReader` belongs to one thread at a time. Every call that reads changes it.
 ## - A finished `DrawList` may be read by any number of threads.
-## - A `StandIns` may be shared by threads that each draw from a reader of their own.
+## - A `StandIns` may be shared by threads that each draw from a reader of their own. Its
+##   `ask` then runs on several at once, so what it uses must not change, and a copy of a
+##   `StandIns` with `ask` stays on its thread.
 ## - A `FontFace` made on one thread may be used on others, each with its own copy: its
 ##   owners are counted atomically (tfontface.nim and tdocument.nim run that).
 ## - A `PdfFont` and a `Space` are counted without that, so they stay with their reader.
@@ -115,7 +118,9 @@ proc listsPage(r: var PdfReader, page: PdfPage, known: PdfLayers) {.anyThread.} 
   discard r.drawList(page, known)
 
 proc listsPageWithFont(r: var PdfReader, page: PdfPage, file: string) {.anyThread.} =
-  let fonts = standIns(initStandIn(file, {fsBold}))
+  var fonts = standIns(initStandIn(file, {fsBold}))
+  fonts.ask = proc(wish: FontWish): Option[StandIn] =
+    some(initStandIn(file, wish.styles))
   discard r.drawList(page, fonts = fonts)
 
 proc readsList(list: DrawList, id: PathId) {.anyThread.} =
@@ -316,6 +321,8 @@ proc raisesPdfError(o: PdfObject) {.raises: [PdfError], used.} =
   doc.addPage(inches(1, 1), Content())
   doc.finish()
   discard doc.take()
+  var r = openPdf(bytes)
+  discard r.drawList(r.page(r.readPages, 0), r.layers, standIns(initStandIn(bytes)))
 
 # Every routine of docs/api.md has a call above
 
@@ -527,6 +534,30 @@ BT /Shapes 20 Tf 10 60 Td (AB) Tj ET /Mark Do"""
       doAssert job.error == "", job.error
       doAssert job.list.pathCount == 2, "the face gave no shapes"
     doAssert jobs[0].list == jobs[1].list, "the threads made unequal lists"
+
+  proc asksFor(face: StandIn): StandIns =
+    result = StandIns()
+    result.ask = proc(wish: FontWish): Option[StandIn] =
+      if wish.name == "Courier":
+        result = some(face)
+      else:
+        result = none(StandIn)
+
+  block oneAskForAll:
+    # Every page asks, so the threads are in `ask` at once.
+    let
+      file = pageFile(["BT /T5 20 Tf 10 60 Td (AB) Tj ET"])
+      fonts = asksFor(initStandIn(fontFile(triangleTables([(65, 3), (66, 5)]))))
+    var
+      jobs: array[Threads, Drawer]
+      threads: array[Threads, Thread[ptr Drawer]]
+    for i, job in jobs.mpairs:
+      job = Drawer(bytes: file, fonts: addr fonts)
+      createThread(threads[i], drawWith, addr job)
+    joinThreads(threads)
+    for job in jobs:
+      doAssert job.error == "", job.error
+      doAssert job.list.pathCount == 2 and job.list == jobs[0].list
 
   block oneListForAll:
     for job in run("", addr here.drawing.list):
