@@ -46,6 +46,7 @@ import nimPDFio/images/[ccitt, dct, jbig2, png, raw]
 import nimPDFio/paint/[color, functions, images]
 import nimPDFio/picture/picture
 import nimPDFio/text/font
+import nimPDFio/write/report
 import ./fuzz/[fdrawpage, ffontsfnt]
 
 {.pragma: anyThread, gcsafe, raises: [CatchableError], used.}
@@ -244,6 +245,22 @@ proc writesDocument(drawn: Content, jpeg, png: string): string {.anyThread.} =
   doc.addPage(inches(1, 2), content)
   doc.finish()
   result = dated.take() & doc.take()
+
+proc writesReport(text: string): string {.anyThread.} =
+  var r = initReport(PageA4, text, ReportTheme(table: TableStyle(gap: 6)))
+  r.heading(text, 2)
+  r.paragraph(text, bold(text), italic(text))
+  r.beginTable([column(text), column(text, 90), numberColumn(text, share(2))])
+  r.row(text, text, 3)
+  r.endTable()
+  r.space(6)
+  r.need(20)
+  r.moveTo(r.y - 20)
+  r.content.line(r.left, r.bottom, r.right, r.bottom, 1)
+  r.newPage()
+  discard r.document.addLayer(text)
+  r.finish()
+  result = r.take()
 
 proc writesObjects(data: string): string {.anyThread.} =
   var dict = initPdfDict(@[("A", toPdf(true)), ("B", toPdf(@[toPdf(1), toPdf(1.5)]))])
