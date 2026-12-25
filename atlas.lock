@@ -47,7 +47,7 @@
     "content": [
       "# Package",
       "",
-      "version       = \"0.1.0\"",
+      "version       = \"0.2.0\"",
       "author        = \"xrfez\"",
       "description   = \"A PDF library for Nim, in early development: reads and writes PDF files\"",
       "license       = \"MIT\"",

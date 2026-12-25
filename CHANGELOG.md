@@ -1,6 +1,6 @@
 # Changelog
 
-## Not released yet
+## 0.2.0
 
 ### Changed
 
@@ -35,8 +35,8 @@ With a module imported by its own name:
 - `RawImage.status` is a `DecodeStatus` in place of a `RawStatus`: write `dsWhole`, `dsCut`
   and `dsDamaged` for `rsWhole`, `rsCut` and `rsDamaged`. For a picture over `maxPixels`,
   `jpegDecode` raises `PdfLimitError`, where 0.1.0 raised plain `PdfError`.
-- `jpegDecode` goes on after damage at the next restart marker, where 0.1.0 ended there.
-  In a `dsDamaged` picture, zero samples can lie above `decodedRows` too.
+- `jpegDecode` goes on after damage at the next restart marker, where 0.1.0 stopped at
+  the damage. In a `dsDamaged` picture, zero samples can lie above `decodedRows` too.
 - `jpegDecode` raises `PdfError` for a header that declares more than 512 pixels for each
   byte of data, before it takes memory.
 - `jpegDecode` reads a stream without Huffman tables, as webcams write it, with the

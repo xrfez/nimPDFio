@@ -104,8 +104,8 @@ A drawing has `notes` of its own. Tables tell what was done about each kind:
 
 ## The limits
 
-`PdfLimits` bounds memory and time. [Its fields](api.md#pdflimits) say what each counts and what it
-is by default, which is meant for files from strangers.
+`PdfLimits` bounds single steps of the work, not all memory or time.
+[Its fields](api.md#pdflimits) say what each counts and what it is by default, which is meant for files from strangers.
 For a file you trust, raise just the field it exceeds. For example,
 `openPdf(data, PdfLimits(maxPages: 2_000_000))` raises the page limit. Sizes are in bytes.
 
