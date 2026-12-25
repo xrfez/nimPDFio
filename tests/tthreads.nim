@@ -2,7 +2,10 @@
 ##
 ## The first part only has to compile. Each `anyThread` proc makes the calls of one area, as
 ## a `{.thread.}` proc or a caller with its own `raises` would, and the compiler names the
-## call that it refuses. A new public routine gets its call there.
+## call that it refuses. A new public routine gets its call there: the file also fails when a
+## routine that has a heading in docs/api.md is not called in that part. It compares names,
+## so a new overload of a name called there passes. What docs/api.md does not hold is listed
+## by hand.
 ##
 ## Each of these was removed alone, and the file no longer compiled. The call refused:
 ## `gcsafe` in fonts/sfnt.nim, parameter `read` of `readLesser`: `newFontFace`, `loadFont`
@@ -16,6 +19,9 @@
 ## `raises` in serialize.nim, `addObject`: `PdfWriter.add`, `initPdfDocument`
 ## `raises` in objects.nim, `==`: `==`, `PdfUpdate.finish`
 ## `raises` in draw/spaces.nim, `build`, and paint/spacecache.nim, `bytesBehind`: `readSpace`
+## With `ValueError` back in the list of `addObject`, each proc of `raisesPdfError` was
+## refused. Without the minus of an exponent in serialize.nim, tserialize fails. A heading
+## added to docs/api.md fails `everyHeadingIsCalled`.
 ##
 ## What may pass between threads:
 ## - A `PdfReader` belongs to one thread at a time. Every call that reads changes it.
@@ -28,12 +34,13 @@
 ## nim c -r --cc:clang -d:useMalloc -d:noSignalHandler --threads:on -d:release
 ## --debugger:native --passC:-fsanitize=thread --passL:-fsanitize=thread tests/tthreads.nim
 
-import std/[assertions, options, sequtils, strutils, times]
+import std/[assertions, options, os, sequtils, strutils, times]
 import nimPDFio
 import nimPDFio/[geometry, lexer, parser, textstring]
-import nimPDFio/draw/[interpret, list, resources, spaces]
+import nimPDFio/crypto/[chain, cms, x509]
+import nimPDFio/draw/[build, interpret, list, resources, spaces]
 import nimPDFio/edit/[edit, update]
-import nimPDFio/images/[dct, png, raw]
+import nimPDFio/images/[ccitt, dct, jbig2, png, raw]
 import nimPDFio/paint/[color, functions, images]
 import nimPDFio/picture/picture
 import nimPDFio/text/font
@@ -158,6 +165,22 @@ proc readsImages(jpeg, png: string, samples: RawImage) {.anyThread.} =
   discard samples.decodeImage(DeviceGray, [], [], 100)
   discard samples.decodeStencil([], 100)
 
+proc readsScans(data: openArray[byte]) {.anyThread.} =
+  discard data.ccittDecode(CcittParams(), 100)
+  discard data.jbig2Decode(100, data.readGlobals(100))
+
+# Drawing without a file
+
+proc buildsList() {.anyThread.} =
+  discard initDrawBuilder(Box())
+
+# Signatures
+
+proc readsSignature(data: openArray[byte], signer: string) {.anyThread.} =
+  discard data.parseCms
+  discard data.parseCertificate
+  discard findTrust(signer, [], [], getTime())
+
 # Writing
 
 proc writesShapes(c: var Content) {.anyThread.} =
@@ -246,6 +269,77 @@ proc changesFile(data: string, at: PdfRef): string {.anyThread.} =
   discard update.add(toPdf(2))
   update.finish()
   result = update.take()
+
+# A caller that lists `PdfError` alone
+
+proc raisesPdfError(o: PdfObject) {.raises: [PdfError], used.} =
+  var bytes = ""
+  bytes.addPdf(o)
+  var w = initPdfWriter()
+  discard w.add(o)
+  w.put(w.reserve(), o)
+  discard initPdfDocument()
+
+# Every routine of docs/api.md has a call above
+
+func uncalled(api, calls: string): seq[string] =
+  ## The routines with a heading in `api` that `calls` does not call.
+  result = @[]
+  var name = ""
+  let lines = api.splitLines
+  for i, line in lines:
+    if line.startsWith("### `"):
+      name = line[5 ..^ 2].replace("&lt;", "<")
+    elif line == "```text" and
+        lines[i + 1].split(' ')[0] in ["proc", "func", "iterator", "template"] and
+        not name.startsWith("="):
+      # The hooks, such as `=copy`, are the compiler's to call, where a value is copied.
+      let called =
+        case name
+        of "$":
+          "$" in calls
+        of "==", "<", "<=":
+          " " & name & " " in calls
+        of "[]":
+          "[LayerId(" in calls
+        of "[]=":
+          "] = " in calls
+        of "contains":
+          " in dict" in calls
+        else:
+          # `.name` or `name(`, and not a part of a longer name.
+          var found = false
+          var at = calls.find(name)
+          while at >= 0 and not found:
+            let
+              before =
+                if at > 0:
+                  calls[at - 1]
+                else:
+                  ' '
+              after =
+                if at + name.len < calls.len:
+                  calls[at + name.len]
+                else:
+                  ' '
+            found =
+              before notin IdentChars and after notin IdentChars and
+              (before == '.' or after in {'(', ':'})
+            at = calls.find(name, at + 1)
+          found
+      if not called and name notin result:
+        result.add name
+
+block everyHeadingIsCalled:
+  let
+    here = currentSourcePath()
+    source = readFile(here)
+    calls = source[source.find("\n# Reading") ..< source.find("\n# A caller that")]
+    api = readFile(here.parentDir.parentDir / "docs" / "api.md")
+    missing = api.uncalled(calls)
+  doAssert missing.len == 0, "no call for these headings of docs/api.md: " & $missing
+  let added = "\n### `unwrapped`\n\n```text\nproc unwrapped()\n```\n"
+  doAssert (api & added).uncalled(calls) == @["unwrapped"]
 
 # Four threads at once
 

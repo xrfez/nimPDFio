@@ -1,6 +1,6 @@
 ## Serializes PDF objects as file bytes.
 
-import std/[math, parseutils, strutils]
+import std/[math, strutils]
 from std/strbasics import add
 import ./objects
 
@@ -15,8 +15,13 @@ const
 proc spellOutExponent(dst: var string, start, mark: int) =
   # Rewrites the number at `start`, whose exponent is at `mark`, with the zeros that the
   # exponent stands for, as PDF numbers have none: -1.5e-9 becomes -0.0000000015.
+  # Read by hand: `parseInt` can raise, and callers would have to list its `ValueError`.
   var exponent = 0
-  discard dst.parseInt(exponent, mark + 1)
+  for i in mark + 1 ..< dst.len:
+    if dst[i] in Digits:
+      exponent = exponent * 10 + ord(dst[i]) - ord('0')
+  if dst[mark + 1] == '-':
+    exponent = -exponent
   let isNegative = dst[start] == '-'
   var digits = dst[start + ord(isNegative) ..< mark]
   if digits.len > 1:
@@ -89,9 +94,7 @@ proc addLiteralString(dst: var string, bytes: string) =
       dst.add toOct(ord(c), 3)
   dst.add ')'
 
-proc addObject(
-  dst: var string, o: PdfObject
-) {.gcsafe, raises: [PdfValueError, ValueError].}
+proc addObject(dst: var string, o: PdfObject) {.gcsafe, raises: [PdfValueError].}
 
 proc addArray(dst: var string, values: seq[PdfObject]) =
   dst.add '['

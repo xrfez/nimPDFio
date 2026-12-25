@@ -1026,7 +1026,7 @@ proc initPdfDocument(title = ""; compressionLevel: range[0 .. 9] = 1): PdfDocume
 
 Starts a PDF 1.7 document. Encodes a nonempty UTF-8 title as PDFDocEncoding or UTF-16BE. Malformed UTF-8 or U+001B raises `PdfValueError`. `compressionLevel` controls how hard page content, font files and the pixels of `addImage`, and of the PNG files that `addPng` unpacks, are packed with Flate. Level 0 writes them as given. Level 1 is the fastest compression and the default. Higher levels take longer and usually give a smaller file.
 
-Raises: PdfValueError, ValueError.
+Raises: PdfValueError.
 
 ### `initPdfDocument`
 
@@ -1037,7 +1037,7 @@ proc initPdfDocument(title = ""; creationDate: DateTime;
 
 Starts a document that says when it was made, for example `initPdfDocument(creationDate = now())` with `now` from std/times. Writes the instant in UTC through seconds (`D:...Z`). The zone is not kept. An unset date, a UTC year outside 0 to 9999, or invalid title text raises `PdfValueError`. `compressionLevel` sets how hard page content, font files and the pixels of `addImage`, and of the PNG files that `addPng` unpacks, are packed with Flate, from 0 (as given) through 1 (fastest, the default) to 9 (slowest, usually smallest).
 
-Raises: PdfValueError, ValueError.
+Raises: PdfValueError.
 
 ### `addJpeg`
 
@@ -1049,7 +1049,7 @@ Writes a JPEG file's bytes into the document at once and unchanged, and returns 
 
 Raises `PdfValueError` before anything is written when the bytes are no JPEG or of a kind that is not supported. Adding a picture after `finish` is a programming error. A last use of a local `bytes` is moved, not copied. A variable of a module needs `move`. Read width and height with `jpegInfo` of `nimPDFio/images/dct` before the bytes are given away: the handle does not carry them.
 
-Raises: PdfValueError, ValueError.
+Raises: PdfValueError.
 
 ### `addImage`
 
@@ -1062,7 +1062,7 @@ Writes a picture into the document at once and returns the handle that `Content.
 
 Raises `PdfValueError` before anything is written for a width or height below 1, another number of channels, pixels of another length than the picture needs, or a mask with bytes of another length. Adding a picture after `finish` is a programming error. A last use of a local is moved, not copied. A variable of a module needs `move`.
 
-Raises: PdfValueError, ValueError.
+Raises: PdfValueError.
 
 ### `addPng`
 
@@ -1075,7 +1075,7 @@ Writes the picture of a PNG file into the document at once and returns the handl
 
 Raises `PdfValueError` before anything is written when the bytes are no PNG file, are cut, have a header, palette or chunks that do not fit, or unpack to too much. Rows that are written unchanged are not unpacked to look for damage. Adding a picture after `finish` is a programming error. A last use of a local `bytes` is moved, not copied. A variable of a module needs `move`. Read width and height with `pngInfo` of `nimPDFio/images/png` before the bytes are given away: the handle does not carry them.
 
-Raises: PdfLimitError, PdfUnsupportedError, PdfValueError, ValueError.
+Raises: PdfLimitError, PdfUnsupportedError, PdfValueError.
 
 ### `addLayer`
 
@@ -1092,7 +1092,7 @@ Writes a layer into the document at once and returns the handle that `Content.la
 
 Raises `PdfValueError` before anything is written for a parent of another document, a layer more than 64 levels deep in the list, and a name that is malformed UTF-8 or holds U+001B. Adding a layer after `finish` is a programming error.
 
-Raises: PdfValueError, ValueError.
+Raises: PdfValueError.
 
 ### `addPage`
 
@@ -1102,7 +1102,7 @@ proc addPage(d: var PdfDocument; size: PageSize; content: sink string)
 
 Writes a page and its content immediately. `content` holds PDF content operators such as `0 0 m 72 72 l S`, not text to show, and is not checked. It is given unpacked: the document packs it at its compression level when that makes the file smaller. The page has no resources, so `content` can use only operators that need none; text, opacity, pictures and layers need a Content. The media box starts at (0, 0). Non-finite dimensions or dimensions outside 0.000001 to 1e12 points raise `PdfValueError`. Adding a page after `finish` is a programming error.
 
-Raises: KeyError, PdfValueError, ValueError.
+Raises: KeyError, PdfValueError.
 
 ### `addPage`
 
@@ -1112,7 +1112,7 @@ proc addPage(d: var PdfDocument; size: PageSize; content: sink Content)
 
 Writes a page immediately with exactly the fonts, opacity pairs, pictures and layers used by `content`. Each resource is shared across pages in this document. A picture or layer that is not in this document raises `PdfValueError`. Of a font file the document notes the letters shown, and `finish` writes them. The content is packed at the document's compression level if the file shrinks. Finish all `saved` and `layer` blocks before calling or `PdfValueError` is raised. The media box starts at (0, 0). Non-finite dimensions or dimensions outside 0.000001 to 1e12 points raise `PdfValueError`. Adding after `finish` is a programming error. A last use of `content` transfers its bytes to the writer.
 
-Raises: KeyError, PdfValueError, ValueError.
+Raises: KeyError, PdfValueError.
 
 ### `take`
 
@@ -1132,7 +1132,7 @@ proc finish(d: var PdfDocument)
 
 Writes the font files that pages use, each once with only the letters shown, then the list of layers, the remaining page tree, catalog, cross-reference table and trailer. Raises `PdfValueError` for an empty document or an object offset exceeding ten digits. An offset error is final and the document cannot be completed. Only `take` may follow a successful call.
 
-Raises: PdfSyntaxError, PdfUnsupportedError, PdfValueError, ValueError.
+Raises: PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 
 ## nimPDFio/fileend
 
@@ -1240,7 +1240,7 @@ proc put(w: var PdfWriter; at: PdfRef; dict: PdfDict; data: openArray[char])
 
 Writes a reserved stream from encoded bytes that stay with the caller: the same bytes as for the object `toPdf(dict, data)`. The data is copied once, into the pending bytes. `/Length` is written from `data`, whatever `dict` says. An invalid or reused reservation or writing after `finish` is a programming error. A `PdfValueError` from serialization leaves the reservation open. Room for the data and 1,024 bytes is set aside first, so writing needs memory for one copy of the data while all the other bytes of the object fit in that margin. Pending bytes grow by half.
 
-Raises: PdfValueError, ValueError.
+Raises: PdfValueError.
 
 ### `put`
 
@@ -1250,7 +1250,7 @@ proc put(w: var PdfWriter; at: PdfRef; o: PdfObject)
 
 Writes a reserved object. An invalid or reused reservation or writing after `finish` is a programming error. A `PdfValueError` from serialization leaves the reservation open. A stream is written as by the `put` that borrows its data.
 
-Raises: PdfValueError, ValueError.
+Raises: PdfValueError.
 
 ### `add`
 
@@ -1260,7 +1260,7 @@ proc add(w: var PdfWriter; o: PdfObject): PdfRef
 
 Reserves and writes an object. On `PdfValueError` the number remains available. Writing after `finish` is a programming error.
 
-Raises: PdfValueError, ValueError.
+Raises: PdfValueError.
 
 ### `add`
 
@@ -1270,7 +1270,7 @@ proc add(w: var PdfWriter; dict: PdfDict; data: openArray[char]): PdfRef
 
 Reserves and writes a stream from encoded bytes that stay with the caller, as `put` does. On `PdfValueError` the number remains available. Writing after `finish` is a programming error.
 
-Raises: PdfValueError, ValueError.
+Raises: PdfValueError.
 
 ### `take`
 
@@ -2001,7 +2001,7 @@ proc addPdf(dst: var string; o: PdfObject)
 
 Appends the file bytes of one PDF object. Supply any separator needed between the existing bytes in `dst` and the object. A real is written without an exponent, in the fewest digits that read back as the same float64. That takes at most 327 bytes. A whole one below 1e17 has no point, so it reads back as an integer. A zero byte in a name is written as `#00`. Raises `PdfValueError` for non-finite reals, nested streams, and non-positive reference numbers. On error, `dst` retains its original bytes. A stream's `/Length` is written from its data. Stream data is appended directly after the stream dictionary is validated. Use a separate destination string when appending a stream.
 
-Raises: PdfValueError, ValueError.
+Raises: PdfValueError.
 
 ### `addPdf`
 
@@ -2011,7 +2011,7 @@ proc addPdf(dst: var string; dict: PdfDict; data: openArray[char])
 
 Appends the file bytes of a stream whose encoded data stays with the caller: the same bytes, and the same errors, as for `toPdf(dict, data)`, without a string of the data on the way. `data` must not be part of `dst`.
 
-Raises: PdfValueError, ValueError.
+Raises: PdfValueError.
 
 ## nimPDFio/stdfonts
 
