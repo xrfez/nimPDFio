@@ -15,16 +15,15 @@ The [table guide](docs/guide/write-a-table.md#a-table-with-a-plot) makes this pa
 ## Install
 
 Use Nim 2.4.2 or newer with its default ORC memory manager. The `refc` memory manager
-and `nim js` are unsupported. Add this line to your `.nimble` file to read and write PDFs
-using the development checkout. The API may still change.
+and `nim js` are unsupported. Add this line to your `.nimble` file to read and write PDFs.
+The API may still change.
 
 ```text
-requires "https://github.com/xrfez/nimPDFio#devel"
+requires "https://github.com/xrfez/nimPDFio#v0.2.0"
 ```
 
-For the write-only 0.1.0 release, use `requires "https://github.com/xrfez/nimPDFio#v0.1.0"`.
-Nimble brings nimDeflate and nimJPEGio, and on `devel` also checksums, nimcrypto and
-BearSSL, whose C sources are bundled.
+Nimble brings nimDeflate, nimJPEGio, checksums, nimcrypto and BearSSL, whose C sources are
+bundled.
 
 ## Write and reopen a PDF
 
@@ -58,8 +57,13 @@ var reopened = openPdf(tablePdf)
 echo reopened.readPages().pageCount, " pages"  # 2 pages
 ```
 
-Without Nimble, save `squares.nim` in the top folder of a checkout of `devel` instead.
-The `nim.cfg` there gives the import paths. Run this in that folder:
+Without Nimble, get a checkout of the release:
+
+```sh
+git clone -b v0.2.0 https://github.com/xrfez/nimPDFio && cd nimPDFio
+```
+
+Save `squares.nim` in that folder, whose `nim.cfg` gives the import paths, and run:
 
 ```sh
 nim depsSync && nim c -r squares.nim
