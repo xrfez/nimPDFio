@@ -41,8 +41,6 @@ type
     protection: Option[Protection] ## None in a file without /Encrypt.
     spaces: SpaceCache
       ## Colour spaces a reference leads to. Shares `maxCachedBytes` with the rest.
-    imageSizes: Table[PdfRef, int] ## The unpacked bytes of each image counted so far.
-    imageBytes: int64 ## Their sum, and that of the images refused for it.
     noted: OrderedSet[PdfNote] ## A set, as an object can be parsed more than once.
 
   PdfFound* = object ## What `lookUp` found.
@@ -511,24 +509,6 @@ proc keepSpace*(r: var PdfReader, id: PdfRef, kept: sink KeptSpace) =
       r.forgetKept()
       r.spaces.dropOldest(room - bytes)
     r.spaces.add(id, kept)
-
-proc countImage*(r: var PdfReader, id: PdfRef, bytes: Natural) =
-  ## Counts what the image `id` unpacks to towards `maxImageBytes`. Counted again, only what
-  ## is more than before adds to it. Raises `PdfLimitError` when that passes the limit, and
-  ## from then on for each image that is not counted yet, so that a call with 0 bytes tells
-  ## before the work of unpacking.
-  let isNew = id notin r.imageSizes
-  var fits = not isNew or r.imageBytes <= r.limits.maxImageBytes
-  if fits:
-    let before = r.imageSizes.getOrDefault(id)
-    r.imageBytes += max(0, bytes - before)
-    fits = bytes <= before or r.imageBytes <= r.limits.maxImageBytes
-    if fits:
-      r.imageSizes[id] = max(bytes, before)
-    else:
-      r.imageSizes.del(id)
-  if not fits:
-    raise limitError("maxImageBytes")
 
 proc fetch(r: var PdfReader, at: PdfRef): ParsedObject =
   ## Returns an object without the data of a stream, or null when it is not in use.

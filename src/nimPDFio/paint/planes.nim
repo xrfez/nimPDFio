@@ -12,6 +12,8 @@ type
       ## `fullHeight` asks for when the image has less data.
     channels*: int ## 1 gray or coverage, 3 red, green and blue. 0 in an empty plane.
     halvings*: int
+      ## How often the image was halved, which can be less than was asked for: a cell is
+      ## the mean of up to `2^halvings` pixels a side.
     fullWidth*, fullHeight*: int
       ## In pixels. A last cell covers only the pixels that are left: with a `fullWidth` of 5
       ## and one halving, the third cell of a row is one pixel wide.
@@ -34,8 +36,10 @@ type
     ## current colour; any other image has only `colour` and is opaque.
     colour*, alpha*: Plane
     rows*: int
-      ## Rows of pixels, from the top, that the file has data for. Nothing is known of those
-      ## below: they are to be left open. The last row of cells is the mean of those above.
+      ## Rows of pixels of the image before any halving, from the top, that the file has data
+      ## for; of a JPEG, rows of its own height. `Plane.height` counts cells instead. Nothing
+      ## is known of the rows below: they are to be left open. Where the data ends inside a
+      ## row of cells, those cells are the mean of the rows of pixels that are there.
     faults*: set[ImageFault]
 
   PlaneBuilder* = object

@@ -212,10 +212,17 @@ func hasZlibHeader(src: openArray[byte]): bool =
   ## in its padding.
   src.len >= HeaderSize and (src[0] and 0x0f) == 8 and src[0] shr 4 <= 7
 
-proc undoFlate(src: openArray[byte], maxOut: int, faults: var Faults): seq[byte] =
+proc undoFlate(
+    src: openArray[byte], maxOut, sizeHint: int, faults: var Faults
+): seq[byte] =
   ## Inflates `src` with or without the zlib header and checksum around it. Bytes that
   ## follow the end are common and of no interest.
-  var inflated = inflate(src, maxOut)
+  ##
+  ## Memory for `sizeHint` bytes is taken at once, where the output else doubles its memory
+  ## again and again and leaves nearly three times its size taken. The inflater reserves no
+  ## more than `maxOut`, nor more than `src` could unpack to, and gives back what stays
+  ## unused past the half: a hint that is wrong changes no byte of the result.
+  var inflated = inflate(src, maxOut, sizeHint)
   # A single byte, too short for a header, is read as data: it can be damaged, not only cut.
   let unframed = inflated.status == isBadHeader or src.len < HeaderSize
   if unframed:
@@ -223,9 +230,9 @@ proc undoFlate(src: openArray[byte], maxOut: int, faults: var Faults): seq[byte]
     # An empty `src` must not be sliced: that would offset a nil pointer.
     inflated =
       if src.hasZlibHeader:
-        inflateRaw(src.toOpenArray(HeaderSize, src.high), maxOut)
+        inflateRaw(src.toOpenArray(HeaderSize, src.high), maxOut, sizeHint)
       else:
-        inflateRaw(src, maxOut)
+        inflateRaw(src, maxOut, sizeHint)
   case inflated.status
   of isOk, isTrailing:
     if unframed:
@@ -252,16 +259,17 @@ proc take(target: var seq[byte], output: Decoded, faults: var Faults) =
     faults.incl nkDataDamaged
 
 proc undo[R](
-    r: var R, src: openArray[byte], step: FilterStep, faults: var Faults
+    r: var R, src: openArray[byte], step: FilterStep, sizeHint: int, faults: var Faults
 ): seq[byte] =
   ## Undoes one filter, whose output may take up to `maxDecodedStreamBytes`. Of cut or
-  ## damaged data it returns what could be read.
+  ## damaged data it returns what could be read. `sizeHint` is the number of bytes that the
+  ## caller expects of it, or 0.
   result = @[]
   let maxOut = max(0, r.limits.maxDecodedStreamBytes)
   case step.kind
   of fkFlate:
     let predictor = r.predictorOf(step.parms)
-    result = undoFlate(src, maxOut, faults)
+    result = undoFlate(src, maxOut, predictor.predictedLen(sizeHint), faults)
     if predictor.predictor == 0:
       faults.incl nkPredictorZero
     elif predictor.predictor != 1:
@@ -276,8 +284,14 @@ proc undo[R](
     raiseAssert "chainOf lets no " & $step.kind & " through"
 
 proc unpacked[R](
-    r: var R, stream: PdfObject, chain: openArray[FilterStep], faults: var Faults
+    r: var R,
+    stream: PdfObject,
+    chain: openArray[FilterStep],
+    sizeHint: int,
+    faults: var Faults,
 ): seq[byte] =
+  ## Undoes the filters of `chain` in turn. `sizeHint` is for the last one: what the others
+  ## give is nowhere stated.
   template stored(): untyped =
     stream.streamData.toOpenArrayByte(0, stream.streamData.high)
 
@@ -285,11 +299,13 @@ proc unpacked[R](
   if chain.len == 0:
     result.replaceWith(stream.streamData)
   for i, step in chain:
-    let output =
-      if i == 0:
-        r.undo(stored, step, faults)
-      else:
-        r.undo(result, step, faults)
+    let
+      expected = if i == chain.high: sizeHint else: 0
+      output =
+        if i == 0:
+          r.undo(stored, step, expected, faults)
+        else:
+          r.undo(result, step, expected, faults)
     result = output
 
 proc externalData[R](r: var R, dict: PdfDict) =
@@ -297,12 +313,31 @@ proc externalData[R](r: var R, dict: PdfDict) =
   if r.resolve(dict.getOrDefault("F")).kind != pkNull:
     refuse("/F", "for stream data in another file")
 
+proc imageFilterOf*[R](r: var R, dict: PdfDict): Option[FilterKind] =
+  ## The image filter at the end of the filters of a stream with this dictionary, which
+  ## `unpackStream` leaves for the caller. None when the filters leave plain bytes. Nothing
+  ## is undone; filters that cannot be undone are refused as `unpackStream` refuses them.
+  mixin resolve, limits, isProtected
+  var faults: Faults = {} # `unpackStream` tells them when the data is read.
+  let chain = r.chainOf(dict, faults)
+  result =
+    if chain.len > 0 and chain[^1].kind in ImageFilters:
+      some(chain[^1].kind)
+    else:
+      none(FilterKind)
+
 proc unpackStream*[R](
-    r: var R, stream: PdfObject, keepImage: bool, faults: var Faults
+    r: var R,
+    stream: PdfObject,
+    keepImage: bool,
+    faults: var Faults,
+    sizeHint: Natural = 0,
 ): StreamData =
   ## Undoes the filters of `stream`. An image filter at the end is left for the caller, or
   ## refused before any work when `keepImage` is false. A stream with no bytes gives no
   ## bytes and no fault, whatever its filters.
+  ##
+  ## `sizeHint` is the number of bytes that the caller expects of `data`, or 0.
   mixin resolve, limits, isProtected
   result = StreamData()
   r.externalData(stream.streamDict)
@@ -314,4 +349,4 @@ proc unpackStream*[R](
         refuse($last.kind, "outside an image")
       result.imageFilter = some(last.kind)
       result.imageParms = last.parms
-    result.data = r.unpacked(stream, chain, faults)
+    result.data = r.unpacked(stream, chain, sizeHint, faults)

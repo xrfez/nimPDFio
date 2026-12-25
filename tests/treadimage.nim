@@ -13,8 +13,10 @@
 ## and the missing space of a JPEG: `jpegs`; the limits on samples, cells and rows, four inks
 ## in a row, the count of a JPEG: `limitsOfOneImage`; the count of unpacked data:
 ## `countedOnce`, as for the check before unpacking ("unpacked past the limit"), counting
-## again, an image read before the limit, and one refused at it; the other filters:
-## `packedOtherwise`; the word on masks: `masks`; no stream: `noStream`.
+## again, an image read before the limit, and one refused at it; the count that the caller
+## starts for a page: `pageAfterPage`; data refused at its own limit: `refusedAtItsLimit`;
+## the size that the inflater is told, with and without a predictor: `memoryOfOneImage`;
+## the other filters: `packedOtherwise`; the word on masks: `masks`; no stream: `noStream`.
 
 import std/[assertions, options, os, random, sequtils, strutils]
 import nimDeflate/deflate
@@ -52,10 +54,11 @@ proc read(
     limits = PdfLimits(),
 ): ReducedImage =
   var r = openPdf(imageFile(entries, data, more), limits)
+  var count = ImageCount()
   let image = DrawImage(
     id: Image, width: int32(width), height: int32(height), isStencil: isStencil
   )
-  result = r.readImage(image, halvings)
+  result = r.readImage(image, halvings, count)
 
 template leftOut(E: typedesc, words: string, body: untyped) =
   ## Checks that `body` raises exactly this error, with these words in its message.
@@ -73,6 +76,54 @@ func noise(count: int): string =
   for value in result.mitems:
     value = char(random.rand(255))
 
+func imageAt(num: int, side = 10): DrawImage =
+  DrawImage(id: PdfRef(num: int32(num)), width: int32(side), height: int32(side))
+
+when declared(getMaxMem): # Missing with -d:useMalloc, as under AddressSanitizer.
+  block memoryOfOneImage:
+    # The peak: this block stands before any that takes much. An inflater that is not told
+    # the size doubles its memory step by step, and nearly three times the image stays taken.
+    const
+      Side = 1000
+      Size = Side * Side * 3
+    let
+      pixels = bytes(noise(Side).repeat(Side * 3))
+      # Each row adds the same to the one above. Not zeros: 1 KB of them would unpack to
+      # all there is, and the inflater never reserves more than its data can give.
+      ups = bytes(('\x02' & noise(Side * 3)).repeat(Side))
+      up = "/DecodeParms<</Predictor 12/Colors 3/Columns " & $Side & ">>"
+    const Flate = Rgb8 & "/Filter/FlateDecode"
+    let files =
+      [imageFile(Flate, deflate(pixels).text), imageFile(Flate & up, deflate(ups).text)]
+    # Counted from here on for both: what the first leaves free, the second takes again.
+    # With a predictor the rows stand twice, before and after it is undone.
+    let start = getMaxMem()
+    for (file, parms, copies) in [(files[0], "", 1), (files[1], up, 2)]:
+      var r = openPdf(file)
+      var count = ImageCount()
+      let image = r.readImage(imageAt(2, Side), 3, count)
+      let taken = getMaxMem() - start
+      doAssert image.rows == Side and image.faults == {} and count.bytes >= Size, parms
+      doAssert taken in copies * Size .. copies * Size + Size div 2,
+        parms & " took " & $taken & " bytes for " & $Size
+    # A dictionary that claims 30,000 rows for these: no more is reserved than one stream
+    # may give, and of that only what the data fills is used.
+    const Limit = 4 * Size
+    var r = openPdf(
+      imageFile(Rgb8 & "/Filter/FlateDecode", deflate(pixels).text),
+      PdfLimits(maxDecodedStreamBytes: Limit),
+    )
+    var count = ImageCount()
+    let before = getMaxMem()
+    let image =
+      r.readImage(DrawImage(id: Image, width: int32(Side), height: 30_000), 3, count)
+    let taken = getMaxMem() - before
+    doAssert image.rows == Side and image.faults == {ifSamples} and count.bytes == Size
+    doAssert taken < Limit + 2 * Size, "took " & $taken & " bytes for " & $Size
+    # A size whose bytes fit no number is no fault of the program.
+    leftOut PdfSyntaxError, "no whole row":
+      read("/ColorSpace/DeviceCMYK/BitsPerComponent 16", "x", high(int32), high(int32))
+
 block fromTheList:
   const Entries = "/Subtype/Image/Width 2/Height 2" & Rgb8 & "/Filter/FlateDecode"
   let packed = deflate(bytes("\x00\x10\x20\x02\x10\x20\x04\x10\x20\x06\x10\x20")).text
@@ -84,7 +135,9 @@ block fromTheList:
     )
   )
   let page = r.drawList(r.page(r.readPages, 0))
-  let image = r.readImage(page.list.sources[0], 1)
+  var count = ImageCount()
+  let image = r.readImage(page.list.sources[0], 1, count)
+  doAssert count.bytes == 12
   doAssert image.colour ==
     Plane(
       width: 1,
@@ -220,7 +273,8 @@ block cutFlate:
     packed = deflate(bytes(samples)).text
   var r =
     openPdf(imageFile(Gray8 & "/Filter/FlateDecode", packed[0 ..< packed.len div 2]))
-  let image = r.readImage(DrawImage(id: Image, width: 100, height: 80), 0)
+  var count = ImageCount()
+  let image = r.readImage(DrawImage(id: Image, width: 100, height: 80), 0, count)
   doAssert image.rows in 30 .. 40 and image.faults == {ifSamples}
   doAssert image.colour.bytes == bytes(samples[0 ..< 100 * image.rows])
   doAssert r.notes == @[PdfNote(what: nkDataCut, num: 2)]
@@ -417,13 +471,14 @@ block countedOnce:
       Gray8 & "/Filter/FlateDecode", deflate(bytes(noise(50))).text[0 .. 40]
     )
   var r = openPdf(fileOf(["<</Type/Catalog>>", gray, gray, cut]), Limits)
-  proc ask(num: int, side = 10): ReducedImage =
-    r.readImage(
-      DrawImage(id: PdfRef(num: int32(num)), width: int32(side), height: int32(side)), 0
-    )
+  var count = ImageCount()
+  proc ask(num: int, side = 10, halvings = 0): ReducedImage =
+    r.readImage(imageAt(num, side), halvings, count)
 
-  for _ in 1 .. 5:
-    doAssert ask(2).rows == 10
+  # Read again, as after it was dropped, and halved otherwise.
+  for halvings in [0, 0, 3, 1, 0]:
+    doAssert ask(2, halvings = halvings).rows == 10
+  doAssert count.bytes == 100
   for _ in 1 .. 2:
     limited("maxImageBytes"):
       discard ask(3)
@@ -431,18 +486,68 @@ block countedOnce:
   limited("maxImageBytes"):
     discard ask(4, 1)
   doAssert r.notes.len == 0, "unpacked past the limit"
-  doAssert ask(2).rows == 10
+  doAssert ask(2).rows == 10 and count.bytes == 200
+
+block pageAfterPage:
+  # A long document loses no page: the count is that of a page, and the reader keeps none.
+  let gray = streamObject(Gray8, noise(100))
+  var r = openPdf(
+    fileOf(["<</Type/Catalog>>", gray, gray, gray, gray, gray, gray]),
+    PdfLimits(maxImageBytes: 350),
+  )
+  for num in 2 .. 7:
+    var page = ImageCount()
+    doAssert r.readImage(imageAt(num), 0, page).rows == 10 and page.bytes == 100
+  # On one page the same data under six numbers counts for each: the fourth passes the limit.
+  var page = ImageCount()
+  for num in 2 .. 4:
+    doAssert r.readImage(imageAt(num), 0, page).rows == 10
+  for num in 5 .. 7:
+    limited("maxImageBytes"):
+      discard r.readImage(imageAt(num), 0, page)
+  doAssert page.bytes == 400
 
 block countedBeforeItFails:
-  # What cannot be shown was unpacked all the same.
-  let useless = streamObject("/BitsPerComponent 8", noise(100))
+  # What cannot be shown was unpacked all the same: 100 bytes are no row of 1,000.
+  let useless = streamObject(Gray8, noise(100))
   var r = openPdf(
     fileOf(["<</Type/Catalog>>", useless, useless]), PdfLimits(maxImageBytes: 150)
   )
-  leftOut PdfSyntaxError, "no colour space":
-    r.readImage(DrawImage(id: Image, width: 10, height: 10), 0)
+  var count = ImageCount()
+  leftOut PdfSyntaxError, "no whole row":
+    r.readImage(imageAt(2, 1000), 0, count)
   limited("maxImageBytes"):
-    discard r.readImage(DrawImage(id: PdfRef(num: 3), width: 10, height: 10), 0)
+    discard r.readImage(imageAt(3), 0, count)
+  # What the dictionary rules out is not unpacked, so that it counts nothing.
+  let spaceless = streamObject("/BitsPerComponent 8", noise(100))
+  var other = openPdf(fileOf(["<</Type/Catalog>>", spaceless]))
+  var none = ImageCount()
+  leftOut PdfSyntaxError, "no colour space":
+    other.readImage(imageAt(2), 0, none)
+  doAssert none.bytes == 0
+
+block refusedAtItsLimit:
+  # Data that passes the limit of one stream was unpacked as far as that, which counts each
+  # time: a page of such images ends at `maxImageBytes`, and the next is not unpacked.
+  let
+    large =
+      streamObject(Gray8 & "/Filter/FlateDecode", deflate(bytes(noise(2000))).text)
+    cut = streamObject(
+      Gray8 & "/Filter/FlateDecode", deflate(bytes(noise(50))).text[0 .. 40]
+    )
+  var r = openPdf(
+    fileOf(["<</Type/Catalog>>", large, large, cut]),
+    PdfLimits(maxDecodedStreamBytes: 1000, maxImageBytes: 2500),
+  )
+  var count = ImageCount()
+  for (num, counted) in [(2, 1000), (3, 2000), (2, 3000)]:
+    limited("maxDecodedStreamBytes"):
+      discard r.readImage(imageAt(num, 40), 0, count)
+    doAssert count.bytes == counted
+  for num in [2, 4]:
+    limited("maxImageBytes"):
+      discard r.readImage(imageAt(num, 1), 0, count)
+  doAssert count.bytes == 3000 and r.notes.len == 0, "unpacked past the limit"
 
 block limitsOfOneImage:
   # A JPEG counts what it unpacks to, not its packed data.
@@ -485,9 +590,10 @@ block limitsOfOneImage:
 
 block noStream:
   var r = openPdf(imageFile("", "", ["7"]))
+  var count = ImageCount()
   for num in [1, 3, 9]:
     leftOut PdfSyntaxError, "object " & $num & " is no stream":
-      r.readImage(DrawImage(id: PdfRef(num: int32(num)), width: 1, height: 1), 0)
+      r.readImage(imageAt(num, 1), 0, count)
 
 block seeds:
   # The inputs that the fuzzer starts from, and each cut and changed a little.

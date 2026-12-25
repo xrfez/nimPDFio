@@ -43,7 +43,8 @@ func slowMeans*(pixels: openArray[byte], width, channels, halvings: int): seq[by
 
 proc read(file: string, image: DrawImage, halvings: int): ReducedImage =
   var r = openPdf(file, Limits)
-  result = r.readImage(image, halvings)
+  var count = ImageCount()
+  result = r.readImage(image, halvings, count)
 
 func only(image: ReducedImage): Plane =
   ## The one plane that an image without a mask has.
