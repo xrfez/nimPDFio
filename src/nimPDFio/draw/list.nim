@@ -4,6 +4,7 @@
 
 include ../buildmode
 
+import std/math
 import ../[geometry, layerid]
 import ../fonts/codes
 from ../fonts/cmap import CmapCode
@@ -223,6 +224,24 @@ func `==`*(a, b: PathId): bool {.borrow.} ## Compare two path IDs.
 const
   Always* = VisId(0) ## The rule for unconditional visibility.
   WholePage* = ClipId(0) ## The root clip, covering the page.
+
+func strokeOutset*(style: StrokeStyle): float64 =
+  ## How far a stroke can reach from its path, with its joins and caps.
+  let
+    pen = style.pen
+    extent =
+      max(hypot(pen[0].float64, pen[2].float64), hypot(pen[1].float64, pen[3].float64))
+    join =
+      if style.join == 0:
+        max(1.0, style.miterLimit.float64)
+      else:
+        1.0
+    cap =
+      if style.cap == 2:
+        sqrt(2.0)
+      else:
+        1.0
+  style.width.float64 * 0.5 * extent * max(join, cap)
 
 func items*(l: DrawList): lent seq[DrawItem] {.inline.} =
   ## Borrow the page items in paint order.

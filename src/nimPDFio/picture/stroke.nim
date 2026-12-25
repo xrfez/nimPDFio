@@ -1,6 +1,6 @@
 import std/[algorithm, math, options]
 import ../geometry, ../draw/list
-import ./coverage
+import ./[coverage, stretches]
 
 type
   Pen = object
@@ -27,6 +27,8 @@ type
     dash: seq[Vec] ## The part laid so far of a dash that is not finished.
     ends: seq[float64]
       ## Where each dash and gap of the pattern ends. Empty for a solid line.
+    longest: float64 ## The longest dash of the pattern.
+    shift: Shift ## How the clip of the stroke moves its dashes.
     along: Vec ## Direction of a dash without length, in the pen's frame.
     phase: float64 ## Where in the pattern a contour starts, before the pattern's end.
     drawn*: int ## Dashes outlined since `begin`, those out of sight left out.
@@ -278,9 +280,12 @@ proc loadPattern(s: var Stroker, dashes: openArray[float32], phase: float64) =
     valid = true
     period = 0.0
   s.ends.setLen(0)
+  s.longest = 0
   for repeat in 0 .. dashes.len mod 2:
     for d in dashes:
       valid = valid and d >= 0
+      if s.ends.len mod 2 == 0:
+        s.longest = max(s.longest, d.float64)
       period += d.float64
       s.ends.add(period)
   if not valid or period <= 0:
@@ -315,14 +320,16 @@ func slack(p: Pen, pts: seq[Vec], length: float64): float64 =
     far = max(far, p.metric.linear(at).length)
   result = Float32Slack * (far + length)
 
-func visible(p: Pen, a, delta: Vec): tuple[first, last: float64] =
+func visible(p: Pen, a, delta: Vec, moved = Vec()): tuple[first, last: float64] =
+  ## The part of a line, from 0 to 1, whose dashes can show when a clip moves their ink by
+  ## up to `moved`.
   result = (0.0, 1.0)
-  for (start, step, origin, extent, reach) in [
-    (a.x, delta.x, p.origin.x, p.extent.x, p.xReach),
-    (a.y, delta.y, p.origin.y, p.extent.y, p.yReach),
+  for (start, step, origin, extent, beyond) in [
+    (a.x, delta.x, p.origin.x, p.extent.x, 1.5 * p.xReach + moved.x),
+    (a.y, delta.y, p.origin.y, p.extent.y, 1.5 * p.yReach + moved.y),
   ]:
     let
-      margin = 2 + 1.5 * reach
+      margin = 2 + beyond
       lo = origin - margin - start
       hi = origin + extent + margin - start
     if step != 0:
@@ -333,8 +340,16 @@ func visible(p: Pen, a, delta: Vec): tuple[first, last: float64] =
   if result.first > result.last:
     result = (1.0, 1.0)
 
-func reaches(p: Pen, dash: openArray[Vec]): bool =
-  ## Whether the ink of a dash can fall inside the picture.
+func standOut(p: Pen, dash: openArray[Vec]): float64 {.inline.} =
+  ## How far the caps and joins of a dash stand out, in pen radii.
+  if dash.len > 2 and p.style.join == 0:
+    max(1.5, p.style.miterLimit)
+  else:
+    1.5
+
+func reaches(p: Pen, dash: openArray[Vec], moved = Vec()): bool =
+  ## Whether the ink of a dash can fall inside the picture when it is moved by up to
+  ## `moved`.
   var
     least = dash[0]
     most = dash[0]
@@ -342,17 +357,35 @@ func reaches(p: Pen, dash: openArray[Vec]): bool =
     least = Vec(x: min(least.x, at.x), y: min(least.y, at.y))
     most = Vec(x: max(most.x, at.x), y: max(most.y, at.y))
   let
-    beyond =
-      # How far caps and joins stand out, in pen radii.
-      if dash.len > 2 and p.style.join == 0:
-        max(1.5, p.style.miterLimit)
-      else:
-        1.5
-    margin = Vec(x: 2 + beyond * p.xReach, y: 2 + beyond * p.yReach)
+    beyond = p.standOut(dash)
+    margin = Vec(x: 2 + beyond * p.xReach + moved.x, y: 2 + beyond * p.yReach + moved.y)
     first = least - margin - p.origin
     last = most - p.origin + margin
   result =
     last.x >= 0 and last.y >= 0 and first.x <= p.extent.x and first.y <= p.extent.y
+
+func reaches(p: Pen, dash: openArray[Vec], shift: Shift, kept: bool): bool =
+  ## Whether the ink of a dash can fall inside the picture, or be moved there by a clip at
+  ## an angle, one side of which passes through it. `kept` when it is known not to lie all
+  ## beyond a side.
+  if not kept and shift.loses(dash, p.standOut(dash) * p.reach):
+    result = false
+  else:
+    result =
+      p.reaches(dash) or p.reaches(dash, shift.moved(dash, p.standOut(dash) * p.reach))
+
+func shown(
+    p: Pen, a, b: Vec, shift: Shift, most: Vec
+): tuple[first, last: float64] {.noinline.} =
+  ## As `visible` for the line from `a` to `b` under a clip at an angle, one side of which
+  ## passes through the picture. The clip moves the ink of no dash by more than `most`.
+  let
+    reach = 1.5 * p.reach
+    line = shift.moved([a, b], reach)
+    seen = p.visible(a, b - a, Vec(x: min(line.x, most.x), y: min(line.y, most.y)))
+    kept = shift.kept(a, b, reach)
+  # A dash has to be in both parts, also where these do not meet.
+  result = (max(seen.first, kept.first), min(seen.last, kept.last))
 
 func isDistant(pts: openArray[Vec]): bool =
   ## Whether a point lies past `Edge`, so that the lines have to be cut there.
@@ -413,9 +446,12 @@ proc solidPieces(s: var Stroker, c: var Coverage, p: Pen, pts: seq[Vec], closed:
   if s.points.len > 0:
     c.outline(p, s.points, seam)
 
-proc drawDash(s: var Stroker, c: var Coverage, p: Pen) =
-  ## Draws the dash in `s.dash` as an open path, if it can be seen, and empties it.
-  if s.dash.len > 0 and p.reaches(s.dash):
+proc drawDash(s: var Stroker, c: var Coverage, p: Pen, kept = false) =
+  ## Draws the dash in `s.dash` as an open path, if it can be seen, and empties it. `kept`
+  ## is for `reaches`.
+  if s.dash.len > 0 and
+      (if s.shift.acts: p.reaches(s.dash, s.shift, kept)
+      else: p.reaches(s.dash)):
     inc s.drawn
     if s.dash.isDistant:
       s.solidPieces(c, p, s.dash, false)
@@ -447,6 +483,8 @@ proc dashContour(s: var Stroker, c: var Coverage, p: Pen, pts: seq[Vec], closed:
   let
     length = p.penLength(pts, closed)
     close = p.slack(pts, length)
+    # Of the ink of the longest dash that lies on one line, with its caps.
+    moved = s.shift.farthest((s.longest + close) * p.widest + 3 * p.reach)
   if closed and index mod 2 == 0 and left >= length - close:
     s.solidPieces(c, p, pts, closed)
   else:
@@ -457,7 +495,11 @@ proc dashContour(s: var Stroker, c: var Coverage, p: Pen, pts: seq[Vec], closed:
         total = p.metric.linear(delta).length
       if total > 0:
         let
-          shown = p.visible(a, delta)
+          shown =
+            if s.shift.acts:
+              p.shown(a, b, s.shift, moved)
+            else:
+              p.visible(a, delta)
           first = shown.first * total
           last = shown.last * total
         var here = 0.0 # How far along this line the walk is.
@@ -469,10 +511,11 @@ proc dashContour(s: var Stroker, c: var Coverage, p: Pen, pts: seq[Vec], closed:
             else:
               here + left
           if index mod 2 == 0 and (s.dash.len > 0 or (stop >= first and here <= last)):
-            if s.dash.len == 0:
+            let within = s.dash.len == 0 # All on this line, so `shown` has judged it.
+            if within:
               s.dash.add(a + delta * (here / total))
             s.dash.add(a + delta * (stop / total))
-            s.drawDash(c, p)
+            s.drawDash(c, p, kept = within)
           here = stop
           enterNext()
         if here < total:
@@ -518,6 +561,7 @@ proc stroke*(
   let p = s.pen
   var dashed = s.ends.len > 0
   if dashed:
+    s.shift = c.shift
     var count = 0.0 # Dashes and gaps, no fewer than the walk will pass.
     for closed in contours(list.verbs(path), list.points(path), m, points, place):
       count += (p.penLength(points, closed) / s.ends[^1] + 1) * s.ends.len.float64
