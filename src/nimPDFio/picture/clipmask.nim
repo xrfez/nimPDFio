@@ -104,28 +104,20 @@ proc copyPart(mask: var Mask, outer: Mask) =
     for x in 0 ..< width:
       mask.bytes[to + x] = outer.bytes[source + x]
 
-proc cutBy(
-    mask: var Mask,
-    c: var Coverage,
-    list: DrawList,
-    link: ClipLink,
-    points: var seq[Vec],
-) =
+proc cutBy(mask: var Mask, c: var Coverage, list: DrawList, link: ClipLink) =
   # Keep the smaller coverage in each pixel. The area has taken care of an upright
   # rectangle.
   if link.kind == ckPath:
     let path = PathId(link.data)
     c.begin(mask.area)
-    c.fill(list.verbs(path), list.points(path), points)
+    c.fill(list.verbs(path), list.points(path))
     c.lower(link.evenOdd, mask.bytes)
   elif c.turned:
     c.begin(mask.area, link.box)
     c.everywhere()
     c.lower(false, mask.bytes)
 
-proc addMask(
-    s: var Clips, c: var Coverage, list: DrawList, id: ClipId, points: var seq[Vec]
-) =
+proc addMask(s: var Clips, c: var Coverage, list: DrawList, id: ClipId) =
   # Work out the mask of a chain, from the nearest enclosing clip that is kept.
   var
     links = @[id]
@@ -148,16 +140,14 @@ proc addMask(
   else:
     mask.bytes.fill(255)
   for at in links:
-    mask.cutBy(c, list, list.clips[at.int], points)
+    mask.cutBy(c, list, list.clips[at.int])
   s.taken += size
   s.kept.add(mask)
 
-proc select*(
-    s: var Clips, c: var Coverage, list: DrawList, id: ClipId, points: var seq[Vec]
-): bool =
+proc select*(s: var Clips, c: var Coverage, list: DrawList, id: ClipId): bool =
   ## Make a clip the one that `begin` and `paint` cut to. False when it has a link of
   ## text or a soft mask, or a path that the list lacks. Uses the work space `c` between
-  ## items, and `points`. Every call has to pass the same list.
+  ## items. Every call has to pass the same list.
   if id != s.selected:
     s.selected = id
     s.reach = c.reachOf(list, id)
@@ -172,7 +162,7 @@ proc select*(
       inc s.clock
       s.current = s.find(id)
       if s.current < 0:
-        s.addMask(c, list, id, points)
+        s.addMask(c, list, id)
         s.current = s.kept.high
       s.kept[s.current].used = s.clock
   result = s.reach != rcUnknown

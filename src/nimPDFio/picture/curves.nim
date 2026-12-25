@@ -1,0 +1,136 @@
+## Positions in device pixels, and the straight steps that stand for a curve.
+import std/math
+import ../geometry
+
+type
+  Vec* = object ## A position or offset in device pixels.
+    x*, y*: float64
+
+  Curve* = array[4, Vec] ## The control points of a cubic.
+
+func `+`*(a, b: Vec): Vec {.inline.} =
+  ## Translate a point by an offset.
+  Vec(x: a.x + b.x, y: a.y + b.y)
+
+func `-`*(a, b: Vec): Vec {.inline.} =
+  ## Subtract two device coordinates.
+  Vec(x: a.x - b.x, y: a.y - b.y)
+
+func `*`*(a: Vec, k: float64): Vec {.inline.} =
+  ## Scale a vector.
+  Vec(x: a.x * k, y: a.y * k)
+
+func dot*(a, b: Vec): float64 {.inline.} =
+  ## Multiply two vectors into a scalar.
+  a.x * b.x + a.y * b.y
+
+func linear*(m: Matrix, v: Vec): Vec {.inline.} =
+  ## Transform an offset, leaving out the translation.
+  Vec(x: m[0] * v.x + m[2] * v.y, y: m[1] * v.x + m[3] * v.y)
+
+func pixel*(m: Matrix, p: Point): Vec {.inline.} =
+  ## Where a transform puts a point of the page, its translation left out.
+  m.linear(Vec(x: p.x, y: p.y))
+
+func stepCount*(q: Curve): int {.inline.} =
+  ## How many straight steps stand for a curve: an even number, 8,192 at most, or
+  ## none for a straight one.
+  # Bound chord error by the second differences. Even subdivision also
+  # samples the midpoint of a cubic whose endpoints coincide.
+  let
+    u = q[0] - q[1] * 2 + q[2]
+    v = q[1] - q[2] * 2 + q[3]
+    curvature = max(max(abs(u.x), abs(u.y)), max(abs(v.x), abs(v.y)))
+  min(4096.0, ceil(sqrt(12 * curvature) * 0.5)).int * 2
+
+func point*(q: Curve, i, steps: int): Vec {.noinline.} =
+  ## The end of step `i` of a curve of `steps` steps. That of step 0 is its start.
+  # Every point of a curve is worked out here and nowhere else, so that it is the same
+  # whoever asks, and tiles agree.
+  if i >= steps:
+    result = q[3]
+  elif i <= 0:
+    result = q[0]
+  else:
+    let
+      t = i.float64 / steps.float64
+      s = 1 - t
+    result =
+      q[0] * (s * s * s) + q[1] * (3 * s * s * t) + q[2] * (3 * s * t * t) +
+      q[3] * (t * t * t)
+
+proc cubic(points: var seq[Vec], q: Curve) {.noinline.} =
+  let steps = q.stepCount
+  for i in 1 ..< steps:
+    points.add(q.point(i, steps))
+  points.add(q[3])
+
+iterator contours*(
+    verbs: openArray[PathVerb], pts: openArray[Point], m: Matrix, points: var seq[Vec]
+): bool =
+  ## Yield each subpath's closed flag with its device coordinates in `points`,
+  ## which leave out the transform's translation. A subpath of one point is yielded
+  ## only when it is closed.
+  var
+    k = 0
+    begun = false # A second close in a row adds no subpath.
+  points.setLen(0)
+  for verb in verbs:
+    case verb
+    of pvMove:
+      if points.len > 1:
+        yield false
+      points.setLen(0)
+      points.add(m.pixel(pts[k]))
+      begun = true
+      inc k
+    of pvLine:
+      points.add(m.pixel(pts[k]))
+      inc k
+    of pvCubic:
+      let start =
+        if points.len == 0:
+          Vec()
+        else:
+          points[^1]
+      points.cubic([start, m.pixel(pts[k]), m.pixel(pts[k + 1]), m.pixel(pts[k + 2])])
+      k += 3
+    of pvClose:
+      if points.len > 1 or (begun and points.len == 1):
+        yield true
+        points.setLen(1)
+      begun = false
+  if points.len > 1:
+    yield false
+
+func transposed*(v: Vec): Vec {.inline.} =
+  ## Swap the coordinates.
+  Vec(x: v.y, y: v.x)
+
+func crossing*(a, b: Vec, x: float64): Vec {.inline.} =
+  ## Where the line through two positions of different `x` reaches another `x`.
+  # Taking the intercept first keeps its height near the origin even if both ends are
+  # 1e30 pixels away.
+  let
+    slope = (b.y - a.y) / (b.x - a.x)
+    close = if abs(a.x) < abs(b.x): a else: b
+  Vec(x: x, y: (close.y - close.x * slope) + x * slope)
+
+func part*(q: Curve, t0, t1: float64): Curve =
+  ## The control points of the stretch of a curve between two parameters.
+  template mix(a, b: Vec, t: float64): Vec =
+    a + (b - a) * t
+
+  func blossom(q: Curve, u, v, w: float64): Vec =
+    let
+      ab = mix(q[0], q[1], u)
+      bc = mix(q[1], q[2], u)
+      cd = mix(q[2], q[3], u)
+    mix(mix(ab, bc, v), mix(bc, cd, v), w)
+
+  [
+    q.blossom(t0, t0, t0),
+    q.blossom(t0, t0, t1),
+    q.blossom(t0, t1, t1),
+    q.blossom(t1, t1, t1),
+  ]
