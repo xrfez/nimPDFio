@@ -171,8 +171,10 @@ for source in page.sources:
 ```
 
 - `load` halves an image until 2 to 4 of its cells lie under a pixel. Call it again for
-  another view: it reads what is new or has to be finer, and nothing else. Keep one
-  `PageImages` for each page.
+  another view, with the whole window: it reads what is new or has to be finer. What is
+  held finer than the view needs is halved where it is, without the file, so a view from
+  farther away is as fast as a first one and has the same pixels. Keep one `PageImages`
+  for each page.
 - To paint a large view in tiles, call `load` once for the whole of it, then `picture` for
   each tile. A tile is always equal to its part of the whole.
 - Several threads may paint from one list and one `PageImages` at once. `load` changes the

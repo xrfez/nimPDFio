@@ -35,7 +35,6 @@ type
 
   ImagePainter* = object ## Work space for the images of one picture.
     across, down: Spans
-    column: seq[byte] ## The cells of a turned image that lie in a row of the picture.
     sums: seq[uint32] ## Of the cells under a row of pixels, each times its weight.
     means: seq[uint16] ## The same in 1/256 of a byte.
     line: seq[byte] ## A row of the image as RGBA pixels.
@@ -237,13 +236,26 @@ func setLine(
     line[4 * x + 3] = 255
   {.pop.}
 
-func gather(column: var openArray[byte], plane: Plane, first, x: int) =
-  ## Copies the cells of column `x` from row `first` on.
-  let channels = plane.channels
-  for i in 0 ..< column.len div channels:
-    for channel in 0 ..< channels:
-      column[i * channels + channel] =
-        plane.bytes[((first + i) * plane.width + x) * channels + channel]
+func addAlong(
+    sums: var openArray[uint32],
+    cells: openArray[byte],
+    stride: int,
+    weights: openArray[uint32],
+    channels: static int,
+) =
+  ## For an image turned by a quarter, where a row of the picture shows columns of the image.
+  ## Sum `i` takes the first `weights.len` cells of row `i` of `cells`, each times its weight;
+  ## a row begins `stride` bytes after the one before. The cells are walked along their rows,
+  ## as memory holds them: taken column by column, each would come from another row.
+  let rows = sums.len div channels
+  doAssert rows == 0 or (rows - 1) * stride + weights.len * channels <= cells.len
+  {.push boundChecks: off, overflowChecks: off.}
+  for i in 0 ..< rows:
+    for k in 0 ..< weights.len:
+      for channel in 0 ..< channels:
+        sums[i * channels + channel] +=
+          uint32(cells[i * stride + k * channels + channel]) * weights[k]
+  {.pop.}
 
 proc setRow(painter: var ImagePainter, plane: Plane, isTurned: bool, row: int) =
   ## Works out a row of the picture: the mean of the cells under each of its pixels.
@@ -251,20 +263,33 @@ proc setRow(painter: var ImagePainter, plane: Plane, isTurned: bool, row: int) =
     (first, stop) = painter.across.reached
     size = (stop - first) * plane.channels
     start = painter.down.starts[row]
+    count = painter.down.count(row)
   inc painter.worked
   painter.sums.setLen(size)
   painter.means.setLen(size)
   zeroMem(addr painter.sums[0], size * sizeof(painter.sums[0]))
-  for i in 0 ..< painter.down.count(row):
+  if isTurned:
+    # Across the picture lie rows of the plane, down it the columns from this one on.
     let
-      cell = painter.down.cells[row] + i
-      weight = painter.down.weights[start + i]
-    if isTurned:
-      painter.column.setLen(size)
-      painter.column.gather(plane, first, cell)
-      painter.sums.addCells(painter.column, weight)
+      stride = plane.width * plane.channels
+      at = first * stride + painter.down.cells[row] * plane.channels
+    template along(channels: static int) =
+      painter.sums.addAlong(
+        plane.bytes.toOpenArray(at, plane.bytes.high),
+        stride,
+        painter.down.weights.toOpenArray(start, start + count - 1),
+        channels,
+      )
+
+    if plane.channels == 1:
+      along(1)
     else:
-      let at = (cell * plane.width + first) * plane.channels
+      along(3)
+  else:
+    for i in 0 ..< count:
+      let
+        at = ((painter.down.cells[row] + i) * plane.width + first) * plane.channels
+        weight = painter.down.weights[start + i]
       painter.sums.addCells(plane.bytes.toOpenArray(at, at + size - 1), weight)
   painter.means.setMeans(painter.sums)
   if plane.channels == 1:

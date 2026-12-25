@@ -16,11 +16,12 @@ type
   Loaded = object ## What came of reading one source.
     image: ReducedImage
     isRead: bool
-    halvings: int ## As it was asked for. The image can have fewer.
     refusal: string ## Why it could not be read, or not finer.
+    finest: int ## After a finer copy was refused: the halvings of the one that was held.
 
   PageImages* = object
-    ## The images read for one page. The default value holds none.
+    ## The images read for one page: of each a single copy, as fine as the view needs that
+    ## `load` was last given. The default value holds none.
     ##
     ## It holds no `ref`, so it may pass between threads. Any number of them may draw from one
     ## that no thread is changing: keep `load` apart from them with a lock.
@@ -42,7 +43,8 @@ func `[]`*(images: PageImages, id: PdfRef): lent ReducedImage =
 
 func refusal*(images: PageImages, id: PdfRef): string =
   ## Why `load` could not read an image, in the words of the error. Empty when nothing was
-  ## refused. When only a finer copy was refused, the coarser one is still held.
+  ## refused. When only a finer copy was refused, the coarser one is still held, and is the
+  ## finest that this image is read as from then on.
   result = ""
   images.sources.withValue(id, loaded):
     result = loaded.refusal
@@ -91,14 +93,31 @@ func halvingsFor(width, height: int, place, toPixels: Matrix): int =
     inc result
 
 proc read(images: var PageImages, r: var PdfReader, source: DrawImage, halvings: int) =
-  ## Reads a source unless a copy as fine as this is held, or it was refused before.
+  ## Brings the one copy of a source to the size that a view asks for. A finer copy is read
+  ## from the file. A coarser one is made of the copy that is held, without the file, and is
+  ## byte for byte what reading would give. Nothing that was refused is asked for again.
   var loaded = Loaded()
   discard images.sources.pop(source.id, loaded)
-  if loaded.refusal == "" and (not loaded.isRead or loaded.halvings > halvings):
+  if loaded.isRead:
+    let
+      held = loaded.image.colour.halvings
+      asked = max(halvings, loaded.finest)
+      wanted = usableHalvings(
+        loaded.image.colour.fullWidth, loaded.image.colour.fullHeight, asked
+      )
+    if held > wanted:
+      try:
+        loaded.image = r.readImage(source, wanted, images.count)
+      except PdfError as error:
+        loaded.refusal = error.msg
+        loaded.finest = held
+    else:
+      for _ in held ..< wanted:
+        loaded.image.colour.halve(loaded.image.rows)
+  elif loaded.refusal == "":
     try:
       loaded.image = r.readImage(source, halvings, images.count)
       loaded.isRead = true
-      loaded.halvings = halvings
     except PdfError as error:
       loaded.refusal = error.msg
   images.sources[source.id] = move(loaded)
@@ -128,20 +147,26 @@ proc load*(
     shown: openArray[bool],
     view: PictureView,
 ) =
-  ## Reads the images of a page that a view shows and that are not held yet, or not as fine as
-  ## the view needs. Call it before `picture`, with the reader that the list came from. Use
-  ## one `PageImages` for each page, whose images count together towards `maxImageBytes`.
+  ## Sizes the images of a page for a view. Call it before `picture`, with the reader that
+  ## the list came from, and give it the whole window, not a tile of it. Use one `PageImages`
+  ## for each page, whose images count together towards `maxImageBytes`.
   ##
-  ## Each source is read once, halved until 2 to 4 of its cells lie under a pixel where it is
-  ## shown largest. So a view of a whole map holds little of it, and tiles of one view take
-  ## one call for the view that holds them all. What is held stays until `images` goes.
-  ## Stencils are not read, because `picture` does not paint them yet.
+  ## Of each source that the view shows one copy is held, halved until 2 to 4 of its cells
+  ## lie under a pixel where the view shows it largest. An image that is not held, or not as
+  ## fine, is read from the file. One that is held finer than this view needs is halved where
+  ## it is, without the file: the cells, and so the picture, are byte for byte those of a
+  ## `PageImages` that saw only this view. So a view from farther away reads nothing and
+  ## paints as fast as a first one, moving the view at one size reads only what comes into
+  ## it, and every view from nearer reads again. Images that the view does not show stay as
+  ## they are until `images` goes. Stencils are not read, because `picture` does not paint
+  ## them yet.
   ##
   ## An image that cannot be read is left out, and `refusal` says why. It is not tried again.
-  ## Raises `ValueError` like `picture` for a view that cannot be drawn.
+  ## A view without pixels reads nothing. Raises `ValueError` for a transform without an
+  ## inverse, and when rule values are missing.
   if view.width > 0 and view.height > 0:
-    # A JPEG can have another size than its dictionary says. The second round knows it, and
-    # reads again what was halved too often.
+    # A JPEG can have another size than its dictionary says. The second round knows it:
+    # it reads again what was halved too often, and halves what was not halved enough.
     for round in 1 .. 2:
       for index, halvings in images.needed(list, shown, view):
         images.read(r, list.sources[index], halvings)

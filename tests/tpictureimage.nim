@@ -8,8 +8,12 @@
 ## far, leaning, and by a rounding error only, not read, no such place, a stencil, blended:
 ## `notPainted`, which an image counted by the paint it has not fails as well; rows alike
 ## worked out once: `enlarged`; an image refused, not tried again, read again only when it
-## has to be finer: `onceForTheFiner`, as is the finest of two places; an error of the file:
-## `refusals`, as for one that was not read; the size of a JPEG: `sizeOfTheJpeg`; an empty
+## has to be finer: `onceForTheFiner`, as is the finest of two places; one copy for the
+## window, halved where it is held for a farther view (kept as it was, or read instead), read
+## for a nearer one, left alone at one size, and after a refusal never asked finer than the
+## copy that was held then: `oneCopyForTheWindow`; an error of the file:
+## `refusals`, as for one that was not read; the size of a JPEG, too large or too small:
+## `sizeOfTheJpeg`; an empty
 ## view, missing rules, no inverse: `onlyWhatShows`; a clip, and one at an angle, which is
 ## not worked out twice: `randomPictures`, `uprightInATurnedPage`, `oneMaskForMany`.
 ##
@@ -606,6 +610,54 @@ block onceForTheFiner:
     doAssert images.refusal(id) == refusal, "refused once and for all"
     doAssert images[id].colour.halvings == 1, "it is not tried again"
 
+block oneCopyForTheWindow:
+  # Reads are counted by the reader that is given: `other` has no image, so whatever is
+  # read from it is refused. What is held is counted in cells.
+  var random = initRand(5)
+  let
+    sample = random.noise(200, 120, 3)
+    id = sample.source.id
+    list = sample.one([40.0, 0, 0, 24, 0, -24])
+    shown = list.shown([])
+    far = view(20, 20, [0.25, 0, 0, -0.25, 0, 0]) # 10 pixels wide: 20 cells a pixel.
+    near = view(20, 20, [4.0, 0, 0, -4, 0, 0])
+    moved = view(20, 20, [4.0, 0, 0, -4, -30, -10])
+    middle = view(20, 20, [1.0, 0, 0, -1, 0, 0]) # 5 cells a pixel.
+    farthest = view(20, 20, [0.1, 0, 0, -0.1, 0, 0])
+  var
+    r = openPdf(file([sample]))
+    other = openPdf(fileOf(["<</Type/Catalog>>"]))
+    alone, images: PageImages
+  alone.load(r, list, shown, far)
+  doAssert alone[id].colour.halvings == 3
+  images.load(r, list, shown, near)
+  let nearest = images
+  doAssert images[id].colour.bytes.len == 200 * 120 * 3
+  # Farther: nothing is read, and what is held is what a first view from there holds.
+  images.load(other, list, shown, far)
+  doAssert images.refusal(id) == "", "a farther view reads nothing"
+  doAssert images[id] == alone[id], "halved where it is held"
+  doAssert images[id].colour.bytes.len == 25 * 15 * 3
+  doAssert list.draw(images, far).rgba == list.draw(alone, far).rgba
+  # Nearer again: that is read.
+  var probe = images
+  probe.load(other, list, shown, near)
+  doAssert probe.refusal(id) != "", "a nearer view reads"
+  images.load(r, list, shown, near)
+  doAssert images[id] == nearest[id]
+  # Elsewhere at the same size: nothing.
+  images.load(other, list, shown, moved)
+  doAssert images.refusal(id) == "" and images[id] == nearest[id], "one size, no read"
+  # A finer copy refused: the one that was held then is the finest from there on, and it
+  # comes back after a view from farther away.
+  images.load(r, list, shown, far)
+  images.load(other, list, shown, middle)
+  doAssert images.refusal(id) != "" and images[id] == alone[id]
+  images.load(r, list, shown, farthest)
+  doAssert images[id].colour.halvings == 4
+  images.load(r, list, shown, middle)
+  doAssert images[id] == alone[id], "as fine as it was held, and no finer"
+
 block onlyWhatShows:
   let samples = [plain('a'), plain('b'), plain('c')]
   var b = initDrawBuilder(Page)
@@ -653,6 +705,23 @@ block sizeOfTheJpeg:
     plane = images[source.id].colour
   doAssert plane.fullWidth == info.width
   doAssert plane.halvings == 0 or plane.width >= 40, "blurred"
+  # The dictionary says far fewer: it is halved as its own size asks, like one that says it.
+  var held: array[2, PageImages]
+  for i, side in [4'i32, 0]:
+    var b = initDrawBuilder(Page)
+    b.place(
+      DrawImage(
+        id: source.id,
+        width: (if side > 0: side else: info.width.int32),
+        height: (if side > 0: side else: info.height.int32),
+      ),
+      [8.0, 0, 0, 8, 0, -8],
+    )
+    held[i] = b.finish().read(
+        fileOf(["<</Type/Catalog>>", streamObject(entries, data)]), view(20, 20)
+      )
+  doAssert held[1][source.id].colour.halvings == 1
+  doAssert held[0][source.id].colour == held[1][source.id].colour, "not left whole"
 
 # On the page
 
