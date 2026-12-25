@@ -3,7 +3,7 @@
 
 import std/[fenv, math, options, tables]
 import ../[geometry, limits, reader]
-import ../text/font
+import ../text/[font, standin]
 import ./[build, list, painter, resources, scan, textstate]
 
 const
@@ -18,10 +18,13 @@ type
     originX, originY: float64 ## In em, the point that comes to lie at the pen.
     box: Box ## Of the outline, or of the cell, in em. Empty for a blank.
     isShaped: bool ## The list has its outline.
+    isStandIn: bool ## That outline is not the file's.
 
   UsedFont = object
     index: int32 = Unset ## In the list, once something was shown.
     codes: Table[uint64, int32] ## The codes shown so far. Each is an index in `known`.
+    standIn: string ## The name of the font that gave shapes for it.
+    unshaped: int ## How many of its codes in the list have no outline.
 
   Extent = object ## A box in numbers that do not overflow.
     x0, y0: float64 = Inf
@@ -33,6 +36,7 @@ type
     extent: Extent
     isWhole: bool = true ## Every code has its place and its outline.
     isPlaced: bool = true ## Every code has its place.
+    hasStandIn: bool ## A code has the outline of a stand-in font.
 
   TextPainter* = object
     ## The fonts and codes of a page. Construct with `initTextPainter`.
@@ -131,7 +135,37 @@ func toCoordinate(value: float64): float32 =
   const Largest = maximumPositiveValue(float32).float64
   float32(clamp(value, -Largest, Largest))
 
-proc learn(b: var DrawBuilder, font: PdfFont, code: CmapCode): KnownCode =
+func lacksShape(font: PdfFont, status: GlyphStatus, shape: Option[GlyphOutline]): bool =
+  ## Whether the file should show a letter for a code and has none that can be read. That
+  ## is not so when its program just has no glyph for the code, nor for a Type 3 font, whose
+  ## letters are drawings.
+  if shape.isSome:
+    # Nothing is left of a glyph that lies past the end of a cut program.
+    result =
+      status == gsFound and shape.get.incomplete and shape.get.path.verbs.len == 0
+  else:
+    result =
+      font.kind != ftType3 and status in {gsNotEmbedded, gsUnsupported, gsDamaged}
+
+proc findShape(
+    font: PdfFont, standIns: StandIns, info: var GlyphInfo
+): Option[GlyphOutline] =
+  ## The shape for the code of `info`: the font's own, else that of a stand-in font. Marks
+  ## in `info` which it is.
+  result = font.outline(info.code)
+  if standIns.len > 0 and font.lacksShape(info.facts.glyph.status, result):
+    let shape =
+      standIns[0].outline(info.facts.text.text, info.facts.width * 1000, font.vertical)
+    if shape.isSome:
+      result = shape
+      info.standIn = true
+  if result.isSome:
+    info.incomplete = result.get.incomplete
+    info.substituted = info.facts.glyph.status != gsFound and not info.standIn
+
+proc learn(
+    b: var DrawBuilder, font: PdfFont, standIns: StandIns, code: CmapCode
+): KnownCode =
   ## Asks the font about a code and puts the answers and the outline into the list.
   let width = font.width(code)
   result = KnownCode(advance: width)
@@ -145,12 +179,11 @@ proc learn(b: var DrawBuilder, font: PdfFont, code: CmapCode): KnownCode =
       result.advance = info.vertical.advance
       result.originX = info.vertical.originX.toCoordinate
       result.originY = info.vertical.originY.toCoordinate
-    let shape = font.outline(code)
+    let shape = font.findShape(standIns, info)
     result.isShaped = shape.isSome
+    result.isStandIn = info.standIn
     if shape.isSome:
       info.outline = b.addOutline(shape.get.path)
-      info.incomplete = shape.get.incomplete
-      info.substituted = info.facts.glyph.status != gsFound
       result.box = box(shape.get.path.points)
     else:
       let right = width.toCoordinate
@@ -159,14 +192,23 @@ proc learn(b: var DrawBuilder, font: PdfFont, code: CmapCode): KnownCode =
     result.info = b.addGlyphInfo(info)
 
 proc knownCode(
-    t: var TextPainter, b: var DrawBuilder, font: int32, code: CmapCode
+    t: var TextPainter,
+    b: var DrawBuilder,
+    font: int32,
+    standIns: StandIns,
+    code: CmapCode,
 ): int32 =
   ## The index in `known` of a code, which the font is asked about once.
   let key = uint64(code.value) or uint64(code.size) shl 32 or uint64(code.valid) shl 40
   result = t.used[font].codes.getOrDefault(key, Unset)
   if result == Unset:
     # The list holds as many infos, and its limit is that of this index.
-    t.known.add b.learn(t.fonts[font], code)
+    let known = b.learn(t.fonts[font], standIns, code)
+    if known.isStandIn and t.used[font].standIn.len == 0:
+      t.used[font].standIn = standIns[0].name
+    if known.info != Unset and not known.isShaped:
+      inc t.used[font].unshaped
+    t.known.add known
     result = int32(t.known.high)
     t.used[font].codes[key] = result
 
@@ -201,7 +243,11 @@ func toBox(extent: Extent): Box =
     )
 
 proc placeString(
-    t: var TextPainter, p: var Painter, place: var TextPlace, showing: var Showing
+    t: var TextPainter,
+    p: var Painter,
+    place: var TextPlace,
+    standIns: StandIns,
+    showing: var Showing,
 ): bool =
   ## Places the codes of `t.bytes`. False when some bytes are no code of the font, such as
   ## half a code at the end.
@@ -211,7 +257,7 @@ proc placeString(
   while at < t.bytes.len:
     let
       code = showing.font.nextCode(t.bytes, at)
-      known = t.known[t.knownCode(p.builder, p.state.font, code)]
+      known = t.known[t.knownCode(p.builder, p.state.font, standIns, code)]
       pen = place.place(p.state.text, p.state.matrix)
     if pen.isSome and known.info != Unset and showing.shape.isSome:
       # The builder counts the glyphs only once the operator ends, which can hold millions.
@@ -221,6 +267,7 @@ proc placeString(
       t.glyphs.add Glyph(x: float32(point.x), y: float32(point.y), info: known.info)
       showing.extent.extend(point, known, showing.shape.get)
       showing.isWhole = showing.isWhole and known.isShaped
+      showing.hasStandIn = showing.hasStandIn or known.isStandIn
     else:
       showing.isPlaced = false
     let isWordSpace = code.size == 1 and code.value == 32
@@ -232,6 +279,7 @@ proc placeMembers(
     t: var TextPainter,
     p: var Painter,
     place: var TextPlace,
+    standIns: StandIns,
     s: ContentScanner,
     limits: PdfLimits,
     showing: var Showing,
@@ -244,7 +292,7 @@ proc placeMembers(
   while kind != mkEnd:
     case kind
     of mkString:
-      result = t.placeString(p, place, showing) and result
+      result = t.placeString(p, place, standIns, showing) and result
     of mkNumber:
       place.adjust(p.state.text, walk.number, showing.font.vertical)
     else:
@@ -255,13 +303,16 @@ proc fontInList(t: var TextPainter, b: var DrawBuilder, font: int32): int32 =
   if t.used[font].index == Unset:
     let used = t.fonts[font]
     t.used[font].index = b.addFont(
-      DrawFont(
-        name: used.name,
-        kind: used.kind,
-        missing: used.missing,
-        embedded: used.embedded,
-        vertical: used.vertical,
-      )
+      if used.isNil:
+        DrawFont(name: t.fonts.refusedName(font), missing: {fpEncoding})
+      else:
+        DrawFont(
+          name: used.name,
+          kind: used.kind,
+          missing: used.missing,
+          embedded: used.embedded,
+          vertical: used.vertical,
+        )
     )
   result = t.used[font].index
 
@@ -285,6 +336,8 @@ proc addRun(t: var TextPainter, p: var Painter, showing: Showing): bool =
     clips = mode >= 4 and t.glyphs.len > 0
   if not showing.isPlaced or clips or (paints and not showing.isWhole):
     p.tell(dfText)
+  if paints and showing.hasStandIn:
+    p.tell(dfStandIn)
   t.glyphs.setLen(0)
 
 proc readShown(
@@ -315,26 +368,38 @@ proc showText*(
     t: var TextPainter,
     p: var Painter,
     place: var TextPlace,
+    standIns: StandIns,
     s: ContentScanner,
     operator: OperatorCode,
     limits: PdfLimits,
 ): bool =
   ## Carries out `Tj`, `TJ`, `'` and `"`. Without a font nothing is shown, which is told.
+  ## A font that is refused is named in the list all the same when there is a stand-in.
   ## False when the operator is left out, stands outside `BT` and `ET`, or when a part of
   ## what it shows is unusable.
   result = t.readShown(p, place, s, operator, limits)
   if result:
     let font = p.state.font
+    if t.used.len <= font:
+      t.used.setLen(font + 1)
     if font == NoFont:
       p.tell(dfText)
+    elif t.fonts[font].isNil:
+      if standIns.len > 0:
+        discard t.fontInList(p.builder, font)
+      p.tell(dfText)
     else:
-      if t.used.len <= font:
-        t.used.setLen(font + 1)
       var showing =
         Showing(font: t.fonts[font], shape: place.shape(p.state.text, p.state.matrix))
       result =
         if operator == op"TJ":
-          t.placeMembers(p, place, s, limits, showing)
+          t.placeMembers(p, place, standIns, s, limits, showing)
         else:
-          t.placeString(p, place, showing)
+          t.placeString(p, place, standIns, showing)
       result = t.addRun(p, showing) and place.isOpen and result
+
+proc finish*(t: TextPainter, p: var Painter) =
+  ## Says of each font in the list where its shapes come from, once all text is shown.
+  for used in t.used:
+    if used.index != Unset:
+      p.builder.setShapes(used.index, used.standIn, used.unshaped)

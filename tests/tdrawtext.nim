@@ -70,8 +70,11 @@ block fontsByName:
   doAssert font("A") == a and font("B") == a and font("C") == a, "loaded once"
   let inPlace = font("In")
   doAssert inPlace notin [a, NoFont] and font("In") == inPlace
-  for name in ["N", "M", "None", "", "R", "S", "N"]:
+  for name in ["N", "M", "None", "", "N"]:
     doAssert font(name) == NoFont, name
+  let refused = font("R")
+  doAssert refused != NoFont and fonts[refused].isNil and font("S") == refused
+  doAssert fonts.refusedName(refused) == "Kana" and fonts.refusedName(a) == ""
 
 block oneDictionaryOfFonts:
   # Two resources name one dictionary, in which a font is written in place.

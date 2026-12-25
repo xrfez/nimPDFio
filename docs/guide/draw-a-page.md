@@ -196,7 +196,7 @@ for item in page.items:
   has an empty `box`, so that `pick` passes over it. Go through `items` to search a page.
 - `outline` is -1 when the font has no shape that can be read: a font that is not in the
   file, and one with a CFF, Type 1 or Type 3 program. The text is there all the same. No
-  font of the computer takes its place.
+  font of the computer takes its place, but you can [hand one over](#fonts-that-the-file-lacks).
 - Of a damaged glyph the outline holds what could be read, and `incomplete` is set. For a
   code without a glyph it is the font's own sign for a missing letter, as in other programs,
   and `substituted` is set. No note counts either.
@@ -204,6 +204,52 @@ for item in page.items:
   does not, and a form has one of its own.
 - A font is read once for a page, however many names and forms choose it. The entry `/Font`
   of a dictionary that `gs` names is not read, and no note tells of it.
+
+### Fonts that the file lacks
+
+Many files name a font, such as Arial, and do not carry it. Hand `drawList` a TrueType font
+file, and its letters are drawn instead:
+
+```nim fragment
+import nimPDFio/reader
+import nimPDFio/doc/[layers, pages]
+import nimPDFio/draw/[interpret, list]
+
+let fonts = standIns(initStandIn(readFile("DejaVuSans.ttf")))
+var r = openPdf(readFile("map.pdf"))
+let
+  tree = r.readPages
+  known = r.layers
+for i in 0 ..< tree.pageCount:
+  let drawing = r.drawList(r.page(tree, i), known, fonts)
+  for font in drawing.list.fonts:
+    if font.standIn.len > 0:
+      echo font.name, " is drawn with ", font.standIn
+    if font.unshaped > 0:
+      echo font.name, " has ", font.unshaped, " codes without a letter"
+```
+
+Read the font once and pass it for every page.
+
+- The font stands in where the file has no program for a font, or one that cannot be read
+  here: damaged, CFF or Type 1. Of a program that is cut off, the letters that it still has are
+  drawn, and the font gives the others. It never replaces the drawings of a Type 3 font, nor
+  a letter that a sound program just does not have.
+- The letter is found by the text of the code. A code without a text, with one of several
+  characters, or with a character that the font lacks stays without a shape. `unshaped` of
+  the font counts such codes, with or without a font handed over.
+- The text, its places and its widths are those of the file. A letter that is wider than the
+  file says is narrowed to that width, so that it does not run into the next one. In a
+  `vertical` font none is.
+- `standIn` of a font in the list has the name of the font handed over, `standIn` of a glyph
+  info is true for each of its letters, and `dfStandIn` counts the operators. To leave those
+  letters out, pass over the glyphs whose info says so.
+- A font whose encoding cannot be read has no letters all the same. With a font handed over
+  it is in `fonts` too, with its name, `fpEncoding` in `missing` and no run.
+- The shapes are copied into the list, each once. Drawing the list needs no font, and it
+  counts them toward `maxPoolLen`.
+- One font stands in for all, whatever their style. A collection (`.ttc`), and a font with
+  CFF outlines, which most `.otf` files are, raise `PdfUnsupportedError`.
 
 ## Forms
 
@@ -321,11 +367,13 @@ within each other count as one.
 
 ## What is missing
 
-`notes` says what a page holds that its list lacks, each kind once with a count.
+`notes` says what a page holds that its list lacks or shows otherwise, each kind once with a
+count.
 
 | Note | Counted | What is done |
 |---|---|---|
 | `dfText` | Each operator, once, that shows text of which something is missing | Text without a usable font is left out: no `Tf`, one whose name leads to no font, or a font whose encoding cannot be read. So are the letters that stand too far away for a `float32`, or are too large. A code without a shape stays in the list without one, and is counted unless the mode paints nothing. In modes 4 to 7 the text is listed, but what follows is not clipped to it. |
+| `dfStandIn` | Each operator, once, that paints letters of the [font handed over](#fonts-that-the-file-lacks) | They are in the list, but look different from what the author saw. |
 | `dfImage` | Each inline image and each image placement with a dimension greater than 2,147,483,647 | Left out. |
 | `dfForm` | Each form that would draw itself, directly or through others | Left out there. |
 | `dfShading` | Each one painted | Left out. |

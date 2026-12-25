@@ -6,14 +6,15 @@ include ../buildmode
 import std/[options, tables]
 import ../[filters, geometry, limits, objects, reader]
 import ../doc/[layers, pages]
+import ../text/standin
 import ./[forms, list, painter, resources, scan, textpainter, textstate, visibility]
 
-export DrawFeature
+export DrawFeature, FaceStyle, StandIn, StandIns, initStandIn, standIns
 
 const MaxEdge = 3.4e38 ## A page box may be larger than a float32 can say.
 
 type
-  DrawNote* = object ## Something that is missing from a drawing.
+  DrawNote* = object ## Something that a drawing lacks or shows otherwise.
     feature*: DrawFeature
     count*: int ## How many operators, or streams for `dfContent`, asked for it.
 
@@ -67,6 +68,7 @@ proc run(
   p: var Interpreter,
   r: var PdfReader,
   layers: PdfLayers,
+  fonts: StandIns,
   res: var Resources,
   s: var ContentScanner,
 ) {.gcsafe, raises: [PdfError, ValueError].}
@@ -87,6 +89,7 @@ proc runForm(
     p: var Interpreter,
     r: var PdfReader,
     layers: PdfLayers,
+    fonts: StandIns,
     form: Form,
     caller: var Resources,
     rule: VisId,
@@ -105,9 +108,9 @@ proc runForm(
   inc p.formDepth
   form.content.rewind()
   if form.resources == nil:
-    p.run(r, layers, caller, form.content)
+    p.run(r, layers, fonts, caller, form.content)
   else:
-    p.run(r, layers, form.resources[], form.content)
+    p.run(r, layers, fonts, form.resources[], form.content)
   dec p.formDepth
   form.running = false
   p.section = section
@@ -118,6 +121,7 @@ proc drawForm(
     p: var Interpreter,
     r: var PdfReader,
     layers: PdfLayers,
+    fonts: StandIns,
     id: PdfRef,
     caller: var Resources,
 ): bool =
@@ -137,13 +141,14 @@ proc drawForm(
         Always
       else:
         p.ruleOf(r, layers, form.mark)
-    p.runForm(r, layers, form, caller, rule)
+    p.runForm(r, layers, fonts, form, caller, rule)
     result = not form.faulty
 
 proc placeObject(
     p: var Interpreter,
     r: var PdfReader,
     layers: PdfLayers,
+    fonts: StandIns,
     placed: var PlacedObject,
     res: var Resources,
 ): bool =
@@ -164,7 +169,7 @@ proc placeObject(
         p.painter.tell(dfImage)
     result = true
   of xkForm:
-    result = p.drawForm(r, layers, placed.id, res)
+    result = p.drawForm(r, layers, fonts, placed.id, res)
   of xkUnknown:
     result = false
 
@@ -252,6 +257,7 @@ proc perform(
     p: var Interpreter,
     r: var PdfReader,
     layers: PdfLayers,
+    fonts: StandIns,
     res: var Resources,
     s: var ContentScanner,
     operator: OperatorCode,
@@ -325,7 +331,8 @@ proc perform(
       p.painter.tell(dfShading)
   of op"Do":
     result =
-      s.readName(1, p.name) and p.placeObject(r, layers, res.placed(r, p.name), res)
+      s.readName(1, p.name) and
+      p.placeObject(r, layers, fonts, res.placed(r, p.name), res)
   of op"BI":
     p.section.inImage = true
   of op"ID":
@@ -347,7 +354,7 @@ proc perform(
   of op"Tf":
     result = p.text.selectFont(p.painter, r, res, s)
   of op"Tj", op"TJ", op"'", op("\""):
-    result = p.text.showText(p.painter, p.section.place, s, operator, r.limits)
+    result = p.text.showText(p.painter, p.section.place, fonts, s, operator, r.limits)
   of op"d0", op"d1":
     discard
   # Marked content and compatibility
@@ -370,6 +377,7 @@ proc run(
     p: var Interpreter,
     r: var PdfReader,
     layers: PdfLayers,
+    fonts: StandIns,
     res: var Resources,
     s: var ContentScanner,
 ) =
@@ -381,7 +389,7 @@ proc run(
       operands = operandsNeeded(operator)
     # Of too many operands the last ones count, and dfDamage tells of them.
     var sound = not s.damaged and (operands < 0 or s.count == operands)
-    if s.numbers < needed or not p.perform(r, layers, res, s, operator, needed):
+    if s.numbers < needed or not p.perform(r, layers, fonts, res, s, operator, needed):
       sound = false
     if not sound:
       p.painter.tell(dfDamage)
@@ -445,7 +453,9 @@ proc pageResources(
   if isNamed:
     forms.share(page.resourcesId, result)
 
-proc drawList*(r: var PdfReader, page: PdfPage, layers = PdfLayers()): PageDrawing =
+proc drawList*(
+    r: var PdfReader, page: PdfPage, layers = PdfLayers(), fonts = StandIns()
+): PageDrawing =
   ## Lists the lines, areas, texts and image placements of a page in paint order,
   ## including those of its forms. Image stream data stays in the file.
   ## `page` must come from the same reader.
@@ -454,6 +464,11 @@ proc drawList*(r: var PdfReader, page: PdfPage, layers = PdfLayers()): PageDrawi
   ## once with `layers(r)` and pass them for all pages of the file. `list.shown` then
   ## tells what a choice of layers shows. What belongs to a layer that is not in `layers`
   ## always shows, and `dfLayer` counts it, which is the case for all without `layers`.
+  ##
+  ## `fonts` gives the letters of fonts that the file lacks, or that cannot be read here.
+  ## Their shapes are copied into the list, which needs no font afterwards. The text, the
+  ## places and the widths stay those of the file. `standIn` of a font and of a glyph info
+  ## says where that was done, and `dfStandIn` counts it.
   let budget = ValueBudget()
   var p = Interpreter(
     painter:
@@ -464,7 +479,8 @@ proc drawList*(r: var PdfReader, page: PdfPage, layers = PdfLayers()): PageDrawi
   let resources = pageResources(page, p.forms, budget)
   var content = p.readContent(r, page.contents)
   p.contentBytes = content.len
-  p.run(r, layers, resources[], content)
+  p.run(r, layers, fonts, resources[], content)
+  p.text.finish(p.painter)
   result = PageDrawing(list: p.painter.finish())
   for feature, count in p.painter.counts:
     if count > 0:

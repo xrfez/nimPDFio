@@ -111,6 +111,10 @@ proc listsPage(r: var PdfReader, page: PdfPage, known: PdfLayers) {.anyThread.} 
   discard r.drawList(page)
   discard r.drawList(page, known)
 
+proc listsPageWithFont(r: var PdfReader, page: PdfPage, file: string) {.anyThread.} =
+  let fonts = standIns(initStandIn(file, {fsBold}))
+  discard r.drawList(page, fonts = fonts)
+
 proc readsList(list: DrawList, id: PathId) {.anyThread.} =
   discard
     list.items.len + list.partItems.len + list.rules.len + list.ruleArgs.len +

@@ -253,6 +253,12 @@ proc addFont*(b: var DrawBuilder, font: sink DrawFont): int32 =
   ## Store a font for glyph runs to refer to and return its index.
   b.list.fonts.append(font, b.maxPoolLen)
 
+proc setShapes*(b: var DrawBuilder, font: int32, standIn: sink string, unshaped: int) =
+  ## Say of a stored font where shapes of its codes come from, and how many have none. That
+  ## is known only once the last text is shown.
+  b.list.fonts[font].standIn = standIn
+  b.list.fonts[font].unshaped = unshaped
+
 proc addGlyphInfo*(b: var DrawBuilder, info: sink GlyphInfo): int32 =
   ## Store what is known of one code of a font and return its index.
   ## An outline other than -1 must be a finished path, and the part must have been added.

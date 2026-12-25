@@ -80,10 +80,16 @@ type
 
   DrawFont* = object
     ## One font of the page. The list owns no reader and no font program.
+    ##
+    ## With a font to stand in, one whose encoding cannot be read is listed too. Its `name`
+    ## is all that is known then, `missing` has `fpEncoding`, and no run refers to it.
     name*: string ## /BaseFont, with its subset prefix.
     kind*: FontKind
     missing*: set[FontPart]
     embedded*, vertical*: bool
+    standIn*: string
+      ## The name of the font handed over that gave shapes for this one, "" when none did.
+    unshaped*: int ## How many of its codes in `glyphInfo` have no shape.
 
   GlyphInfo* = object
     ## What is known of one code of one font, shared by all its places.
@@ -101,6 +107,9 @@ type
       ## `outline` is the font's sign for a missing letter, often a box, as the font has no
       ## glyph for the code. Draw it, as viewers do. A search finds the text in `facts`,
       ## which the page then does not show.
+    standIn*: bool
+      ## `outline` is not the file's, but that of a font handed over to `drawList`. Who
+      ## wants none of those skips it. For a search nothing changes.
 
   Glyph* = object ## One placement.
     x*, y*: float32

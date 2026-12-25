@@ -25,7 +25,13 @@ type
     font: SfntFont
     styles: set[FaceStyle]
 
+  StandIns* = object
+    ## What stands in for the fonts that a PDF does not carry: one font, or none, which is
+    ## the default. Construct with `standIns`. Threads may draw pages with it at once.
+    faces: seq[StandIn]
+
 const
+  NoName = "unnamed font"
   MaxGlyphs = int(high(uint16)) ## As many as a TrueType font can number.
   ReplacementCharacter = Rune(0xFFFD)
 
@@ -58,6 +64,27 @@ proc initStandIn*(program: sink string, styles: set[FaceStyle] = {}): StandIn =
 func styles*(face: StandIn): set[FaceStyle] {.inline.} =
   ## The styles that the font was handed over with.
   face.styles
+
+func name*(face: StandIn): string =
+  ## The PostScript name in the font file, else the name of its family. `unnamed font` when
+  ## it has neither.
+  result = face.font.postScriptName
+  if result.len == 0:
+    result = face.font.familyName
+  if result.len == 0:
+    result = NoName
+
+func standIns*(face: sink StandIn): StandIns =
+  ## Lets one font stand in for every font that is missing, whatever its style.
+  StandIns(faces: @[face])
+
+func len*(fonts: StandIns): int {.inline.} =
+  ## How many fonts can stand in.
+  fonts.faces.len
+
+func `[]`*(fonts: StandIns, index: int): lent StandIn {.inline.} =
+  ## One of the fonts, in the order they were handed over.
+  fonts.faces[index]
 
 func isPrivateUse(r: Rune): bool =
   ## Whether each font may give the character a meaning of its own.
