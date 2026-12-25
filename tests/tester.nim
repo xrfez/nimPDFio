@@ -7,7 +7,7 @@
 ##
 ## Options:
 ##   --jobs:N          parallel files (default: half the cores)
-##   --timeout:S       seconds before a file counts as hung (default 300)
+##   --timeout:S       seconds before a file counts as hung (default 900, as in CI)
 ##   --flags:'...'     extra compiler flags for every file (e.g. sanitizers; never -r), also
 ##                     given to the tests as NIM_TEST_FLAGS; split like a
 ##                     command line, so a quoted value keeps its spaces:
@@ -141,7 +141,7 @@ proc main() =
   var
     jobs = max(1, countProcessors() div 2)
     flags = ""
-    timeout = 300
+    timeout = 900
     noDisplay, noTiming, onlyTiming, once, compileOnly = false
     names: seq[string]
   for kind, key, val in getopt():
