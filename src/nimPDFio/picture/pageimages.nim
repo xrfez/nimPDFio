@@ -16,8 +16,10 @@ type
   Loaded = object ## What came of reading one source.
     image: ReducedImage
     isRead: bool
+    sides: PictureSides ## The picture that the cells are sized for.
     refusal: string ## Why it could not be read, or not finer.
-    finest: int ## After a finer copy was refused: the halvings of the one that was held.
+    finest: PictureSides
+      ## After a finer copy was refused: the sides of the one held then.
 
   PageImages* = object
     ## The images read for one page: of each a single copy, as fine as the view needs that
@@ -76,69 +78,68 @@ func hasColours*(list: DrawList, item: DrawItem): bool =
   if result:
     result = not list.sources[list.images[item.data].image].isStencil
 
-func halvingsFor(width, height: int, place, toPixels: Matrix): int =
-  ## How often an image can be halved and still have 2 cells or more under each pixel of the
-  ## picture, both ways.
+func sidesOf(place, toPixels: Matrix): PictureSides =
+  ## How many pixels long the sides of an image are.
   func length(x, y: float64): float64 =
     let side = toPixels.linear(Vec(x: x, y: y))
     hypot(side.x, side.y)
 
-  var cells = min(
-    width.float64 / length(place[0], place[1]),
-    height.float64 / length(place[2], place[3]),
-  )
-  result = 0
-  while result < MaxHalvings and cells >= 4:
-    cells = cells / 2
-    inc result
+  PictureSides(across: length(place[0], place[1]), down: length(place[2], place[3]))
 
-proc read(images: var PageImages, r: var PdfReader, source: DrawImage, halvings: int) =
+func needsFiner(image: ReducedImage, sides, held: PictureSides): bool =
+  ## Whether a picture of these sides needs smaller cells than one of the sides `held`, of
+  ## the image or of its soft mask.
+  func isFiner(plane: Plane): bool =
+    plane.bytes.len > 0 and plane.halvingsFor(sides) < plane.halvingsFor(held)
+
+  image.colour.isFiner or image.alpha.isFiner
+
+proc read(
+    images: var PageImages, r: var PdfReader, source: DrawImage, sides: PictureSides
+) =
   ## Brings the one copy of a source to the size that a view asks for. A finer copy is read
   ## from the file. A coarser one is made of the copy that is held, without the file, and is
   ## byte for byte what reading would give. Nothing that was refused is asked for again.
   var loaded = Loaded()
   discard images.sources.pop(source.id, loaded)
   if loaded.isRead:
-    let
-      held = loaded.image.colour.halvings
-      asked = max(halvings, loaded.finest)
-      wanted = usableHalvings(
-        loaded.image.colour.fullWidth, loaded.image.colour.fullHeight, asked
-      )
-    if held > wanted:
+    var asked = sides
+    if loaded.refusal != "" and loaded.image.needsFiner(sides, loaded.finest):
+      asked = loaded.finest
+    if loaded.image.needsFiner(asked, loaded.sides):
       try:
-        loaded.image = r.readImage(source, wanted, images.count)
+        loaded.image = r.readImage(source, asked, images.count)
+        loaded.sides = asked
       except PdfError as error:
         loaded.refusal = error.msg
-        loaded.finest = held
+        loaded.finest = loaded.sides
     else:
-      for _ in held ..< wanted:
-        loaded.image.colour.halve(loaded.image.rows)
+      loaded.image.halve(asked)
+      loaded.sides = asked
   elif loaded.refusal == "":
     try:
-      loaded.image = r.readImage(source, halvings, images.count)
+      loaded.image = r.readImage(source, sides, images.count)
+      loaded.sides = sides
       loaded.isRead = true
     except PdfError as error:
       loaded.refusal = error.msg
   images.sources[source.id] = move(loaded)
 
 func needed(
-    images: PageImages, list: DrawList, shown: openArray[bool], view: PictureView
-): OrderedTable[int32, int] =
-  ## The sources that a view shows, in the order of the page, and how often each can be
-  ## halved for the largest of its places.
-  result = initOrderedTable[int32, int]()
+    list: DrawList, shown: openArray[bool], view: PictureView
+): OrderedTable[int32, PictureSides] =
+  ## The sources that a view shows, in the order of the page, and the longest sides that any
+  ## of its places gives each.
+  result = initOrderedTable[int32, PictureSides]()
   for item in list.pick(shown, view.pageUnder(list, shown)):
     if item.kind == dkImage and list.hasColours(item):
       let
         place = list.images[item.data]
-        source = list.sources[place.image]
-      var (width, height) = (source.width.int, source.height.int)
-      if source.id in images:
-        width = images[source.id].colour.fullWidth
-        height = images[source.id].colour.fullHeight
-      let halvings = halvingsFor(width, height, place.m, view.toPixels)
-      result[place.image] = min(halvings, result.getOrDefault(place.image, MaxHalvings))
+        sides = place.m.sidesOf(view.toPixels)
+        largest = result.getOrDefault(place.image)
+      result[place.image] = PictureSides(
+        across: max(sides.across, largest.across), down: max(sides.down, largest.down)
+      )
 
 proc load*(
     images: var PageImages,
@@ -152,7 +153,8 @@ proc load*(
   ## for each page, whose images count together towards `maxImageBytes`.
   ##
   ## Of each source that the view shows one copy is held, halved until 2 to 4 of its cells
-  ## lie under a pixel where the view shows it largest. An image that is not held, or not as
+  ## lie under a pixel where the view shows it largest. Its soft mask is held with it: one of
+  ## another size than the image is halved by its own. An image that is not held, or not as
   ## fine, is read from the file. One that is held finer than this view needs is halved where
   ## it is, without the file: the cells, and so the picture, are byte for byte those of a
   ## `PageImages` that saw only this view. So a view from farther away reads nothing and
@@ -165,8 +167,5 @@ proc load*(
   ## A view without pixels reads nothing. Raises `ValueError` for a transform without an
   ## inverse, and when rule values are missing.
   if view.width > 0 and view.height > 0:
-    # A JPEG can have another size than its dictionary says. The second round knows it:
-    # it reads again what was halved too often, and halves what was not halved enough.
-    for round in 1 .. 2:
-      for index, halvings in images.needed(list, shown, view):
-        images.read(r, list.sources[index], halvings)
+    for index, sides in list.needed(shown, view):
+      images.read(r, list.sources[index], sides)

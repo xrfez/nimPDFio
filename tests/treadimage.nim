@@ -19,6 +19,11 @@
 ## starts for a page: `pageAfterPage`; data refused at its own limit: `refusedAtItsLimit`;
 ## the size that the inflater is told, with and without a predictor: `memoryOfOneImage`;
 ## the other filters: `packedOtherwise`; the word on masks: `masks`; no stream: `noStream`.
+## Soft masks, no stream, the image itself, not gray, a stencil, a mask that raises an error:
+## `softMasksNotUsed`; its numbers under /CalGray, a word on /Matte: `softMasks`; the word on
+## one that was mended, opaque where its data ends: `softMaskCut`; sized by its own:
+## `softMaskOfAnotherSize`; as many pixels as one stream may give: `softMaskPastALimit`, as
+## for the count before unpacking; a colour space that counts by itself: `softMaskCounts`.
 ## A refused image forgotten whole, its data: `sameImageAgain`, `paletteRefused`; its
 ## colours: `sameImageAgain`; when the count refuses it: `coloursThatDoNotFit`.
 
@@ -458,12 +463,313 @@ block packedOtherwise:
       name = error.feature
     doAssert name == feature
 
+func size(width, height: int): string =
+  "/Width " & $width & "/Height " & $height
+
 block masks:
-  for entry in ["/SMask 3 0 R", "/SMask 9 0 R", "/Mask 3 0 R", "/Mask[1 1]"]:
+  for entry in ["/Mask 3 0 R", "/Mask[1 1]"]:
     let image = read(Gray8 & entry, "\x01", 1, 1, more = [streamObject(Gray8, "\x00")])
     doAssert image.colour.bytes == @[byte 1] and image.alpha == Plane(), entry
     doAssert image.faults == {ifMask}, entry
   doAssert read(Gray8 & "/SMask null", "\x01", 1, 1).faults == {}
+  # One that would do for an image is not used for a stencil.
+  let stencil = read(
+    "/SMask 3 0 R",
+    "\x40",
+    2,
+    1,
+    more = [streamObject(size(2, 1) & Gray8, "\x10\x20")],
+    isStencil = true,
+  )
+  doAssert stencil.faults == {ifMask} and stencil.alpha.bytes == @[byte 255, 0]
+
+block softMasks:
+  # Of the size of the image, 12 by 9: each depth, /Decode, packed or not, and a JPEG.
+  const (Width, Height) = (12, 9)
+  let colours = noise(Width * Height * 3)
+  for bits in 1 .. 16:
+    let samples = noise((Width * bits + 7) div 8 * Height)
+    for (decode, numbers) in [("", @[]), ("/Decode[1 0]", @[1.0, 0.0])]:
+      let
+        wanted = decodeImage(
+          RawImage(
+            width: Width,
+            height: Height,
+            components: 1,
+            bitsPerComponent: bits,
+            samples: samples,
+            decodedRows: Height,
+          ),
+          DeviceGray,
+          numbers,
+          [],
+          high(int),
+        ).pixels
+        entries =
+          size(Width, Height) & "/ColorSpace/DeviceGray/BitsPerComponent " & $bits &
+          decode
+      for mask in [
+        streamObject(entries, samples),
+        streamObject(entries & "/Filter/FlateDecode", deflate(bytes(samples)).text),
+        # A mask's own mask is not looked at, and nothing is told of it.
+        streamObject(entries & "/SMask 2 0 R/Mask[0 1]", samples),
+      ]:
+        for halvings in [0, 1, 3]:
+          let image =
+            read(Rgb8 & "/SMask 3 0 R", colours, Width, Height, halvings, [mask])
+          doAssert image.isByAlpha and image.faults == {}, $image.faults
+          doAssert image.alpha.bytes == wanted.slowMeans(Width, 1, halvings), $bits
+          doAssert image.colour.bytes ==
+            bytes(colours).slowMeans(wanted, Width, 3, halvings)
+  let
+    jpeg = readFile(Jpegs / "grey_64x48_rst3.jpg")
+    gray = bytes(readFile(Jpegs / "grey_64x48_rst3.stored"))
+    ground = noise(64 * 48)
+    image = read(
+      Gray8 & "/SMask 3 0 R",
+      ground,
+      64,
+      48,
+      2,
+      [streamObject(size(64, 48) & Gray8 & "/Filter/DCTDecode", jpeg)],
+    )
+  doAssert image.alpha.bytes == gray.slowMeans(64, 1, 2) and image.faults == {}
+  doAssert image.colour.bytes == bytes(ground).slowMeans(gray, 64, 1, 2)
+  # A JPEG with the mask, sized by the JPEG and not by its dictionary.
+  let masked = read(
+    Rgb8 & "/Filter/DCTDecode/SMask 3 0 R",
+    readFile(Jpegs / "progressive_64x48.jpg"),
+    9,
+    9,
+    more = [streamObject(size(64, 48) & Gray8, ground)],
+  )
+  doAssert masked.isByAlpha and masked.alpha.bytes == bytes(ground)
+  doAssert masked.faults == {ifSize}
+  for (entry, faults) in [
+    ("/ColorSpace/DeviceGray", {}),
+    # The numbers of a mask are shares: no gamma changes them.
+    ("/ColorSpace[/CalGray<</WhitePoint[1 1 1]/Gamma 3>>]", {}),
+    ("/ColorSpace/DeviceGray/Matte[0]", {ifMatte}),
+    ("/ColorSpace/DeviceGray/Matte null", {}),
+    ("/ColorSpace/DeviceGray/Decode[1]", {ifMaskMended}),
+    ("/ColorSpace/DeviceGray/Decode[1]/Matte[0]", {ifMaskMended, ifMatte}),
+  ]:
+    # Beside /Mask the soft mask counts.
+    for beside in ["", "/Mask 9 0 R", "/Mask[1 1]"]:
+      let image = read(
+        Gray8 & "/SMask 3 0 R" & beside,
+        "\x01\x02",
+        2,
+        1,
+        more = [streamObject(size(2, 1) & "/BitsPerComponent 8" & entry, "\x40\x80")],
+      )
+      doAssert image.alpha.bytes == @[byte 64, 128], entry
+      doAssert image.faults == faults, entry & " " & $image.faults
+
+block softMasksNotUsed:
+  # Whatever is wrong with the mask, the image comes whole, and that is told.
+  const Good = size(2, 1) & Gray8
+  for (name, mask) in {
+    "nothing": "null",
+    "no stream": "<</Width 2/Height 1>>",
+    "a number": "7",
+    "not gray": streamObject(size(2, 1) & Rgb8, "\1\2\3\4\5\6"),
+    "a palette": streamObject(
+      size(2, 1) & "/BitsPerComponent 8/ColorSpace[/Indexed/G 1<0A14>]", "\0\1"
+    ),
+    "no colour space": streamObject(size(2, 1) & "/BitsPerComponent 8", "\1\2"),
+    "a stencil": streamObject(Good & "/ImageMask true", "\1\2"),
+    "no size": streamObject(Gray8, "\1\2"),
+    "too deep": streamObject(
+      size(2, 1) & "/ColorSpace/DeviceGray/BitsPerComponent 17", "\1\2\3\4\5\6"
+    ),
+    "no whole row": streamObject(Good, "\1"),
+    "JPEG 2000": streamObject(Good & "/Filter/JPXDecode", "\1\2"),
+    "no JPEG": streamObject(Good & "/Filter/DCTDecode", "\1\2"),
+    "a JPEG in colour": streamObject(
+      size(64, 48) & Gray8 & "/Filter/DCTDecode",
+      readFile(Jpegs / "progressive_64x48.jpg"),
+    ),
+  }:
+    for beside in ["", "/Mask[1 1]"]:
+      let image = read(Gray8 & "/SMask 3 0 R" & beside, "\x01\x05", 2, 1, 1, [mask])
+      doAssert image.colour.bytes == @[byte 3] and image.alpha == Plane(), name
+      doAssert image.faults == {ifMask}, name & ": " & $image.faults
+  # Its own mask, by a reference that leads to nothing, and no reference at all.
+  for entry in ["2 0 R", "9 0 R", "7", "/None"]:
+    let image = read(Good & "/SMask " & entry, "\x01\x05", 2, 1)
+    doAssert image.colour.bytes == @[byte 1, 5] and image.alpha == Plane(), entry
+    doAssert image.faults == {ifMask}, entry
+
+block softMaskOfAnotherSize:
+  # Of each its own cells, by its own size: the colours are plain means then.
+  let colours = noise(16 * 16)
+  for (width, height, halvings, wanted) in [
+    # An image halved so is one that shows each 2 to 4 cells of itself as a pixel.
+    (1, 1, 0, 0),
+    (1, 1, 4, 0),
+    (8, 8, 0, 0),
+    (8, 8, 2, 1),
+    (32, 32, 0, 1),
+    (128, 128, 0, 3),
+    (128, 128, 2, 5),
+    (128, 16, 0, 0),
+    (15, 16, 1, 0),
+    (16, 17, 1, 1),
+  ]:
+    let
+      samples = noise(width * height)
+      image = read(
+        Gray8 & "/SMask 3 0 R",
+        colours,
+        16,
+        16,
+        halvings,
+        [streamObject(size(width, height) & Gray8, samples)],
+      )
+      name = $width & " x " & $height & " under halvings " & $halvings
+    doAssert image.faults == {} and not image.isByAlpha, name
+    doAssert image.colour.bytes == bytes(colours).slowMeans(16, 1, halvings), name
+    doAssert image.alpha.halvings == wanted, name & ": " & $image.alpha.halvings
+    doAssert image.alpha.bytes == bytes(samples).slowMeans(width, 1, wanted), name
+
+block softMaskFarLarger:
+  # 10,000 x 10,000 of one bit over 10 x 10, with data for 64 rows. For a picture of 100
+  # pixels a side it is halved 5 times, and no room is taken for the rows below.
+  let mask = streamObject(
+    size(10_000, 10_000) & "/ColorSpace/DeviceGray/BitsPerComponent 1",
+    newString(80_000),
+  )
+  var r = openPdf(imageFile(Gray8 & "/SMask 3 0 R", noise(100), [mask]))
+  var count = ImageCount()
+  let image = r.readImage(imageAt(2), PictureSides(across: 100, down: 100), count)
+  doAssert image.colour.halvings == 0 and image.alpha.halvings == 5
+  doAssert (image.alpha.width, image.alpha.height) == (313, 2)
+  doAssert image.alpha.bytes == newSeq[byte](626) and image.faults == {ifMaskMended}
+  doAssert count.bytes == 80_100
+
+block softMaskCut:
+  # Opaque where its data ends, and the colours counted so.
+  for (data, alpha, faults) in [
+    ("\x00\x80\x40\x20\x10\x08", @[byte 0, 128, 64, 32, 16, 8], {}),
+    ("\x00\x80\x40\x20\x10\x08\x07", @[byte 0, 128, 64, 32, 16, 8], {}),
+    ("\x00\x80\x40\x20\x10", @[byte 0, 128, 64, 32, 255, 255], {ifMaskMended}),
+    ("\x00\x80", @[byte 0, 128, 255, 255, 255, 255], {ifMaskMended}),
+  ]:
+    let mask = streamObject(size(2, 3) & Gray8, data)
+    for halvings in 0 .. 2:
+      let image = read(Gray8 & "/SMask 3 0 R", "\1\2\3\4\5\6", 2, 3, halvings, [mask])
+      doAssert image.alpha.bytes == alpha.slowMeans(2, 1, halvings)
+      doAssert image.colour.bytes ==
+        [byte 1, 2, 3, 4, 5, 6].slowMeans(alpha, 2, 1, halvings)
+      doAssert image.faults == faults
+  # The image ends before its mask: the rows of both that it has count.
+  let short = read(
+    Gray8 & "/SMask 3 0 R",
+    "\1\2\3\4",
+    2,
+    3,
+    more = [streamObject(size(2, 3) & Gray8, "\1\2\3\4\5\6")],
+  )
+  doAssert short.rows == 2 and short.alpha.bytes == @[byte 1, 2, 3, 4]
+  doAssert short.faults == {ifSamples}
+  # Of another size it holds the rows that are there, and says how many there should be.
+  let other = read(
+    Gray8 & "/SMask 3 0 R",
+    "\1",
+    1,
+    1,
+    more = [streamObject(size(1, 9) & Gray8, "\7\7")],
+  )
+  doAssert other.alpha.height == cellsOf(2, other.alpha.halvings)
+  doAssert other.alpha.fullHeight == 9 and other.faults == {ifMaskMended}
+
+block softMaskCounts:
+  # Once for all images that name it, with what its colour space took, and like any image
+  # when it is one.
+  let
+    mask = streamObject(size(4, 5) & Gray8, noise(20))
+    image = streamObject(Gray8 & "/SMask 2 0 R", noise(100))
+  var r = openPdf(fileOf(["<</Type/Catalog>>", mask, image, image, image]))
+  var count = ImageCount()
+  for (num, side, counted) in [
+    (3, 10, 120), (3, 10, 120), (4, 10, 220), (5, 10, 320), (2, 4, 320)
+  ]:
+    discard r.readImage(imageAt(num, side), 0, count)
+    doAssert count.bytes == counted, $num & " counted " & $count.bytes
+  # The table of a palette under the image counts for the image alone.
+  let
+    table = streamObject("/Filter/FlateDecode", deflate(newSeq[byte](2000)).text)
+    entries = "/BitsPerComponent 8/ColorSpace[/Indexed/DeviceGray 2 3 0 R]/SMask 2 0 R"
+  var palette = openPdf(
+    fileOf(["<</Type/Catalog>>", mask, table, streamObject(entries, newString(100))])
+  )
+  var once = ImageCount()
+  discard palette.readImage(imageAt(4), 0, once)
+  let used = once.bytes
+  doAssert used in 2120 .. 2200, $used
+
+block softMaskPastALimit:
+  let
+    # Unpacking it leaves a note.
+    cut = deflate(bytes(noise(50))).text[0 .. 40]
+    mask = streamObject(size(5, 10) & Gray8 & "/Filter/FlateDecode", cut)
+    image = streamObject(Gray8 & "/SMask 2 0 R", noise(100))
+  block theCount:
+    # The image fits and its mask does not. Asked for again, the mask is refused before it
+    # is unpacked: a second reader, which has told of nothing yet, has no note to give. It
+    # is a JPEG, whose data is unpacked before its colour space, which counts too.
+    const Limits = PdfLimits(maxImageBytes: 110)
+    let
+      packed = deflate(bytes(readFile(Jpegs / "grey_64x48_rst3.jpg"))).text
+      jpeg = streamObject(
+        size(64, 48) & Gray8 & "/Filter[/FlateDecode/DCTDecode]", packed[0 .. ^9]
+      )
+      file = fileOf(["<</Type/Catalog>>", jpeg, image, image])
+    var count = ImageCount()
+    for asked in ["first", "again"]:
+      var r = openPdf(file, Limits)
+      let whole = r.readImage(imageAt(3), 0, count)
+      doAssert whole.faults == {ifMask} and whole.colour.bytes == bytes(noise(100))
+      doAssert (r.notes.len > 0) == (asked == "first"), asked
+    # No other image fits from then on.
+    var r = openPdf(file, Limits)
+    limited("maxImageBytes"):
+      discard r.readImage(imageAt(4), 0, count)
+  block countedFull:
+    let two =
+      fileOf(["<</Type/Catalog>>", mask, streamObject(Gray8, noise(100)), image])
+    var r = openPdf(two, PdfLimits(maxImageBytes: 199))
+    var count = ImageCount()
+    discard r.readImage(imageAt(3), 0, count)
+    limited("maxImageBytes"):
+      discard r.readImage(imageAt(4), 0, count)
+    doAssert r.notes.len == 0
+  block itsData:
+    # The unpacked mask passes the limit of a stream, which counts as for an image.
+    let
+      large = streamObject(
+        size(40, 50) & Gray8 & "/Filter/FlateDecode", deflate(bytes(noise(2000))).text
+      )
+      masked = fileOf(["<</Type/Catalog>>", large, image])
+    var r = openPdf(masked, PdfLimits(maxDecodedStreamBytes: 1000))
+    var count = ImageCount()
+    for asked in 1 .. 2:
+      doAssert r.readImage(imageAt(3), 0, count).faults == {ifMask}
+      doAssert count.bytes == 100 + 1000 * asked
+  block itsCells:
+    # 200 bytes of one bit a pixel are 1,600 cells. The mask is refused however few of them
+    # a view needs, or it would come and go with the view.
+    let
+      packed = streamObject(
+        size(40, 40) & "/ColorSpace/DeviceGray/BitsPerComponent 1", noise(200)
+      )
+      masked = fileOf(["<</Type/Catalog>>", packed, image])
+    for (limit, faults) in [(1599, {ifMask}), (1600, {})]:
+      for halvings in [0, 3]:
+        var r = openPdf(masked, PdfLimits(maxDecodedStreamBytes: limit))
+        var count = ImageCount()
+        doAssert r.readImage(imageAt(3), halvings, count).faults == faults, $limit
 
 block stencils:
   # 0 paints. Ten columns, so that the rest of the second byte is padding.

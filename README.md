@@ -80,7 +80,7 @@ nim depsSync && nim c -r squares.nim
 | Inspect a PDF | Read page sizes and rotation, document metadata, objects and streams. | [Pages](docs/guide/pages.md), [Reading](docs/guide/reading.md) |
 | Open a PDF with a password | Pass the password to `openPdf(data, password = "...")`. | [Files with a password](docs/guide/reading.md#files-with-a-password) |
 | Inspect map layers | Read layer visibility and where a map lies in the world. | [Layers](docs/guide/list-the-layers.md), [Map position](docs/guide/map-position.md) |
-| Draw from a PDF | Get a page's paths, fills, clips, text and images, with their places, for your own renderer. An image comes with its size and the way to its data, its pixels not decoded yet; inline images are left out. Import `nimPDFio/draw/interpret` as well. | [Drawing lists](docs/guide/draw-a-page.md) |
+| Draw from a PDF | Get a page's paths, fills, clips, text and images, with their places, for your own renderer. An image comes with its size and the way to its data; inline images are left out. Import `nimPDFio/draw/interpret` as well. `nimPDFio/picture/picture` paints fills, lines, filled text and upright images into pixels, images through their soft masks (`/SMask`) but not yet through those under `/Mask`. | [Drawing lists](docs/guide/draw-a-page.md) |
 
 ## Limits
 

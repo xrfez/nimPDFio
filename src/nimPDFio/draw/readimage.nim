@@ -1,4 +1,5 @@
-## Reads an image XObject of a file as gray or RGB, halved as often as a view of it needs.
+## Reads an image XObject of a file as gray or RGB, halved as often as a view of it needs,
+## and with it its soft mask, the image of grays that `/SMask` names.
 
 import std/[math, options, tables]
 import ../[filters, limits, objects, reader]
@@ -21,6 +22,17 @@ type
     space: ColorSpace
     decode: seq[float64] ## As `decodeImage` and `decodeStencil` take it.
     isStencil: bool
+
+  Samples = object ## What a file holds for an image, unpacked but not converted.
+    layout: RawImage ## How the samples lie. Those of a JPEG are in it.
+    bytes: seq[byte] ## All others. The layout then holds none.
+    colours: Colours
+    faults: set[ImageFault] ## What was worked around so far.
+
+  Fineness = object ## How small the cells of an image are asked for.
+    isCounted: bool
+    halvings: int ## Counted for the image itself.
+    sides: PictureSides ## Otherwise: how large a picture shows it.
 
   ImagePart = enum ## What is unpacked for an image.
     ipData ## Its own stream.
@@ -153,72 +165,132 @@ proc readColourSpace(
 func rowBytes(layout: RawImage): int =
   (layout.width * layout.components * layout.bitsPerComponent + 7) div 8
 
-func band(layout: RawImage, samples: openArray[byte], top, rows: int): RawImage =
+func channels(samples: Samples): int =
+  if samples.colours.isStencil or samples.colours.space.kind == csGray: 1 else: 3
+
+func check(samples: Samples, limits: PdfLimits) =
+  ## Refuses samples without a whole row, or whose rows take too much room to convert.
+  if samples.layout.decodedRows < 1:
+    raise imageError("no whole row of data")
+  if samples.layout.width >
+      limits.maxPredictorRowBytes div max(samples.channels, samples.layout.components):
+    raise limitError("maxPredictorRowBytes")
+
+func band(samples: Samples, top, rows: int): RawImage =
   ## Some rows of the image, as an image of their own.
-  let size = layout.rowBytes
+  let
+    size = samples.layout.rowBytes
+    first = top * size
+    last = first + rows * size - 1
   RawImage(
-    width: layout.width,
+    width: samples.layout.width,
     height: rows,
-    components: layout.components,
-    bitsPerComponent: layout.bitsPerComponent,
-    samples: substr(samples.toOpenArrayChar(top * size, (top + rows) * size - 1)),
+    components: samples.layout.components,
+    bitsPerComponent: samples.layout.bitsPerComponent,
+    samples:
+      if samples.bytes.len > 0:
+        substr(samples.bytes.toOpenArrayChar(first, last))
+      else:
+        samples.layout.samples.substr(first, last),
     decodedRows: rows,
   )
 
-proc pixels(
-    colours: Colours, rows: sink RawImage, faults: var set[ImageFault]
-): seq[byte] =
+iterator bands(samples: Samples): tuple[top, rows: int] =
+  ## Cuts the rows that are there into pieces to convert.
+  let
+    rows = samples.layout.decodedRows
+    size = clamp(BandPixels div samples.layout.width, 1, rows)
+  for top in countup(0, rows - 1, size):
+    yield (top, min(size, rows - top))
+
+proc pixels(samples: var Samples, top, rows: int): seq[byte] =
   ## The colours of some rows, or the coverage by a stencil.
+  let band = samples.band(top, rows)
   var decoded =
-    if colours.isStencil:
-      decodeStencil(rows, colours.decode, high(int))
+    if samples.colours.isStencil:
+      decodeStencil(band, samples.colours.decode, high(int))
     else:
-      decodeImage(rows, colours.space, colours.decode, [], high(int))
+      decodeImage(band, samples.colours.space, samples.colours.decode, [], high(int))
   if imDecode in decoded.mends:
-    faults.incl ifDecode
+    samples.faults.incl ifDecode
   if imColors in decoded.mends:
-    faults.incl ifColours
+    samples.faults.incl ifColours
   result =
-    if colours.isStencil:
+    if samples.colours.isStencil:
       move(decoded.alpha)
     else:
       move(decoded.pixels)
 
+proc alphaRows(mask: var Samples, top, rows: int): seq[byte] =
+  ## Some rows of a mask that has the size of its image. Where its data ends they are opaque.
+  let there = clamp(mask.layout.decodedRows - top, 0, rows)
+  result =
+    if there > 0:
+      mask.pixels(top, there)
+    else:
+      @[]
+  let first = result.len
+  result.setLen(rows * mask.layout.width)
+  for i in first ..< result.len:
+    result[i] = 255
+
+func halvingsOf(samples: Samples, sides: PictureSides): int =
+  let (width, height) = (samples.layout.width, samples.layout.height)
+  usableHalvings(width, height, sides.halvingsFor(width, height))
+
+func hasSizeOf(mask, samples: Samples): bool =
+  mask.layout.width == samples.layout.width and
+    mask.layout.height == samples.layout.height
+
 proc reduce(
     image: var ReducedImage,
-    layout: RawImage,
-    samples: openArray[byte],
-    colours: Colours,
-    halvings: Natural,
+    samples, mask: var Samples,
+    sides: PictureSides,
     limits: PdfLimits,
 ) =
-  ## Converts and halves the first `decodedRows` rows, a band at a time. `layout` says how
-  ## `samples` are laid out and holds none itself.
+  ## Converts and halves the rows that are there, a band at a time. A mask of the same size
+  ## goes with them. One without rows is none.
   let
-    rows = layout.decodedRows
-    channels = if colours.isStencil or colours.space.kind == csGray: 1 else: 3
-  if rows < 1:
-    raise imageError("no whole row of data")
-  if layout.width > limits.maxPredictorRowBytes div max(channels, layout.components):
-    raise limitError("maxPredictorRowBytes")
-  let
-    times = usableHalvings(layout.width, layout.height, halvings)
-    cells = cellsOf(layout.width, times) * cellsOf(rows, times)
+    (width, height) = (samples.layout.width, samples.layout.height)
+    rows = samples.layout.decodedRows
+    channels = samples.channels
+    times = samples.halvingsOf(sides)
+    kind =
+      if mask.layout.decodedRows > 0 and mask.hasSizeOf(samples):
+        bkByAlpha
+      else:
+        bkOpaque
   # Packed samples can grow: one bit of a palette becomes 3 bytes.
-  if cells > limits.maxDecodedStreamBytes div channels:
+  if cellsOf(width, times) * cellsOf(rows, times) >
+      limits.maxDecodedStreamBytes div channels:
     raise limitError("maxDecodedStreamBytes")
-  if rows < layout.height or layout.status != dsWhole:
-    image.faults.incl ifSamples
   image.rows = rows
-  var builder = initPlaneBuilder(layout.width, layout.height, rows, channels, times)
-  let bandRows = clamp(BandPixels div layout.width, 1, rows)
-  for top in countup(0, rows - 1, bandRows):
-    let size = min(bandRows, rows - top)
-    builder.add colours.pixels(layout.band(samples, top, size), image.faults)
-  if colours.isStencil:
+  var builder = initPlaneBuilder(width, height, rows, channels, times, kind)
+  for top, size in samples.bands:
+    if kind == bkByAlpha:
+      builder.add(samples.pixels(top, size), mask.alphaRows(top, size))
+    else:
+      builder.add samples.pixels(top, size)
+  if samples.colours.isStencil:
     image.alpha = builder.finish()
+  elif kind == bkByAlpha:
+    image.colour = builder.finish(image.alpha)
   else:
     image.colour = builder.finish()
+
+proc reduceAlone(mask: var Samples, sides: PictureSides): Plane =
+  ## The same for a mask of another size than its image, by its own size.
+  var builder = initPlaneBuilder(
+    mask.layout.width,
+    mask.layout.height,
+    mask.layout.decodedRows,
+    1,
+    mask.halvingsOf(sides),
+    bkMask,
+  )
+  for top, size in mask.bands:
+    builder.add mask.pixels(top, size)
+  result = builder.finish()
 
 # The two ways that samples are stored
 
@@ -235,32 +307,30 @@ proc readPlain(
     r: var PdfReader,
     source: DrawImage,
     dict: PdfDict,
-    halvings: Natural,
     count: var ImageCount,
-): ReducedImage =
+): Samples =
   ## Reads samples whose layout stands in the dictionary. The dictionary is read first: it
   ## says how many bytes to expect, and an image that it rules out is not unpacked.
-  result = ReducedImage()
   if source.width < 1 or source.height < 1:
     raise imageError("size of " & $source.width & " x " & $source.height)
-  var
-    layout = RawImage(
+  result = Samples(
+    layout: RawImage(
       width: source.width, height: source.height, components: 1, bitsPerComponent: 1
-    )
-    colours = Colours(isStencil: source.isStencil)
+    ),
+    colours: Colours(isStencil: source.isStencil),
+  )
   if not source.isStencil:
     let spec = dict.getOrDefault("ColorSpace")
     if res.follow(r, spec).kind == pkNull:
       raise imageError("no colour space")
-    colours.space = res.readColourSpace(r, spec, source.id, count, result.faults)
-    layout.components = colours.space.componentCount
-    layout.bitsPerComponent = res.bitsOf(r, dict, result.faults)
-  colours.decode = res.decodeOf(r, dict, layout.components)
-  let
-    expected = layout.sampleBytes(max(0, r.limits.maxDecodedStreamBytes))
-    stream = r.unpacked(source.id, expected, count)
-  layout.decodedRows = min(layout.height, stream.data.len div layout.rowBytes)
-  result.reduce(layout, stream.data, colours, halvings, r.limits)
+    result.colours.space = res.readColourSpace(r, spec, source.id, count, result.faults)
+    result.layout.components = result.colours.space.componentCount
+    result.layout.bitsPerComponent = res.bitsOf(r, dict, result.faults)
+  result.colours.decode = res.decodeOf(r, dict, result.layout.components)
+  let expected = result.layout.sampleBytes(max(0, r.limits.maxDecodedStreamBytes))
+  result.bytes = r.unpacked(source.id, expected, count).data
+  result.layout.decodedRows =
+    min(result.layout.height, result.bytes.len div result.layout.rowBytes)
 
 proc decodeJpeg(
     res: Resources, r: var PdfReader, id: PdfRef, count: var ImageCount
@@ -305,24 +375,117 @@ proc readJpeg(
     r: var PdfReader,
     source: DrawImage,
     dict: PdfDict,
-    halvings: Natural,
     count: var ImageCount,
-): ReducedImage =
+): Samples =
   ## Reads JPEG data, which knows its own size and depth.
-  result = ReducedImage()
   if source.isStencil:
     raise imageError("a stencil of JPEG data")
-  var layout = res.decodeJpeg(r, source.id, count)
-  let samples = move(layout.samples)
-  if layout.width != source.width or layout.height != source.height:
+  result = Samples(layout: res.decodeJpeg(r, source.id, count))
+  if result.layout.width != source.width or result.layout.height != source.height:
     result.faults.incl ifSize
-  let colours = Colours(
-    space: res.jpegSpace(r, source, dict, layout.components, count, result.faults),
-    decode: res.decodeOf(r, dict, layout.components),
+  result.colours = Colours(
+    space:
+      res.jpegSpace(r, source, dict, result.layout.components, count, result.faults),
+    decode: res.decodeOf(r, dict, result.layout.components),
   )
-  result.reduce(
-    layout, samples.toOpenArrayByte(0, samples.high), colours, halvings, r.limits
+
+proc readSamples(
+    res: var Resources,
+    r: var PdfReader,
+    source: DrawImage,
+    dict: PdfDict,
+    count: var ImageCount,
+): Samples =
+  ## Unpacks what the file holds for an image or a mask.
+  let filter = r.imageFilterOf(dict)
+  if filter.isNone:
+    result = res.readPlain(r, source, dict, count)
+  elif filter.get == fkDct:
+    result = res.readJpeg(r, source, dict, count)
+  else:
+    refuse($filter.get)
+  result.check(r.limits)
+  if result.layout.decodedRows < result.layout.height or result.layout.status != dsWhole:
+    result.faults.incl ifSamples
+
+# Soft masks
+
+proc readSoftMask(
+    r: var PdfReader,
+    entry: PdfObject,
+    image: PdfRef,
+    samples: Samples,
+    count: var ImageCount,
+): Samples =
+  ## Unpacks the soft mask that `/SMask` of an image leads to. Raises a `PdfError` for one that
+  ## cannot be used. That never depends on how small its cells are to be: the mask would
+  ## else come and go with the view.
+  # Resources of its own: the bytes of a colour space add up in them.
+  var
+    res = initResources(PdfDict())
+    found = res.budget.find(r, entry)
+  if found.value.kind != pkStream or found.id == image:
+    raise imageError("no soft mask")
+  let
+    dict = move(found.value.streamDict)
+    width = res.follow(r, dict.getOrDefault("Width")).whole.get(0)
+    height = res.follow(r, dict.getOrDefault("Height")).whole.get(0)
+    stencil = res.follow(r, dict.getOrDefault("ImageMask"))
+  if stencil.kind == pkBool and stencil.boolVal:
+    # Its 0 shows, that of a soft mask hides.
+    raise imageError("a stencil for a soft mask")
+  count.add((found.id, ipData), 0, r.limits)
+  result = res.readSamples(
+    r, DrawImage(id: found.id, width: int32(width), height: int32(height)), dict, count
   )
+  if result.colours.space.kind == csCalGray:
+    result.colours.space = DeviceGray # Its numbers are shares, whatever light they mean.
+  if result.colours.space.kind != csGray:
+    raise imageError("a soft mask that is not gray")
+  if not result.hasSizeOf(samples) and
+      result.layout.width > r.limits.maxDecodedStreamBytes div result.layout.decodedRows:
+    raise limitError("maxDecodedStreamBytes")
+  if res.follow(r, dict.getOrDefault("Matte")).kind != pkNull:
+    result.faults.incl ifMatte
+
+func addFaults(image: var ReducedImage, samples, mask: Samples) =
+  image.faults = image.faults + samples.faults
+  if ifMatte in mask.faults:
+    image.faults.incl ifMatte
+  if mask.faults - {ifMatte} != {}:
+    image.faults.incl ifMaskMended
+
+# Whole images
+
+func sidesOf(asked: Fineness, layout: RawImage): PictureSides =
+  if asked.isCounted:
+    sidesFor(layout.width, layout.height, asked.halvings)
+  else:
+    asked.sides
+
+proc read(
+    r: var PdfReader, image: DrawImage, asked: Fineness, count: var ImageCount
+): ReducedImage =
+  count.add((image.id, ipData), 0, r.limits)
+  var res = initResources(PdfDict())
+  let dict = res.dictionary(r, image.id)
+  var
+    samples = res.readSamples(r, image, dict, count)
+    mask = Samples()
+  result = ReducedImage()
+  let softMask = dict.getOrDefault("SMask")
+  if softMask.kind != pkNull and not image.isStencil:
+    try:
+      mask = r.readSoftMask(softMask, image.id, samples, count)
+    except PdfError:
+      result.faults.incl ifMask
+  elif softMask.kind != pkNull or dict.getOrDefault("Mask").kind != pkNull:
+    result.faults.incl ifMask
+  let sides = asked.sidesOf(samples.layout)
+  result.reduce(samples, mask, sides, r.limits)
+  if mask.layout.decodedRows > 0 and not mask.hasSizeOf(samples):
+    result.alpha = mask.reduceAlone(sides)
+  result.addFaults(samples, mask)
 
 proc readImage*(
     r: var PdfReader, image: DrawImage, halvings: Natural, count: var ImageCount
@@ -334,17 +497,29 @@ proc readImage*(
   ## gives its coverage. Colours are converted as `decodeImage` does it, `/Decode` included.
   ## Rows without data are not made up: `ReducedImage.rows` says where the data ends. Other
   ## things that were worked around are in `faults`, and those of the packed data in the
-  ## `notes` of the reader. Soft masks, stencil masks and colour keys are not read yet: the
-  ## image comes without, with the fault `ifMask`.
+  ## `notes` of the reader.
   ##
-  ## The unpacked image is held once during the call, beside its packed data and its cells;
-  ## twice where a predictor packed it, and half as much again for a JPEG. JPEG data has its
-  ## own size, which counts, and without a fitting `/ColorSpace` its own colours, too.
+  ## The soft mask under `/SMask` comes as `ReducedImage.alpha`. One of another size than the
+  ## image is halved as a picture needs it in which the image is halved so. One that cannot be
+  ## used, for whatever reason, leaves the image whole, with the fault `ifMask`: a reference to
+  ## nothing, the image itself, a mask that is not gray, that cannot be read or that passes a
+  ## limit. Rows that a mask has no data for are opaque, and its other faults are worked
+  ## around as those of an image are: `ifMaskMended` tells of both. A mask's own mask is not
+  ## looked at. `/Matte` is not taken out of the colours yet, `ifMatte`. Stencil masks and
+  ## colour keys, under `/Mask`, are not read yet, also `ifMask`; beside `/SMask` they do not
+  ## count.
+  ##
+  ## The unpacked image and its unpacked mask are held once during the call, beside the
+  ## packed data and the cells; one that a predictor packed is held twice, and a JPEG takes
+  ## half as much again. JPEG data has its own size, which counts, and without a fitting
+  ## `/ColorSpace` its own colours, too.
   ##
   ## `count` adds up what the images of one page unpack to: start an `ImageCount` for each
   ## page. An image counts the first time that it is read, so that reading it again, halved
-  ## otherwise or after it was dropped, takes nothing of the limit. What its colour space
-  ## took of `maxColourBytes`, above all the unpacked table of a palette, counts with it.
+  ## otherwise or after it was dropped, takes nothing of the limit. A soft mask counts like
+  ## an image, once for all images that name it, though each of them unpacks it. What the
+  ## colour space of either took of `maxColourBytes`, above all the unpacked table of a
+  ## palette, counts with it.
   ## Nothing of an image stays in the reader, which only takes the notes and keeps a colour
   ## space that a reference leads to, as `readSpace` says.
   ##
@@ -359,17 +534,11 @@ proc readImage*(
   ## refused at that limit count with it, each time that they are asked for, and so does
   ## what a colour space had unpacked when it was refused. An image refused for its data or
   ## its colour space, or one that no longer fits the count, is forgotten whole.
-  count.add((image.id, ipData), 0, r.limits)
-  var res = initResources(PdfDict())
-  let
-    dict = res.dictionary(r, image.id)
-    filter = r.imageFilterOf(dict)
-  if filter.isNone:
-    result = res.readPlain(r, image, dict, halvings, count)
-  elif filter.get == fkDct:
-    result = res.readJpeg(r, image, dict, halvings, count)
-  else:
-    refuse($filter.get)
-  for key in ["SMask", "Mask"]:
-    if dict.getOrDefault(key).kind != pkNull:
-      result.faults.incl ifMask
+  r.read(image, Fineness(isCounted: true, halvings: halvings), count)
+
+proc readImage*(
+    r: var PdfReader, image: DrawImage, sides: PictureSides, count: var ImageCount
+): ReducedImage =
+  ## The same for a picture that shows the image with these sides: it is halved until 2 to 4
+  ## of its cells lie under a pixel, and so is a soft mask of another size, by its own.
+  r.read(image, Fineness(sides: sides), count)
