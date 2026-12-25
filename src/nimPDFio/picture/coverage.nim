@@ -399,6 +399,12 @@ func initWindow(c: Coverage, place: Vec): Window =
     high = low + Vec(x: c.frame.width.float64, y: c.frame.height.float64)
   Window(place: place, low: low, high: high)
 
+func shift*(c: Coverage): Shift =
+  ## Tell how the clip at an angle of the item begun last moves what is outside it. It does
+  ## not act without such a clip.
+  if c.sided:
+    result = initShift(c.initWindow(Vec()), c.sides)
+
 proc stretch(c: var Coverage, w: Window, q: Curve, steps, i0, i1: int) =
   # Lay the steps after `i0` up to `i1` of a curve. A stretch that cannot cross the
   # frame costs one look, whatever its steps. Each stretch works out its own first

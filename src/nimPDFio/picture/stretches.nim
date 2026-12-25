@@ -1,6 +1,7 @@
 ## Whether a stretch of a curve can be left out, taken as one edge, or has to be walked,
 ## as the frame of an item and a clip at an angle see it. One look at its control points
 ## answers for all its steps, and the coverage stays that of the curve laid step by step.
+## Also how far such a clip can move the ink of a dash, for whoever leaves dashes out.
 import ./curves
 
 type
@@ -18,6 +19,16 @@ type
   Window* = object ## The item's frame, as the vertices of a path see it.
     place*: Vec ## Added to every vertex.
     low*, high*: Vec ## The corners of the frame.
+
+  Shift* = object
+    ## How a clip at an angle moves what lies outside its sides onto them. Boundaries
+    ## that run there and back on a side are each rounded by themselves, so what is left of
+    ## them can change a byte, also where the ink itself was far from the frame.
+    acts*: bool ## Whether a side of the clip passes through the frame.
+    sides: array[2, HalfPlane] ## One of each two that lie opposite each other.
+    most: array[2, float64] ## The product with `normal` that the other one allows.
+    ways: array[2, Vec]
+      ## The most that a point goes on each axis for a pixel it lies outside of each.
 
 const
   Slack = 1.0
@@ -121,3 +132,85 @@ func lie*(w: Window, q: Curve, sides: array[4, HalfPlane], sided, cornered: bool
       result = lUnseen
     elif hi.x <= w.low.x:
       result = lLeft
+
+func initShift*(w: Window, sides: array[4, HalfPlane]): Shift =
+  ## Prepare for a clip given as for `lie`. The frame has `place` left out.
+  let
+    middle = (w.low + w.high) * 0.5
+    half = w.high - middle
+    (a, b) = (sides[0].normal, sides[2].normal)
+    lean = 1 / abs(a.x * b.y - a.y * b.x) # Over the sine of the angle at the corners.
+  result = Shift(
+    sides: [sides[0], sides[2]],
+    most: [-sides[1].least, -sides[3].least],
+    ways: [
+      Vec(x: abs(a.x), y: abs(a.y)),
+      # Onto the later side, or along the first one to the corner.
+      Vec(x: max(abs(b.x), abs(a.y) * lean), y: max(abs(b.y), abs(a.x) * lean)),
+    ],
+  )
+  for i, side in result.sides:
+    let
+      reach = abs(side.normal.x) * half.x + abs(side.normal.y) * half.y + Slack
+      at = middle.dot(side.normal)
+    for edge in [side.least, result.most[i]]:
+      result.acts = result.acts or abs(at - edge) <= reach
+
+func farthest(s: Shift, first, later: float64): Vec {.inline.} =
+  # How far ink goes that lies up to so many pixels outside a side of the first two and of
+  # the later two. Less than none is inside. `cut` moves a point straight onto the first
+  # side, and then onto the later one or into their corner. Ink that is not all beyond the
+  # first side touches it, inside the later one or outside it by `later` at most. So the
+  # corner lies no farther along the first side than allowed for here.
+  s.ways[0] * max(first, 0.0) + s.ways[1] * max(later, 0.0)
+
+func farthest*(s: Shift, size: float64): Vec =
+  ## The most pixels on each axis by which the clip moves ink that is `size` pixels long
+  ## and wide and not all beyond one side.
+  if s.acts:
+    result = s.farthest(size, size)
+
+func kept*(s: Shift, a, b: Vec, reach: float64): tuple[first, last: float64] =
+  ## The part of a line, from 0 to 1, where ink within `reach` pixels of it is not all
+  ## beyond one side. What is beyond one is outside the clip, in every tile by the same
+  ## numbers, and has to be left out of each.
+  result = (0.0, 1.0)
+  for i, side in s.sides:
+    let
+      at = a.dot(side.normal)
+      step = (b - a).dot(side.normal)
+      lo = side.least - reach - at
+      hi = s.most[i] + reach - at
+    if step != 0:
+      result.first = max(result.first, min(lo / step, hi / step))
+      result.last = min(result.last, max(lo / step, hi / step))
+    elif lo > 0 or hi < 0:
+      result.last = -1
+
+func extent(points: openArray[Vec], normal: Vec): tuple[lo, hi: float64] {.inline.} =
+  result.lo = points[0].dot(normal)
+  result.hi = result.lo
+  for k in 1 ..< points.len:
+    let at = points[k].dot(normal)
+    if at < result.lo:
+      result.lo = at
+    elif at > result.hi:
+      result.hi = at
+
+func loses*(s: Shift, points: openArray[Vec], reach: float64): bool =
+  ## Whether all ink within `reach` pixels of `points` and the lines between them is
+  ## beyond one side, as `kept` has it for one line.
+  result = false
+  for i, side in s.sides:
+    let (lo, hi) = points.extent(side.normal)
+    result = result or hi + reach < side.least or lo - reach > s.most[i]
+
+func moved*(s: Shift, points: openArray[Vec], reach: float64): Vec =
+  ## The most pixels on each axis by which the clip moves ink that lies within `reach`
+  ## pixels of `points` and the lines between them.
+  var outside {.noinit.}: array[2, float64]
+  for i, side in s.sides:
+    let (lo, hi) = points.extent(side.normal)
+    outside[i] = max(side.least - lo, hi - s.most[i]) + reach
+  if outside[0] > 0 or outside[1] > 0:
+    result = s.farthest(outside[0], outside[1])

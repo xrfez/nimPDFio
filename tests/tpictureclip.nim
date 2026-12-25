@@ -28,11 +28,20 @@
 ## to that square, without a vertex where it leaves it: the boundary then turns off the
 ## side of the clip, and ink shows beyond it. slantedMasks also fails for a strip 8 pixels
 ## wide and 2,000 points long, under lean 0 at 1e7 pixels a point, turned all round.
+## dashBesideTile, seeThroughTiles and dashSums fail when a tile leaves out each dash that
+## lies beside it, though a clip at an angle moves the dash onto its side, or when `Shift`
+## finds no side in the frame. dashSums also fails when `reaches` or `shown` allows for no
+## move, when either of `ways` or `lean` is zero, and when `shown` keeps what lies all
+## beyond a side. dashWork fails when `reaches` keeps that, or takes a dash at the end of a
+## line or around a corner for one that `shown` has judged. dashAfterAClip fails when
+## `shift` goes by the clip of an item before.
 ## The turned rectangle fails without edge cutting. curveBytes fails when distant
 ## vertices are passed directly to the pixel edge loop.
-import std/[assertions, math, random]
+import std/[assertions, importutils, math, random]
 import nimPDFio/[geometry, draw/list, draw/build, picture/picture]
-import nimPDFio/picture/[clipmask, coverage]
+import nimPDFio/picture/[clipmask, coverage, stroke]
+
+privateAccess(Coverage) # For the sums that a byte of a picture is rounded from.
 
 const
   Size = 150
@@ -1246,3 +1255,237 @@ block slantedPictures:
     doAssert wrong == 0,
       "a slanted picture is its slow count: " & $wrong & " pixels, round " & $round &
         ", scale " & $scale & ", lean " & $lean & ", " & $kinds & ", " & $ink
+
+# See-through ink under clips at an angle: half of a full pixel lies just between two bytes,
+# so what a boundary leaves behind by its rounding shows there.
+
+const
+  Cut = Box(x0: 15, y0: 20, x1: 85, y1: 75)
+  AtAnAngle = [
+    Turned.toPixels,
+    [2.4, 1.8, 1.8, -2.4, -90, 150.3], # Turned and mirrored.
+    [1.5, 0.4, 1.3, 1.1, -60.7, -20.2], # Slanted, the corners sharper on one side
+    [-1.2, 0.9, 1.6, 0.5, 60.4, -40.9], # and on the other.
+    [1.0, 0.2, 2.6, 1.0, -120.3, 0.6], # So far that they are 10 degrees.
+  ]
+
+proc somewhere(rng: var Rand): Point =
+  ## Often on a coarse grid, so that sides line up and repeat.
+  if rng.rand(3) == 0:
+    at(rng.rand(0 .. 40).float64 * 4, rng.rand(0 .. 40).float64 * 4)
+  else:
+    at(rng.rand(-30.0 .. 180.0), rng.rand(-30.0 .. 180.0))
+
+proc addPath(b: var DrawBuilder, rng: var Rand) =
+  for _ in 0 .. rng.rand(2):
+    b.moveTo(rng.somewhere)
+    for _ in 0 .. rng.rand(5):
+      if rng.rand(3) == 0:
+        b.cubicTo(rng.somewhere, rng.somewhere, rng.somewhere)
+      else:
+        b.lineTo(rng.somewhere)
+    if rng.rand(2) == 0:
+      b.closePath()
+
+proc addPen(b: var DrawBuilder, rng: var Rand, dashed: bool): int32 =
+  var style = StrokeStyle(
+    width: rng.sample([0'f32, 0.3, 1, 4, 8, 40]),
+    cap: rng.rand(2).uint8,
+    join: rng.rand(2).uint8,
+    miterLimit: rng.sample([10'f32, 1, 1.5, 4]),
+  )
+  if rng.rand(3) == 0:
+    style.pen = [
+      rng.rand(0.2 .. 3.0).float32,
+      rng.rand(-1.0 .. 1.0).float32,
+      rng.rand(-1.0 .. 1.0).float32,
+      rng.rand(0.2 .. 3.0).float32,
+    ]
+  var dashes: seq[float32] = @[]
+  if dashed:
+    dashes.add(rng.rand(0.5 .. 30.0).float32)
+    for _ in 0 ..< rng.rand(3):
+      dashes.add(rng.sample([0'f32, 1, 3, 4, 7, 20]))
+    style.dashPhase = rng.sample([0'f32, 1, 2.5, -3])
+  result = b.addStyle(style, dashes)
+
+proc addSeeThrough(b: var DrawBuilder, rng: var Rand, kind: DrawKind, clip: ClipId) =
+  let paint = b.addPaint(Paint(rgb: [rng.rand(255).byte, 0, 9]))
+  var item = DrawItem(
+    kind: kind, box: Page, paint: paint, clip: clip, alpha: rng.sample([0.5'f32, 0.25])
+  )
+  b.addPath(rng)
+  case kind
+  of dkStroke:
+    item.style = b.addPen(rng, dashed = rng.rand(3) > 0)
+    item.data = b.endPath().int32
+  of dkGlyphs:
+    # A letter as large as the path, its fill and its outline.
+    let info = b.addGlyphInfo(GlyphInfo(outline: b.endPath().int32))
+    var glyphs: seq[Glyph] = @[]
+    for _ in 0 .. rng.rand(1):
+      let pen = rng.somewhere
+      glyphs.add(Glyph(x: pen.x - 60, y: pen.y - 60, info: info))
+    let run = GlyphRun(
+      font: b.addFont(DrawFont()),
+      m: [1'f32, 0, 0, 1],
+      mode: 2,
+      stroke: paint,
+      strokeAlpha: item.alpha,
+    )
+    item.style = b.addPen(rng, dashed = true)
+    item.data = b.addGlyphRun(glyphs, run)
+  else:
+    item.data = b.endPath().int32
+  b.addItem(item)
+
+block dashBesideTile:
+  # One pixel was 128 in a tile and 127 in the whole: the clip moves a dash that lies
+  # beside the tile onto its side, and the tile had left it out.
+  var b = initDrawBuilder(Page)
+  let cut = b.addClip(WholePage, ckRect, Cut)
+  b.add(@[@[at(140, 40), at(15, 65)]], close = false)
+  b.addItem(
+    DrawItem(
+      kind: dkStroke,
+      data: b.endPath().int32,
+      paint: b.addPaint(Paint(rgb: [0'u8, 0, 0])),
+      style: b.addStyle(StrokeStyle(width: 20, cap: 2), [4'f32, 12]),
+      alpha: 0.5,
+      clip: cut,
+    )
+  )
+  discard draw(b.finish(), Turned)
+
+block dashAfterAClip:
+  # The rectangle of an item before has no say in which dashes show through a path.
+  var pictures: array[2, seq[byte]]
+  for i, before in [false, true]:
+    var b = initDrawBuilder(Page)
+    let
+      cut = b.addClip(WholePage, ckRect, Cut)
+      through = b.clip(@[Square])
+      style = b.addStyle(StrokeStyle(width: 6), [9'f32, 4])
+      paint = b.addPaint(Paint(rgb: [0'u8, 0, 0]))
+    # The first stroke makes the mask, which the last one finds.
+    for (alpha, clip) in [(1'f32, through), (0'f32, cut), (1'f32, through)]:
+      if before or clip == through:
+        b.add(@[@[at(110, 10), at(100, 140), at(30, 90)]], close = false)
+        b.addItem(
+          DrawItem(
+            kind: dkStroke,
+            data: b.endPath().int32,
+            paint: paint,
+            style: style,
+            alpha: alpha,
+            clip: clip,
+          )
+        )
+    pictures[i] = draw(b.finish(), Turned)
+  doAssert not pictures[0].isBlank and pictures[0] == pictures[1],
+    "a dash shows whatever was drawn before it"
+
+block seeThroughTiles:
+  var rng = initRand(9)
+  for round in 0 ..< 1000:
+    var b = initDrawBuilder(Page)
+    var clip = b.addClip(WholePage, ckRect, Cut)
+    if round div 3 mod 4 == 0: # A mask, of the rectangle and a path inside it.
+      clip = b.clip(@[Diamond], clip)
+      if rng.rand(1) == 0:
+        clip = b.addClip(clip, ckRect, Box(x0: 30, y0: 10, x1: 90, y1: 70))
+    b.addSeeThrough(rng, [dkStroke, dkFill, dkGlyphs][round mod 3], clip)
+    let
+      (list, size) = (b.finish(), rng.sample([8, 16, 37, 64, 128, 256]))
+      side = if size > 64: 300 else: Size
+      view = PictureView(toPixels: rng.sample(AtAnAngle), width: side, height: side)
+      whole = picture(list, list.shown([]), view, side * side)
+    checkTiles(list, whole, view, size)
+
+proc lay(list: DrawList, view: PictureView): tuple[c: Coverage, drawn: int] =
+  ## The boundaries of the first item, a dashed stroke, and the count of its dashes.
+  let item = list.items[0]
+  var
+    c = initCoverage(view.width, view.height, view.toPixels)
+    s: Stroker
+    points: seq[Vec] = @[]
+  c.begin(c.pixels, list.clips[item.clip.int].box)
+  s.stroke(c, list, item, view.toPixels, view.width, view.height, points)
+  result = (c, s.drawn)
+
+proc sums(list: DrawList, view: PictureView): seq[int64] =
+  ## The winding that a dashed stroke gives each pixel, before it is rounded to a byte.
+  let c = list.lay(view).c
+  result = newSeq[int64](view.width * view.height)
+  for y in 0 ..< view.height:
+    var winding = 0'i64
+    for x in 0 ..< view.width:
+      winding += c.cells[y * c.stride + x]
+      result[y * view.width + x] = winding
+
+block dashSums:
+  # A byte tells a rounding in one of 700 strokes, the sums tell it in most of them.
+  const
+    Size = 120
+    Tile = 40
+  var rng = initRand(22)
+  for round in 0 ..< 1000:
+    var b = initDrawBuilder(Page)
+    let clip = b.addClip(WholePage, ckRect, Cut)
+    b.addPath(rng)
+    let style = b.addPen(rng, dashed = true)
+    b.addItem(
+      DrawItem(
+        kind: dkStroke,
+        data: b.endPath().int32,
+        paint: b.addPaint(Paint()),
+        style: style,
+        alpha: 1,
+        clip: clip,
+      )
+    )
+    let
+      list = b.finish()
+      view = PictureView(toPixels: rng.sample(AtAnAngle), width: Size, height: Size)
+      whole = list.sums(view)
+    for top in countup(0, Size - 1, Tile):
+      for left in countup(0, Size - 1, Tile):
+        var tile = PictureView(toPixels: view.toPixels, width: Tile, height: Tile)
+        tile.toPixels[4] -= left.float64
+        tile.toPixels[5] -= top.float64
+        let part = list.sums(tile)
+        for y in 0 ..< Tile:
+          for x in 0 ..< Tile:
+            doAssert part[y * Tile + x] == whole[(top + y) * Size + left + x],
+              "a dash leaves the same in a tile as in the whole: round " & $round
+
+block dashWork:
+  # Dashes beyond a side of the clip: within a line, cut off by its end, around a corner.
+  for points in [
+    @[at(100, 30), at(100, 74)],
+    @[at(100, 30), at(100, 36)],
+    @[
+      at(100, 30),
+      at(104, 34),
+      at(100, 38),
+      at(104, 42),
+      at(100, 46),
+      at(104, 50),
+      at(100, 54),
+    ],
+  ]:
+    var b = initDrawBuilder(Page)
+    let clip = b.addClip(WholePage, ckRect, Cut)
+    b.add(@[points], close = false)
+    b.addItem(
+      DrawItem(
+        kind: dkStroke,
+        data: b.endPath().int32,
+        paint: b.addPaint(Paint()),
+        style: b.addStyle(StrokeStyle(width: 1, join: 1), [8'f32, 1]),
+        alpha: 1,
+        clip: clip,
+      )
+    )
+    let drawn = b.finish().lay(Turned).drawn
+    doAssert drawn == 0, "no dash beyond a clip at an angle is outlined: " & $drawn
