@@ -70,7 +70,7 @@ With a module imported by its own name:
 - Use `nimPDFio/draw/interpret` to get page geometry, clips, layer visibility and placed
   text as glyph runs. Each text-showing operator that yields glyphs produces one `dkGlyphs`
   item in page order, with the place, text, width and any available outline of each glyph.
-  `nimPDFio/picture/picture` renders supported fills and strokes and counts skipped items.
+  `nimPDFio/picture/picture` renders supported fills, strokes and text and counts skipped items.
   The image decoders handle JPEG, CCITT fax and supported JBIG2 data.
 
 ### Writing

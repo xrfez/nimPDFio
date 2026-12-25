@@ -92,11 +92,18 @@ proc cubic(points: var seq[Vec], q: Curve) {.noinline.} =
   points.add(q[3])
 
 iterator contours*(
-    verbs: openArray[PathVerb], pts: openArray[Point], m: Matrix, points: var seq[Vec]
+    verbs: openArray[PathVerb],
+    pts: openArray[Point],
+    m: Matrix,
+    points: var seq[Vec],
+    place = Vec(),
 ): bool =
-  ## Yield each subpath's closed flag with its device coordinates in `points`,
-  ## which leave out the transform's translation. A subpath of one point is yielded
-  ## only when it is closed.
+  ## Yield each subpath's closed flag with its device coordinates in `points`: where `m`,
+  ## without its translation, and then the offset `place` put it. A subpath of one point
+  ## is yielded only when it is closed.
+  template pixel(i: int): Vec =
+    m.pixel(pts[i]) + place
+
   var
     k = 0
     begun = false # A second close in a row adds no subpath.
@@ -107,11 +114,11 @@ iterator contours*(
       if points.len > 1:
         yield false
       points.setLen(0)
-      points.add(m.pixel(pts[k]))
+      points.add(pixel(k))
       begun = true
       inc k
     of pvLine:
-      points.add(m.pixel(pts[k]))
+      points.add(pixel(k))
       inc k
     of pvCubic:
       let start =
@@ -119,7 +126,7 @@ iterator contours*(
           Vec()
         else:
           points[^1]
-      points.cubic([start, m.pixel(pts[k]), m.pixel(pts[k + 1]), m.pixel(pts[k + 2])])
+      points.cubic([start, pixel(k), pixel(k + 1), pixel(k + 2)])
       k += 3
     of pvClose:
       if points.len > 1 or (begun and points.len == 1):

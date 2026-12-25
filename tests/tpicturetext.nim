@@ -1,5 +1,5 @@
-## Filled text in a page picture. Without letters.nim every run is counted as skipped and
-## the first block fails.
+## Text in a page picture, filled and outlined. Without letters.nim every run is counted as
+## skipped and the first block fails.
 ## Each of these was then broken alone, and the block named here failed:
 ##
 ## contours: letters filled by the even-odd rule, or snapped to quarter pixels
@@ -8,14 +8,28 @@
 ## clips: the clip left out
 ## farZoom: a letter's box that is not grown for its rounding
 ## missing: the test for a letter without an outline, and the count of it
-## modes: the modes that stroke, those that paint nothing, a pattern and a run that is not
-##   there, each treated as filled text
+## modes: those that paint nothing, a pattern and a run that is not there, each treated as
+##   filled text
 ## vertical: the origin of a vertical glyph left out
 ## reopened: a contour moved in place, so that the next one begins elsewhere
 ## work: a blank filled, letters beside the view or the clip filled, bounds not kept
 ## farCurves: every step of every curve of a letter worked out
 ## modes: a paint that the list lacks taken for one
-import std/[assertions, math]
+##
+## and of the outlines:
+##
+## modes: a mode that does not fill or does not stroke, the missing part not counted, a run
+##   left out for the want of one of its two paints
+## farZoom: the place of a letter left out of its contours, the box of a letter that a
+##   hairline does not grow, not grown for its rounding
+## outlines: the box of a letter not grown by the pen, nor the place where letters are looked
+##   for, the pen bent by the matrix of the text, a letter outlined before it is filled, the
+##   colour of the fill taken for the outline
+## outlineOpacity: the opacity of the fill taken for the outline
+## outlinesMissing: a pattern, a pen that the list lacks or an invalid pen not looked for,
+##   the letters counted of a run that paints nothing
+## outlineWork: letters outlined that the pen cannot bring into the tile
+import std/[assertions, math, random, strutils]
 import nimPDFio/[geometry, limits, objects, reader]
 import nimPDFio/doc/pages
 import nimPDFio/draw/[build, interpret, list]
@@ -30,6 +44,7 @@ const
   Turned =
     PictureView(toPixels: [0.8, 0.6, -0.6, 0.8, 47.3, -31.6], width: Size, height: Size)
   Ink = [255'u8, 100, 0]
+  Halo = [0'u8, 60, 200]
   Upright = [32'f32, 0, 0, 32]
 
 type
@@ -39,6 +54,13 @@ type
   Letter = object
     shape: Shape
     x, y: float32
+
+  Outline = object ## How the letters of a run are outlined, if they are.
+    isSet: bool
+    style: StrokeStyle
+    dashes: seq[float32]
+    alpha: float32 = 1
+    kind: PaintKind
 
 func at(x, y: float64): Point =
   Point(x: x.float32, y: y.float32)
@@ -87,18 +109,40 @@ proc addText(
     mode = 0,
     paint = 0'i32,
     right = Point(x: 32),
+    outline = Outline(),
 ) =
   let
     font = b.addFont(DrawFont())
-    run =
-      b.addGlyphRun(glyphs, GlyphRun(font: font, m: m, right: right, mode: uint8(mode)))
+    run = b.addGlyphRun(
+      glyphs,
+      GlyphRun(
+        font: font,
+        m: m,
+        right: right,
+        mode: uint8(mode),
+        stroke:
+          if outline.isSet:
+            b.addPaint(Paint(kind: outline.kind, rgb: Halo))
+          else:
+            -1,
+        strokeAlpha: outline.alpha,
+      ),
+    )
     ink =
       if paint < 0:
         paint
       else:
         b.addPaint(Paint(rgb: Ink))
   b.addItem(
-    DrawItem(kind: dkGlyphs, box: Page, data: run, paint: ink, clip: clip, alpha: alpha)
+    DrawItem(
+      kind: dkGlyphs,
+      box: Page,
+      data: run,
+      paint: ink,
+      clip: clip,
+      alpha: alpha,
+      style: b.addStyle(outline.style, outline.dashes),
+    )
   )
 
 proc addFill(b: var DrawBuilder, clip = WholePage, alpha = 1'f32) =
@@ -109,6 +153,18 @@ proc addFill(b: var DrawBuilder, clip = WholePage, alpha = 1'f32) =
       paint: b.addPaint(Paint(rgb: Ink)),
       clip: clip,
       alpha: alpha,
+    )
+  )
+
+proc addStroke(b: var DrawBuilder, path: int32, outline: Outline, clip = WholePage) =
+  b.addItem(
+    DrawItem(
+      kind: dkStroke,
+      data: path,
+      paint: b.addPaint(Paint(rgb: Halo)),
+      style: b.addStyle(outline.style, outline.dashes),
+      clip: clip,
+      alpha: outline.alpha,
     )
   )
 
@@ -306,6 +362,21 @@ block farZoom:
     img = b.finish().draw(view)
   doAssert img.alpha(0, 4, 8) == 255, "a letter reaches as far as its outline"
 
+  # The hairline around it, which adds no room to that box.
+  b = initDrawBuilder(Page)
+  b.addText(
+    [Glyph(x: 600, info: b.addShape(@[rect(0, -1, 0.5, 1)]))],
+    m,
+    mode = 1,
+    outline = Outline(isSet: true),
+  )
+  let
+    beside = PictureView(
+      toPixels: [Zoom, 0, 0, Zoom, 4 - exact * Zoom, 4], width: 8, height: 8
+    )
+    hairline = b.finish().draw(beside)
+  doAssert abs(hairline.ink - 8) < 0.1, "nor does its outline end before"
+
 # What paints nothing, and what is missing
 
 block blanks:
@@ -346,10 +417,10 @@ block modes:
       if grouped:
         b.endGroup()
       let img = b.finish().paint()
-      doAssert (img.rgba.ink > 0) == (mode in [0, 4] and not grouped), $mode
+      doAssert (img.rgba.ink > 0) == (mode in [0, 2, 4, 6] and not grouped), $mode
       doAssert img.skipped[dkGlyphs] ==
         ord(mode in [1, 2, 5, 6] or (grouped and mode notin [3, 7])),
-        "a run counts once, unless it paints nothing: " & $mode
+        "a run without a paint for its outline counts once: " & $mode
 
   var b = initDrawBuilder(Page)
   let info = b.addShape(Box1)
@@ -402,6 +473,288 @@ block reopened:
     pictures[asText.ord] = b.finish().draw()
   doAssert pictures[0].ink > 200 and pictures[0] == pictures[1]
 
+# Letters drawn as outlines. An outline is that of a path in the same place.
+
+func pen(width: float32, dashes: seq[float32] = @[], alpha = 1'f32): Outline =
+  Outline(isSet: true, style: StrokeStyle(width: width), dashes: dashes, alpha: alpha)
+
+proc outlined(
+    letters: openArray[Letter],
+    asText: bool,
+    mode: int,
+    outline: Outline,
+    m = Upright,
+    alpha = 1'f32,
+    clip: Contour = @[],
+    page = Page,
+): DrawList =
+  ## Letters as one run of text, or each as a path that is filled, then stroked.
+  var
+    b = initDrawBuilder(page)
+    glyphs: seq[Glyph] = @[]
+  let cut =
+    if clip.len > 0:
+      b.pathClip(clip)
+    else:
+      WholePage
+  for letter in letters:
+    if asText:
+      glyphs.add(Glyph(x: letter.x, y: letter.y, info: b.addShape(letter.shape)))
+    else:
+      let at = [m[0].float64, m[1], m[2], m[3], letter.x, letter.y]
+      if mode in [2, 6]:
+        b.add(letter.shape, at)
+        b.addFill(cut, alpha)
+      b.add(letter.shape, at)
+      b.addStroke(b.endPath().int32, outline, cut)
+  if asText:
+    b.addText(glyphs, m, cut, alpha, mode, outline = outline)
+  result = b.finish()
+
+proc checkedOutline(
+    letters: openArray[Letter],
+    mode: int,
+    outline: Outline,
+    m = Upright,
+    alpha = 1'f32,
+    clip: Contour = @[],
+): seq[byte] =
+  ## The text in the upright view, found equal to its paths in both views. A line as long
+  ## as its pen is wide can turn a corner in two ways, and rounding would choose for the
+  ## path and the letter apart, so no pen here meets one.
+  for view in [Turned, View]:
+    result = letters.outlined(true, mode, outline, m, alpha, clip).draw(view)
+    doAssert result.ink > 0, "some of it shows"
+    doAssert result == letters.outlined(false, mode, outline, m, alpha, clip).draw(view),
+      "a letter is outlined as a path is: " & $(mode, outline, m)
+
+func rgb(rgba: openArray[byte], x, y: int): array[3, byte] =
+  for i in 0 .. 2:
+    result[i] = rgba[4 * (y * Size + x) + i]
+
+const Pair = [
+  # The pen of the second reaches into the next tile, its outline does not.
+  Letter(shape: @[Outer, Inner.backwards], x: 18.5, y: 40.25),
+  Letter(shape: Ell, x: 44, y: 52),
+]
+
+block outlines:
+  var pens = @[
+    pen(0), # A hairline.
+    pen(0.25),
+    pen(2),
+    pen(40), # Wider than the letter.
+    pen(2, @[3'f32, 1.3]),
+    pen(0, @[3'f32, 1.3]),
+  ]
+  for (cap, join) in [(1'u8, 1'u8), (2'u8, 2'u8)]:
+    pens.add(pen(5, @[4'f32, 7]))
+    pens[^1].style.cap = cap
+    pens[^1].style.join = join
+  pens.add(pen(2))
+  pens[^1].style.pen = [3'f32, 0, 1, 0.5] # The page's matrix bends the pen.
+  for outline in pens:
+    for mode in [1, 2, 5, 6]:
+      discard Pair.checkedOutline(mode, outline)
+    for m in [
+      [27.7109375'f32, 16, -16, 27.7109375], # Turned,
+      [32'f32, 0, 12, -32], # slanted and mirrored,
+      [56'f32, 0, 0, 18], # and stretched.
+    ]:
+      discard Pair.checkedOutline(2, outline, m)
+
+block penStaysWide:
+  # The pen is as wide on the page whatever the size of the text.
+  for size in [16'f32, 64]:
+    let img =
+      [Letter(shape: Box1, x: 40, y: 40)].checkedOutline(1, pen(4), [size, 0, 0, size])
+    # Across the right side, the left one is a curve.
+    for i in -4 .. 3:
+      doAssert img.alpha(40 + size.int + i, 48) == (if i in -2 .. 1: 255 else: 0),
+        $(size, i)
+
+block letterByLetter:
+  let img = [Letter(shape: Box1, x: 40, y: 40), Letter(shape: Box1, x: 56, y: 40)].checkedOutline(
+    2, pen(4)
+  )
+  doAssert img.rgb(48, 40) == Halo and img.rgb(80, 40) == Halo
+  doAssert img.rgb(72, 60) == Ink,
+    "the fill of a letter covers the outline of the one before"
+
+block outlineOpacity:
+  let img = [Letter(shape: Box1, x: 40, y: 40)].checkedOutline(
+    2, pen(8, alpha = 0.25), alpha = 0.5
+  )
+  doAssert img.alpha(56, 56) == 128, "the fill has its own opacity"
+  doAssert img.alpha(56, 37) == 64, "and so has the outline"
+  doAssert img.alpha(56, 41) == 160, "which lies on the fill"
+
+block outlineClips:
+  const
+    Triangle = @[at(20.25, 15.25), at(110.75, 60), at(40.5, 98.75)]
+    Strip = rect(30.5, 45.25, 61.5, 70.75)
+  for clip in [Triangle, Strip]:
+    for mode in [1, 2, 5, 6]:
+      discard Pair.checkedOutline(mode, pen(3), clip = clip)
+
+block tinyLetters:
+  # A letter of 1/128 pixel leaves the shape of its pen.
+  for join in 0'u8 .. 2'u8:
+    var outline = pen(10)
+    outline.style.join = join
+    let img = [Letter(shape: @[rect(0, 0, 1, 1)], x: 40, y: 40)].checkedOutline(
+      2, outline, [1 / 128'f32, 0, 0, 1 / 128'f32]
+    )
+    doAssert img.alpha(40, 40) == 255 and img.ink in 45.0 .. 110.0, $img.ink
+
+block outlinesFlat:
+  for mode in [1, 2, 5, 6]:
+    for m in [[32'f32, 0, 0, 0], [16'f32, 32, 8, 16], [0'f32, 0, 0, 0]]:
+      doAssert Pair.outlined(true, mode, pen(4), m).draw().ink == 0,
+        "squeezed flat, a letter has no outline either"
+
+block outlinesMissing:
+  # What can be painted is, and the rest counts once for the run.
+  let
+    fillOnly = [Pair[0]].text()
+    strokeOnly = [Pair[0]].outlined(true, 1, pen(3)).draw()
+  proc shown(
+      mode: int, outline: Outline, paint = 0'i32, style = 0'i32, unknown = 0
+  ): Picture =
+    var b = initDrawBuilder(Page)
+    let
+      info = b.addShape(Pair[0].shape)
+      none = b.addGlyphInfo(GlyphInfo())
+    var glyphs = @[Glyph(x: Pair[0].x, y: Pair[0].y, info: info)]
+    for i in 0 ..< unknown:
+      glyphs.add(Glyph(x: 40, y: 40, info: none))
+    b.addText(glyphs, mode = mode, paint = paint, outline = outline)
+    if style != 0:
+      var item = b.finish().items[0]
+      b = initDrawBuilder(Page)
+      discard b.addShape(Pair[0].shape)
+      b.addText(glyphs, mode = mode, paint = paint, outline = outline)
+      item.style = style
+      item.alpha = 0 # Only the missing pen of this second item is looked at.
+      b.addItem(item)
+    result = b.finish().paint()
+
+  var
+    pattern = pen(3)
+    flatPen = pen(3)
+  pattern.kind = pkTiling
+  flatPen.style.pen = [1'f32, 0, 0, 0]
+  for outline in [pattern, Outline(), flatPen, pen(3, @[-1'f32, 2])]:
+    for unknown in 0 .. 2:
+      let both = shown(2, outline, unknown = unknown)
+      doAssert both.rgba == fillOnly, "the fill is painted without the outline"
+      doAssert both.skipped[dkGlyphs] == 1 + unknown
+      let alone = shown(1, outline, unknown = unknown)
+      doAssert alone.rgba.ink == 0 and alone.skipped[dkGlyphs] == 1,
+        "a run that cannot be painted counts once, whatever its letters"
+  for unknown in 0 .. 2:
+    let both = shown(2, pen(3), paint = -1, unknown = unknown)
+    doAssert both.rgba == strokeOnly, "the outline is painted without the fill"
+    doAssert both.skipped[dkGlyphs] == 1 + unknown
+    let alone = shown(1, pen(3), paint = -1, unknown = unknown)
+    doAssert alone.rgba == strokeOnly and alone.skipped[dkGlyphs] == unknown,
+      "an outline does not ask for a paint to fill with"
+  doAssert shown(2, pattern, paint = -1).skipped[dkGlyphs] == 1, "both count once"
+  doAssert shown(2, pen(3), style = 99).skipped[dkGlyphs] == 1,
+    "a pen that the list lacks"
+
+block outlineTiles:
+  # Random runs, each drawn whole and in tiles.
+  const Small =
+    PictureView(toPixels: IdentityMatrix, width: Tile + 32, height: Tile + 16)
+  var r = initRand(20)
+  for run in 0 ..< 500:
+    var
+      letters: seq[Letter] = @[]
+      outline = pen(r.sample([0.0, 0.3, 1.0, 4.0, 15.0]).float32, alpha = 0.7)
+      view = Small
+    for i in 0 .. r.rand(3):
+      letters.add(
+        Letter(
+          shape: r.sample([Box1, Ell, Slanted, @[Outer, Inner.backwards]]),
+          x: r.rand(-10.0 .. 90.0).float32,
+          y: r.rand(-10.0 .. 80.0).float32,
+        )
+      )
+    outline.style.cap = r.rand(2).uint8
+    outline.style.join = r.rand(2).uint8
+    for term in outline.style.pen.mitems:
+      term += r.rand(-0.4 .. 0.4).float32
+    if r.rand(2) == 0:
+      outline.dashes = @[r.rand(0.0 .. 9.0).float32, r.rand(1.0 .. 5.0).float32]
+    let
+      size = r.sample([0.01, 3.0, 20.0, 60.0])
+      turn = r.rand(TAU)
+      slant = r.rand(-0.5 .. 0.5)
+      m = [
+        float32(size * cos(turn)),
+        float32(size * sin(turn)),
+        float32(size * (slant * cos(turn) - sin(turn))),
+        float32(size * (slant * sin(turn) + cos(turn))),
+      ]
+    if r.rand(1) == 0:
+      let zoom = r.rand(0.5 .. 2.0)
+      view.toPixels = [zoom * 0.8, zoom * 0.6, zoom * -0.6, zoom * 0.8, 20.7, -12.3]
+    discard letters.outlined(true, r.sample([1, 2]), outline, m, 0.6).draw(view)
+
+block outlineWork:
+  # 100,000 letters 5 points apart, on a tile that shows about ten of them.
+  const Side = 14
+  var
+    b = initDrawBuilder(Page)
+    glyphs: seq[Glyph] = @[]
+  let info = b.addShape(Box1)
+  for i in 0 ..< 100_000:
+    glyphs.add(
+      Glyph(
+        x: float32(i mod 400) * 5 - 1000, y: float32(i div 400) * 5 - 600, info: info
+      )
+    )
+  b.addText(glyphs, [4'f32, 0, 0, 4], mode = 2, outline = pen(0.125))
+  let list = b.finish()
+  var
+    c = initCoverage(Side, Side, IdentityMatrix)
+    clips = initClips(c)
+    letters = initLetters(IdentityMatrix, Box(x1: Side, y1: Side))
+    rgba = newSeq[byte](4 * Side * Side)
+  doAssert clips.select(c, list, list.items[0].clip)
+  doAssert letters.paint(c, clips, list, list.items[0], rgba) == 0
+  doAssert letters.looked == 100_000 and letters.measured == 1
+  doAssert letters.filled == 9 and letters.stroked in 9 .. 16,
+    "only letters that the pen can bring into the tile are outlined"
+  doAssert c.steps < 100 * letters.stroked, "an outline costs its own rows"
+
+block farOutline:
+  # A dashed letter a million times enlarged costs what its dashes and the tile do.
+  const
+    Zoom = float64(1 shl 20)
+    Small = 16
+    Shapes = [Letter(shape: @[rect(0, 0, 1, 1)], x: 40, y: 40)]
+    Close = PictureView(
+      toPixels: [Zoom, 0, 0, Zoom, 8 - Zoom * 41, 8 - Zoom * 40],
+      width: Small,
+      height: Small,
+    )
+  let
+    outline = pen(1 / 262144, @[1'f32, 0.5])
+      # Four pixels wide. The first dash ends in the view.
+    list = Shapes.outlined(true, 1, outline)
+    img = list.draw(Close)
+  doAssert img.ink > 20 and img == Shapes.outlined(false, 1, outline).draw(Close)
+  var
+    c = initCoverage(Small, Small, Close.toPixels)
+    clips = initClips(c)
+    letters = initLetters(Close.toPixels, Box(x0: 39, y0: 39, x1: 42, y1: 42))
+    rgba = newSeq[byte](4 * Small * Small)
+  doAssert clips.select(c, list, list.items[0].clip)
+  doAssert letters.paint(c, clips, list, list.items[0], rgba) == 0
+  doAssert c.steps < 500, "dashes beside the tile are not laid"
+
 # From a file
 
 func stream(data: string): string =
@@ -445,6 +798,66 @@ block signs:
     "a glyph past the end leaves nothing, and is told"
   doAssert shown("00090001").rgba.ink == letter.rgba.ink, "the letters after it stand"
 
+block outlinedInFile:
+  # A square letter 0.75 em wide, as text and as a path, through all that a page can set.
+  # It is that of a font in the file, and that of one that stands in for /S.
+  let
+    square =
+      simpleGlyph(@[(0, 0, true), (750, 0, true), (750, 750, true), (0, 750, true)])
+    program = fontFile(glyphFontTables([square]))
+    font =
+      "<</Subtype/Type0/BaseFont/One/Encoding/Identity-H/DescendantFonts[<<" &
+      "/Subtype/CIDFontType2/DW 1000/FontDescriptor<</Flags 4/FontFile2 8 0 R>>>>]>>"
+    lacking =
+      "<</Subtype/TrueType/BaseFont/Arial/Encoding/WinAnsiEncoding/FirstChar 65" &
+      "/Widths[600]/FontDescriptor<</Flags 32>>>>"
+    fonts = standIns(
+      initStandIn(
+        fontFile(
+          @[(tag: "cmap", bytes: charTable({0x41: 1}))] &
+            glyphFontTables([square, square])
+        )
+      )
+    )
+  proc shown(content: string): Picture =
+    const Resources = "<</Font<</W 9 0 R/S 10 0 R>>/ExtGState<</H<</ca .5/CA .25>>>>>>"
+    var r = openPdf(
+      pageFile([content], Resources, [stream(program), font, lacking]), PdfLimits()
+    )
+    let drawing = r.drawList(r.page(r.readPages, 0), fonts = fonts)
+    doAssert drawing.list.fonts.len == ord("Tf" in content)
+    drawing.list.paint()
+
+  for (mode, operator) in [(0, "f"), (1, "s"), (2, "b"), (5, "s"), (6, "b")]:
+    for (state, matrix) in [
+      ("1 0 0 RG 3 w", "20 0 0 20 30 30"),
+      ("/H gs 1 0 0 RG 0 0 1 rg 6 w 1 j", "20 0 0 20 30 30"),
+      ("0 w", "16 12 -12 16 40 30"),
+      ("2 0 0 1 0 0 cm 3 w [5 2] 1 d 2 J", "10 0 5 20 12 30"),
+    ]:
+      let
+        setting = " 1 Tf " & $mode & " Tr " & matrix & " Tm "
+        text = shown(state & " BT /W" & setting & "<0000> Tj ET")
+        standIn = shown(state & " BT /S" & setting & "(A) Tj ET")
+        # The pen lies in the page's space, so its path is written out in that.
+        m = matrix.split(' ')
+        (a, b, c, d) =
+          (m[0].parseFloat, m[1].parseFloat, m[2].parseFloat, m[3].parseFloat)
+        (e, f) = (m[4].parseFloat, m[5].parseFloat)
+      proc corner(x, y: float64): string =
+        $(a * x + c * y + e) & " " & $(b * x + d * y + f)
+
+      let path = shown(
+        state & " " & corner(0, 0) & " m " & corner(0.75, 0) & " l " & corner(
+          0.75, 0.75
+        ) & " l " & corner(0, 0.75) & " l " & operator
+      )
+      doAssert text.skipped[dkGlyphs] == 0 and text.rgba.ink > 20
+      doAssert standIn == text, "a font that stands in is outlined as one of the file"
+      for i in 0 ..< text.rgba.len:
+        doAssert abs(text.rgba[i].int - path.rgba[i].int) <= 1,
+          "text of a file is outlined as its path: " & $(mode, state)
+
 # Work, counted and not timed
 
 block work:
@@ -481,7 +894,7 @@ block work:
   for i, item in list.items:
     let before = letters.filled
     doAssert clips.select(c, list, item.clip)
-    doAssert letters.fill(c, clips, list, item, rgba) == 0
+    doAssert letters.paint(c, clips, list, item, rgba) == 0
     doAssert letters.looked == (i + 1) * 170_000
     filled.add(letters.filled - before)
   doAssert filled[0] in 160 .. 14 * 16, "only the letters of the tile are filled"
@@ -523,7 +936,8 @@ block farCurves:
     letters = initLetters(m, Box(x0: 49, y0: -1, x1: 51, y1: 1))
     rgba = newSeq[byte](4 * Small * Small)
   doAssert clips.select(c, list, list.items[0].clip)
-  doAssert letters.fill(c, clips, list, list.items[0], rgba) == 0 and letters.filled == 1
+  doAssert letters.paint(c, clips, list, list.items[0], rgba) == 0 and
+    letters.filled == 1
   doAssert c.looks < 2 * Curves, "a curve of a letter beside the tile costs one look"
   doAssert rgba.ink > 0 and rgba[3] == 255 and rgba[^1] == 255,
     "the tile lies in the letter"

@@ -14,11 +14,11 @@ type
     rgba*: seq[byte] ## Premultiplied RGBA bytes, top row first, without padding.
     skipped*: array[DrawKind, int]
       ## Picked operations that could not be painted, by kind. For dkGlyphs one count is
-      ## either a whole run that is not filled text of one colour, or that its clip, group
-      ## or blending keeps from being painted, or one letter without an outline in a run
-      ## that is painted. Such a letter counts wherever it stands, also outside the
-      ## picture and when no other letter of its run is painted. Invisible text and filled
-      ## text squeezed flat count nothing.
+      ## either a run that its clip, group or blending keeps from being painted, or whose
+      ## fill, outline or both cannot be painted, such as one with a pattern, or one letter
+      ## without an outline in a run of which some part is painted. Such a letter counts
+      ## wherever it stands, also outside the picture and when no other letter of its run
+      ## is painted. Invisible text and text squeezed flat count nothing.
 
 func bounds(inv: Matrix, view: PictureView, margin: float64): Box =
   # The part of the page under the view and a margin of pixels around it.
@@ -35,11 +35,11 @@ func bounds(inv: Matrix, view: PictureView, margin: float64): Box =
   )
 
 func supported(list: DrawList, item: DrawItem, depth: int): bool =
-  # Its clip aside.
+  # Its clip aside. Of text it is enough that its fill or its outline can be painted.
   depth == 0 and item.blend == bmNormal and (
-    item.kind in {dkFill, dkStroke} or
-    (item.kind == dkGlyphs and list.inkOf(item) == tiFill)
-  ) and list.paints[item.paint].kind == pkColour
+    (item.kind in {dkFill, dkStroke} and list.paints[item.paint].kind == pkColour) or
+    (item.kind == dkGlyphs and list.inkOf(item) * {ipFill, ipStroke} != {})
+  )
 
 proc render(
     list: DrawList, shown: openArray[bool], view: PictureView, inv: Matrix
@@ -56,7 +56,7 @@ proc render(
     depth = 0
   result.rgba = newSeq[byte](view.width * view.height * 4)
   for item in list.pick(shown, query):
-    if item.kind == dkGlyphs and list.inkOf(item) == tiNothing:
+    if item.kind == dkGlyphs and list.inkOf(item) == {}:
       discard # Nothing is missing from the picture either.
     elif not (list.supported(item, depth) and clips.select(c, list, item.clip)):
       inc result.skipped[item.kind]
@@ -65,7 +65,7 @@ proc render(
       elif item.kind == dkGroupEnd:
         dec depth
     elif item.kind == dkGlyphs:
-      result.skipped[dkGlyphs] += letters.fill(c, clips, list, item, result.rgba)
+      result.skipped[dkGlyphs] += letters.paint(c, clips, list, item, result.rgba)
     else:
       clips.begin(c, item.box)
       if item.kind == dkStroke:
@@ -88,10 +88,9 @@ proc render(
 proc picture*(
     list: DrawList, shown: openArray[bool], view: PictureView, maxPixels: Natural
 ): Picture =
-  ## Draw colour fills, strokes and filled text through clips of any shape. Count
-  ## unsupported operations, such as text that is stroked or filled with a pattern, all
-  ## picked members of compositing groups and all items under a clip of text or a soft
-  ## mask, in `skipped`.
+  ## Draw colour fills, strokes and text through clips of any shape. Count unsupported
+  ## operations, such as text that is filled or outlined with a pattern, all picked members
+  ## of compositing groups and all items under a clip of text or a soft mask, in `skipped`.
   ## Invalid pens or dash patterns are counted as skipped. Strokes under a pixel
   ## wide fade to preserve their ink, and their caps and joins keep only their area.
   ## Every dash is drawn by itself, with its own two caps. Joins appear only inside a
@@ -111,17 +110,22 @@ proc picture*(
   ## one column and row. One edge may reach 1/1000 of a pixel into the next. Of clips
   ## inside one another the smallest coverage counts in each pixel, so a repeated clip
   ## changes nothing. A clip path without area lets nothing through.
-  ## Letters are filled one by one, by the nonzero rule and at their exact places: with
-  ## opacity, letters that overlap are darker there. A font's sign for a missing letter is
-  ## painted. Invisible text, blanks and filled text squeezed flat paint nothing and are
-  ## not counted.
+  ## Letters are painted one by one at their exact places: with opacity, letters that
+  ## overlap are darker there. Each is filled by the nonzero rule and then outlined, as the
+  ## mode of its text says, so the fill of the next letter covers the outline of the one
+  ## before where they overlap. An outline is drawn as the stroke of a path is, with a pen
+  ## that keeps its width whatever the size and slant of the text. When only the fill or
+  ## only the outline can be painted, that one is, and the run is counted. A font's sign for
+  ## a missing letter is painted. Invisible text, blanks and text squeezed flat paint
+  ## nothing and are not counted.
   ## Beyond 2^30 pixels from the page's origin, rounding can make lines disappear.
   ## The work space takes about eight bytes for every pixel of the largest item's
   ## or clip's visible box, and 20 bytes for each entry of the list's `glyphInfo` once
-  ## text is filled. A fill, a letter or a clip keeps nothing of its path, and its work
-  ## grows with the path's segments, for every letter that shows: a curve costs its steps
-  ## near the picture and a look at the rest, in a turned view as in an upright one. A
-  ## stroke still keeps each contour whole, with up to 8,192 points a curve. The coverage
+  ## text is painted. A fill, that of a letter too, or a clip keeps nothing of its path, and
+  ## its work grows with the path's segments, for every letter that shows: a curve costs its
+  ## steps near the picture and a look at the rest, in a turned view as in an upright one. A
+  ## stroke, and the outline of a letter that its pen can bring into the picture, keeps each
+  ## contour whole, with up to 8,192 points a curve. The coverage
   ## of clips is kept for the items that follow, in up to half as much again: four bytes
   ## for every pixel of the picture, and 64 clips. The one used longest ago goes first.
   ## Only reads the list. Several threads may draw from one list at once.
