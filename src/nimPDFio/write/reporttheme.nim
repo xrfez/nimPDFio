@@ -29,6 +29,9 @@ type
       ## `none` leaves a column of 425 points in the middle, with margins of at least 28.
     top*: Option[float64] ## `none` is a twelfth of the page's height, at least 28.
     bottom*: Option[float64] ## `none` is 10 more than `top` at `none`, at least 52.
+    footerSize*: float64 = 8 ## Of the line with the page number, in `bodyFont`.
+    footerColor*: PdfColor = rgb(0.36, 0.41, 0.46)
+    footerAlign*: TextAlign = taRight ## Where that line stands between the side margins.
     table*: TableStyle ## The look of every table.
 
   PartStyle = enum

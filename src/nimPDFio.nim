@@ -14,7 +14,8 @@ import
   nimPDFio/doc/[bookmarks, catalog, info, infojoin, layers, mapread, pages, targets]
 
 export objects except mpairs
-export serialize, document
+export serialize
+export document except putForm, reserveForm
 export filewriter except requireOpen
 export content except addFaceName, takeBytes, faceGlyphs, FaceGlyph
 export stdfonts except checkSize, encodedBytes

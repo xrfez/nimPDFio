@@ -118,7 +118,7 @@ proc small(height: float64, table = TableStyle()): Report =
     paragraphGap: 0,
     table: table,
   )
-  initReport(PageSize(width: 200, height: height + 10), theme = theme)
+  initReport(PageSize(width: 200, height: height + 10), theme = theme, footer = "")
 
 template refused(message: string, body: untyped) =
   var raised = false
@@ -302,7 +302,7 @@ block cells:
   var theme = ReportTheme(left: some(10.0), top: some(5.0), bottom: some(5.0))
   theme.boldFont = TextFont(fromFile: false, standard: sfCourier)
   theme.italicFont = TextFont(fromFile: false, standard: sfTimesItalic)
-  var r = initReport(PageSize(width: 400, height: 400), theme = theme)
+  var r = initReport(PageSize(width: 400, height: 400), theme = theme, footer = "")
   r.beginTable([numberColumn("n", 108)])
   r.row("WWWW")
   r.row(bold("WWWW"))
@@ -661,7 +661,7 @@ block randomTables:
     let gap = dice.rand(0.0 .. 20.0)
     let theme =
       ReportTheme(top: some(5.0), bottom: some(5.0), table: TableStyle(gap: gap))
-    var r = initReport(size, theme = theme)
+    var r = initReport(size, theme = theme, footer = "")
     for i in 0 ..< dice.rand(0 .. 12):
       r.paragraph("Before")
     if dice.rand(1) == 0:
@@ -711,7 +711,7 @@ block totalLook:
 
 block totalFontAndColour:
   # A plain cell and a number take the head's font, a cell with its own style keeps it.
-  var r = initReport(PageA4)
+  var r = initReport(PageA4, footer = "")
   r.beginTable([column("a"), column("b"), column("c"), column("d")])
   r.row("1", "2", "3", "4")
   r.endTable("plain", 7, italic("own"), textRun("run", sfTimesRoman, 9, rgb(1, 0, 0)))
@@ -915,7 +915,7 @@ block randomTotals:
 
 when declared(getMaxMem): # Missing with -d:useMalloc, as under AddressSanitizer.
   proc writtenBytes(rows: int): int =
-    var r = initReport(PageA4)
+    var r = initReport(PageA4, footer = "")
     r.beginTable([column("Print"), numberColumn("Qty", 60)])
     for i in 1 .. rows:
       r.row("Ridge", i)
