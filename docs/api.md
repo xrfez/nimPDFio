@@ -474,16 +474,32 @@ DocumentDate = object
 
 A date as a file states it.
 
+### `InfoField`
+
+```text
+InfoField = enum
+  ifTitle = "title", ifAuthor = "author", ifSubject = "subject",
+  ifKeywords = "keywords", ifCreator = "creator", ifProducer = "producer",
+  ifCreated = "created", ifModified = "modified"
+```
+
+A field that a file can give in `/Info`, in its XMP packet or in both.
+
 ### `DocumentInfo`
 
 ```text
 DocumentInfo = object
-  title*, author*, subject*, keywords*: string
+  title*: string
+  author*: string            ## Several authors of the XMP packet stand with semicolons between them.
+  subject*, keywords*: string
   creator*: string           ## The program that made the document the PDF was made from.
   producer*: string          ## The program that made the PDF.
   created*, modified*: DocumentDate
   language*: string          ## The catalog's `/Lang`, such as `en-US`. It is not checked.
   version*: PdfVersion       ## The higher of the header's and the catalog's.
+  origins*: array[InfoField, InfoPlace] ## Which place each field was taken from.
+  claims*: seq[StandardClaim] ## The standards that the file claims to follow, those of the packet first. Nothing
+                              ## has checked whether it does.
 ```
 
 What a file says about itself. Every text is valid UTF-8, and empty when the file gives none.
@@ -518,19 +534,72 @@ True when `a` is `b` or an older version.
 
 Raises nothing.
 
+### `xmpPacket`
+
+```text
+proc xmpPacket(r: var PdfReader): string
+```
+
+Returns the bytes of the file's XMP packet as they stand, with the filters of its stream undone and decrypted: XML in the encoding that the file chose. Empty when the catalog has no `/Metadata`. `parseXmp` of `nimPDFio/doc/xmp` reads its fields and tells its faults one by one. The packets of single pages and images are not looked for.
+
+Unpacks the stream at each call. One that cannot be read, such as one beyond `maxDecodedStreamBytes` or packed with LZW, gives nothing and is noted. A file without a catalog is noted like by `documentInfo`, which tells when `PdfUnsupportedError` is raised.
+
+Raises: PdfError, PdfUnsupportedError.
+
 ### `documentInfo`
 
 ```text
 proc documentInfo(r: var PdfReader): DocumentInfo
 ```
 
-Returns what the file says about itself: the entries of the `/Info` dictionary that the newest trailer names, the catalog's language, and the version. An `/Info` that only an older trailer names does not count. None of it is checked against the file.
+Returns what the file says about itself: the entries of the `/Info` dictionary that the newest trailer names, the fields of the XMP packet that the catalog's `/Metadata` leads to, the catalog's language, and the version. An `/Info` that only an older trailer names does not count. None of it is checked against the file.
 
-A text or date that is no string is left out. A date that is none, such as one in a month 13, is given as its text alone and never as another date. `parsePdfDate` in `nimPDFio/textstring` tells which spellings are read. All of this is noted, as are an `/Info` that is no dictionary, a version that is none, and a file without a catalog, which has no language. A catalog beyond a limit is noted under the object `/Root` names; without a usable `/Root`, under 0. What is absent or null is not noted.
+Each field is that of `/Info`, as viewers show it. Where `/Info` has none, or blanks alone, it is the packet's, and `origins` tells which. Where the two say different things, a note such as `nkTitleDiffers` names the field, and nothing is corrected. These count as the same: texts that differ only in blanks at the ends or in the kind and number of blanks and line ends between words; the authors of the packet and one text that joins them with a comma or a semicolon and a blank; and dates that name the same second, whatever their zones. When one of two dates tells no zone, their fields are compared as they stand. A date without a time is at midnight.
 
-An object beyond a limit counts as null, with a note. Raises `PdfUnsupportedError` when an object it needs lies in an object stream with a filter that `decoded` refuses.
+`claims` has what the packet says of PDF/A, PDF/UA and PDF/X, and what older files say in the `/GTS_PDFA1Version` and `/GTS_PDFXVersion` of `/Info`. When both places claim one standard differently, both claims are listed, with a note.
+
+A text or date of `/Info` that is no string is left out. A date that is none, such as one in a month 13, is given as its text alone and never as another date. `parsePdfDate` in `nimPDFio/textstring` tells which spellings are read. All of this is noted, as are an `/Info` that is no dictionary, a packet that cannot be read or has a fault, a version that is none, and a file without a catalog, which has neither a language nor a packet. A catalog beyond a limit is noted under the object `/Root` names; without a usable `/Root`, under 0. What is absent or null is not noted.
+
+Each call unpacks and reads the packet again, however large, so keep the result. An object beyond a limit counts as null, with a note. Raises `PdfUnsupportedError` when an object it needs, other than the packet, lies in an object stream with a filter that `decoded` refuses.
 
 Raises: PdfError, PdfUnsupportedError.
+
+## nimPDFio/doc/infojoin
+
+### `InfoPlace`
+
+```text
+InfoPlace = enum
+  ipNowhere = "nowhere", ipInfo = "/Info", ipPacket = "the XMP packet"
+```
+
+Where a file says something about itself.
+
+### `Standard`
+
+```text
+Standard = enum
+  stPdfA = "PDF/A",         ## For archives.
+  stPdfUa = "PDF/UA",       ## For readers of any ability.
+  stPdfX = "PDF/X"           ## For print shops.
+```
+
+A standard that narrows what a PDF file may hold.
+
+### `StandardClaim`
+
+```text
+StandardClaim = object
+  standard*: Standard
+  name*: string ## What is claimed, such as `PDF/A-2b`, `PDF/UA-1` or `PDF/X-4`. Put together from
+                ## `part` and `level` for the packet's PDF/A and PDF/UA, else as the file writes it.
+  part*: string ## The part of PDF/A or PDF/UA, such as `2`. Empty for PDF/X, and for a name in
+                ## `/Info` that is not of the form `PDF/A-1b:2005`.
+  level*: string             ## The level of PDF/A in capitals, such as `B`. Part 4 may have none.
+  places*: set[InfoPlace]    ## Both when `/Info` and the packet claim the same.
+```
+
+A standard that a file says it follows. Nothing has checked whether it does.
 
 ## nimPDFio/doc/layers
 
@@ -2343,7 +2412,11 @@ PdfNoteKind = enum
   nkCatalogMissing = "the file has no catalog that can be read",
   nkInfoWrong = "/Info leads to no dictionary, so it gives nothing",
   nkInfoText = "an entry of /Info is no text string, or is partly unreadable",
-  nkInfoDate = "a date in /Info is no date, so only its text is given", nkLangWrong = "the catalog\'s /Lang is no text string, or is partly unreadable",
+  nkInfoDate = "a date in /Info is no date, so only its text is given", nkPacketUnread = "the catalog\'s /Metadata leads to no XMP packet that can be read within the limits", nkPacketFault = "the XMP packet is damaged or partly unreadable, and what could be read counts",
+  nkTitleDiffers = "/Info and the XMP packet give different titles",
+  nkAuthorDiffers = "/Info and the XMP packet give different authors",
+  nkSubjectDiffers = "/Info and the XMP packet give different subjects",
+  nkKeywordsDiffers = "/Info and the XMP packet give different keywords", nkCreatorDiffers = "/Info and the XMP packet name different programs that made the document", nkProducerDiffers = "/Info and the XMP packet name different programs that made the PDF", nkCreatedDiffers = "/Info and the XMP packet give different dates of creation", nkModifiedDiffers = "/Info and the XMP packet give different dates of change", nkClaimDiffers = "/Info and the XMP packet claim different versions of one standard", nkLangWrong = "the catalog\'s /Lang is no text string, or is partly unreadable",
   nkVersionWrong = "the header or the catalog\'s /Version gives no version", nkBookmarkList = "the list of bookmarks ends early at something that is no dictionary", nkBookmarkEntry = "the title, colour, style or open state of the bookmark is not wholly usable", nkBookmarkRepeated = "the list of bookmarks leads back to an object already used, and ends there", nkBookmarkDepth = "what stands below the bookmark is nested too deep and is left out"
 ```
 

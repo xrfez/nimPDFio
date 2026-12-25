@@ -29,6 +29,7 @@ message starts with `unsupported PDF encryption: ` instead.
 
 Not every such part ends the call. A page with one content stream packed with LZW beside one
 that can be read is drawn from the other, and the `notes` of the drawing count the first.
+`documentInfo` leaves out an XMP packet that is packed with LZW, with the note `nkPacketUnread`.
 
 A font file that you hand to `initStandIn`, to [stand in for a font](guide/draw-a-page.md#fonts-that-the-file-lacks)
 that the PDF lacks, can be refused too. These messages start with `unsupported font feature: `:

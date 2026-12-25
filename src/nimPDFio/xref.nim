@@ -113,6 +113,21 @@ type
     nkInfoWrong = "/Info leads to no dictionary, so it gives nothing"
     nkInfoText = "an entry of /Info is no text string, or is partly unreadable"
     nkInfoDate = "a date in /Info is no date, so only its text is given"
+    nkPacketUnread =
+      "the catalog's /Metadata leads to no XMP packet that can be read within the limits"
+    nkPacketFault =
+      "the XMP packet is damaged or partly unreadable, and what could be read counts"
+    nkTitleDiffers = "/Info and the XMP packet give different titles"
+    nkAuthorDiffers = "/Info and the XMP packet give different authors"
+    nkSubjectDiffers = "/Info and the XMP packet give different subjects"
+    nkKeywordsDiffers = "/Info and the XMP packet give different keywords"
+    nkCreatorDiffers =
+      "/Info and the XMP packet name different programs that made the document"
+    nkProducerDiffers =
+      "/Info and the XMP packet name different programs that made the PDF"
+    nkCreatedDiffers = "/Info and the XMP packet give different dates of creation"
+    nkModifiedDiffers = "/Info and the XMP packet give different dates of change"
+    nkClaimDiffers = "/Info and the XMP packet claim different versions of one standard"
     nkLangWrong = "the catalog's /Lang is no text string, or is partly unreadable"
     nkVersionWrong = "the header or the catalog's /Version gives no version"
     nkBookmarkList =

@@ -60,6 +60,10 @@ With a module imported by its own name:
   The reader refuses certificate protection, unknown encryption methods, protected files
   whose cross-reference tables cannot be read and files whose protection a later update
   dropped.
+- Read what a file says about itself with `documentInfo`: the fields of `/Info`, and those of
+  the XMP packet where `/Info` has none. `origins` tells which it was, and a note names each
+  field in which the two differ. `claims` lists the PDF/A, PDF/UA and PDF/X that the file
+  claims to follow, unchecked. `xmpPacket` returns the bytes of the packet.
 - Inspect page boxes and rotation, catalog and document metadata, named destinations, layer
   trees and visibility rules, and map positions in ISO and TerraGo/OGC form.
 - Unpack Flate streams with predictors, ASCII85, ASCIIHex and RunLength streams. Use

@@ -120,7 +120,8 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5, SHA-1 and SHA-2 from
 - `src/nimPDFio/streamdata.nim` finds where the data of a stream starts and ends.
 - `src/nimPDFio/filters.nim` unpacks the streams of a file, found by their references.
 - `src/nimPDFio/doc/catalog.nim` finds the document catalog.
-- `src/nimPDFio/doc/info.nim` reads what a file says about itself: title, author, dates, language and version.
+- `src/nimPDFio/doc/info.nim` reads what a file says about itself: title, author, dates, language, version and the standards it claims.
+- `src/nimPDFio/doc/infojoin.nim` joins what `/Info` and the XMP packet of a file say.
 - `src/nimPDFio/doc/pages.nim` walks the page tree and reads the boxes, rotation and resources of a page.
 - `src/nimPDFio/doc/mapread.nim` reads the map positions of a page, in the ISO form.
 - `src/nimPDFio/doc/mapterrago.nim` reads a map position in TerraGo's form.

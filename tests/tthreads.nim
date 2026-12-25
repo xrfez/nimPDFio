@@ -23,7 +23,8 @@
 ## With `ValueError` back in the list of `addObject`, each proc of `raisesPdfError` was
 ## refused. Without the minus of an exponent in serialize.nim, tserialize fails. A heading
 ## added to docs/api.md fails `everyHeadingIsCalled`, and so does the page with `#### `
-## headings. With `[]` for the font lookups of `addPage`, `raisesPdfError` is refused.
+## headings. With `[]` for the font lookups of `addPage`, `raisesPdfError` is refused, and
+## without the cast around `parseXmp` in doc/info.nim the one that takes a reader is.
 ##
 ## What may pass between threads:
 ## - A `PdfReader` belongs to one thread at a time. Every call that reads changes it.
@@ -71,7 +72,9 @@ proc readsObjects(r: var PdfReader, at: PdfRef) {.anyThread.} =
 
 proc readsCatalog(r: var PdfReader) {.anyThread.} =
   discard r.catalog
+  discard r.xmpPacket
   let info = r.documentInfo
+  discard $info.origins[ifTitle] & $info.claims
   discard $info.version
   discard info.version < info.version or info.version <= info.version
 
@@ -323,6 +326,10 @@ proc raisesPdfError(o: PdfObject) {.raises: [PdfError], used.} =
   discard doc.take()
   var r = openPdf(bytes)
   discard r.drawList(r.page(r.readPages, 0), r.layers, standIns(initStandIn(bytes)))
+
+proc raisesPdfError(r: var PdfReader) {.raises: [PdfError], used.} =
+  discard r.documentInfo
+  discard r.xmpPacket
 
 # Every routine of docs/api.md has a call above
 

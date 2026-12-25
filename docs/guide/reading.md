@@ -290,11 +290,10 @@ elif info.created.text.len > 0:
   echo "made: ", info.created.text
 ```
 
-`title`, `author`, `subject`, `keywords`, `creator` and `producer` are UTF-8 texts from the
-`/Info` dictionary that the newest trailer names. One that only an older trailer names does
-not count. A text is empty when the file gives none, and keeps a zero byte inside it.
-`language` is the catalog's `/Lang`. `version` is the higher of the header's and the
-catalog's, and 0.0 when there is neither. None of this is checked against the file.
+`title`, `author`, `subject`, `keywords`, `creator` and `producer` are UTF-8 texts. A text is
+empty when the file gives none, and keeps a zero byte inside it. `language` is the catalog's
+`/Lang`. `version` is the higher of the header's and the catalog's, and 0.0 when there is
+neither. None of this is checked against the file.
 
 `created` and `modified` each have the `text` as written and a `date` when the text is one:
 its `year`, `month`, `day`, `hour`, `minute` and `second`, and in `offsetMinutes` the minutes
@@ -304,6 +303,69 @@ every usual spelling of the zone, in the ISO form `2024-03-15T12:30:45+01:00`, a
 the zone or the time, and with the year 2000 written as `19100`. An impossible date, such
 as one in a month 13, is never turned into another one: it has its text and no `date`.
 
+### The two places
+
+A file can say these things in two places: in the `/Info` dictionary that the newest trailer
+names, and in an XMP packet, a piece of XML to which the catalog's `/Metadata` leads. An
+`/Info` that only an older trailer names does not count, nor does the packet of a single page
+or image. Each text and each date is that of `/Info`, as viewers show it. Where `/Info` has
+none, or blanks alone, it is the packet's. `origins` tells which it was:
+
+```nim
+import nimPDFio
+
+const Packet = """
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+    xmlns:dc="http://purl.org/dc/elements/1.1/"
+    xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/">
+  <rdf:Description pdfaid:part="2" pdfaid:conformance="B">
+    <dc:title>Yearly report</dc:title>
+    <dc:creator><rdf:Seq><rdf:li>Ann</rdf:li><rdf:li>Bo</rdf:li></rdf:Seq></dc:creator>
+  </rdf:Description>
+</rdf:RDF>"""
+
+var w = initPdfWriter()
+let
+  pages = w.add(toPdf(initPdfDict(@{
+    "Type": toPdf(PdfName"Pages"), "Kids": toPdf(newSeq[PdfObject]()), "Count": toPdf(0)})))
+  metadata = w.add(initPdfDict(@{"Type": toPdf(PdfName"Metadata")}), Packet)
+  catalog = w.add(toPdf(initPdfDict(@{
+    "Type": toPdf(PdfName"Catalog"), "Pages": toPdf(pages), "Metadata": toPdf(metadata)})))
+  about = w.add(toPdf(initPdfDict(@{"Title": toPdf("Report")})))
+w.finish(catalog, info = about)
+
+var r = openPdf(w.take())
+let info = r.documentInfo
+echo info.title, " (from ", info.origins[ifTitle], ")"
+echo info.author, " (from ", info.origins[ifAuthor], ")"
+for claim in info.claims:
+  echo "claims to be ", claim.name, ", which nobody has checked"
+for note in r.notes:
+  echo note.what
+```
+
+Where the two places say different things, a note names the field, as here `nkTitleDiffers`,
+and nothing is corrected. These count as the same:
+
+- texts that differ only in the blanks at their ends, or in the kind and number of blanks and
+  line ends between words;
+- several authors in the packet, and one text in `/Info` that joins them with `, ` or `; `. In
+  `author`, those of the packet are joined with `; `;
+- dates that name the same second, also in two zones. When one of them tells no zone, their
+  fields are compared as they stand. A date without a time is at midnight.
+
+A text that is empty, or blanks alone, in one of the places differs from nothing.
+
+`claims` lists the standards that the file says it follows: PDF/A, PDF/UA and PDF/X from the
+packet, and PDF/A and PDF/X from `/GTS_PDFA1Version` and `/GTS_PDFXVersion` in `/Info`, where
+older files put them. `name` is for a user, `part` and `level` are for a program, and `places`
+tells where the claim stands. When the places claim one standard differently, both claims are
+in the list. A claim is only that: whether the file keeps to the standard is not checked.
+
+`xmpPacket` returns the bytes of the packet as they stand, unpacked and decrypted. `parseXmp`
+of `nimPDFio/doc/xmp` reads its fields from them, and tells each kind of fault. Both
+`documentInfo` and `xmpPacket` unpack the packet again at each call.
+
 What is absent or null adds no note. These are added to the reader's `notes`:
 
 | Note | What is done |
@@ -311,6 +373,10 @@ What is absent or null adds no note. These are added to the reader's `notes`:
 | `nkInfoWrong` | `/Info` is a number, an array, a reference to nothing or the like, so it gives nothing. |
 | `nkInfoText` | An entry of `/Info` that is no string is left out. Unreadable bytes of a text became U+FFFD. |
 | `nkInfoDate` | A date has its text only. |
+| `nkPacketUnread` | The packet gives nothing. `/Metadata` leads to no stream, or to one that is damaged, packed with LZW or beyond a limit. |
+| `nkPacketFault` | The packet is damaged, or a part of it cannot be read. The fields before the damage count, and so does what else could be read. |
+| `nkTitleDiffers`, `nkAuthorDiffers`, `nkSubjectDiffers`, `nkKeywordsDiffers`, `nkCreatorDiffers`, `nkProducerDiffers`, `nkCreatedDiffers`, `nkModifiedDiffers` | The field is that of `/Info`, or the packet's when the entry of `/Info` is no text. The number is that of the object with the entry of `/Info`. |
+| `nkClaimDiffers` | Both claims are listed. The number is that of the object with the claim in `/Info`. |
 | `nkLangWrong` | The same as `nkInfoText`, for `/Lang`. |
 | `nkVersionWrong` | The header, for which the number is 0, or the catalog's `/Version` gives no version, so the other one counts. |
 | `nkCatalogMissing` | The file has no usable `/Root`, noted under 0, or a catalog beyond a limit, noted under the object `/Root` names. `/Info` and the header are still read. |
