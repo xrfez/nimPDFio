@@ -1,6 +1,6 @@
-## Lays out and draws the rows and the total of a report's table, and holds the last row back
-## until it is known what follows it. Which page a row goes to is decided by `report`, which also hands
-## on what a caller needs of this module.
+## Lays out and draws the rows and the total of a report's table, and holds the last row
+## back until it is known what follows it. Which page a row goes to is decided by
+## `report`, which also hands on what a caller needs of this module.
 
 import std/options
 import ../[content, objects, stdfonts]
@@ -24,7 +24,8 @@ type
     ## head takes the theme's size and line gap. A plain cell of the total takes
     ## `headFont`.
     headFont*: TextFont = TextFont(fromFile: false, standard: sfHelveticaBold)
-    headColor*: PdfColor = rgb(0.11, 0.23, 0.32) ## Of the text in the head.
+    headColor*: PdfColor = rgb(0.11, 0.23, 0.32)
+      ## Of the text in the head and of the rule above the total.
     headFill*: PdfColor = rgb(0.9, 0.94, 0.96) ## Behind the head.
     ruleColor*: PdfColor = rgb(0.78, 0.83, 0.86)
     ruleWidth*: float64 = 0.5 ## Of the rule under the head and each row. 0 draws none.
@@ -232,7 +233,8 @@ proc wrappedTotal*(table: ReportTable, cells: openArray[TextRun]): TableRow =
   result.isTotal = true
 
 func height*(row: TableRow): float64 {.inline.} =
-  ## The height in points, with the room around the text and the rule below.
+  ## The height in points, with the room around the text and the rule: below a row, above
+  ## a total.
   row.height
 
 func headHeight*(table: ReportTable): float64 {.inline.} =
@@ -244,7 +246,7 @@ func holdsRow*(table: ReportTable): bool {.inline.} =
   table.held.isSome
 
 func started*(table: ReportTable): bool {.inline.} =
-  ## Whether the head and at least one row were drawn.
+  ## Whether the head and at least one row, or the total, were drawn.
   table.started
 
 func heldRowHeight*(table: ReportTable): float64 {.inline.} =

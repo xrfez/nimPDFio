@@ -226,7 +226,7 @@ proc document*(r: var Report): var PdfDocument {.inline.} =
 #   moveTo      it. How much is drawn by hand after it only `need` can tell.
 #   row         takes it along to the page where the table's head and first row stand.
 #   beginTable  leaves it waiting: a table without rows draws nothing.
-#   endTable    takes it along when the table has a total and no row, else leaves it.
+#   endTable    takes it along with the held first row or a total; without either leaves it.
 #   newPage,    draw it here if it fits, else on a fresh page: nothing follows it.
 #   finish
 #   y           tells where `content` would leave off, and draws nothing.
@@ -653,7 +653,8 @@ proc beginTable*(r: var Report, columns: openArray[TableColumn]) =
   ## a total. Until then every other call that draws, moves or ends a page raises `PdfValueError`.
   ##
   ## The titles of the columns are the head. It is drawn with the first row, so that a
-  ## table without rows and without a total leaves no trace, and again on each page that the table reaches.
+  ## table without rows and without a total leaves no trace, and again on each page that
+  ## the table reaches.
   ##
   ## Raises `PdfValueError` for no column, a width or share not above 0 and up to 1e12,
   ## widths that do not fit the page or leave nothing for the shares, a column without
@@ -730,9 +731,12 @@ proc endTable*(r: var Report, cells: varargs[ReportPart, toReportPart]) =
   ## page with it, below the head. A table without rows draws nothing, unless it has a
   ## total: that is a result of its own, so the head and the total are drawn.
   ##
+  ## A `from ... import` that names `endTable` has to name `toReportPart` too.
+  ##
   ## Raises `PdfValueError` without an open table, and for an open scope at a page break.
   ## For a total it also raises what `row` raises for cells, and when the total, the last
-  ## row and the head are higher than a page. The message names the total and the column.
+  ## row and the head, together with a heading that still waits above the table, are
+  ## higher than a page. The message names the total and the column.
   ## The table then stays open and as it was, so that another total can be given.
   r.requireTable()
   r.naming:
