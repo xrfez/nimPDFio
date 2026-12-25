@@ -2,14 +2,16 @@
 ## Before the module existed, this file did not compile.
 ##
 ## Guards of standin.nim, each removed alone, under the block that failed first without it.
-## In `initStandIn`: refusedPrograms: a collection. refusedOutlines: an empty glyf, an empty
-## loca. cutPrograms: `tableRange` for glyf and for loca, with `presentPart` in its place.
+## In `initStandIn`: refusedPrograms: an empty file, a collection. refusedOutlines: an empty
+## glyf, an empty loca. cutPrograms: `tableRange` for a table that is cut off whole, and
+## `presentPart` for glyf and for loca, with `tableRange` in its place.
 ## refusedCharacters: `hasUnicode`, and the question for a character that finds a format not
 ## read here.
 ## In `meantCharacter`: noSingleCharacter: the empty text, and the text written out again.
 ## unknownMeaning: U+FFFD, private use up to U+F8FF, private use from U+F0000 on.
 ## In `outline`: handedOver: glyph 0. verticalWriting: `vertical`. blank: a width above 0.
 ## missingArial: a width below the advance.
+## In `name`: names: each of the two that take the place of an empty one.
 ## Shown for another reason: narrowedLetter with y narrowed too, and damagedLetter with a
 ## narrowed shape that is not marked.
 ## changedPrograms alone also fails when every letter is brought to the width.
@@ -101,6 +103,25 @@ block handedOver:
   doAssert initStandIn(sansFile, {fsBold, fsFixed}).styles == {fsBold, fsFixed}
   doAssert StandIn().outline("A", 600).isNone
 
+block names:
+  proc named(records: varargs[(int, string)]): string =
+    var entries: seq[tuple[platform, encoding, language, id: int, text: string]] = @[]
+    for (id, text) in records:
+      entries.add (1, 0, 0, id, text)
+    let table: FontTable = (tag: "name", bytes: nameTable(entries))
+    initStandIn(fontFile(@[chars, table] & sansTables())).name
+
+  doAssert named((1, "My Sans"), (6, "MySans")) == "MySans"
+  doAssert named((1, "My Sans")) == "My Sans"
+  # "" would say that no font stands in.
+  doAssert named() == "unnamed font" and StandIn().name == "unnamed font"
+
+block handedOverAsASet:
+  doAssert StandIns().len == 0
+  let fonts = standIns(initStandIn(sansFile, {fsBold}))
+  doAssert fonts.len == 1 and fonts[0].styles == {fsBold}
+  doAssert fonts[0].outline("A", 600) == some(own(1))
+
 block narrowedLetter:
   let shape = sans.outline("l", 500).get
   doAssert shape.path.points.box == Box(x0: -0.1, y0: -0.1, x1: 0.6, y1: 0.8),
@@ -171,14 +192,15 @@ block askedOften:
     doAssert sans.outline("l", 500) == first
 
 block refusedPrograms:
-  refused(PdfSyntaxError, "font table ends early", "")
+  refused(PdfSyntaxError, "an empty font file", "")
+  refused(PdfSyntaxError, "font table ends early", "\0")
   refused(PdfSyntaxError, "not a TrueType or OpenType font", "%!PS-AdobeFont-1.0")
   refused(PdfUnsupportedError, "wOF2", "wOF2" & sansFile)
   for fonts in [@[@[chars] & sansTables()], @[@[chars] & sansTables(), sansTables()]]:
-    refused(PdfUnsupportedError, "a font collection", collection(fonts))
+    refused(PdfUnsupportedError, "a font collection as a stand-in", collection(fonts))
 
 block refusedOutlines:
-  const Words = "without TrueType outlines"
+  const Words = "a stand-in font without TrueType outlines"
   let bare = @[chars] & sansTables().without("loca", "glyf")
   refused(PdfUnsupportedError, Words, fontFile(bare))
   refused(
@@ -192,7 +214,7 @@ block refusedOutlines:
     )
 
 block refusedCharacters:
-  const Words = "without a readable Unicode table"
+  const Words = "a stand-in font without a readable Unicode table"
   proc withTable(platform, encoding: int, bytes: string): string =
     let table = cmapTable([(platform, encoding, bytes)])
     fontFile(@[(tag: "cmap", bytes: table)] & sansTables())
@@ -211,11 +233,21 @@ block cutPrograms:
     for table in rest:
       if table.tag == last:
         tables.add table
-    let file = fontFile(tables)
-    let whole = parseSfnt(file, 0xFFFF).tableRange(last).b + 1
-    for size in 0 ..< whole:
+    let
+      file = fontFile(tables)
+      place = parseSfnt(file, 0xFFFF).tableRange(last)
+    # Before the first byte of the outlines nothing useful is left.
+    for size in 0 .. place.a:
       refused(PdfSyntaxError, " at byte ", file[0 ..< size])
-    discard initStandIn(file[0 ..< whole])
+    for size in place.a + 1 .. place.b:
+      # "l" is the last glyph. Of a letter that the cut leaves whole nothing changes.
+      let face = initStandIn(file[0 ..< size])
+      doAssert face.outline("l", 1000).get.incomplete, last & " " & $size
+      let first = face.outline("A", 600).get
+      doAssert first.incomplete or first == own(1), last & " " & $size
+    let nearlyWhole = initStandIn(file[0 ..< place.b])
+    doAssert nearlyWhole.outline("A", 600) == some(own(1)), last
+    doAssert initStandIn(file[0 .. place.b]).outline("l", 1000) == some(own(Slanted))
 
 block changedPrograms:
   for seed in standInSeeds():

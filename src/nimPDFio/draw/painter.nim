@@ -13,8 +13,9 @@ const
 
 type
   DrawFeature* = enum
-    ## What a page can hold that its drawing lacks. `$` gives the name.
+    ## What a page can hold that its drawing lacks or shows otherwise. `$` gives the name.
     dfText = "text"
+    dfStandIn = "stand-in fonts"
     dfImage = "images"
     dfForm = "forms"
     dfShading = "shadings"

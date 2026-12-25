@@ -5,9 +5,10 @@ import std/[options, tables]
 import ../[limits, objects, reader]
 import ../paint/spacecache
 import ../text/font
+from ../text/fontparts import name
 from ./list import DrawImage, VisId
 
-const NoFont* = -1'i32 ## The name leads to no font that `loadFont` can read.
+const NoFont* = -1'i32 ## The name leads to no font dictionary.
 
 type
   ResourceKind* = enum ## The dictionaries of `/Resources` that are read here.
@@ -72,7 +73,8 @@ type
 
   PageFonts* = object
     ## The fonts of a page, which all its resources share. Construct with `initPageFonts`.
-    fonts: seq[PdfFont]
+    fonts: seq[PdfFont] ## nil for one that `loadFont` refuses.
+    refused: Table[int32, string] ## The names of those, by their index.
     known: Table[FontKey, int32]
     bytesLeft: int
 
@@ -411,22 +413,44 @@ func initPageFonts*(limits: PdfLimits): PageFonts =
   PageFonts(bytesLeft: limits.maxDecodedStreamBytes)
 
 func `[]`*(fonts: PageFonts, index: int32): PdfFont {.inline.} =
-  ## A font by the index that `font` gave, but not by `NoFont`.
+  ## A font by the index that `font` gave, but not by `NoFont`. It is nil when `loadFont`
+  ## refuses the font.
   fonts.fonts[index]
+
+func refusedName*(fonts: PageFonts, index: int32): string =
+  ## The /BaseFont of a font that is nil, "" when it has none.
+  fonts.refused.getOrDefault(index)
+
+proc refuse(fonts: var PageFonts, r: var PdfReader, baseFont: sink PdfObject): int32 =
+  ## Keeps the place and the name of a font that cannot be loaded.
+  fonts.fonts.add nil
+  result = int32(fonts.fonts.high)
+  fonts.refused[result] =
+    try:
+      r.lookUp(baseFont).value.name
+    except PdfUnsupportedError:
+      ""
 
 proc load(
     fonts: var PageFonts, r: var PdfReader, budget: ValueBudget, value: sink PdfObject
 ): int32 =
   ## A font takes 1,024 from the page's `maxResourceValues`, then the entries of its lists.
   ## What it does not use is handed back, also when loading it raises.
+  let baseFont =
+    if value.kind == pkDict:
+      value.dictVal.getOrDefault("BaseFont")
+    else:
+      toPdf()
   var valuesLeft = r.limits.maxResourceValues - budget.valuesRead
   try:
     fonts.fonts.add r.loadFont(value, fonts.bytesLeft, valuesLeft)
     result = int32(fonts.fonts.high)
   except PdfLimitError:
     raise
-  except PdfError:
+  except PdfValueError:
     result = NoFont
+  except PdfError:
+    result = fonts.refuse(r, baseFont)
   finally:
     budget.valuesRead = r.limits.maxResourceValues - valuesLeft
 

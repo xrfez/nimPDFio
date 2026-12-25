@@ -30,6 +30,18 @@ message starts with `unsupported PDF encryption: ` instead.
 Not every such part ends the call. A page with one content stream packed with LZW beside one
 that can be read is drawn from the other, and the `notes` of the drawing count the first.
 
+A font file that you hand to `initStandIn`, to [stand in for a font](guide/draw-a-page.md#fonts-that-the-file-lacks)
+that the PDF lacks, can be refused too. These messages start with `unsupported font feature: `:
+
+| The message names | You gave | What helps |
+|---|---|---|
+| `a font collection as a stand-in` | A `.ttc` file, which holds several fonts | A `.ttf` file with one of them. |
+| `a stand-in font without TrueType outlines` | An `.otf` font with CFF outlines, for example | A version of the font with TrueType outlines. |
+| `a stand-in font without a readable Unicode table` | A font of symbols, for example | A font of letters. |
+| `wOFF` or `wOF2` | A WOFF font | Unpack it to a `.ttf` file with another program. |
+
+`an empty font file at byte 0` is a `PdfSyntaxError`: the string that you passed is empty.
+
 Texts in objects are bytes as the file stores them, often not UTF-8:
 `decodeTextString` of `nimPDFio/textstring` turns them into text.
 

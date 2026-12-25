@@ -6,7 +6,7 @@
 ## wider than that is narrowed to it, and any other keeps its shape.
 
 import std/[options, strutils, unicode]
-import ../geometry
+import ../[geometry, limits]
 import ../fonts/[glyf, sfnt, sfntcmap]
 from ./fontprogram import hasUnicode
 
@@ -25,7 +25,13 @@ type
     font: SfntFont
     styles: set[FaceStyle]
 
+  StandIns* = object
+    ## What stands in for the fonts that a PDF does not carry: one font, or none, which is
+    ## the default. Construct with `standIns`. Threads may draw pages with it at once.
+    faces: seq[StandIn]
+
 const
+  NoName = "unnamed font"
   MaxGlyphs = int(high(uint16)) ## As many as a TrueType font can number.
   ReplacementCharacter = Rune(0xFFFD)
 
@@ -36,13 +42,19 @@ proc initStandIn*(program: sink string, styles: set[FaceStyle] = {}): StandIn =
   ## Raises `PdfUnsupportedError` for a font collection, a WOFF file, a font without TrueType
   ## outlines, as OpenType fonts with CFF outlines are, and one without a Unicode table that
   ## can be read.
-  ## Raises `PdfSyntaxError` for bytes that are no font, a font that is cut off before the end
-  ## of its outlines, and the damage that `parseSfnt` raises for.
+  ## Raises `PdfSyntaxError` for an empty file, bytes that are no font, and the damage that
+  ## `parseSfnt` raises for. A file that ends within its outlines is read: the letters that
+  ## it cuts are `incomplete`, or have an empty path.
+  if program.len == 0:
+    raise syntaxError(0, "an empty font file")
   if program.startsWith("ttcf"):
     raise unsupported("a font collection as a stand-in")
   let font = parseSfnt(program, MaxGlyphs)
-  if font.tableRange("glyf").len == 0 or font.tableRange("loca").len == 0:
-    raise unsupported("a stand-in font without TrueType outlines")
+  for tag in ["glyf", "loca"]:
+    if font.presentPart(tag).table.len == 0:
+      # Raises when the file has the table, but ends before its first byte.
+      discard font.tableRange(tag)
+      raise unsupported("a stand-in font without TrueType outlines")
   if not font.hasUnicode:
     raise unsupported("a stand-in font without a readable Unicode table")
   # Raises when the table is in a format not read here, whatever the character.
@@ -52,6 +64,27 @@ proc initStandIn*(program: sink string, styles: set[FaceStyle] = {}): StandIn =
 func styles*(face: StandIn): set[FaceStyle] {.inline.} =
   ## The styles that the font was handed over with.
   face.styles
+
+func name*(face: StandIn): string =
+  ## The PostScript name in the font file, else the name of its family. `unnamed font` when
+  ## it has neither.
+  result = face.font.postScriptName
+  if result.len == 0:
+    result = face.font.familyName
+  if result.len == 0:
+    result = NoName
+
+func standIns*(face: sink StandIn): StandIns =
+  ## Lets one font stand in for every font that is missing, whatever its style.
+  StandIns(faces: @[face])
+
+func len*(fonts: StandIns): int {.inline.} =
+  ## How many fonts can stand in.
+  fonts.faces.len
+
+func `[]`*(fonts: StandIns, index: int): lent StandIn {.inline.} =
+  ## One of the fonts, in the order they were handed over.
+  fonts.faces[index]
 
 func isPrivateUse(r: Rune): bool =
   ## Whether each font may give the character a meaning of its own.
