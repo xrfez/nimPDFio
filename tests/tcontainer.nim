@@ -16,6 +16,10 @@
 ## - The root README links to the folder's README: the link taken out.
 ## - CI builds the image: the job's `docker build` line taken out of ci.yml.
 ## - Checking the raw line makes build_line miss a trailing comment and count a commented command.
+## - ci.yml takes Nim from its `env:` block alone: `setup-nim-action` or `nim-version:` added to it.
+## - ci.yml has one line `NIM_VERSION:`: a second one added.
+## - Each get() of Nim, in ci.yml and in the Dockerfile, has one `sha256sum --check --strict -
+##   && return 0` line: one such line taken out of ci.yml.
 
 import std/[assertions, os, sequtils, strutils]
 
@@ -46,6 +50,13 @@ proc wrongSize(text: string): seq[string] =
     if words[0].startsWith("NIM_") and "SHA256" in words[0] and words.len == 2:
       if words[1].len != 64 or not words[1].allCharsInSet(HexDigits):
         result.add line.strip
+
+proc linesStarting(text, start: string): int =
+  ## The lines of `text` that begin with `start` once their leading spaces are left out.
+  result = 0
+  for line in text.splitLines:
+    if line.strip(leading = true, trailing = false).startsWith(start):
+      inc result
 
 proc installed(text: string): seq[string] =
   ## The packages of every `apt-get install` and `apt install` in `text`, with options before or
@@ -97,6 +108,17 @@ proc main() =
 
   for text in [dockerfile, ci]:
     doAssert text.wrongSize.len == 0, "not a SHA-256: " & text.wrongSize.join(", ")
+  doAssert "setup-nim-action" notin ci and "nim-version:" notin ci,
+    "ci.yml pins Nim in setup-nim-action or nim-version:, not in its env: block"
+  doAssert ci.linesStarting("NIM_VERSION:") == 1,
+    "ci.yml has " & $ci.linesStarting("NIM_VERSION:") &
+      " lines NIM_VERSION:, expected one"
+  const Check = "sha256sum --check --strict - && return 0"
+  for text in [dockerfile, ci]:
+    let gets = text.count("get() {")
+    doAssert gets > 0 and text.count(Check) == gets,
+      "each get() of Nim needs one `" & Check & "`, got " & $text.count(Check) & " for " &
+        $gets & " get()"
   for name in [
     "NIM_VERSION", "NIM_NIGHTLY", "NIM_SHA256_LINUX_X64", "NIM_SHA256_LINUX_ARM64",
     "NIM_SHA256_WINDOWS_X64",
