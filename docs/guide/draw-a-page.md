@@ -189,7 +189,11 @@ for item in page.items:
   glyph's own origin is taken off first: `originX` of the info times `right`, and `originY`
   times the last two numbers of `m`.
 - `mode` of the run says what is painted: `paint` and `alpha` of the item fill, and `stroke`,
-  `strokeAlpha` and `style` of the item are those of the outline.
+  `strokeAlpha` and `style` of the item are those of the outline. The pen of that style is
+  measured on the page, not in em, so the size of the text does not change it. In mode 2
+  `picture` fills and outlines each letter before the next one. When the fill or the outline
+  has a pattern, it paints the other one and counts the run in `skipped[dkGlyphs]`. It
+  paints modes 5 and 6 as 1 and 2, and nothing is clipped by the letters.
 - The item's `box` is around the outlines, with room for their stroke. A code without an
   outline takes its cell there, as wide as the code and from 0.25 em below the line to 1 em
   above it. A text that nothing is painted of, such as one in mode 3 over a scanned page,

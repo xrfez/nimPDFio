@@ -20,13 +20,16 @@ type
     dir, normal: Vec
     length: float64
 
-  Stroker* = object ## Buffers reused across the strokes of one picture.
+  Stroker* = object
+    ## The pen of the last `begin`, and buffers reused across the strokes of one picture.
+    pen: Pen
     points, seam: seq[Vec]
     dash: seq[Vec] ## The part laid so far of a dash that is not finished.
-    ends: seq[float64] ## Where each dash and gap of the pattern ends.
+    ends: seq[float64]
+      ## Where each dash and gap of the pattern ends. Empty for a solid line.
     along: Vec ## Direction of a dash without length, in the pen's frame.
     phase: float64 ## Where in the pattern a contour starts, before the pattern's end.
-    drawn*: int ## Dashes outlined by the last stroke, those out of sight left out.
+    drawn*: int ## Dashes outlined since `begin`, those out of sight left out.
 
 const
   Edge = float64(1 shl 30)
@@ -481,6 +484,52 @@ proc dashContour(s: var Stroker, c: var Coverage, p: Pen, pts: seq[Vec], closed:
         a = b
     s.drawDash(c, p)
 
+proc begin*(
+    s: var Stroker, list: DrawList, style: StrokeStyle, m: Matrix, width, height: int
+) =
+  ## Take up the pen and the dashes of a style for a picture that shows the page through
+  ## `m`. Dashes too fine to see are drawn solid. Raise ValueError for a pen without an
+  ## inverse and for an invalid dash pattern.
+  s.drawn = 0
+  s.ends.setLen(0)
+  s.pen = initPen(style, m, width, height)
+  if style.dashCount > 0:
+    let first = style.dashFirst.int
+    s.loadPattern(
+      list.dashes.toOpenArray(first, first + style.dashCount.int - 1), style.dashPhase
+    )
+    if s.pen.narrowest * s.ends[^1] / s.ends.len.float64 < 0.25:
+      s.ends.setLen(0)
+
+proc stroke*(
+    s: var Stroker,
+    c: var Coverage,
+    list: DrawList,
+    path: PathId,
+    m: Matrix,
+    place: Vec,
+    points: var seq[Vec],
+) =
+  ## Outlines of a path that `m`, without its translation, and then the offset `place` put
+  ## on the picture's pixels, drawn with the pen of the last `begin`. `m` moves the path
+  ## and leaves the pen alone. More dashes and gaps than `DashLimit` are drawn solid. A
+  ## dash or gap within the contour's rounding of a line's end ends there, and none begins
+  ## on the end of an open line. The stroke and the scale decide, never the picture.
+  let p = s.pen
+  var dashed = s.ends.len > 0
+  if dashed:
+    var count = 0.0 # Dashes and gaps, no fewer than the walk will pass.
+    for closed in contours(list.verbs(path), list.points(path), m, points, place):
+      count += (p.penLength(points, closed) / s.ends[^1] + 1) * s.ends.len.float64
+    dashed = count <= DashLimit # The count of an endless line is no number.
+  for closed in contours(list.verbs(path), list.points(path), m, points, place):
+    if dashed and points.len > 1 and p.penLength(points, closed) > 0:
+      s.dashContour(c, p, points, closed)
+    elif points.isDistant:
+      s.solidPieces(c, p, points, closed)
+    else:
+      c.outline(p, points, closed)
+
 proc stroke*(
     s: var Stroker,
     c: var Coverage,
@@ -490,36 +539,6 @@ proc stroke*(
     width, height: int,
     points: var seq[Vec],
 ) =
-  ## Outlines of a stroke. Dashes too fine to see, or more dashes and gaps than
-  ## `DashLimit`, are drawn solid. A dash or gap within the contour's rounding of a
-  ## line's end ends there, and none begins on the end of an open line. The stroke
-  ## and the scale decide, never the picture.
-  s.drawn = 0
-  s.ends.setLen(0)
-  let
-    style = list.styles[item.style]
-    p = initPen(style, m, width, height)
-    path = PathId(item.data)
-  if style.dashCount > 0:
-    let first = style.dashFirst.int
-    s.loadPattern(
-      list.dashes.toOpenArray(first, first + style.dashCount.int - 1), style.dashPhase
-    )
-    let
-      numbers = s.ends.len.float64
-      period = s.ends[^1]
-      tooFine = p.narrowest * period / numbers < 0.25
-    var count = 0.0 # Dashes and gaps, no fewer than the walk will pass.
-    if not tooFine:
-      for closed in contours(list.verbs(path), list.points(path), m, points):
-        count += (p.penLength(points, closed) / period + 1) * numbers
-    if tooFine or not (count <= DashLimit): # The count of an endless line is no number.
-      s.ends.setLen(0)
-  let dashed = s.ends.len > 0
-  for closed in contours(list.verbs(path), list.points(path), m, points):
-    if dashed and points.len > 1 and p.penLength(points, closed) > 0:
-      s.dashContour(c, p, points, closed)
-    elif points.isDistant:
-      s.solidPieces(c, p, points, closed)
-    else:
-      c.outline(p, points, closed)
+  ## Outlines of an item of kind dkStroke in its own style. Raises as `begin` does.
+  s.begin(list, list.styles[item.style], m, width, height)
+  s.stroke(c, list, PathId(item.data), m, Vec(), points)
