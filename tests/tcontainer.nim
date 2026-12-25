@@ -2,7 +2,12 @@
 ## CI, whose job `container` builds the image and runs the suite in it. Each guard, and the change
 ## that was seen to break it:
 ## - ci.yml and the Dockerfile use the same nph: another `ARG NPH_VERSION`.
-## - ci.yml and the Dockerfile use the same Nim: another `ARG NIM_VERSION`.
+## - ci.yml and the Dockerfile use the same Nim: NIM_VERSION, NIM_NIGHTLY and the three
+##   NIM_SHA256_ values differ between ci.yml's `env:` and the Dockerfile's `ARG`s: one digit
+##   changed in either.
+## - Each checksum of Nim is 64 hexadecimal digits in both files: one digit added to one of them.
+## - Nim comes from the same addresses in both files: nim-lang.org, then the nightlies on GitHub,
+##   for Linux x64, Linux arm64 and Windows x64: one character changed in any of them, in either.
 ## - The Dockerfile has every system package CI installs: mupdf-tools taken out of it. (A line of
 ##   ci.yml that ends in `# container: not needed` is left out: a job the container does not do.)
 ## - The Dockerfile has fontconfig and openssl, which tests look for and CI's machines come with:
@@ -12,11 +17,35 @@
 ## - CI builds the image: the job's `docker build` line taken out of ci.yml.
 ## - Checking the raw line makes build_line miss a trailing comment and count a commented command.
 
-import std/[assertions, os, strutils]
+import std/[assertions, os, sequtils, strutils]
 
 proc page(path: string): string =
   ## The file with LF line ends, whatever the checkout made of them.
   readFile(path).replace("\r\n", "\n")
+
+proc setting(text, start: string): string =
+  ## What follows `start` on the first line that begins with it, without quotes; else "".
+  result = ""
+  for line in text.splitLines:
+    if line.startsWith(start):
+      result = line[start.len .. ^1].strip(chars = {' ', '\'', '"'})
+      break
+
+proc addresses(text: string): seq[string] =
+  ## The quoted addresses `text` gets an archive of Nim from, in their order.
+  result = @[]
+  for part in text.split('"'):
+    if part.startsWith("https://") and "/nim-${NIM_VERSION}" in part:
+      result.add part
+
+proc wrongSize(text: string): seq[string] =
+  ## The lines of `text` that set a `NIM_..SHA256..` value which is not 64 hexadecimal digits.
+  result = @[]
+  for line in text.splitLines:
+    let words = line.strip.multiReplace(("ARG ", ""), (": ", "=")).split('=')
+    if words[0].startsWith("NIM_") and "SHA256" in words[0] and words.len == 2:
+      if words[1].len != 64 or not words[1].allCharsInSet(HexDigits):
+        result.add line.strip
 
 proc installed(text: string): seq[string] =
   ## The packages of every `apt-get install` and `apt install` in `text`, with options before or
@@ -58,25 +87,37 @@ proc main() =
   let dockerfile = page(folder / "Dockerfile")
   let ci = page(root / ".github" / "workflows" / "ci.yml")
 
-  var nim, nph = ""
-  for line in dockerfile.splitLines:
-    if line.startsWith("ARG NIM_VERSION="):
-      nim = line.split('=')[1].strip
-    elif line.startsWith("ARG NPH_VERSION="):
-      nph = line.split('=')[1].strip
+  let
+    nim = dockerfile.setting("ARG NIM_VERSION=")
+    nph = dockerfile.setting("ARG NPH_VERSION=")
   doAssert nim.len > 0, "the Dockerfile has no ARG NIM_VERSION"
   doAssert nph.len > 0, "the Dockerfile has no ARG NPH_VERSION"
   doAssert "nph/releases/download/v" & nph & "/" in ci,
     "ci.yml does not use nph " & nph & ", the Dockerfile does"
-  var seen = 0
-  for line in ci.splitLines:
-    let at = line.find("nim-version:")
-    if at >= 0:
-      let version =
-        line[at + "nim-version:".len .. ^1].strip(chars = {' ', '\'', '"', '}'})
-      doAssert version == nim, "ci.yml uses Nim " & version & ", the Dockerfile " & nim
-      inc seen
-  doAssert seen > 0, "ci.yml names no nim-version"
+
+  for text in [dockerfile, ci]:
+    doAssert text.wrongSize.len == 0, "not a SHA-256: " & text.wrongSize.join(", ")
+  for name in [
+    "NIM_VERSION", "NIM_NIGHTLY", "NIM_SHA256_LINUX_X64", "NIM_SHA256_LINUX_ARM64",
+    "NIM_SHA256_WINDOWS_X64",
+  ]:
+    let
+      here = dockerfile.setting("ARG " & name & "=")
+      used = ci.setting("  " & name & ": ")
+    doAssert here.len > 0, "the Dockerfile has no ARG " & name
+    doAssert used == here, name & ": ci.yml has " & used & ", the Dockerfile " & here
+  # Windows takes its archive from the same two places, under a name of its own at each.
+  let linux = dockerfile.addresses
+  doAssert linux.len == 2, "the Dockerfile does not name two places for Nim"
+  let expected =
+    linux &
+    @[
+      linux[0].replace("-${a}.tar.xz", "_x64.zip"),
+      linux[1].replace("-${a}.tar.xz", "-windows_x64.zip"),
+    ]
+  # Two Linux jobs in ci.yml name the same two places again.
+  doAssert ci.addresses.deduplicate == expected,
+    "ci.yml gets Nim from " & $ci.addresses & ", the Dockerfile from " & $linux
 
   let there = dockerfile.installed
   for package in ci.installed:
