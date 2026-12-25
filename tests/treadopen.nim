@@ -2,10 +2,14 @@
 ## case named for it failed. Letting an entry inside a stream end it, even one that leads
 ## to the text of an object header, makes oneMoreEntryAtEveryByte fail.
 ## An object that holds a name with `#00` could not be loaded: namesWithZeroByte.
+## An object that cannot be read was read again for every call. Not keeping its error, or
+## raising it without a new stack trace, makes unreadableObjectReadOnce fail, and keeping
+## it without counting it, keptErrorsShareTheCache.
 
 import std/[assertions, importutils, strutils, tables]
 import nimPDFio/[document, filewriter, limits, objects, reader, serialize, xref]
 import ./fuzz/fopen
+from ./fuzz/fdocpages import fileOf
 
 privateAccess(PdfReader)
 privateAccess(typeof(PdfReader().kept[1]))
@@ -702,3 +706,49 @@ block changedBytes:
         changed[i] = c
         checkOpen(changed)
       changed[i] = original
+
+block unreadableObjectReadOnce:
+  # Object 2 is damaged and 3 is beyond a limit. Each is read once: every later call
+  # raises the error of the first one, with a stack trace that does not grow.
+  var r =
+    openPdf(fileOf(["<<>>", "[(a)<<", "(too long)"]), PdfLimits(maxStringBytes: 4))
+  proc errorOf(r: var PdfReader, num: int32): ref PdfError =
+    result = nil
+    try:
+      discard r.load(PdfRef(num: num))
+    except PdfError as error:
+      result = error
+
+  for num in [2'i32, 3]:
+    let first = r.errorOf(num)
+    doAssert not first.isNil
+    for _ in 0 ..< 1000:
+      doAssert r.errorOf(num) == first, "object " & $num & " was read again"
+    doAssert first.getStackTraceEntries.len < 100,
+      "the stack trace of a kept error grows"
+  doAssert r.errorOf(2) of PdfSyntaxError and r.errorOf(3) of PdfLimitError
+  # As null for `peek`, noted by their own numbers, and an error for `lookUp`.
+  for num in [2'i32, 3]:
+    let found = r.peek(toPdf(PdfRef(num: num)))
+    doAssert found.value.kind == pkNull and found.id.num == num
+  doAssert r.notes ==
+    @[
+      PdfNote(what: nkObjectUnreadable, num: 2),
+      PdfNote(what: nkObjectUnreadable, num: 3),
+    ]
+  doAssertRaises(PdfLimitError):
+    discard r.lookUp(toPdf(PdfRef(num: 3)))
+
+block keptErrorsShareTheCache:
+  # Each of many damaged objects leaves its error behind, within maxCachedBytes.
+  const Count = 20_000
+  var objects = @["<<>>"]
+  for _ in 0 ..< Count:
+    objects.add "<<"
+  var r = openPdf(fileOf(objects), PdfLimits(maxCachedBytes: 1 shl 20))
+  let before = getOccupiedMem()
+  for num in 2 .. Count + 1:
+    doAssertRaises(PdfSyntaxError):
+      discard r.load(PdfRef(num: int32(num)))
+  echo "errors kept in ", getOccupiedMem() - before, " bytes"
+  doAssert getOccupiedMem() - before < 3 shl 19, "errors are kept without a limit"

@@ -1,42 +1,47 @@
 ## Before the module existed, importing it failed. Each line is one guard removed alone,
 ## and the case that failed first.
 ##
-## removed own number of an object (bookmarks.nim:45): openOrClosed
-## removed object that led to nothing (nametree.nim:60): freedObjects
-## removed object used before (nametree.nim:62): circles
-## removed damaged object caught (nametree.nim:70): noItems
-## removed object beyond a limit caught (nametree.nim:70): objectBeyondALimit
-## removed what is written in place counted (bookmarks.nim:49): nestedInPlace
-## removed way to nothing remembered whole (nametree.nim:77): freedObjects
-## removed what is no dictionary noted (bookmarks.nim:51): noItems
-## removed own number of a wrong entry (bookmarks.nim:57): titles
-## removed title is a string (bookmarks.nim:63): openOrClosed
-## removed note on unreadable bytes (bookmarks.nim:65): titles
-## removed note on a title of another kind (bookmarks.nim:68): titles
-## removed note on a wrong number (bookmarks.nim:76): openOrClosed
-## removed /C is an array (bookmarks.nim:93): orderAndLevels
-## removed three numbers in /C (bookmarks.nim:93): colors
-## removed numbers from 0 to 1 (bookmarks.nim:101): colors
-## removed note on a wrong colour (bookmarks.nim:105): colors
-## removed component's number (bookmarks.nim:100): colors
-## removed every reference of a chain (nametree.nim:77): oneObjectNamedOften
-## removed name of a target counted (bookmarks.nim:111): textsLimited
-## removed file and place counted, each (bookmarks.nim:113): textsLimited
-## removed address counted (bookmarks.nim:115): textsLimited
-## removed command counted (bookmarks.nim:117): textsLimited
-## removed program counted (bookmarks.nim:119): textsLimited
-## removed /Count above 0 (bookmarks.nim:132): openOrClosed
-## removed bookmark, title and target counted, each (bookmarks.nim:138): textsLimited
-## removed null leads nowhere (bookmarks.nim:144): deepList
-## removed maxDepth (bookmarks.nim:145): deepList
-## removed root is a dictionary (bookmarks.nim:168): noList
-## removed bookmark is a dictionary (bookmarks.nim:173): circles
+## removed own number of an object (bookmarks.nim:51): openOrClosed
+## removed object used before (bookmarks.nim:52): circles
+## removed reference that led to one used before (bookmarks.nim:61): circles
+## removed way to nothing forgotten (bookmarks.nim:64): freedObjects
+## removed damaged object caught (bookmarks.nim:59): noItems
+## removed object beyond a limit caught (bookmarks.nim:59): objectBeyondALimit
+## removed what is written in place counted (bookmarks.nim:44): nestedInPlace
+## removed what is no dictionary noted (bookmarks.nim:66): noItems
+## removed own number of a wrong entry (bookmarks.nim:72): titles
+## removed title is a string (bookmarks.nim:78): openOrClosed
+## removed note on unreadable bytes (bookmarks.nim:80): titles
+## removed note on a title of another kind (bookmarks.nim:83): titles
+## removed note on a wrong number (bookmarks.nim:91): openOrClosed
+## removed /C is an array (bookmarks.nim:108): orderAndLevels
+## removed three numbers in /C (bookmarks.nim:108): colors
+## removed numbers from 0 to 1 (bookmarks.nim:116): colors
+## removed note on a wrong colour (bookmarks.nim:120): colors
+## removed component's number (bookmarks.nim:115): colors
+## removed name of a target counted (bookmarks.nim:126): textsLimited
+## removed file and place counted, each (bookmarks.nim:128): textsLimited
+## removed address counted (bookmarks.nim:130): textsLimited
+## removed command counted (bookmarks.nim:132): textsLimited
+## removed program counted (bookmarks.nim:134): textsLimited
+## removed /Count above 0 (bookmarks.nim:147): openOrClosed
+## removed bookmark, title and target counted, each (bookmarks.nim:153): textsLimited
+## removed null leads nowhere (bookmarks.nim:159): deepList
+## removed maxDepth (bookmarks.nim:160): deepList
+## removed root is a dictionary (bookmarks.nim:183): noList
+## removed bookmark is a dictionary (bookmarks.nim:188): circles
+## removed error of an unreadable object kept (reader.nim:546): oneObjectBehindManyReferences
+## removed limit counts as null for `peek` (reader.nim:574): unreadableObjectReadOnce
+## removed hop limit counts as null for `peek` (reader.nim:562): goodObjectsStayGood
+## removed note at the first reference (reader.nim:565): goodObjectsStayGood
+## removed look-up counted (nametree.nim:33): textsLimited
+## added a `load` of what is looked up (nametree.nim:31): streamDataStaysInTheFile
 ##
 ## Following references by `lookUp` as well parsed one object for every bookmark that led
 ## to it: oneObjectBehindManyReferences. A walk that calls itself for each level ended in
 ## deepListOnASmallStack.
 
-import std/[assertions, options, os, osproc, streams, strutils, times]
+import std/[assertions, importutils, options, os, osproc, streams, strutils, times]
 import nimPDFio/[limits, objects, reader]
 import nimPDFio/doc/[bookmarks, pages, targets]
 import nimPDFio/paint/color
@@ -68,6 +73,15 @@ proc read(pdf: string, limits = PdfLimits()): (seq[Bookmark], seq[PdfNote]) =
   let pages = r.readPages
   let list = r.bookmarks(pages)
   result = (list, r.notes)
+
+proc allocations(pdf: string, limits = PdfLimits()): int =
+  ## How many allocations listing the bookmarks takes, once the file is open.
+  privateAccess(AllocStats)
+  var r = openPdf(pdf, limits)
+  let pages = r.readPages
+  let before = getAllocStats()
+  discard r.bookmarks(pages)
+  result = (getAllocStats() - before).allocCount
 
 func told(list: seq[Bookmark]): string =
   ## The titles, each after as many dots as it is levels deep.
@@ -142,6 +156,12 @@ block circles:
   # To the root, and through a second reference.
   check(listed(item("A", "/First 6 0 R")), "A", 6)
   check(listed(item("A", "/Next 8 0 R"), "7 0 R"), "A", 7)
+  # Two entries lead there by one reference, which was then used before as well.
+  check(
+    listed(item("A", "/First 8 0 R/Next 8 0 R"), "7 0 R"),
+    "A",
+    [note(nkBookmarkRepeated, 7), note(nkBookmarkRepeated, 8)],
+  )
 
 block openOrClosed:
   for (entries, isOpen) in {
@@ -185,6 +205,7 @@ block noItems:
       item("C"),
       "[1 2]",
       "[",
+      "<</Length 3>>\nstream\nabc\nendstream",
     )
 
   for nothing in ["null", "99 0 R", "9 1 R"]:
@@ -193,6 +214,7 @@ block noItems:
   check(file("9 0 R"), "A .B C", [note(nkBookmarkList, 9)])
   check(file("11 0 R"), "A .B C", [note(nkBookmarkList, 11)])
   check(file("12 0 R"), "A .B C", [note(nkObjectUnreadable, 12)])
+  check(file("13 0 R"), "A .B C", [note(nkBookmarkList, 13)])
 
 block freedObjects:
   # Object 8 is freed by the table. Two bookmarks lead to it, which is no circle.
@@ -394,34 +416,36 @@ block textsLimited:
   limited(chain(20, "/A<</S/GoToR/F(f)/D(" & long & ")>>"), 1_000_000)
   # One long title named by all.
   limited(chain(20, "/Title 27 0 R", "(" & long & ")"), 1_000_000)
+  # One large object that is no title, named by all: only looking it up is counted.
+  limited(chain(20, "/Title 27 0 R", "[" & "0 ".repeat(100_000) & "]"), 1_000_000)
   # Bookmarks without any text.
   limited(chain(1000, ""), 1000 * sizeof(Bookmark) - 1)
 
 block oneObjectBehindManyReferences:
-  # Each bookmark has a reference of its own to the same object, which is loaded once.
+  # Each bookmark has a reference of its own to the same object, which is loaded once:
+  # loading it takes an allocation for each of its strings.
   const
     Count = 300
     Large = 7 + 2 * Count
-  proc check(large: string, listed: int, notes: openArray[PdfNote]) =
-    var own: seq[string] = @[]
-    for i in 0 ..< Count:
-      own.add $Large & " 0 R"
-    own.add large
-    let pdf = chain(Count, "/First #", own)
-    let started = cpuTime()
-    let (list, noted) = read(pdf)
-    doAssert cpuTime() - started < 10, "the object was parsed for every bookmark"
+    Strings = 2000
+  proc check(before, after: string, listed: int, notes: openArray[PdfNote]) =
+    func file(strings: int): string =
+      var own: seq[string] = @[]
+      for i in 0 ..< Count:
+        own.add $Large & " 0 R"
+      own.add before & "(x)".repeat(strings) & after
+      chain(Count, "/First #", own)
+
+    let (list, noted) = read(file(Strings))
     doAssert list.len == listed
     doAssert noted == @notes, "noted: " & $noted
+    # Parsed, kept and handed out: three copies of the strings at most.
+    let loads = (allocations(file(Strings)) - allocations(file(0))) div Strings
+    doAssert loads <= 3, "the object was loaded for every bookmark: " & $loads
 
-  let long = "0 ".repeat(200_000)
-  check("[" & long & "<<", Count, [note(nkObjectUnreadable, Large)])
-  check(
-    "[" & long & "]",
-    Count,
-    [note(nkBookmarkList, Large), note(nkBookmarkRepeated, Large)],
-  )
-  check("<</K[" & long & "]>>", Count + 1, [note(nkBookmarkRepeated, Large)])
+  check("[", "<<", Count, [note(nkObjectUnreadable, Large)])
+  check("[", "]", Count, [note(nkBookmarkList, Large), note(nkBookmarkRepeated, Large)])
+  check("<</K[", "]>>", Count + 1, [note(nkBookmarkRepeated, Large)])
 
 block nestedInPlace:
   # What is written in place is copied once for each level that it stands in.
@@ -430,25 +454,47 @@ block nestedInPlace:
     nested = "<</Next" & nested & ">>"
   limited(fileWith("/Outlines<</First" & nested & ">>"), 1_000_000)
 
-block oneObjectNamedOften:
-  # Eight titles lead to one object beyond a limit. The last title is that object, so a
-  # second parse would be counted again and pass maxTargetBytes.
+block unreadableObjectReadOnce:
+  # Every bookmark has a reference of its own that leads to one object, which breaks off
+  # or passes a limit after `Strings` strings: reading it takes that many allocations.
+  const Strings = 2000
+  proc parses(count: int, entries, ending: string, limits = PdfLimits()): int =
+    func file(strings: int): string =
+      var own: seq[string] = @[]
+      for i in 0 ..< count:
+        own.add $(7 + 2 * count) & " 0 R"
+      own.add "[" & "(x)".repeat(strings) & ending
+      chain(count, entries, own)
+
+    result =
+      (allocations(file(Strings), limits) - allocations(file(0), limits)) div Strings
+
+  for entries in [
+    "/Title #", "/Dest #", "/C #", "/C[0 # 1]", "/A #", "/A<</S/GoTo/D #>>",
+    "/A<</S/URI/URI #>>", "/F #", "/Count #", "/First #",
+  ]:
+    let damaged = parses(8, entries, "<<")
+    doAssert damaged == 1,
+      entries & ": a damaged object was read " & $damaged & " times"
+    let large = parses(8, entries, "(too long)]", PdfLimits(maxStringBytes: 4))
+    doAssert large == 1, entries & ": a too large object was read " & $large & " times"
+  doAssert parses(2000, "/Title #", "<<") == 1
+
+  # What is listed and noted: the object by its own number, once.
   const Count = 8
-  let damaged = int32(7 + 2 * Count - 1)
-  var refs: seq[string] = @[]
-  for i in 0 ..< Count - 1:
-    refs.add $damaged & " 0 R"
-  refs.add "(too long)"
-  let nullBytes = toPdf().memoryBytes
-  let room = (Count - 1) * nullBytes + Count * sizeof(Bookmark)
-  let (list, notes) = read(
-    chain(Count, "/Title #", refs), PdfLimits(maxStringBytes: 4, maxTargetBytes: room)
-  )
-  doAssert list.len == Count, "the object was parsed again"
-  for bookmark in list:
-    doAssert bookmark.title == ""
-  doAssert notes == @[note(nkObjectUnreadable, damaged)], "noted: " & $notes
-  # A chain that ends at nothing is the same walk. Missing and null add no note.
+  let damaged = int32(7 + 2 * Count)
+  var own: seq[string] = @[]
+  for i in 0 ..< Count:
+    own.add $damaged & " 0 R"
+  for (broken, limits) in [
+    ("[(x)<<", PdfLimits()), ("(too long)", PdfLimits(maxStringBytes: 4))
+  ]:
+    let (list, notes) = read(chain(Count, "/Title #", own & @[broken]), limits)
+    doAssert list.len == Count
+    for bookmark in list:
+      doAssert bookmark.title == ""
+    doAssert notes == @[note(nkObjectUnreadable, damaged)], "noted: " & $notes
+  # A chain that ends at nothing: missing and null add no note.
   let gone = chain(2, "/Title #", @["11 0 R", "11 0 R"])
   let ended = chain(2, "/Title #", @["11 0 R", "11 0 R", "null"])
   let (quiet, quietNotes) = read(gone)
@@ -457,16 +503,42 @@ block oneObjectNamedOften:
   doAssert empty.len == 2 and empty[0].title == "" and empty[1].title == ""
   doAssert quietNotes.len == 0 and emptyNotes.len == 0
 
-block damagedObjectNamedOften:
-  # It never is in the cache, so it would be parsed for each bookmark.
-  const Count = 20_000
-  let pdf =
-    chain(Count, "/First " & $(7 + Count) & " 0 R", "[" & "0 ".repeat(200_000) & "<<")
-  let started = cpuTime()
-  let (list, notes) = read(pdf)
-  doAssert cpuTime() - started < 20, "a damaged object was parsed for every bookmark"
+block streamDataStaysInTheFile:
+  # Every title names one object. A stream takes no more allocations than a dictionary
+  # with the same entries: its data is copied for none of them.
+  const Count = 50
+  func file(title: string): string =
+    chain(Count, "/Title " & $(7 + Count) & " 0 R", title)
+
+  let stream = "<</K(v)/Length 4000>>\nstream\n" & "x".repeat(4000) & "\nendstream"
+  let copies = allocations(file(stream)) - allocations(file("<</K(v)>>"))
+  doAssert abs(copies) < Count div 2, "the data of a stream was copied: " & $copies
+  let (list, notes) = read(file(stream))
   doAssert list.len == Count
-  doAssert notes == @[note(nkObjectUnreadable, 7 + Count)]
+  doAssert notes == @[note(nkBookmarkEntry, 7 + Count)], "noted: " & $notes
+
+block goodObjectsStayGood:
+  # Objects 9 to 48 are references, each to the next, and 49 is a title. From 9 that is
+  # more than maxReferenceHops, from 29 it is not.
+  var objects = @["<</Title 9 0 R/Next 8 0 R>>", "<</Title 29 0 R>>"]
+  for num in 9 .. 48:
+    objects.add $(num + 1) & " 0 R"
+  objects.add "(far)"
+  check(listed(objects), " far", [note(nkObjectUnreadable, 9)])
+  # The table lacks object 10, a title, and the entry of bookmark 8 leads to it, until
+  # that has the file scanned. Before, the title is not there by way of object 9; after,
+  # it is.
+  let whole =
+    listed("<</Title 9 0 R/Next 8 0 R>>", "<</Title 10 0 R>>", "10 0 R", "(found)")
+  let row = whole.find("0000000000 65535 f")
+  var wrong = whole[0 ..< row + 10 * 20] & whole[row + 11 * 20 .. ^1]
+  wrong[row + 8 * 20 ..< row + 8 * 20 + 10] =
+    whole[row + 10 * 20 ..< row + 10 * 20 + 10]
+  check(
+    wrong.replace("xref\n0 11\n", "xref\n0 10\n"),
+    " found",
+    [note(nkRebuiltMisplaced, 0)],
+  )
 
 block withoutCatalog:
   # The pages are of another file, as this one has none.

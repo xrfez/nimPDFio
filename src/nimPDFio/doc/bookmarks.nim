@@ -39,15 +39,30 @@ proc takeDict(walk: var Walk, r: var PdfReader, next: sink Part): Part =
   ## Looks up the root of the list or a bookmark. It is null where a chain ends: with a
   ## note when what stands there is no dictionary or was used before.
   result = next
-  if result.value.kind == pkRef:
-    # One walk with titles and colours, so a damaged object is parsed once for the file.
-    var found = walk.seen.followChain(r, move(result.value), walk.met, checkMet = true)
-    result.num = found.id.num
-    result.value = move(found.value)
-  else:
+  if result.value.kind != pkRef:
     # It was copied out of all that it stands in.
     walk.seen.count(r, result.value.memoryBytes)
-  if result.value.kind != pkNull and result.value.kind != pkDict:
+  # Step by step and not by `peek`: an object used before is not loaded again, so that a
+  # long list of references to one large object costs little.
+  var passed: seq[PdfRef] = @[]
+  var isRepeated = false
+  while result.value.kind == pkRef:
+    let at = result.value.refVal
+    result = Part(num: at.num)
+    if walk.met.containsOrIncl(at):
+      r.addNote(nkBookmarkRepeated, at.num)
+      isRepeated = true
+    else:
+      passed.add at
+      try:
+        result.value = r.load(at)
+      except PdfSyntaxError, PdfLimitError:
+        r.addNote(nkObjectUnreadable, at.num)
+  if result.value.kind == pkNull and not isRepeated:
+    # A way to nothing is no bookmark: another one may lead there, and adds no note.
+    for at in passed:
+      walk.met.excl at
+  elif result.value.kind notin {pkNull, pkDict}:
     r.addNote(nkBookmarkList, result.num)
     result.value = toPdf()
 

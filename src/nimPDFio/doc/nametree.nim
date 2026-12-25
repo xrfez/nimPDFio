@@ -7,9 +7,6 @@ import ../[limits, objects, reader]
 type
   Lookups* = object ## What the names and targets of one file have looked up so far.
     bytes: int
-    nulls: HashSet[PdfRef]
-      ## Every reference of a chain that led to nothing, so that a damaged object is
-      ## parsed only once however often it is named.
 
   Part = object ## A piece of the tree.
     value: PdfObject
@@ -27,66 +24,12 @@ proc count*(seen: var Lookups, r: PdfReader, bytes: int) =
   if seen.bytes > r.limits.maxTargetBytes:
     raise limitError("maxTargetBytes")
 
-proc followChain*(
-    seen: var Lookups,
-    r: var PdfReader,
-    value: sink PdfObject,
-    met: var HashSet[PdfRef],
-    checkMet: bool,
-): PdfFound =
-  ## Follows `value` while it is a reference. Every reference of a chain that led to
-  ## nothing is remembered, so that object is parsed once however often it is named.
-  ## When `checkMet`, a reference already in `met` is a bookmark used before: it is noted
-  ## and the chain is not remembered as leading to nothing. A stream comes back without
-  ## its data, as `lookUp` leaves it.
-  let start =
-    if value.kind == pkRef:
-      value.refVal
-    else:
-      PdfRef()
-  result = PdfFound(value: value)
-  var passed: seq[PdfRef] = @[]
-  var repeated = false
-  while result.value.kind == pkRef:
-    let at = result.value.refVal
-    if not checkMet and at in passed:
-      r.addNote(nkObjectUnreadable, at.num)
-      result = PdfFound(id: at)
-    elif not checkMet and passed.len >= r.limits.maxReferenceHops:
-      r.addNote(nkObjectUnreadable, start.num)
-      result = PdfFound(id: start)
-    else:
-      passed.add at
-      if at in seen.nulls:
-        result = PdfFound(id: at)
-      elif checkMet and met.containsOrIncl(at):
-        r.addNote(nkBookmarkRepeated, at.num)
-        repeated = true
-        result = PdfFound(id: at)
-      else:
-        result = PdfFound(id: at)
-        try:
-          result.value = r.load(at)
-        except PdfSyntaxError, PdfLimitError:
-          r.addNote(nkObjectUnreadable, at.num)
-          result.value = toPdf()
-        if result.value.kind == pkStream:
-          result.value = toPdf(move(result.value.streamDict), "")
-  if result.value.kind == pkNull and not repeated:
-    for at in passed:
-      seen.nulls.incl at
-
 proc peek*(seen: var Lookups, r: var PdfReader, value: sink PdfObject): PdfFound =
-  ## Looks up a value that the rest of the file can do without, so an object beyond a
-  ## limit is noted and counts as null. Every reference of a chain that led to nothing
-  ## is remembered. Raises like `count`, as many small values can name one large object.
-  if value.kind != pkRef:
-    result = PdfFound(value: value)
-  elif value.refVal in seen.nulls:
-    result = PdfFound(id: value.refVal)
-  else:
-    var met = initHashSet[PdfRef]()
-    result = seen.followChain(r, value, met, checkMet = false)
+  ## Looks up a value that the rest of the file can do without, as the reader's `peek`
+  ## does: an object that is damaged or beyond a limit is noted and counts as null.
+  ## Raises like `count`, as many small values can name one large object.
+  result = r.peek(value)
+  if result.id.num != 0:
     seen.count(r, result.value.memoryBytes)
 
 proc take(

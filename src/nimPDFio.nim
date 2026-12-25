@@ -22,6 +22,5 @@ export image.ImageHandle
 export layer.LayerHandle
 export color.Rgb
 export limits except limitError, syntaxError
-export reader except addNote, isProtected, keepSpace, memoryBytes, spaces
-export
-  bookmarks, catalog, filters, info, layers, mapposition, mapread, pages, targets
+export reader except addNote, isProtected, keepSpace, memoryBytes, peek, spaces
+export bookmarks, catalog, filters, info, layers, mapposition, mapread, pages, targets

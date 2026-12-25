@@ -1,14 +1,13 @@
 ## Before the modules existed, importing them failed. Each line is one guard removed
 ## alone, and the case that failed first.
 ##
-## removed maxTargetBytes (nametree.nim:27): namesLimited
-## removed memory of nulls (nametree.nim:77): oneObjectNamedOften
-## removed limit caught as null (nametree.nim:70): objectsUnreadable
-## removed object met by its reference (nametree.nim:108): treeInCircles
-## removed object met through another reference (nametree.nim:115): treeInCircles
-## removed kind of a part (nametree.nim:117): treePartsWrong
-## removed note on half a pair (nametree.nim:126): treePartsWrong
-## removed first of two names (nametree.nim:137): nameTwice
+## removed maxTargetBytes (nametree.nim:24): namesLimited
+## removed limit counts as null for `peek` (reader.nim:574): objectsUnreadable
+## removed object met by its reference (nametree.nim:51): treeInCircles
+## removed object met through another reference (nametree.nim:58): treeInCircles
+## removed kind of a part (nametree.nim:60): treePartsWrong
+## removed note on half a pair (nametree.nim:68): treePartsWrong
+## removed first of two names (nametree.nim:80): nameTwice
 ## removed first scheme letter (targets.nim:101): webAddresses
 ## removed characters of a scheme (targets.nim:102): webAddresses
 ## removed base with a scheme (targets.nim:407): webAddresses
@@ -550,30 +549,24 @@ block longBaseJoinedOften:
   doAssert joined in 1 .. 20, "a long base was joined without a limit"
 
 block oneObjectNamedOften:
-  # A destination is a chain to an object beyond a limit, then that object itself. A
-  # second parse would be counted again and pass maxTargetBytes.
+  # A destination is a chain to an object beyond a limit, then that object itself: one
+  # note, with the number of the object. tdocbookmarks counts that it is read once.
   let pdf = fileWith("", "7 0 R", "(too long)")
-  var r =
-    openPdf(pdf, PdfLimits(maxStringBytes: 4, maxTargetBytes: toPdf().memoryBytes))
+  var r = openPdf(pdf, PdfLimits(maxStringBytes: 4))
   let pages = r.readPages
   var names = PdfNames()
   doAssert r.ask(pages, names, "/Dest 6 0 R").kind == tgNone
-  doAssert r.ask(pages, names, "/Dest 7 0 R").kind == tgNone,
-    "the object was parsed again"
+  doAssert r.ask(pages, names, "/Dest 7 0 R").kind == tgNone
   doAssert r.notes == @[note(nkObjectUnreadable, 7)], "noted: " & $r.notes
 
 block namedPlaceBeyondALimit:
   # A name is a chain to an object beyond a limit, then that object is named directly.
   let pdf = fileWith("/Dests 6 0 R", "<</a 7 0 R>>", "8 0 R", "(too long)")
-  var dict = PdfDict()
-  dict["a"] = toPdf(PdfRef(num: 7))
-  let room = toPdf(dict).memoryBytes + 2 * toPdf().memoryBytes
-  var r = openPdf(pdf, PdfLimits(maxStringBytes: 4, maxTargetBytes: room))
+  var r = openPdf(pdf, PdfLimits(maxStringBytes: 4))
   let pages = r.readPages
   var names = PdfNames()
   doAssert r.ask(pages, names, "/Dest(a)").kind == tgNone
-  doAssert r.ask(pages, names, "/Dest 8 0 R").kind == tgNone,
-    "the object was parsed again"
+  doAssert r.ask(pages, names, "/Dest 8 0 R").kind == tgNone
   doAssert r.notes == @[note(nkObjectUnreadable, 8)], "noted: " & $r.notes
 
 block damagedObjectNamedOften:
