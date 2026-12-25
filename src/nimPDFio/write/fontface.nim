@@ -94,20 +94,24 @@ type
     bitmapsOnly*: bool ## Only bitmaps may be embedded, not the outlines.
 
 proc `=destroy`*(font: FontFace) =
+  ## Lets go of the font, which is freed with its last copy.
   if font.shared != nil:
     if font.shared.otherOwners.fetchSub(1, moAcquireRelease) == 0:
       `=destroy`(font.shared.face)
       deallocShared(font.shared)
 
 proc `=wasMoved`*(font: var FontFace) =
+  ## Leaves the default value, which is no font.
   font.shared = nil
 
 proc `=dup`*(source: FontFace): FontFace =
+  ## Gives another name for the same font.
   if source.shared != nil:
     discard source.shared.otherOwners.fetchAdd(1, moRelaxed)
   result.shared = source.shared
 
 proc `=copy`*(target: var FontFace, source: FontFace) =
+  ## Makes `target` another name for the font of `source`.
   # Counted before the target lets go, so that a font copied onto itself stays.
   if source.shared != nil:
     discard source.shared.otherOwners.fetchAdd(1, moRelaxed)

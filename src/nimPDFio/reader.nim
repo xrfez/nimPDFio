@@ -125,12 +125,12 @@ func trailer*(r: PdfReader): lent PdfDict =
   ## Borrows the newest trailer. Its `/Root` refers to the document catalog. For a table
   ## that is a stream it is the stream's dictionary, with entries such as `/W`. It is empty
   ## when a damaged file has neither a trailer nor a catalog.
-  r.table.trailer
+  result = r.table.trailer
 
 func bytes*(r: PdfReader): lent string =
   ## Borrows the whole file as it was given to `openPdf`. The strings and streams of a
   ## protected file are encrypted there.
-  r.data
+  result = r.data
 
 func limits*(r: PdfReader): PdfLimits =
   ## Returns the limits the file was opened with.

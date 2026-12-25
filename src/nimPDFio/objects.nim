@@ -201,9 +201,9 @@ iterator mpairs*(d: var PdfDict): (string, var PdfObject) =
     yield (entry.key, entry.value)
 
 func `==`*(a, b: PdfObject): bool {.raises: [].}
+  ## Compares kind and content recursively, including dictionary key order.
 
 func `==`*(a, b: PdfObject): bool =
-  ## Compares kind and content recursively, including dictionary key order.
   if a.kind != b.kind:
     result = false
   else:

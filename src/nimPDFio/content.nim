@@ -115,7 +115,7 @@ func bytes*(c: Content): lent string {.inline.} =
   ## Borrows the uncompressed PDF content stream. Raises `PdfValueError`
   ## inside a `saved` or `layer` block, where the stream is incomplete.
   c.requireFinished()
-  c.stream
+  result = c.stream
 
 proc takeBytes*(c: var Content): string =
   ## Moves the uncompressed PDF content stream out of `c` without a copy.
@@ -130,12 +130,12 @@ func fonts*(c: Content): set[StandardFont] {.inline.} =
 
 func faces*(c: Content): lent seq[FontFace] {.inline.} =
   ## Borrows the distinct font files in order of first use, starting with F1.
-  c.faces.items
+  result = c.faces.items
 
 func faceGlyphs*(c: Content): lent seq[FaceGlyph] {.inline.} =
   ## Borrows the distinct glyphs shown of the fonts in `faces`, in order of first use. A
   ## glyph shown for two characters is there for each.
-  c.glyphs.items
+  result = c.glyphs.items
 
 func addFaceName*(dst: var string, shown: FaceGlyph) =
   ## Appends the name by which a page selects the font for a glyph: F1 for the first of
@@ -148,15 +148,15 @@ func addFaceName*(dst: var string, shown: FaceGlyph) =
 
 func opacities*(c: Content): lent seq[Opacity] {.inline.} =
   ## Borrows the distinct opacity pairs in stream order, starting with GS1.
-  c.states.items
+  result = c.states.items
 
 func images*(c: Content): lent seq[ImageHandle] {.inline.} =
   ## Borrows the distinct pictures in order of first use, starting with Im1.
-  c.images.items
+  result = c.images.items
 
 func layers*(c: Content): lent seq[LayerHandle] {.inline.} =
   ## Borrows the distinct layers in order of first use, starting with L1.
-  c.layers.items
+  result = c.layers.items
 
 proc numberOf[T](resources: var Numbered[T], item: T): int =
   result = resources.numbers.mgetOrPut(item, resources.items.len + 1)

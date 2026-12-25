@@ -12,7 +12,8 @@ import ../[content, objects, stdfonts]
 import ./fontface
 
 type
-  TextFont* = object ## One of the 14 standard fonts or a font file.
+  TextFont* = object
+    ## One of the 14 standard fonts or a font file. Made with `toTextFont`.
     case fromFile*: bool ## True when `face` is used; false when `standard` is used.
     of true:
       face*: FontFace ## The embedded font face when `fromFile` is true.
@@ -24,7 +25,8 @@ type
     font*: TextFont ## The font used to measure and draw the text.
     size*: float64 ## In points.
     color*: Option[PdfColor]
-      ## Without one the text takes the fill colour in force where it is drawn.
+      ## Without one the text takes the theme's body colour in a report, and elsewhere the
+      ## fill colour in force where it is drawn.
 
   TextPiece* = object
     ## The part of a line that is written in one font, size and colour.
@@ -36,7 +38,9 @@ type
     pieces: seq[TextPiece]
     width, above, below: float64
 
-  TextAlign* = enum ## Where the lines stand in the width given to `draw`.
+  TextAlign* = enum
+    ## Where text or a picture stands in the width there is for it, such as that between
+    ## the margins of a page.
     taLeft
     taRight
     taCentre
@@ -71,22 +75,26 @@ const
     ## The least room below the baseline, by the size: 15-point lines for 11-point text.
     ## With a whole size above it this holds the letters of every standard font.
 
-func toTextFont(font: StandardFont): TextFont =
+func toTextFont*(font: StandardFont): TextFont =
+  ## One of the 14 standard fonts, as `toTextFont(sfTimesRoman)`.
   TextFont(fromFile: false, standard: font)
 
-func toTextFont(font: FontFace): TextFont =
+func toTextFont*(font: FontFace): TextFont =
+  ## The font of a file, as `toTextFont(newFontFace(bytes))`.
   TextFont(fromFile: true, face: font)
 
 func textRun*[F: StandardFont | FontFace](
     text: sink string, font: F, size: float64
 ): TextRun =
-  ## Text in the fill colour that is in force where it is drawn. Checked by `wrapped`.
+  ## Text in a font and a size of its own, in points. In a report it takes the theme's body
+  ## colour. The text, the font and the size are checked when the run is laid out, in a
+  ## report by the call that is given it.
   TextRun(text: text, font: toTextFont(font), size: size)
 
 func textRun*[F: StandardFont | FontFace](
     text: sink string, font: F, size: float64, color: PdfColor
 ): TextRun =
-  ## Text in a colour of its own. Checked by `wrapped`.
+  ## Text in a font, a size and a colour of its own. The colour is checked with the rest.
   TextRun(text: text, font: toTextFont(font), size: size, color: some(color))
 
 func pieces*(line: TextLine): lent seq[TextPiece] {.inline.} =

@@ -61,7 +61,7 @@ type
 
 func `[]`*(layers: PdfLayers, id: LayerId): lent PdfLayer {.inline.} =
   ## Borrows a layer. `id` must come from the same file and not be `NoLayer`.
-  layers.list[id.int]
+  result = layers.list[id.int]
 
 func states*(layers: PdfLayers): seq[bool] =
   ## Returns which layers are on by default, one state per `LayerId`.

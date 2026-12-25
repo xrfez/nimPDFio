@@ -13,7 +13,9 @@ export
 export
   reporttheme.ReportTheme, reporttheme.ReportPart, reporttheme.toReportPart,
   reporttheme.bold, reporttheme.italic
-export textlayout.TextFont, textlayout.TextRun, textlayout.textRun, textlayout.TextAlign
+export
+  textlayout.TextFont, textlayout.toTextFont, textlayout.TextRun, textlayout.textRun,
+  textlayout.TextAlign
 export options.Option, options.some, options.none # A caller writes margins with them.
 
 type
@@ -124,7 +126,7 @@ proc document*(r: var Report): var PdfDocument {.inline.} =
   ## Gives access to the document for registering resources used on its pages.
   ## Use the report to add and finish pages and to take bytes: a page added here has no
   ## footer and is not counted in one.
-  r.doc
+  result = r.doc
 
 # A heading is drawn only when it is known what follows it, so that it never stands alone
 # at the foot of a page. Until then it waits in `pending`. What each call does to it:
@@ -266,7 +268,7 @@ proc content*(r: var Report): var Content =
   ## Close any graphics or layer scope before a page can end.
   r.requireOpen()
   r.startByHand()
-  r.page
+  result = r.page
 
 proc moveTo*(r: var Report, y: float64) =
   ## Sets the top of the next block in points after placing waiting headings.
