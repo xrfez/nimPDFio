@@ -1,58 +1,63 @@
 ## Render a rectangle of a drawing list into memory.
-import std/options
 import ../geometry, ../draw/list
-import ./[clipmask, coverage, letters, stroke]
+import ./[clipmask, coverage, imagerows, letters, pageimages, stroke]
 
-type
-  PictureView* = object
-    ## The page-to-pixel transform and the output dimensions in pixels.
-    toPixels*: Matrix ## The origin is at the top left and y increases downwards.
-    width*, height*: int
+export pageimages except hasColours, pageUnder
 
-  Picture* = object
-    ## A transparent backdrop with the visible paint operations applied in order.
-    rgba*: seq[byte] ## Premultiplied RGBA bytes, top row first, without padding.
-    skipped*: array[DrawKind, int]
-      ## Picked operations that could not be painted, by kind. For dkGlyphs one count is
-      ## either a run that its clip, group or blending keeps from being painted, or whose
-      ## fill, outline or both cannot be painted, such as one with a pattern, or one letter
-      ## without an outline in a run of which some part is painted. Such a letter counts
-      ## wherever it stands, also outside the picture and when no other letter of its run
-      ## is painted. Invisible text and text squeezed flat count nothing.
-
-func bounds(inv: Matrix, view: PictureView, margin: float64): Box =
-  # The part of the page under the view and a margin of pixels around it.
-  let
-    x = view.width.float64 + margin
-    y = view.height.float64 + margin
-  box(
-    [
-      inv.apply(-margin, -margin),
-      inv.apply(x, -margin),
-      inv.apply(-margin, y),
-      inv.apply(x, y),
-    ]
-  )
+type Picture* = object
+  ## A transparent backdrop with the visible paint operations applied in order.
+  rgba*: seq[byte] ## Premultiplied RGBA bytes, top row first, without padding.
+  skipped*: array[DrawKind, int]
+    ## Picked operations that could not be painted, by kind. For dkGlyphs one count is
+    ## either a run that its clip, group or blending keeps from being painted, or whose
+    ## fill, outline or both cannot be painted, such as one with a pattern, or one letter
+    ## without an outline in a run of which some part is painted. Such a letter counts
+    ## wherever it stands, also outside the picture and when no other letter of its run
+    ## is painted. Invisible text and text squeezed flat count nothing.
 
 func supported(list: DrawList, item: DrawItem, depth: int): bool =
   # Its clip aside. Of text it is enough that its fill or its outline can be painted.
   depth == 0 and item.blend == bmNormal and (
+    item.kind == dkImage or
     (item.kind in {dkFill, dkStroke} and list.paints[item.paint].kind == pkColour) or
     (item.kind == dkGlyphs and list.inkOf(item) * {ipFill, ipStroke} != {})
   )
 
+proc paintImage(
+    painter: var ImagePainter,
+    c: var Coverage,
+    clips: var Clips,
+    list: DrawList,
+    images: PageImages,
+    item: DrawItem,
+    toPixels: Matrix,
+    rgba: var openArray[byte],
+): bool =
+  # Paint one image through the selected clip. False when it cannot be painted.
+  result = false
+  if list.hasColours(item):
+    let
+      place = list.images[item.data]
+      id = list.sources[place.image].id
+    if id in images:
+      let lay = images[id].lay(place.m, toPixels, item.alpha)
+      result = lay.stance != stOther
+      if lay.stance == stUpright:
+        clips.paint(c, list, painter, images[id], lay, item.alpha, rgba)
+
 proc render(
-    list: DrawList, shown: openArray[bool], view: PictureView, inv: Matrix
+    list: DrawList, images: PageImages, shown: openArray[bool], view: PictureView
 ): Picture =
   # An item's box holds its pen, except for a hairline. That one has no mitres and
   # reaches less than a pixel past its line.
-  let query = bounds(inv, view, 1)
+  let query = view.pageUnder(list, shown)
   var
     c = initCoverage(view.width, view.height, view.toPixels)
     clips = initClips(c)
     points: seq[Vec] = @[] # Of a stroke's contours.
     stroker: Stroker
     letters = initLetters(view.toPixels, query)
+    painter = ImagePainter()
     depth = 0
   result.rgba = newSeq[byte](view.width * view.height * 4)
   for item in list.pick(shown, query):
@@ -66,6 +71,11 @@ proc render(
         dec depth
     elif item.kind == dkGlyphs:
       result.skipped[dkGlyphs] += letters.paint(c, clips, list, item, result.rgba)
+    elif item.kind == dkImage:
+      if not painter.paintImage(
+        c, clips, list, images, item, view.toPixels, result.rgba
+      ):
+        inc result.skipped[dkImage]
     else:
       clips.begin(c, item.box)
       if item.kind == dkStroke:
@@ -86,11 +96,16 @@ proc render(
       )
 
 proc picture*(
-    list: DrawList, shown: openArray[bool], view: PictureView, maxPixels: Natural
+    list: DrawList,
+    images: PageImages,
+    shown: openArray[bool],
+    view: PictureView,
+    maxPixels: Natural,
 ): Picture =
-  ## Draw colour fills, strokes and text through clips of any shape. Count unsupported
-  ## operations, such as text that is filled or outlined with a pattern, all picked members
-  ## of compositing groups and all items under a clip of text or a soft mask, in `skipped`.
+  ## Draw colour fills, strokes, text and upright images through clips of any shape. Count
+  ## unsupported operations, such as text that is filled or outlined with a pattern, all
+  ## picked members of compositing groups and all items under a clip of text or a soft mask,
+  ## in `skipped`.
   ## Invalid pens or dash patterns are counted as skipped. Strokes under a pixel
   ## wide fade to preserve their ink, and their caps and joins keep only their area.
   ## Every dash is drawn by itself, with its own two caps. Joins appear only inside a
@@ -118,6 +133,15 @@ proc picture*(
   ## only the outline can be painted, that one is, and the run is counted. A font's sign for
   ## a missing letter is painted. Invisible text, blanks and text squeezed flat paint
   ## nothing and are not counted.
+  ## Images come from `images`, as `load` read them for this view, and are painted in the
+  ## order of the list. A pixel shows the mean of the image over its square, so an image
+  ## that is enlarged shows blocks. An opaque image takes every pixel it touches whole, by
+  ## the rule of an upright rectangle that clips, so images side by side show no joint. With
+  ## opacity it takes the pixels whose centre it covers. None is thinner than one column or
+  ## row. Rows that the file has no data for stay open. Images that were not read, stencils,
+  ## and images that are skewed, at any angle but a quarter turn, or more than 2^33 pixels
+  ## from the page's origin are counted in `skipped`. One without area counts nothing. An
+  ## image whose own mask was not read is painted whole: `images` tells of it in `faults`.
   ## Beyond 2^30 pixels from the page's origin, rounding can make lines disappear.
   ## The work space takes about eight bytes for every pixel of the largest item's
   ## or clip's visible box, and 20 bytes for each entry of the list's `glyphInfo` once
@@ -128,7 +152,7 @@ proc picture*(
   ## contour whole, with up to 8,192 points a curve. The coverage
   ## of clips is kept for the items that follow, in up to half as much again: four bytes
   ## for every pixel of the picture, and 64 clips. The one used longest ago goes first.
-  ## Only reads the list. Several threads may draw from one list at once.
+  ## Only reads the list and the images. Several threads may draw from them at once.
   ## Pass the rule values returned by `list.shown(layerOn)`.
   ## A zero dimension gives an empty picture. Raise ValueError for negative
   ## dimensions, an oversized picture, missing rule values or a non-invertible
@@ -142,9 +166,10 @@ proc picture*(
       (w > 0 and h > int32.high.int):
     raise newException(ValueError, "picture dimensions exceed the pixel or byte limit")
   if w > 0 and h > 0:
-    let inv = view.toPixels.inverse()
-    if inv.isNone or shown.len < list.rules.len:
-      raise newException(
-        ValueError, "picture needs an invertible view and all visibility rules"
-      )
-    result = render(list, shown, view, inv.get)
+    result = render(list, images, shown, view)
+
+proc picture*(
+    list: DrawList, shown: openArray[bool], view: PictureView, maxPixels: Natural
+): Picture =
+  ## Draw a page as above without its images, which are counted in `skipped`.
+  picture(list, PageImages(), shown, view, maxPixels)
