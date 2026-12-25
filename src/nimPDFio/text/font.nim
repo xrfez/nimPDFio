@@ -14,7 +14,10 @@ export
   CmapCode, CodeGlyph, CodeText, FontKind, FontPart, GlyphOutline, GlyphStatus,
   TextSource, VerticalMetrics
 
-type PdfFont* {.acyclic.} = ref object ## A font. It does not change once loaded.
+type PdfFont* {.acyclic.} = ref object
+  ## A font. It does not change once loaded, but it and its copies stay on the thread that
+  ## loaded it, as their count is not atomic. The font type that threads may share is
+  ## `FontFace`, a font file read for writing.
   kind: FontKind
   name: string
   embedded: bool

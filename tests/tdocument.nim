@@ -42,6 +42,7 @@
 ## The README example wrote nimPDFio-squares.pdf into the checkout. Removing the
 ## setCurrentDir into a temporary folder, or the example's writeFile, failed the check
 ## that the file is in that folder (after firstExample("../README.md")).
+## Copying the use of each glyph to read its font object failed sameAddPageAfterManyGlyphs.
 
 import std/[assertions, importutils, macros, os, strutils, tempfiles, times]
 from std/unicode import Rune, toUTF8
@@ -911,6 +912,54 @@ type PageTask = object
 proc drawPages(task: ptr PageTask) {.thread.} =
   for i, page in task.pages.mpairs:
     page.text(1, 2, task.font, 9, ["A", "BA", "C "][(task.first + i) mod 3])
+
+when declared(getMaxMem): # Missing with -d:useMalloc, as under AddressSanitizer.
+  type SeenPage = object
+    doc: ptr PdfDocument
+    page: ptr Content
+    peak: int
+
+  proc addOnItsOwnThread(job: ptr SeenPage) {.thread.} =
+    # The allocator's peak of a thread is that of its own calls only.
+    job.doc[].addPage(Sheet, job.page[])
+    job.peak = getMaxMem()
+
+  block sameAddPageAfterManyGlyphs:
+    # Copying the use of each glyph to read its font object copied every glyph noted so far.
+    # With 40,000 glyphs a copy is over 1 MB, more than the 528 KB a thread's allocator starts with.
+    const Glyphs = 40_000
+    var glyphs = newSeq[string](Glyphs + 1)
+    var pairs: seq[(int, int)] = @[]
+    let letter = simpleGlyph(@[(0, 0, true), (90, 0, true), (0, 50, true)])
+    for n in 1 .. Glyphs:
+      glyphs[n] = letter
+      pairs.add (0x20000 + n - 1, n)
+    let font = newFontFace(
+      fontFile(
+        glyphFontTables(glyphs, long = true) & (tag: "cmap", bytes: charTable(pairs))
+      )
+    )
+
+    proc textOf(count: int): string =
+      for n in 1 .. count:
+        result.add toUTF8(Rune(0x20000 + n - 1))
+
+    proc peakAfter(noted: int): int =
+      var doc = initPdfDocument(compressionLevel = 0)
+      var first, again: Content
+      first.text(10, 20, font, 12, textOf(noted))
+      again.text(10, 20, font, 12, textOf(200))
+      doc.addPage(Sheet, first)
+      var job = SeenPage(doc: addr doc, page: addr again)
+      var thread: Thread[ptr SeenPage]
+      createThread(thread, addOnItsOwnThread, addr job)
+      joinThread(thread)
+      result = job.peak
+
+    let (few, many) = (peakAfter(200), peakAfter(Glyphs))
+    echo "Peak bytes of a page after 200 and after 40,000 glyphs: ", few, " and ", many
+    doAssert many - few < 32 * 1024,
+      "the glyphs noted so far were copied for each glyph shown"
 
 block fontPagesFromThreads:
   proc drawn(threaded: bool): string =

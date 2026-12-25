@@ -9,6 +9,7 @@
 ## Writing the stream dictionary into the destination breaks rollback.
 ## Routing top-level streams through nested serialization rejects a valid stream.
 ## Skipping the stream data loses the body when appending a large stream.
+## Without the minus of an exponent, or with a digit of it dropped, checkExponents fails.
 ## Setting /Length in a copy of the stream dictionary breaks the memory bound.
 ## Appending /Length although one was written, or not appending a missing one,
 ## breaks the /Length cases.
@@ -153,11 +154,36 @@ proc checkSameBits() =
   doAssert encoded(toPdf(-5e-324)).len == 327
   doAssert longest <= 327 and 327 <= PdfLimits().maxNumberBytes
 
+func spelledOut(shown: string): string =
+  ## What `$` shows of a float, such as `-1.5e-09`, without the exponent.
+  let
+    sign = if shown.startsWith('-'): "-" else: ""
+    parts = shown[sign.len .. ^1].split('e')
+    digits = parts[0].replace(".", "")
+    exponent = parseInt(parts[1])
+  if exponent < 0:
+    sign & "0." & repeat('0', -exponent - 1) & digits
+  else:
+    sign & digits & repeat('0', exponent + 1 - digits.len) & ".0"
+
+proc checkExponents() =
+  var checked: array[bool, int] # By whether the exponent is negative.
+  for power in -324 .. 308:
+    for mantissa in ["1", "1.234567", "-1", "-1.234567"]:
+      let
+        value = parseFloat(mantissa & "e" & $power)
+        shown = $value
+      if 'e' in shown:
+        doAssert encoded(toPdf(value)) == spelledOut(shown), shown
+        inc checked["e-" in shown]
+  doAssert checked[false] > 500 and checked[true] > 500, $checked
+
 proc main*() =
   checkStreamDictNotCopied()
   checkOddReals()
   checkOddNames()
   checkSameBits()
+  checkExponents()
   checkLengthPlaces()
   checkLargeStream()
   block scalars:
