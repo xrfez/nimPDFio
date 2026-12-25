@@ -142,6 +142,7 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5, SHA-1 and SHA-2 from
 - `src/nimPDFio/picture/stroke.nim` turns lines, their joins, ends and dashes into outlines.
 - `src/nimPDFio/picture/coverage.nim` works out how much of each pixel an outline covers.
 - `src/nimPDFio/picture/curves.nim` holds positions in pixels and the straight steps of a curve.
+- `src/nimPDFio/picture/stretches.nim` tells which stretches of a curve can be left out or taken as one edge.
 - `src/nimPDFio/picture/composite.nim` lays the coverage of a row onto pixels or a clip's mask.
 - `src/nimPDFio/text/font.nim` tells the text, width, glyph and shape of each code of a shown text.
 - `src/nimPDFio/text/simplefont.nim` loads fonts whose codes are single bytes.
