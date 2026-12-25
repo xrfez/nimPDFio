@@ -9,7 +9,8 @@ import ../doc/[layers, pages]
 import ../text/standin
 import ./[forms, list, painter, resources, scan, textpainter, textstate, visibility]
 
-export DrawFeature, standin
+export DrawFeature
+export standin except GlyphOutline, outline
 
 const MaxEdge = 3.4e38 ## A page box may be larger than a float32 can say.
 
@@ -466,8 +467,9 @@ proc drawList*(
   ## always shows, and `dfLayer` counts it, which is the case for all without `layers`.
   ##
   ## `fonts` gives the letters of fonts that the file lacks, or that cannot be read here.
-  ## Their shapes are copied into the list, which needs no font afterwards. The text, the
-  ## places and the widths stay those of the file. `standIn` of a font and of a glyph info
+  ## Each such font gets the one of `fonts` whose style is nearest to its own, as
+  ## `standIns` says. Their shapes are copied into the list, which needs no font
+  ## afterwards. The text, the places and the widths stay those of the file. `standIn` of a font and of a glyph info
   ## says where that was done, and `dfStandIn` counts it.
   let budget = ValueBudget()
   var p = Interpreter(

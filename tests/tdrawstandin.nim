@@ -19,7 +19,7 @@
 ## refusedName: a name that cannot be read
 ## nothingMissing: that a sound blank does not ask
 ## askedForItsName: that draw/interpret.nim exports what `StandIns` and `StandIn` are asked
-##   with (without it this file did not compile)
+##   with (without it this file did not compile), and nothing about glyph shapes
 ## byHand: that `setStandIn` refuses a font that was not added, and a count below 0
 ## formTwice: that a code of a font has one shape however often a form shows it
 
@@ -373,6 +373,8 @@ block manyRuns:
 
 block askedForItsName:
   doAssert Fonts.len == 1 and Fonts[0].name == "Handy" and Fonts[0].styles == {}
+  # What a drawing program does not need stays with the font modules.
+  doAssert not declared(interpret.GlyphOutline) and not declared(interpret.outline)
 
 block byHand:
   var b = initDrawBuilder(Box(x1: 1, y1: 1))

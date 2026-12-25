@@ -22,6 +22,8 @@ type PdfFont* {.acyclic.} = ref object
   name: string
   embedded: bool
   missing: set[FontPart]
+  flags: int
+  fontWeight: float64
   case composite: bool
   of false:
     codes: SimpleCodes
@@ -47,6 +49,15 @@ func missing*(font: PdfFont): set[FontPart] {.inline.} =
   ## here. Of a damaged part, what could be read is used. With `name`, this is what to tell
   ## a user. The faults of the streams and objects behind it are in the reader's `notes`.
   font.missing
+
+func flags*(font: PdfFont): int {.inline.} =
+  ## The /Flags of the descriptor, 0 when it gives no whole number from 0 to 2^31 - 1.
+  font.flags
+
+func fontWeight*(font: PdfFont): float64 {.inline.} =
+  ## The /FontWeight of the descriptor, 0 when it gives no number. 400 is regular, 700
+  ## bold.
+  font.fontWeight
 
 func vertical*(font: PdfFont): bool {.inline.} =
   ## Whether the font writes in columns: then `verticalMetrics` places a code, not `width`.
@@ -88,6 +99,14 @@ proc descendantOf(r: var PdfReader, state: var Loading, dict: PdfDict): PdfDict 
   if value.kind == pkDict: # also without the array around it
     result = value.dictVal
 
+proc readStyle(
+    r: var PdfReader, state: var Loading, descriptor: PdfDict, font: PdfFont
+) =
+  ## Keeps what the descriptor says of the look of the font. What cannot be read says
+  ## nothing, and is no fault of the font.
+  font.flags = max(0, r.entry(state, descriptor, "Flags").count(high(int32)))
+  font.fontWeight = r.entry(state, descriptor, "FontWeight").number.get(0)
+
 proc simpleFont(r: var PdfReader, state: var Loading, dict: PdfDict): PdfFont =
   let descriptor = r.dictAt(state, dict, "FontDescriptor")
   let likely =
@@ -110,6 +129,7 @@ proc simpleFont(r: var PdfReader, state: var Loading, dict: PdfDict): PdfFont =
     codes: simple.codes,
     program: simple.program,
   )
+  r.readStyle(state, descriptor, result)
 
 proc compositeFont(r: var PdfReader, state: var Loading, dict: PdfDict): PdfFont =
   let descendant = r.descendantOf(state, dict)
@@ -128,6 +148,7 @@ proc compositeFont(r: var PdfReader, state: var Loading, dict: PdfDict): PdfFont
   result = PdfFont(
     kind: kind, name: name, embedded: parts.embedded, composite: true, parts: parts
   )
+  r.readStyle(state, descriptor, result)
 
 const ValuesPerFont = 1024 ## What one font takes before the entries of its lists.
 
