@@ -15,7 +15,7 @@ import
 
 export objects except mpairs
 export serialize
-export document except putForm, reserveForm
+export document except hasPicture, putForm, reserveForm
 export filewriter except requireOpen
 export content except addFaceName, takeBytes, faceGlyphs, FaceGlyph
 export stdfonts except checkSize, encodedBytes

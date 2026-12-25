@@ -1,10 +1,11 @@
 ## Writes a report as its blocks fill pages. Drain `take` between calls to write
 ## the bytes as they become available. The report keeps one open page and lays
-## out the current paragraph or table row before drawing it.
+## out the current paragraph or table row before drawing it. Pictures are blocks of
+## their own, given by the handle of `document`.
 
 import std/options
 import ../[content, document, objects]
-import ./[reportfooter, reporttable, reporttheme, textlayout]
+import ./[image, reportfooter, reporttable, reporttheme, textlayout]
 
 export
   reporttable.ColumnWidth, reporttable.TableColumn, reporttable.TableStyle,
@@ -129,6 +130,7 @@ proc document*(r: var Report): var PdfDocument {.inline.} =
 # at the foot of a page. Until then it waits in `pending`. What each call does to it:
 #   paragraph   takes it along to the page where the paragraph's first two lines stand.
 #   need        takes it along to the page that has the room asked for.
+#   picture     takes it along to the page where the whole picture stands.
 #   space       leaves it waiting; the space joins the room below it.
 #   heading     leaves it waiting; both go on together, unless they fill more than a page.
 #   content,    draw it here, or on a fresh page when it does not fit with the room below
@@ -478,6 +480,61 @@ proc paragraph*(r: var Report, parts: varargs[ReportPart, toReportPart]) =
     let lines = r.layout(runs)
     r.flow(lines, role)
     inc r.blocks
+
+proc requireSize(r: Report, width, height: float64) =
+  ## Raises for a picture that cannot be drawn or that no page can hold.
+  for (name, side) in [("width", width), ("height", height)]:
+    if not (side >= 1e-6 and side <= FurthestPoint):
+      raise newException(
+        PdfValueError, "picture " & name & " outside 0.000001..1e12 points: " & $side
+      )
+  if not width.fits(r.width):
+    raise newException(
+      PdfValueError,
+      "picture needs " & $width & " points of width, the margins leave " & $r.width,
+    )
+  r.requireHeight(height)
+
+proc picture*(
+    r: var Report,
+    handle: ImageHandle,
+    width, height: float64,
+    align: TextAlign = taLeft,
+) =
+  ## Draws a picture as a block of its own, stretched to `width` by `height` points, at
+  ## the left, the centre or the right between the margins. `handle` comes from
+  ## `r.document.addPng`, `addJpeg` or `addImage`, and may be used any number of times:
+  ## the file holds the picture once. The room after it is that after a paragraph.
+  ##
+  ## A picture that does not fit the rest of the page starts the next one, and waiting
+  ## headings go with it. It is never cut or shrunk. Text does not run around it, the
+  ## height is not worked out from the width, there is no caption, and no text for
+  ## screen readers is written.
+  ##
+  ## Raises `PdfValueError` for a handle that is not of this report's document, a width
+  ## or height outside 0.000001..1e12 points, a width beyond the margins, a height that
+  ## does not fit a page together with the heading above it, an open table and an open
+  ## scope at a page break. The report then stays as it was.
+  r.requireOpen()
+  r.naming:
+    if not r.doc.hasPicture(handle):
+      raise newException(PdfValueError, "picture handle is not of this document")
+    r.requireSize(width, height)
+    let place = r.placement(height)
+    if place.newPage:
+      discard r.page.bytes
+    r.place(place)
+    let x =
+      case align
+      of taLeft:
+        r.left
+      of taRight:
+        r.right - width
+      of taCentre:
+        r.left + (r.width - width) / 2
+    r.page.image(handle, x, r.nextY - height, width, height)
+    r.nextY -= height + r.theme.paragraphGap
+  inc r.blocks
 
 proc requireTable(r: Report) =
   if r.table.isNone:
