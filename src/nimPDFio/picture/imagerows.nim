@@ -563,14 +563,14 @@ proc paint*(
     lay: ImageLay,
     alpha: float64,
     rgba: var openArray[byte],
-    width: int,
+    target: PixelBox,
     area: PixelBox,
     mask: openArray[byte] = [],
     masked = PixelBox(),
 ) =
   ## Composites the part of an upright image that lies in `area` onto the premultiplied
-  ## pixels of a picture `width` pixels wide. `area` lies in the picture, and in `masked` when
-  ## there is a mask, which has a byte for each pixel of that.
+  ## pixels of `target`, a part of the picture. `area` lies in it, and in `masked` when there
+  ## is a mask, which has a byte for each pixel of that.
   let
     part = lay.pixels.intersection(area) # Without rows when it is empty.
     levels = alpha.levels
@@ -588,7 +588,7 @@ proc paint*(
       painter.setRow(image, lay.isTurned, row)
     let
       y = part.top + row
-      at = 4 * (y * width + part.left)
+      at = 4 * ((y - target.top) * target.width + part.left - target.left)
     template shown(): untyped =
       rgba.toOpenArray(at, at + size - 1)
 

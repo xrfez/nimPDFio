@@ -19,6 +19,8 @@
   between a `dkGroupBegin` and a `dkGroupEnd` item, which has the opacity. A program that
   paints the list by itself and passes over these two shows such parts too strongly. The
   note `dfGroup` counts only the groups that are damaged or ask for knockout.
+- `picture` paints groups with their opacity, isolated or not, in one another and under any
+  clip of paths.
 
 ## 0.2.0
 

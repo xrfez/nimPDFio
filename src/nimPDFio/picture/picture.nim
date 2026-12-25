@@ -2,8 +2,9 @@
 
 include ../buildmode
 
+import std/math
 import ../geometry, ../draw/list
-import ./[clipmask, coverage, imagerows, letters, pageimages, stroke]
+import ./[clipmask, coverage, imagerows, layers, letters, pageimages, stroke]
 
 export pageimages except hasColours, isHeldFor, pageUnder
 
@@ -18,23 +19,87 @@ type Picture* = object
     ## wherever it stands, also outside the picture and when no other letter of its run
     ## is painted. Invisible text and text squeezed flat count nothing.
 
-func supported(list: DrawList, item: DrawItem, depth: int): bool =
-  # Its clip aside. Of text it is enough that its fill or its outline can be painted.
-  depth == 0 and item.blend == bmNormal and (
-    item.kind == dkImage or
-    (item.kind in {dkFill, dkStroke} and list.paints[item.paint].kind == pkColour) or
-    (item.kind == dkGlyphs and list.inkOf(item) * {ipFill, ipStroke} != {})
+type
+  OpenGroup = object
+    clip: ClipId
+    alpha: float64
+    hasLayer: bool ## Otherwise its parts go straight onto the layer around it.
+    cut: PixelBox ## Where that one takes paint.
+
+  Canvas = object ## What one picture is painted with.
+    coverage: Coverage
+    clips: Clips
+    layers: Layers
+    groups: seq[OpenGroup]
+    missing: int ## Groups open, from one that cannot be painted on inwards.
+    letters: Letters
+    painter: ImagePainter
+    stroker: Stroker
+    points: seq[Vec] ## Of a stroke's contours.
+    toPixels: Matrix
+    query: Box ## The part of the page that shows.
+    skipped: array[DrawKind, int]
+
+const MaxLayerBytes = 256 * 1024 * 1024
+  ## For groups. A picture that needs more is halved.
+
+func initCanvas(list: DrawList, shown: openArray[bool], view: PictureView): Canvas =
+  # An item's box holds its pen, except for a hairline. That one has no mitres and
+  # reaches less than a pixel past its line.
+  let
+    query = view.pageUnder(list, shown)
+    coverage = initCoverage(view.width, view.height, view.toPixels)
+  Canvas(
+    coverage: coverage,
+    clips: initClips(coverage),
+    layers: initLayers(coverage),
+    letters: initLetters(view.toPixels, query),
+    toPixels: view.toPixels,
+    query: query,
   )
 
+func supported(list: DrawList, item: DrawItem): bool =
+  # Its clip aside. Of text it is enough that its fill or its outline can be painted.
+  item.blend == bmNormal and (
+    case item.kind
+    of dkImage: true
+    of dkFill, dkStroke: list.paints[item.paint].kind == pkColour
+    of dkGlyphs: list.inkOf(item) * {ipFill, ipStroke} != {}
+    of dkGroupBegin: not list.groups[item.data].knockout
+    of dkShading, dkGroupEnd: false
+  )
+
+proc beginGroup(canvas: var Canvas, list: DrawList, item: DrawItem) =
+  # Open a group under the selected clip. An opaque one looks like its parts painted one by
+  # one, isolated or not, as nothing that is painted blends with what lies behind it.
+  let
+    alpha = item.alpha.float64
+    cut = canvas.coverage.target.cut
+    area =
+      if alpha > 0:
+        canvas.clips.extent(canvas.coverage, item.box)
+      else:
+        PixelBox()
+    isStraight =
+      area == PixelBox() or (alpha >= 1 and canvas.clips.cutsWholePixels(list))
+  canvas.groups.add(
+    OpenGroup(clip: item.clip, alpha: alpha, hasLayer: not isStraight, cut: cut)
+  )
+  if isStraight:
+    canvas.coverage.target.cut = area
+  else:
+    canvas.layers.open(canvas.coverage, area)
+
+proc endGroup(canvas: var Canvas, list: DrawList) =
+  let group = canvas.groups.pop()
+  if group.hasLayer:
+    # It was found usable when the group began.
+    discard canvas.clips.select(canvas.coverage, list, group.clip)
+    canvas.clips.lay(canvas.coverage, list, canvas.layers, group.alpha)
+  canvas.coverage.target.cut = group.cut
+
 proc paintImage(
-    painter: var ImagePainter,
-    c: var Coverage,
-    clips: var Clips,
-    list: DrawList,
-    images: PageImages,
-    item: DrawItem,
-    toPixels: Matrix,
-    rgba: var openArray[byte],
+    canvas: var Canvas, list: DrawList, images: PageImages, item: DrawItem
 ): bool =
   # Paint one image through the selected clip. False when it cannot be painted.
   result = false
@@ -43,60 +108,130 @@ proc paintImage(
       place = list.images[item.data]
       index = place.image
     if images.isHeldFor(list, index):
-      let lay = images[index].lay(place.m, toPixels, item.alpha)
+      let lay = images[index].lay(place.m, canvas.toPixels, item.alpha)
       result = lay.stance != stOther
       if lay.stance == stUpright:
-        clips.paint(c, list, painter, images[index], lay, item.alpha, rgba)
+        canvas.clips.paint(
+          canvas.coverage,
+          list,
+          canvas.painter,
+          images[index],
+          lay,
+          item.alpha,
+          canvas.layers.pixels(canvas.coverage),
+        )
 
-proc render(
-    list: DrawList, images: PageImages, shown: openArray[bool], view: PictureView
-): Picture =
-  # An item's box holds its pen, except for a hairline. That one has no mitres and
-  # reaches less than a pixel past its line.
-  let query = view.pageUnder(list, shown)
-  var
-    c = initCoverage(view.width, view.height, view.toPixels)
-    clips = initClips(c)
-    points: seq[Vec] = @[] # Of a stroke's contours.
-    stroker: Stroker
-    letters = initLetters(view.toPixels, query)
-    painter = ImagePainter()
-    depth = 0
-  result.rgba = newSeq[byte](view.width * view.height * 4)
-  for item in list.pick(shown, query):
-    if item.kind == dkGlyphs and list.inkOf(item) == {}:
-      discard # Nothing is missing from the picture either.
-    elif not (list.supported(item, depth) and clips.select(c, list, item.clip)):
-      inc result.skipped[item.kind]
-      if item.kind == dkGroupBegin:
-        inc depth
-      elif item.kind == dkGroupEnd:
-        dec depth
-    elif item.kind == dkGlyphs:
-      result.skipped[dkGlyphs] += letters.paint(c, clips, list, item, result.rgba)
-    elif item.kind == dkImage:
-      if not painter.paintImage(
-        c, clips, list, images, item, view.toPixels, result.rgba
-      ):
-        inc result.skipped[dkImage]
-    else:
-      clips.begin(c, item.box)
-      if item.kind == dkStroke:
-        try:
-          stroker.stroke(c, list, item, view.toPixels, view.width, view.height, points)
-        except ValueError:
-          inc result.skipped[item.kind]
-          c.clear()
-      else:
-        let path = PathId(item.data)
-        c.fill(list.verbs(path), list.points(path))
-      clips.paint(
-        c,
-        item.kind == dkFill and item.evenOdd,
-        list.paints[item.paint].rgb,
-        item.alpha,
-        result.rgba,
+proc paintPath(canvas: var Canvas, list: DrawList, item: DrawItem) =
+  # Paint an area or a line through the selected clip.
+  canvas.clips.begin(canvas.coverage, item.box)
+  if item.kind == dkStroke:
+    let pixels = canvas.coverage.pixels
+    try:
+      canvas.stroker.stroke(
+        canvas.coverage, list, item, canvas.toPixels, pixels.width, pixels.height,
+        canvas.points,
       )
+    except ValueError:
+      inc canvas.skipped[item.kind]
+      canvas.coverage.clear()
+  else:
+    let path = PathId(item.data)
+    canvas.coverage.fill(list.verbs(path), list.points(path))
+  canvas.clips.paint(
+    canvas.coverage,
+    item.kind == dkFill and item.evenOdd,
+    list.paints[item.paint].rgb,
+    item.alpha,
+    canvas.layers.pixels(canvas.coverage),
+  )
+
+proc paint(canvas: var Canvas, list: DrawList, images: PageImages, item: DrawItem) =
+  # Paint an item, open a group or close one, or count what cannot be painted.
+  if item.kind == dkGlyphs and list.inkOf(item) == {}:
+    discard # Nothing is missing from the picture either.
+  elif canvas.missing > 0:
+    inc canvas.skipped[item.kind]
+    canvas.missing += ord(item.kind == dkGroupBegin) - ord(item.kind == dkGroupEnd)
+  elif item.kind == dkGroupEnd:
+    canvas.endGroup(list)
+  elif not (
+    list.supported(item) and canvas.clips.select(canvas.coverage, list, item.clip)
+  ):
+    inc canvas.skipped[item.kind]
+    canvas.missing = ord(item.kind == dkGroupBegin)
+  elif item.kind == dkGroupBegin:
+    canvas.beginGroup(list, item)
+  elif item.kind == dkGlyphs:
+    canvas.skipped[dkGlyphs] +=
+      canvas.letters.paint(
+        canvas.coverage, canvas.clips, list, item, canvas.layers.pixels(canvas.coverage)
+      )
+  elif item.kind == dkImage:
+    if not canvas.paintImage(list, images, item):
+      inc canvas.skipped[dkImage]
+  else:
+    canvas.paintPath(list, item)
+
+func layerBytes(
+    canvas: Canvas, list: DrawList, shown: openArray[bool], part: PixelBox
+): int =
+  # At most what the layers of a part of the picture take. Each depth keeps the room of its
+  # largest group.
+  var
+    largest: seq[int] = @[]
+    depth = 0
+  for item in list.pick(shown, canvas.query):
+    if item.kind == dkGroupBegin:
+      if depth == largest.len:
+        largest.add 0
+      let area = canvas.coverage.under(item.box, Around).intersection(part)
+      largest[depth] = max(largest[depth], 4 * area.width * area.height)
+      inc depth
+    elif item.kind == dkGroupEnd:
+      dec depth
+  result = sum(largest)
+
+func halves(part: PixelBox): array[2, PixelBox] =
+  # Cut the longer side, so that a picture of one row can be halved too.
+  result = [part, part]
+  if part.height >= part.width:
+    result[0].bottom = part.top + part.height div 2
+    result[1].top = result[0].bottom
+  else:
+    result[0].right = part.left + part.width div 2
+    result[1].left = result[0].right
+
+proc paint(
+    canvas: var Canvas,
+    list: DrawList,
+    images: PageImages,
+    shown: openArray[bool],
+    part: PixelBox,
+    maxLayerBytes: int,
+) =
+  # Paint a part of the picture, in halves when its layers would take too much. A pixel is
+  # the same whatever part it is painted with.
+  let pixels = part.width * part.height
+  # Few groups fit however large they are, and need no look at the list.
+  if pixels > 1 and list.groups.len > maxLayerBytes div (4 * pixels) and
+      canvas.layerBytes(list, shown, part) > maxLayerBytes:
+    for half in part.halves:
+      canvas.paint(list, images, shown, half, maxLayerBytes)
+  else:
+    canvas.coverage.target.cut = part
+    reset(canvas.skipped) # Every part goes through all items and counts the same ones.
+    for item in list.pick(shown, canvas.query):
+      canvas.paint(list, images, item)
+
+proc paintCanvas(
+    list: DrawList,
+    images: PageImages,
+    shown: openArray[bool],
+    view: PictureView,
+    maxLayerBytes = MaxLayerBytes,
+): Canvas =
+  result = initCanvas(list, shown, view)
+  result.paint(list, images, shown, result.coverage.pixels, maxLayerBytes)
 
 proc picture*(
     list: DrawList,
@@ -105,10 +240,15 @@ proc picture*(
     view: PictureView,
     maxPixels: Natural,
 ): Picture =
-  ## Draw colour fills, strokes, text and upright images through clips of any shape. Count
-  ## unsupported operations, such as text that is filled or outlined with a pattern, all
-  ## picked members of compositing groups and all items under a clip of text or a soft mask,
-  ## in `skipped`.
+  ## Draw colour fills, strokes, text and upright images through clips of any shape, and
+  ## groups of them. Count unsupported operations, such as text that is filled or outlined
+  ## with a pattern, all items that blend, all items under a clip of text or a soft mask,
+  ## and groups of these kinds or with knockout with all that is picked in them, in
+  ## `skipped`.
+  ## A group is painted by itself and laid over what is behind it with its opacity, cut once
+  ## by its own clip. An opaque one shows as its parts would without it, isolated or not.
+  ## Each layer is rounded to 8 bits a colour, so the colours of many groups in one another
+  ## can drift: by up to 5 of 255 when each has an opacity of 0.9, by 1 when it is 0.5.
   ## Invalid pens or dash patterns are counted as skipped. Strokes under a pixel
   ## wide fade to preserve their ink, and their caps and joins keep only their area.
   ## Every dash is drawn by itself, with its own two caps. Joins appear only inside a
@@ -148,6 +288,9 @@ proc picture*(
   ## from the page's origin are counted in `skipped`. One without area counts nothing. An
   ## image whose own mask is not used is painted whole: `images` tells of it in `faults`.
   ## Beyond 2^30 pixels from the page's origin, rounding can make lines disappear.
+  ## Each group that is not opaque, or whose clip cuts pixels, takes four bytes for every
+  ## pixel of its part of the picture while it is painted. A picture whose groups would take
+  ## more than 256 MB is painted in halves, or smaller parts, with the same outcome.
   ## The work space takes about eight bytes for every pixel of the largest item's
   ## or clip's visible box, and 20 bytes for each entry of the list's `glyphInfo` once
   ## text is painted. A fill, that of a letter too, or a clip keeps nothing of its path, and
@@ -171,7 +314,8 @@ proc picture*(
       (w > 0 and h > int32.high.int):
     raise newException(ValueError, "picture dimensions exceed the pixel or byte limit")
   if w > 0 and h > 0:
-    result = render(list, images, shown, view)
+    var canvas = paintCanvas(list, images, shown, view)
+    result = Picture(rgba: canvas.layers.take, skipped: canvas.skipped)
 
 proc picture*(
     list: DrawList, shown: openArray[bool], view: PictureView, maxPixels: Natural

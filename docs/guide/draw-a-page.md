@@ -137,7 +137,7 @@ for item in page.items:
 ## The page as a picture
 
 `picture` in `nimPDFio/picture/picture` paints the list into pixels in memory: areas, lines,
-filled texts and images. The images are read first, by `load`, for the view that is to be
+texts, images and [transparency groups](#forms). The images are read first, by `load`, for the view that is to be
 painted. This paints a page at two pixels a point:
 
 ```nim
@@ -203,6 +203,9 @@ for i in 0 ..< page.sources.len:
   stencil mask, a stream under `/Mask`. A key with numbers too many or with fractions is used
   and has the fault `ifMaskMended`. With `ifMatte` its
   colours are mixed with another one, the `/Matte` of the mask, and are shown so.
+- A group is laid over what is behind it as one thing: two areas that overlap in a group at
+  half opacity show no darker part where they do. `skipped[dkGroupBegin]` counts the groups
+  of a list made by hand that blend or knock out, which are left out whole.
 - `picture` without `images` paints the rest of the page and counts all images as skipped.
 
 ## Clips

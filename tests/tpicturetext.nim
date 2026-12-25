@@ -417,9 +417,8 @@ block modes:
       if grouped:
         b.endGroup()
       let img = b.finish().paint()
-      doAssert (img.rgba.ink > 0) == (mode in [0, 2, 4, 6] and not grouped), $mode
-      doAssert img.skipped[dkGlyphs] ==
-        ord(mode in [1, 2, 5, 6] or (grouped and mode notin [3, 7])),
+      doAssert (img.rgba.ink > 0) == (mode in [0, 2, 4, 6]), $mode
+      doAssert img.skipped[dkGlyphs] == ord(mode in [1, 2, 5, 6]),
         "a run without a paint for its outline counts once: " & $mode
 
   var b = initDrawBuilder(Page)
