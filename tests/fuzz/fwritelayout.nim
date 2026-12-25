@@ -4,8 +4,9 @@
 ##
 ## The first byte is the width. A byte below 6 starts a run of another font, size or colour.
 ## 255 takes the byte behind it as it is, 254 stands for a letter that no font here has, 253
-## for an acute accent written as a character of its own (U+0301), which only the font file
-## has, and any other byte for a character of the `Alphabet`.
+## for an acute accent written as a character of its own (U+0301), 252 for a word joiner, 251
+## for U+FEFF and 250 for a no-break hyphen, which only the font file has. Any other byte
+## stands for a character of the `Alphabet`.
 ##
 ## Build and run it with `nim fuzz fwritelayout`.
 ##
@@ -30,14 +31,17 @@ const
 type
   Letter* = object ## A character and the run it stands in.
     r*: Rune
+      ## An accent of its own that a standard font prints with the letter before it is one
+      ## character with that letter.
     run*: int
+    shown*: string ## What the font prints for it.
 
   Shown* = object ## What one `text` call of a page shows.
     x*, y*: float64
     text*: string
 
-func isInk(r: Rune): bool =
-  r notin [Space, Soft, ZeroWidth]
+func isInk(letter: Letter): bool =
+  letter.r notin [Space, Soft, ZeroWidth] and letter.shown.len > 0
 
 func isHyphen(r: Rune): bool =
   r.toUTF8 in ["-", "\u2010", "\u2013", "\u2014"]
@@ -47,8 +51,9 @@ func isAccent(r: Rune): bool =
   r.isCombining or r.toUTF8 in ["\u3099", "\u309A"]
 
 proc layoutFace*(): FontFace {.raises: [PdfError].} =
-  ## A font with the characters a, b, c, 1, blank, no-break space, hyphen, slash, two dashes
-  ## and the acute accent that is written behind its letter (U+0301).
+  ## A font with the characters a, b, c, 1, blank, no-break space, hyphen, slash, two dashes,
+  ## the acute accent that is written behind its letter (U+0301), and the no-break hyphen, the
+  ## word joiner and U+FEFF.
   newFontFace(
     fontFile(
       triangleTables(
@@ -62,8 +67,11 @@ proc layoutFace*(): FontFace {.raises: [PdfError].} =
           (0x63, 7),
           (0xA0, 4),
           (0x301, 10),
+          (0x2011, 11),
           (0x2013, 6),
           (0x2014, 8),
+          (0x2060, 12),
+          (0xFEFF, 13),
         ]
       )
     )
@@ -79,7 +87,16 @@ func widthIn*(run: TextRun, text: string): float64 =
 func widthOf(runs: openArray[TextRun], letters: openArray[Letter]): float64 =
   result = 0
   for letter in letters:
-    result += runs[letter.run].widthIn(letter.r.toUTF8)
+    result += runs[letter.run].widthIn(letter.shown)
+
+func shownFor(run: TextRun, r: Rune): string =
+  ## What the font of the run prints for the character. A font file prints what it holds.
+  result = r.toUTF8
+  if not run.font.fromFile:
+    if result == "\u2011":
+      result = "-"
+    elif result in ["\u2060", "\uFEFF"]:
+      result = ""
 
 func paragraphs(runs: openArray[TextRun]): seq[seq[Letter]] =
   ## The letters between line ends, tabs written as blanks.
@@ -95,27 +112,41 @@ func paragraphs(runs: openArray[TextRun]): seq[seq[Letter]] =
           result.add newSeq[Letter]()
       of 0x09:
         for _ in 1 .. 4:
-          result[^1].add Letter(r: Space, run: number)
+          result[^1].add Letter(r: Space, run: number, shown: " ")
+      elif before == Rune('a') and r == Rune(0x301) and not run.font.fromFile and
+          runs[result[^1][^1].run].font == run.font:
+        result[^1][^1].r = Rune(0xE1)
+        result[^1][^1].shown = "á"
       else:
-        result[^1].add Letter(r: r, run: number)
+        result[^1].add Letter(r: r, run: number, shown: run.shownFor(r))
       before = r
+
+func shownBefore(p: seq[Letter], stop: int): int =
+  ## The place of the last letter before `stop` that shows something, -1 for none.
+  result = stop - 1
+  while result >= 0 and p[result].shown.len == 0:
+    dec result
 
 func endsAfterHyphen(p: seq[Letter], stop: int): bool =
   ## Whether a line may end at `stop` because a hyphen or dash stands before it: one between
   ## two letters, or one that a soft hyphen follows. The letter before it may carry accents.
+  ## A no-break hyphen counts before a soft hyphen when it is shown as a hyphen.
   result = false
-  if p[stop - 1].r.isHyphen:
+  if p[stop].r == Soft:
+    let hyphen = p.shownBefore(stop)
+    result = hyphen >= 0 and p[hyphen].shown.runeAt(0).isHyphen
+  elif p[stop - 1].r.isHyphen:
     var letter = stop - 2
     while letter >= 0 and p[letter].r.isAccent:
       dec letter
-    result =
-      p[stop].r == Soft or (letter >= 0 and p[letter].r.isAlpha and p[stop].r.isAlpha)
+    result = letter >= 0 and p[letter].r.isAlpha and p[stop].r.isAlpha
 
 func endsAtSoft(p: seq[Letter], first, stop: int): bool =
   ## Whether a line may end at `stop` because of a soft hyphen, which needs a word before it.
   result = false
-  if p[stop - 1].r == Soft and stop - 1 > first:
-    result = p[stop - 2].r.isInk and not p.endsAfterHyphen(stop - 1)
+  if p[stop - 1].r == Soft:
+    let word = p.shownBefore(stop - 1)
+    result = word >= first and p[word].isInk and not p.endsAfterHyphen(stop - 1)
 
 func mayEnd(p: seq[Letter], first, stop: int): bool =
   p[stop - 1].r in [Space, ZeroWidth] or p.endsAtSoft(first, stop) or
@@ -124,14 +155,14 @@ func mayEnd(p: seq[Letter], first, stop: int): bool =
 func lineLetters(p: seq[Letter], first, stop: int): seq[Letter] =
   ## What a line from `first` to `stop` shows.
   var last = stop - 1
-  while last >= first and not p[last].r.isInk:
+  while last >= first and not p[last].isInk:
     dec last
   result = @[]
   for letter in p.toOpenArray(first, last):
     if letter.r notin [Soft, ZeroWidth]:
       result.add letter
   if stop < p.len and p.endsAtSoft(first, stop):
-    result.add Letter(r: Rune('-'), run: p[stop - 1].run)
+    result.add Letter(r: Rune('-'), run: p[stop - 1].run, shown: "-")
 
 func expectedLines*(runs: openArray[TextRun], width: float64): seq[seq[Letter]] =
   ## The lines that `wrapped` must give. Raises `PdfValueError` for a word too wide.
@@ -156,7 +187,7 @@ func expectedLines*(runs: openArray[TextRun], width: float64): seq[seq[Letter]] 
         if shown.len > 0:
           result.add shown
         first = stop
-        while not p[first].r.isInk:
+        while not p[first].isInk:
           inc first
 
 func shownOn*(operators: string, faces: openArray[FontFace] = []): seq[Shown] =
@@ -304,7 +335,7 @@ proc checkLayout*(runs: seq[TextRun], width: float64): int =
         doAssert before.font != piece.run.font or before.size != piece.run.size or
           before.color != piece.run.color, "two pieces of one kind"
     for letter in expected[i]:
-      wanted.add letter.r.toUTF8
+      wanted.add letter.shown
     doAssert text == wanted,
       "line " & $i & ": " & escape(text) & ", not " & escape(wanted)
     doAssert near(line.width, sum) and line.width <= width + 2 * Hair
@@ -329,6 +360,12 @@ proc runsOf*(data: openArray[byte], face: FontFace): seq[TextRun] =
       result.add textRun("", face, 11)
     of 5:
       result.add textRun("", face, 20, grey(0.5))
+    of 250:
+      result[^1].text.add "\u2011"
+    of 251:
+      result[^1].text.add "\uFEFF"
+    of 252:
+      result[^1].text.add "\u2060"
     of 253:
       result[^1].text.add "\u0301"
     of 254:
@@ -362,13 +399,15 @@ when isMainModule:
     let corpus = paramStr(1)
     createDir(corpus)
     # Alphabet: 20 a, 21 b, 22 c, 23 blank, 26 hyphen, 30 soft hyphen, 35 LF. 1 is bold,
-    # 4 the font file, 253 an accent.
+    # 4 the font file, 253 an accent, 252 a word joiner, 250 a no-break hyphen.
     for i, seed in [
       @[80'u8, 20, 21, 23, 20, 21, 1, 22, 26, 20, 21, 23, 22, 22],
       @[40'u8, 4, 20, 21, 30, 21, 5, 20, 23, 23, 21, 31, 22],
       @[60'u8, 20, 34, 35, 21, 35, 3, 27, 21, 27, 20, 33, 21],
       @[200'u8, 20, 255, 0xC3, 255, 0xA9, 21, 254],
       @[120'u8, 4, 20, 253, 26, 21, 20, 23, 21, 253, 253, 26, 20, 5, 21, 26, 253, 20],
+      @[60'u8, 20, 253, 26, 20, 23, 252, 21, 250, 20, 252, 30, 21, 23, 252, 30, 20],
+      @[80'u8, 20, 0, 253, 21, 26, 251, 30, 21, 1, 252, 23, 252, 3, 20, 253, 250, 21],
     ]:
       writeFile(corpus / ("layout-" & $i), seed)
   else:

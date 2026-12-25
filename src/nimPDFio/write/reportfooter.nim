@@ -48,6 +48,10 @@ func filled(text, page, pages: string): string =
             "\": it takes $page, $pages, and $$ for a dollar",
         )
 
+func line(footer: ReportFooter, page, pages: string): string =
+  ## What the font prints for the line with its numbers.
+  footer.look.font.printed(footer.text.filled(page, pages))
+
 proc show(footer: ReportFooter, c: var Content, text: string) =
   let
     width = footer.look.textWidth(text)
@@ -75,7 +79,7 @@ proc requireShowable(footer: ReportFooter) =
     var trial = Content()
     for digit in '0' .. '9':
       let number = repeat(digit, MostDigits)
-      let text = footer.text.filled(number, number)
+      let text = footer.line(number, number)
       footer.show(trial, text)
       widest = max(widest, footer.look.textWidth(text))
   except PdfError as error:
@@ -127,12 +131,12 @@ proc draw*(
       footer.forms.add document.reserveForm()
     page.image(footer.forms[number - 1], 0, 0, 1, 1)
   elif footer.text.len > 0:
-    footer.show(page, footer.text.filled($number, ""))
+    footer.show(page, footer.line($number, ""))
 
 proc writeTotal*(footer: var ReportFooter, document: var PdfDocument, pages: int) =
   ## Writes the lines that wait for the number of all pages.
   for i, form in footer.forms:
     var line = Content()
-    footer.show(line, footer.text.filled($(i + 1), $pages))
+    footer.show(line, footer.line($(i + 1), $pages))
     document.putForm(form, footer.size, line)
   footer.forms.setLen(0)

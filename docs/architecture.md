@@ -99,6 +99,7 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5, SHA-1 and SHA-2 from
 - `src/nimPDFio/write/image.nim` describes pictures as PDF image objects and names them by handles.
 - `src/nimPDFio/write/layer.nim` describes layers as optional content groups, names them by handles and orders their list.
 - `src/nimPDFio/content.nim` builds the drawing operators of a page.
+- `src/nimPDFio/write/substitutes.nim`: what the standard fonts print for characters that they lack.
 - `src/nimPDFio/write/textlayout.nim` wraps text in several fonts into lines and draws them.
 - `src/nimPDFio/document.nim` writes a document page by page.
 - `src/nimPDFio/write/reporttable.nim`: the columns, look and rows of a report's table.
