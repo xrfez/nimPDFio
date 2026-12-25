@@ -75,10 +75,11 @@ RC4 with keys of 40 to 128 bits and AES with 128 and 256 bits are read, that is 
 and 5. A file protected in another way, as for certificates, raises `PdfUnsupportedError`,
 and `feature` names what is not known. So does loading one stream whose own crypt filter has
 an unknown method. An `/Encrypt` that leads to a value which is no dictionary, or to no
-object, is read as none, and `notes` has `nkCryptAbsent`. One too damaged to try a password,
-or one that leads to an object which cannot be read or has another generation, raises
-`PdfSyntaxError`. A file that lists more than `maxFilters` crypt filters raises
-`PdfLimitError`.
+object, is read as none, and `notes` has `nkCryptAbsent`. The object is found by its number:
+when it has another generation than the reference says, it is read all the same, and `notes`
+has `nkCryptEntry` if it is the dictionary. One too damaged to try a password, or one that
+leads to an object which cannot be read, raises `PdfSyntaxError`. A file that lists more than
+`maxFilters` crypt filters raises `PdfLimitError`.
 
 These come as they stand in the file, as they are never encrypted: the `/Encrypt`
 dictionary and `/ID` with the objects they refer to, cross-reference streams, the
@@ -218,7 +219,7 @@ The six before these belong to protected files.
 | `nkPackedIndex` | Takes the first object of the number in the object stream, as the index in the file's table leads to another number. |
 | `nkPackedHeader` | Reads `5 0 obj` inside an object stream as the number 5, as a header has no place there. |
 | `nkPasswordUnneeded` | Opens the file with the empty password, as the one given does not fit. |
-| `nkCryptEntry` | Uses the usual value, or the one that opens the file, for a missing or wrong entry of the `/Encrypt` dictionary, whose number the note has. With the number of a stream, its own crypt filter is not usable, and the usual method was used. |
+| `nkCryptEntry` | Uses the usual value, or the one that opens the file, for a missing or wrong entry of the `/Encrypt` dictionary, whose number the note has. Also uses that dictionary when it was found under another generation than the reference to it says. With the number of a stream, its own crypt filter is not usable, and the usual method was used. |
 | `nkCryptCut` | Decrypts the whole blocks of a string or of a stream's data, which does not end with one. The number is that of the object. |
 | `nkCryptDamaged` | Gives all that was decrypted of a string or of a stream's data, as it does not end with padding. |
 | `nkCryptAdded` | Opens with the newest trailer's protection. A table without `/Encrypt` stands before the table whose `/Prev` names it, so an update added the lock. The number is 0. A linearized file, whose first table stands before the one its `/Prev` names, has no such note. |

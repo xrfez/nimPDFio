@@ -81,9 +81,11 @@ proc openPdf*(data: sink string, limits = PdfLimits(), password = ""): PdfReader
   ##
   ## An `/Encrypt` that leads to a value which is no dictionary, or to no object, is noted,
   ## and the file is read as unprotected. Before an object counts as free or absent there,
-  ## the file is scanned as `load` does for a wrong entry. An update that added `/Encrypt`
-  ## is noted: a table without it stands before the table whose `/Prev` names it. The two
-  ## tables of a linearized file are no such update, as the named one stands behind.
+  ## the file is scanned as `load` does for a wrong entry. An object of another generation
+  ## than the reference says is read, and noted when it is the dictionary that protects the
+  ## file. An update that added `/Encrypt` is noted: a table without it stands before the
+  ## table whose `/Prev` names it. The two tables of a linearized file are no such update,
+  ## as the named one stands behind.
   ##
   ## If these cannot be read or exceed a limit, the whole file is scanned for its objects
   ## and its trailer, and `notes` says so. The last object of a number counts, and an
@@ -98,8 +100,8 @@ proc openPdf*(data: sink string, limits = PdfLimits(), password = ""): PdfReader
   ## For a protected file, raises `PdfPasswordError` when neither password fits,
   ## `PdfUnsupportedError` for a protection that is not known, whose `feature` names it, and
   ## for an `/Encrypt` that only an older trailer has, `PdfSyntaxError` for one that is too
-  ## damaged to try a password or that leads to an object which cannot be read or has
-  ## another generation, and `PdfLimitError` for more than `maxFilters` crypt filters.
+  ## damaged to try a password or that leads to an object which cannot be read, and
+  ## `PdfLimitError` for more than `maxFilters` crypt filters.
   result = PdfReader(limits: limits, spaces: initSpaceCache())
   # The scan comes after the `except` branches: Nim 2.4.2 never frees the error that a
   # branch handles when a routine called there raises.
@@ -247,19 +249,18 @@ proc findBody(r: var PdfReader, at: PdfRef): int =
     # An entry that the scan could not correct raises its error again.
     result = r.readHeader(at, r.entryOf(at))
 
-proc parseValue(r: var PdfReader, at: PdfRef, pos: var int): PdfObject =
-  ## Reads an object that lies in the file, without the data of a stream, and leaves
-  ## `pos` after its value.
-  pos = r.findBody(at)
+proc parseValue(r: var PdfReader, num: int32, pos: var int): PdfObject =
+  ## Reads object `num` from `pos`, the position after its header, without the data of a
+  ## stream, and leaves `pos` after its value.
   pos = afterTrivia(r.data, pos, r.data.len)
   if keywordAt(r.data, ObjectEnd, pos, r.data.len):
-    r.noted.incl PdfNote(what: nkEmptyObject, num: at.num)
+    r.noted.incl PdfNote(what: nkEmptyObject, num: num)
     result = toPdf()
   else:
     var nulInName = false
     result = parseObject(r.data.bytes, pos, r.limits, nulInName)
     if nulInName:
-      r.noted.incl PdfNote(what: nkNulInName, num: at.num)
+      r.noted.incl PdfNote(what: nkNulInName, num: num)
 
 proc parsePacked(r: var PdfReader, at: PdfRef): PdfObject {.gcsafe, raises: [PdfError].}
 
@@ -281,7 +282,8 @@ proc streamLength(r: var PdfReader, dict: PdfDict): Option[int64] =
           if entry.holder > 0:
             r.parsePacked(length.refVal)
           else:
-            r.parseValue(length.refVal, pos)
+            pos = r.findBody(length.refVal)
+            r.parseValue(length.refVal.num, pos)
       except PdfSyntaxError:
         length = toPdf()
     else:
@@ -420,11 +422,11 @@ proc decryptStrings(r: var PdfReader, at: PdfRef, parsed: var ParsedObject) =
     for what in faults:
       r.addNote(what, at.num)
 
-proc parseWhole(r: var PdfReader, at: PdfRef): ParsedObject =
-  ## Reads an object up to its `endobj` and finds the data of a stream. Its strings are
-  ## clear, its data is not.
-  var pos = 0
-  result = ParsedObject(value: r.parseValue(at, pos))
+proc parseWhole(r: var PdfReader, at: PdfRef, body: int): ParsedObject =
+  ## Reads an object from `body`, the position after its header, up to its `endobj` and
+  ## finds the data of a stream. Its strings are clear, its data is not.
+  var pos = body
+  result = ParsedObject(value: r.parseValue(at.num, pos))
   let token = nextToken(r.data.bytes, pos, r.limits)
   if result.value.kind == pkDict and token.kind == tkKeyword and
       token.text.startsWith(StreamMark):
@@ -535,7 +537,7 @@ proc fetch(r: var PdfReader, at: PdfRef): ParsedObject =
     result = ParsedObject()
   elif r.isOpening:
     # Nothing is kept of what is read now, as `entryOf` hides some objects from it.
-    result = r.parseWhole(at)
+    result = r.parseWhole(at, r.findBody(at))
   elif at.num in r.kept:
     result = r.kept.getOrDefault(at.num)
   else:
@@ -543,7 +545,7 @@ proc fetch(r: var PdfReader, at: PdfRef): ParsedObject =
       if entry.holder > 0:
         result = ParsedObject(value: r.parsePacked(at))
       else:
-        result = r.parseWhole(at)
+        result = r.parseWhole(at, r.findBody(at))
     except PdfSyntaxError as error:
       result = ParsedObject(error: kept(error))
     except PdfLimitError as error:
@@ -673,38 +675,42 @@ proc resolve*(r: var PdfReader, value: sink PdfObject): PdfObject =
     inc hops
     result = r.load(result.refVal)
 
-proc findLock(r: var PdfReader, encrypt: PdfObject): PdfFound =
-  ## Follows the trailer's /Encrypt to a value that is no reference. Unlike `lookUp`, it
-  ## takes nothing for null that the file does not say is null: a protected file whose
-  ## /Encrypt was not found would be read as unprotected, its texts as they are stored.
-  ## So an object counts as free or absent only when it still is after the table was
-  ## corrected. Raises `PdfSyntaxError` for an object that cannot be read, once the table
-  ## was corrected as for any other object, for one whose entry has another generation, for
-  ## one in an object stream, which is hidden while the key is unknown, and after
-  ## `maxReferenceHops` references, which also ends a circle of them.
-  result = PdfFound(value: encrypt)
-  var hops = 0
-  while result.value.kind == pkRef:
-    result.id = result.value.refVal
-    if hops >= r.limits.maxReferenceHops:
-      raise newException(
-        PdfSyntaxError,
-        "damaged PDF encryption: /Encrypt leads through too many references or a circle",
-      )
-    elif r.table.entryOf(result.id.num).holder > 0:
-      raise newException(
-        PdfSyntaxError, "damaged PDF encryption: /Encrypt lies in an object stream"
-      )
-    inc hops
-    if not r.entryOf(result.id).inUse:
-      # A table that is numbered wrongly lacks the object or calls it free.
-      r.correctTable()
-    let entry = r.table.entryOf(result.id.num)
-    if entry.inUse and entry.gen != int64(result.id.gen):
-      raise newException(
-        PdfSyntaxError, "damaged PDF encryption: /Encrypt has another generation"
-      )
-    result.value = r.fetch(result.id).value
+func headerOf(r: PdfReader, num: int32): PdfRef =
+  ## Returns what stands in the header that the entry of object `num` leads to. The number
+  ## is 0 when the object is free or absent, or when no header of that number stands there.
+  result = PdfRef()
+  let entry = r.table.entryOf(num)
+  if entry.isPlaced:
+    let there = objectAt(r.data, r.table.base, entry.offset, r.limits)
+    if there.num == int64(num) and there.gen <= int64(high(uint16)):
+      result = PdfRef(num: num, gen: uint16(there.gen))
+
+proc readAnyGeneration(
+    r: var PdfReader, at: PdfRef, isOther: var bool
+): PdfObject {.raises: [PdfError].} =
+  ## Reads what /Encrypt refers to by its number, and sets `isOther` when the reference, the
+  ## entry and the header differ in their generation. The object counts as free or absent, and
+  ## so as null, only when it still is after the table was corrected. Raises
+  ## `PdfSyntaxError` for one that cannot be read, and for one in an object stream, which
+  ## takes the key to read.
+  if r.table.entryOf(at.num).holder > 0:
+    raise newException(
+      PdfSyntaxError, "damaged PDF encryption: /Encrypt lies in an object stream"
+    )
+  var there = r.headerOf(at.num)
+  if there.num == 0 or (there != at and int64(there.gen) != r.table.entryOf(at.num).gen):
+    # The entry is wrong, or a table that is numbered wrongly lacks the object.
+    r.correctTable()
+    there = r.headerOf(at.num)
+  let entry = r.table.entryOf(at.num)
+  if entry.inUse:
+    # Without a header of that number, `readHeader` raises for the reference as written.
+    let id = if there.num > 0: there else: at
+    result = r.parseWhole(id, r.readHeader(id, entry)).value
+    if id != at or entry.gen != int64(at.gen):
+      isOther = true
+  else:
+    result = toPdf()
 
 proc unlock(r: var PdfReader, password: string) =
   ## Opens the protection of a file whose newest trailer has /Encrypt. A null counts as none,
@@ -725,7 +731,7 @@ proc fill(r: var PdfReader, container: Container, num: int32) =
   if entry.isPlaced and entry.gen <= int64(high(uint16)):
     try:
       let at = PdfRef(num: num, gen: uint16(entry.gen))
-      let stream = r.withData(at, r.parseWhole(at))
+      let stream = r.withData(at, r.parseWhole(at, r.findBody(at)))
       if stream.kind == pkStream:
         var faults: Faults = {}
         var data = r.unpackStream(stream, keepImage = false, faults).data
