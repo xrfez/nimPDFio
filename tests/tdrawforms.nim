@@ -14,8 +14,10 @@
 ## groups: the group in the list with its opacity, only one with its /S, and the state in it
 ## blendedGroups: the mode of the group, the normal one in it, and `blends`, from an item, a
 ## group with a mode, one within, one that is isolated and one that is left out
-## groupsTold: each entry of the wrong kind, a flag that is no boolean, knockout, and the
-## same of the page
+## groupsTold: each entry of the wrong kind, a flag that is no boolean, and the same of the
+## page, there with knockout, which is not used
+## knockoutGroups: the flag of the form handed on, a plain group kept right inside such a
+## group and only there, and the opacity as shape that ends where the group begins
 ## groupsAndLayers: a rule that equals the one around it, which `combined` joined with
 ## itself, and the rule that a group begins with
 ## groupsInGroups: a group ended with the form, and the 65th form within the others
@@ -410,6 +412,38 @@ block blendedGroups:
   doAssert blends(Blended & " /Usual gs /Half gs /F0 Do " & Blended, [group(Line)]) ==
     [false]
 
+block knockoutGroups:
+  proc drawn(content: string, forms: openArray[string], items: openArray[string]) =
+    page(content, forms, more = "/ExtGState<</Shape<</AIS true>>>>").check(items)
+
+  for (flags, name) in [
+    ("/K true", "knockout group"),
+    ("/I true/K true", "isolated knockout group"),
+    ("/I true/K false", "isolated group"),
+  ]:
+    drawn("/F0 Do", [group(Line, flags)], [name, Drawn, "end"])
+  # A plain group right in it is one thing, but what is in that one is not.
+  const
+    Outer = "/F1 Do " & Line
+    AsShape = Drawn.replace(":", " as shape:")
+  drawn(
+    "/F0 Do",
+    [group(Outer, "/K true"), group("/F2 Do"), group(Line)],
+    ["knockout group", "group", Drawn, "end", Drawn, "end"],
+  )
+  # A form that is no group hands on its parts one by one, and what follows is outside.
+  drawn(
+    "/F0 Do /F2 Do",
+    [group(Outer, "/K true"), form("/F2 Do"), group(Line)],
+    ["knockout group", "group", Drawn, "end", Drawn, "end", Drawn],
+  )
+  # The opacity of the group is a shape, that of what is in it is not.
+  drawn(
+    "/Shape gs /F0 Do " & Line,
+    [group(Line & " /Shape gs " & Line, "/K true")],
+    ["knockout group as shape", Drawn, AsShape, "end", AsShape],
+  )
+
 block groupsTold:
   proc told(group: string, items: openArray[string], notes: string) =
     page("/F0 Do /F0 Do", [form(Line, Whole & "/Group" & group), "null", "10 0 R"])
@@ -424,11 +458,6 @@ block groupsTold:
   "<</S/Transparency/I null/K false>>".told([Drawn, Drawn], "")
   "<</S/Transparency/I 1>>".told([Drawn, Drawn], "2 transparency groups")
   "<</S/Transparency/K/true>>".told([Drawn, Drawn], "2 transparency groups")
-  # The list has no knockout.
-  "<</S/Transparency/K true>>".told([Drawn, Drawn], "2 transparency groups")
-  let d = page("/F0 Do", [group(Line, "/I true/K true")])
-  d.check(["isolated group", Drawn, "end"], "1 transparency groups")
-  doAssert not d.list.groups[0].knockout
 
   # The page can be a group, too. A list starts on nothing, as an isolated one does.
   for (group, notes) in [

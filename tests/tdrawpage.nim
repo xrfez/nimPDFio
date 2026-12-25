@@ -15,6 +15,9 @@
 ## blendModes: the first known name of an array, what is no name before it, an unknown one
 ## told, `Compatible`, and the mode before that a number or null leaves
 ## blendedItems: the mode of each kind of item
+## areaAndOutline: a group for an opacity of each part and for a blend mode, no line without
+## opacity, and none left out where it stands alone
+## opacityAsShape: each value of /AIS, `Q`, and the flag of each kind of item
 ## toldOnce: each feature's count, `ID` without `BI`, wrong blend modes and masks, null
 ## entries, objects that are neither image nor form
 ## numbersLikeTheLexer: a double minus, a missing digit, a sign or point too many
@@ -171,14 +174,76 @@ block lineStyles:
 
 block opacity:
   check(
-    "/Clear gs 0 0 m 1 1 l B",
+    "/Clear gs 0 0 m 1 1 l f 0 0 m 1 1 l S",
     ["fill 0,0,0 at 0.25: 0 0 m 1 1 l", "stroke 0,0,0 at 0.5: 0 0 m 1 1 l"],
   )
 
   check(
-    "/Much gs 0 0 m 1 1 l B",
+    "/Much gs 0 0 m 1 1 l f 0 0 m 1 1 l S",
     ["fill 0,0,0: 0 0 m 1 1 l", "stroke 0,0,0 at 0: 0 0 m 1 1 l"],
   )
+
+block areaAndOutline:
+  # The line knocks out the area where either can be seen through.
+  const
+    Line = "0 0 m 1 1 l"
+    Area = "fill 0,0,0: " & Line
+    Outline = "stroke 0,0,0"
+  check(
+    "/Clear gs " & Line & " B",
+    [
+      "knockout group",
+      "fill 0,0,0 at 0.25: " & Line,
+      Outline & " at 0.5: " & Line,
+      "end",
+    ],
+  )
+  check(
+    "/Odd gs " & Line & " B",
+    ["knockout group", Area, Outline & " at 0.5: " & Line, "end"],
+    1,
+  )
+  check(
+    "/Odd gs /Dodge gs /Listed gs " & Line & " b*",
+    [
+      "knockout group",
+      "fill* 0,0,0 in Screen at 0.5: " & Line & " h",
+      Outline & " in Screen at 0.5: " & Line & " h",
+      "end",
+    ],
+    1,
+  )
+  check(
+    "/Blend gs " & Line & " B",
+    [
+      "knockout group",
+      "fill 0,0,0 in Multiply: " & Line,
+      Outline & " in Multiply: " & Line,
+      "end",
+    ],
+  )
+  # A line without opacity is left out, and an area without one is not.
+  check("/Much gs " & Line & " B", [Area])
+  check("/Much gs /Blend gs " & Line & " B", ["fill 0,0,0 in Multiply: " & Line])
+  # Nor is there a group where a pattern paints one of them.
+  check("/Clear gs /Pattern cs /P0 scn " & Line & " B", [Outline & " at 0.5: " & Line])
+  let d = drawn(["0 0 5 5 re W n /Clear gs 1 1 m 9 9 l B 1 1 m 9 9 l W* B"])
+  doAssert d.list.groups.len == 2 and d.list.groups[1].knockout
+  doAssert d.list.items[0].clip == WholePage and d.list.items[1].clip != WholePage,
+    "the parts have the clip, and the group has none"
+  doAssert d.list.pathCount == 2, "an area and its outline share the path"
+
+block opacityAsShape:
+  proc shapes(content: string): seq[bool] =
+    drawn([content]).list.items.mapIt(it.alphaIsShape)
+
+  const Line = " 0 0 m 1 1 l S "
+  doAssert shapes(Line & "q /Shape gs" & Line & "/NullShape gs" & Line & "Q" & Line) ==
+    [false, true, true, false]
+  doAssert shapes("/Shape gs /NoShape gs" & Line) == [false]
+  # What is no boolean counts as false, and is told.
+  check("/Shape gs /OddShape gs" & Line, ["stroke 0,0,0: 0 0 m 1 1 l"], 1)
+  doAssert shapes("/Shape gs /Clear gs 0 0 m 1 1 l B") == [false, true, true, false]
 
 proc checkColour(setting, colour: string, damage = 0) =
   check(setting & " 0 0 m 1 1 l f", ["fill " & colour & ": 0 0 m 1 1 l"], damage)
@@ -307,11 +372,12 @@ block blendModes:
 block blendedItems:
   # What is painted has the mode in force, which `Q` restores.
   proc modes(content: string): string =
-    let states = "/ExtGState<</M<</BM/Multiply>>/N<</BM/Normal>>>>"
+    const States =
+      "/ExtGState<</M<</BM/Multiply>>/N<</BM/Normal/AIS false>>/S<</AIS true>>>>"
     var r = openPdf(
       pageFile(
         [content],
-        "<<" & states & "/XObject<</I 8 0 R/F 9 0 R>>/Font<</T 10 0 R>>>>",
+        "<<" & States & "/XObject<</I 8 0 R/F 9 0 R>>/Font<</T 10 0 R>>>>",
         [
           "<</Subtype/Image/Width 1/Height 1/BitsPerComponent 8/ColorSpace/DeviceGray" &
             "/Length 1>>stream\nx\nendstream",
@@ -321,16 +387,24 @@ block blendedItems:
       )
     )
     let list = r.drawList(r.page(r.readPages, 0)).list
-    result =
-      list.items.mapIt(&"{($it.kind)[2 .. ^1]} {($it.blend)[2 .. ^1]}").join(", ")
+    var names: seq[string] = @[]
+    for item in list.items:
+      let shape = if item.alphaIsShape: " Shape" else: ""
+      names.add &"{($item.kind)[2 .. ^1]} {($item.blend)[2 .. ^1]}{shape}"
+    result = names.join(", ")
 
   const Both = "0 0 m 1 1 l B "
-  doAssert modes("/M gs " & Both) == "Fill Multiply, Stroke Multiply"
+  const Together = "GroupBegin Normal, Fill Multiply, Stroke Multiply, GroupEnd Normal"
+  doAssert modes("/M gs " & Both) == Together
   doAssert modes("q /M gs " & Both & "Q " & Both) ==
-    "Fill Multiply, Stroke Multiply, Fill Normal, Stroke Normal"
+    Together & ", Fill Normal, Stroke Normal"
   doAssert modes("/M gs BT /T 9 Tf (a) Tj ET /N gs BT /T 9 Tf (a) Tj ET") ==
     "Glyphs Multiply, Glyphs Normal"
   doAssert modes("/M gs /I Do /N gs /I Do") == "Image Multiply, Image Normal"
+  # So it has the flag of /AIS.
+  doAssert modes("/S gs /I Do BT /T 9 Tf (a) Tj ET " & Both & "/N gs /I Do") ==
+    "Image Normal Shape, Glyphs Normal Shape, Fill Normal Shape, Stroke Normal Shape, " &
+    "Image Normal"
   # A form that is no group hands the mode on, and what it sets ends with it.
   doAssert modes("/M gs /F Do 0 0 m 1 1 l S") == "Stroke Multiply, Stroke Multiply"
 

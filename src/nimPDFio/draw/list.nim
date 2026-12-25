@@ -77,7 +77,10 @@ type
   Group* = object
     ## A compositing group and the number of items between its begin and end markers.
     inside*: int32
-    isolated*, knockout*: bool
+    isolated*: bool
+    knockout*: bool
+      ## Each item or group right in it is laid over what lies behind this group, and replaces
+      ## what stands before it in this group, as far as its shape reaches.
     blends*: bool
       ## Whether an item in it, or a group in it as a whole, has another blend mode than the
       ## normal one. What a group within blends with counts too, unless that one is isolated.
@@ -185,6 +188,9 @@ type
     kind*: DrawKind
     blend*: BlendMode
     evenOdd*: bool
+    alphaIsShape*: bool
+      ## The opacity, and the soft mask of an image, count in the shape that the item knocks
+      ## out with. Without a group that has `knockout` around it, this means nothing.
     alpha*: float32 = 1
     vis*: VisId
     clip*: ClipId

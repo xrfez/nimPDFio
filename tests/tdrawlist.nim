@@ -1,5 +1,6 @@
 ## Initially failed on the missing draw modules. The clip depth check, clip folding, rule checks
 ## and the group skipping and omission conditions are exercised separately.
+## groupsThatKnockOut: a plain group right in one that knocks out was left out.
 ## Non-finite numbers and passed limits failed while the builder stored the clip's bounds for a
 ## NaN box and raised PdfError for the depth. Each check in the builder was then removed alone.
 ## Before validation moved into addStyle, a negative width with a zero pen was stored.
@@ -384,6 +385,27 @@ block groupTransitions:
     "child bounds include outer clip"
   doAssert l.items[3].kind == dkGroupEnd and l.groups[0].inside == 1
   doAssert l.groups[0].isolated and l.groups[^1].knockout
+
+block groupsThatKnockOut:
+  # A plain group is kept right inside one with `knockout`, where it is one thing to knock
+  # out with, and nowhere else.
+  var b = initDrawBuilder(Page)
+  let clip = b.addClip(WholePage, ckRect, Near)
+  discard b.beginGroup(knockout = true, alphaIsShape = true)
+  doAssert b.beginGroup(clip) == WholePage, "it cuts the finished group"
+  doAssert b.beginGroup(clip) == clip, "one within that one is left out"
+  b.addItem(DrawItem(kind: dkShading, box: Page))
+  b.endGroup()
+  b.endGroup()
+  doAssert b.beginGroup() == WholePage # After another one, too.
+  b.endGroup()
+  b.endGroup()
+  doAssert b.beginGroup(clip) == clip
+  b.endGroup()
+  let l = b.finish()
+  doAssert l.groups.len == 3 and l.groups[0].knockout and not l.groups[1].knockout
+  doAssert l.items[0].alphaIsShape and not l.items[1].alphaIsShape
+  doAssert sizeof(DrawItem) == 44, "the flag takes no room of its own"
 
 block rejectedOperations:
   var b = initDrawBuilder(Page)

@@ -14,13 +14,27 @@
 ## halves: the limit on the bytes of layers, `skipped` begun anew for each part, and a part
 ## of one pixel, which has no halves
 ## contracts: each `doAssert` of layers.nim, and that of an item beside its layer
+## knockoutRows: the shape that an item takes away instead of its opacity, what lies behind
+## the group alone as its backdrop, what is covered without opacity, a layer for such a group
+## thingsInKnockout: a layer for each group right in one, also one without opacity, the shape
+## of a layer kept, handed on and given back to the one below, and no item painted as usual on
+## a layer that keeps it
+## opacityIsShape: the flag of an item and of a group, and the square of an image
+## areaAndOutline: a group for an area that can be seen through
+## layersOfKnockout: opaque items painted as usual, and no layer for a group whose shape is
+## its opacity of 0
+## halvesOfKnockout: the bytes of a shape in the limit, where few groups are looked at, too,
+## and only for groups within one that knocks out
+## contracts: the lengths of shapes, and `room` with that of an open layer
+## randomKnockout: a shape that is not cleared when its layer was laid down, and shapes given
+## where the opacity is one
 ## randomPages: an image cut to its layer, with and without a mask, and the note of what it
 ## touched
 import std/[assertions, importutils, math, random, strformat, strutils]
 import nimPDFio/[geometry, reader]
 import nimPDFio/doc/pages
 import nimPDFio/draw/[build, interpret, list]
-import nimPDFio/picture/[coverage, layers]
+import nimPDFio/picture/[blending, coverage, layers]
 import nimPDFio/picture/picture {.all.}
 import ./fuzz/fdrawpage
 import ./makegrouppage
@@ -85,7 +99,7 @@ proc composite(
         each.alpha = min(each.alpha, part.alpha)
       below.composite(each, clip, layers, view)
 
-proc composited(parts: openArray[PagePart], view = Upright): Sums =
+proc unrounded(parts: openArray[PagePart], view = Upright): Sums =
   result = newSeq[array[4, float64]](view.width * view.height)
   for part in parts:
     result.composite(part, "", "", view)
@@ -100,7 +114,7 @@ proc row(name: string, part: PagePart, want = "", notes = 0) =
   let (canvas, rgba) = source.paint()
   doAssert canvas.skipped == default(Canvas).skipped, name
   doAssert source.notes == notes, name & " told " & $source.notes
-  let off = rgba.distance(composited(parts))
+  let off = rgba.distance(unrounded(parts))
   doAssert off <= 1, &"{name} is {off} off the formula"
   if want != "":
     doAssert rgba.spots.near(want, 1), name & " gave " & rgba.spots
@@ -154,18 +168,221 @@ block rows:
         row("both", group([clipped, B], alpha = alpha, clip = clip, entry = entry))
   row("no area", group([A, B], alpha = 5, clip = "20 20 0 50 re W n"))
 
-block knockoutIsLeftOut:
-  # It is told, and the parts show one over the other.
-  var
-    knockout = open(
-      [
-        group(
-          [first(5), second(5)], alpha = 5, entry = "/Group<</S/Transparency/K true>>"
-        )
-      ]
+# Groups that knock out
+
+proc knock(
+    name: string, parts: openArray[PagePart], want = "", layers = -1, most = 1.01
+) =
+  ## Checks a page against the compositor that rounds as the library does, and against the
+  ## formula of the table when `want` has it.
+  let page = @Grounds & @parts
+  for view in [Upright, Turned]:
+    var source = open(page)
+    let (canvas, rgba) = source.paint(view)
+    doAssert canvas.skipped == default(Canvas).skipped and source.notes == 0, name
+    let off = rgba.distance(composited(page, view))
+    doAssert off <= most, &"{name} is {off} off the formula"
+    if view == Upright:
+      if want != "":
+        doAssert rgba.spots.near(want, 1), name & " gave " & rgba.spots
+      if layers >= 0:
+        doAssert canvas.layers.opened == layers, name & " took " & $canvas.layers.opened
+    source.checkTiles(rgba, view)
+
+proc knock(name: string, part: PagePart, want = "", layers = -1, most = 1.01) =
+  knock(name, [part], want, layers, most)
+
+const
+  Frame = "36 w 35 -50 55 200 re"
+    ## Its line lies on the first two spots and the last, outside of the area on the first.
+  Everywhere = "0 0 100 100 re f"
+  Yellow = [0.9, 0.8, 0.1]
+  Blue = [0.3, 0.2, 0.9]
+
+block knockoutRows:
+  const
+    A = first(5)
+    B = second(5)
+    Whole = "d99926 8c4d8c 4066cc 4066cc"
+    Half = "d2802d ac5960 3980bf 3980bf"
+  for entry in [Knockout, IsolatedKnockout]:
+    knock("g-K1-ca1", group([A, B], entry = entry), Whole, 1)
+    knock("g-K1-ca0.5", group([A, B], alpha = 5, entry = entry), Half, 1)
+    # Each clip around the group, in it, and one that lets nothing through.
+    for clip in [
+      "13.3 21.7 60 41 re W n", "50 5 m 95 50 l 50 95 l 5 50 l h W n", "30 30 m W n"
+    ]:
+      knock("clip around", group([A, B], alpha = 5, clip = clip, entry = entry))
+      var clipped = B
+      clipped.clip = clip
+      knock("clip in it", group([A, clipped], entry = entry))
+    knock("empty", group([A, second(5), group([], 5)], entry = entry))
+    knock(
+      "an item without area",
+      group([A, item(Everywhere, Blue, 5, clip = "9 9 m W n")], entry = entry),
+      "d99926 d99926 8cb366 3399b2",
     )
-    plain = open([group([first(5), second(5)], alpha = 5)])
-  doAssert knockout.notes == 1 and knockout.paint().rgba == plain.paint().rgba
+  let blended = [first(), second(5, bmMultiply)]
+  knock("g-I0K1-mul", group(blended, entry = Knockout), "e5cc1a 853d30 215caa 215caa")
+  knock(
+    "g-I1K1-mul",
+    group(blended, entry = IsolatedKnockout),
+    "e5cc1a 8c4d8c 4066cc 4066cc",
+  )
+
+block thingsInKnockout:
+  # A group is one thing, also a plain one that would change nothing elsewhere.
+  let inner = [first(5), second(5)]
+  for entry in [Plain, Isolated]:
+    knock(
+      "x-KoverN2",
+      group([first(5), group(inner, entry = entry)], entry = Knockout),
+      "d99926 936686 6c73a6 4066cc",
+      2,
+    )
+  for (outer, within) in [
+    (Knockout, IsolatedKnockout),
+    (IsolatedKnockout, Knockout),
+    (Knockout, Plain),
+    (Isolated, Knockout),
+    (Plain, Knockout),
+  ]:
+    for alpha in [10, 6]:
+      for blend in [bmNormal, bmMultiply]:
+        knock(
+          "nested",
+          group(
+            [
+              first(7),
+              group(
+                [second(5, blend), group(inner, 8, entry = within)], alpha, "", within
+              ),
+              item("30 30 30 30 re f", [0.1, 0.9, 0.3], 4, blend = blend),
+            ],
+            entry = outer,
+          ),
+          # The library paints an opaque isolated group straight, and so rounds less often.
+          most = if outer == Isolated: 2.01 else: 1.01,
+        )
+  # What has no opacity takes away what was there, unless its opacity is its shape.
+  const
+    Taken = "e5cc1a cc6633 3399b2 3399b2"
+    Left = "e5cc1a e5cc1a e5cc1a 3399b2"
+  for (isShape, want) in [(false, Taken), (true, Left)]:
+    knock(
+      "ca 0", group([first(), second(0, isShape = isShape)], entry = Knockout), want, 1
+    )
+    knock(
+      "group at 0",
+      group([first(), group([second()], 0, isShape = isShape)], entry = Knockout),
+      want,
+    )
+  # A letter takes away the one before it.
+  const
+    Show = "BT /T 40 Tf 30 30 Td -20 Tc "
+    Slanted = "50 5 m 95 50 l 50 95 l 5 50 l h W n"
+  for clip in ["", Slanted]:
+    let
+      together = item(Show & "(AB) Tj ET", Blue, 5, clip, isPath = false)
+      apart = [
+        item("BT /T 40 Tf 30 30 Td (A) Tj ET", Blue, 5, clip),
+        item("BT /T 40 Tf 34 30 Td (B) Tj ET", Blue, 5, clip),
+      ]
+    knock("letters", group(@[first(5)] & @apart, entry = Knockout))
+    doAssert paint([group([first(5), together], entry = Knockout)]) ==
+      paint([group(@[first(5)] & @apart, entry = Knockout)])
+    doAssert paint([group([first(5), together], entry = Knockout)]) !=
+      paint([group([first(5), together])])
+
+block opacityIsShape:
+  # The rows ais*-ca, ais1-plain and, with the mask of an image, ais*-img.
+  for (entry, isShape, want) in [
+    (Isolated, false, "e5cc1a 998080 998080 4066cc"),
+    (Isolated, true, "e5cc1a 998080 998080 4066cc"),
+    (IsolatedKnockout, false, "e5cc1a 8c4d8c 4066cc 4066cc"),
+    (IsolatedKnockout, true, "e5cc1a 998080 998080 4066cc"),
+  ]:
+    let parts = [first(), second(5, isShape = isShape)]
+    knock("ais-ca", group(parts, entry = entry), want)
+    # The same for a group, whose content starts anew.
+    let inner = group([second()], 5, isShape = isShape)
+    knock("ais of a group", group([first(), inner], entry = entry), want)
+    knock(
+      "ais outside",
+      group(
+        [first(), group([second(5), second(5)], isShape = isShape, entry = Knockout)],
+        entry = IsolatedKnockout,
+      ),
+      "e5cc1a 8c4d8c 4066cc 4066cc",
+    )
+  knock(
+    "ais1-plain",
+    [item(first().ops, Yellow, 5, isShape = true), second(5, isShape = true)],
+    "d99926 936686 6c73a6 4066cc",
+  )
+  for alpha in [10, 5]:
+    for clip in ["", "50 5 m 95 50 l 50 95 l 5 50 l h W n"]:
+      proc image(isShape: bool): PagePart =
+        item(
+          "60 0 0 60 20 20 cm /Masked Do", Yellow, alpha, clip, false, isShape = isShape
+        )
+
+      let
+        below = item(Everywhere, Yellow)
+        plain = paint(@Grounds & below & image(true))
+        square = paint([item("20 20 60 60 re f", clip = clip)]).sums
+        bare = paint(@Grounds & image(true)).sums
+        ground = paint(Grounds).sums
+      var want = paint(@Grounds & below).sums
+      for x, pixel in want.mpairs: # It knocks out by its square.
+        for i in 0 .. 3:
+          pixel[i] =
+            bare[x][i] - (1 - square[x][3]) * ground[x][i] +
+            (1 - square[x][3]) * pixel[i]
+      for entry in [Knockout, IsolatedKnockout]:
+        doAssert paint(@Grounds & group([below, image(false)], entry = entry)).distance(
+          want
+        ) <= 1.01, "ais0-K1-img"
+        doAssert paint(@Grounds & group([below, image(true)], entry = entry)).distance(
+          plain.sums
+        ) <= 1.01, "ais1-K1-img"
+      doAssert plain.distance(want) > 50
+
+block areaAndOutline:
+  # The rows b-* and a-CA*.
+  const Both = "8c4d8c 8c4d8c 8cb366 4066cc"
+  proc both(alpha = 10, line = -1, blend = bmNormal, clip = ""): PagePart =
+    both(Frame, Yellow, Blue, alpha, clip, blend, line)
+
+  knock("b-plain", both(5), Both, 1)
+  knock("b-group", group([both(5)], entry = Isolated), Both)
+  knock("b-group-outer", group([both()], 5), Both, 1)
+  knock("a-CA 1.5", both(5, 10), "4d33e5 4d33e5 8cb366 4d33e5", 1)
+  knock("ca 1", both(10, 5), "8c4d8c 8c4d8c e5cc1a 4066cc", 1)
+  knock("a-CA -.5", both(5, 0), "cc6633 d99926 8cb366 8cb366", 0)
+  knock("ca 0", both(0, 5), "8c4d8c 8c4d8c 3399b2 4066cc", 1)
+  knock("opaque", both(), "4d33e5 4d33e5 e5cc1a 4d33e5", 0)
+  for blend in [bmMultiply, bmHue, bmDifference]:
+    for alpha in [10, 5]:
+      knock("blended", both(alpha, blend = blend), layers = 1)
+      for entry in [Plain, Isolated, Knockout]:
+        knock("in a group", group([first(5), both(alpha, 7, blend)], 8, entry = entry))
+  # A square in a square is a hole by the even-odd rule only, and `b` closes it.
+  const Squares =
+    "9 w 20 20 m 80 20 l 80 80 l 20 80 l h 35 35 m 65 35 l 65 65 l 35 65 l "
+  for (operator, same) in [("B*", ""), ("b", "h B"), ("b*", "")]:
+    var source = open([item(Squares & operator, Yellow, 5)])
+    let (canvas, rgba) = source.paint()
+    doAssert canvas.layers.opened == 1 and canvas.skipped == default(Canvas).skipped
+    if same != "":
+      doAssert rgba == paint([item(Squares & same, Yellow, 5)]), operator
+    let middle = rgba[4 * (Size div 2 * Size + Size div 2) + 3]
+    doAssert middle == (if '*' in operator: 0'u8 else: 128), operator
+  knock("clipped", both(5, clip = "50 5 m 95 50 l 50 95 l 5 50 l h W n"))
+  knock("no area", both(5, clip = "30 30 m W n"), "cc6633 cc6633 3399b2 3399b2", 0)
+  # Text stays: its outline lies over its fill.
+  let text = item("9 w BT /T 60 Tf 20 20 Td 2 Tr (A) Tj ET", Yellow, 5)
+  doAssert open([text]).list.groups.len == 0
 
 # Which groups get a layer
 
@@ -196,6 +413,35 @@ block layersOpened:
   beside.toPixels[4] += 200
   doAssert opened([group(parts, alpha = 5)], beside) == 0
 
+block layersOfKnockout:
+  # What knocks out gets one layer, whatever it holds, and one more for each group right in
+  # it. A group further in is painted straight, as elsewhere. Without area there is none.
+  let parts = [first(5), second(5)]
+  proc knocking(parts: openArray[PagePart], clip = ""): PagePart =
+    group(parts, clip = clip, entry = Knockout)
+
+  doAssert opened([knocking(parts)]) == 1
+  doAssert opened([knocking([group(parts), group(parts, entry = Isolated)])]) == 3
+  doAssert opened([knocking([group([group(parts, entry = Isolated)])])]) == 2
+  doAssert opened([knocking([])]) == 0
+  doAssert opened([knocking(parts, "30 30 m W n")]) == 0
+  # A group without opacity needs a layer for its shape there, and not after it.
+  let unseen = group(parts, alpha = 0)
+  doAssert opened([knocking([unseen]), unseen]) == 2
+  doAssert opened([knocking([group(parts, alpha = 0, isShape = true)])]) == 1
+  # Opaque items, and those whose opacity is their shape, are painted as they always are.
+  proc mixed(part: PagePart, within = Knockout): int =
+    var source = open([group([part], entry = within)])
+    source.paint.canvas.layers.mixer.mixed
+
+  for part in [second(), second(5, isShape = true), second(blend = bmMultiply)]:
+    doAssert mixed(part, IsolatedKnockout) == 0
+  for part in [second(5), second(0)]:
+    doAssert mixed(part) == 20 * 32, $mixed(part)
+  doAssert mixed(item("50 0 0 40 20 20 cm /Image Do", isPath = false)) == 0
+  doAssert mixed(item("50 0 0 40 20 20 cm /Image Do", isPath = false, alpha = 5)) > 0
+  doAssert mixed(second(0, isShape = true)) == 0
+
 block straight:
   # A group painted straight leaves the bytes that its parts leave, cut by its rectangle,
   # though their frames reach past that.
@@ -221,7 +467,7 @@ block pageEdge:
     plain = [group(parts, alpha = 5)]
     clipped = [group(parts, alpha = 5, clip = "0 0 100 100 re W n")]
   doAssert paint(plain, view) == paint(clipped, view)
-  doAssert paint(plain, view).distance(composited(plain, view)) <= 1
+  doAssert paint(plain, view).distance(unrounded(plain, view)) <= 1
 
 # Work and memory
 
@@ -365,6 +611,32 @@ block manyGroups:
   doAssert c.layers.opened == Count
   doAssert c.layers.laid <= Count * 8 * 8, "each costs its own pixels alone"
 
+block manyThingsKnockOut:
+  # Each costs what it covers, also in groups as large as the page and inside of others.
+  const Count = 20_000
+  proc page(content, group: string): Source =
+    result = open([first()])
+    let file = pageFile(
+      [content],
+      "<</ExtGState<</A<</ca .5/CA .5>>>>/XObject<</F 8 0 R>>>>",
+      [stream("/Subtype/Form/BBox[0 0 100 100]" & group, "/A gs 10 20 m 15 22 l S")],
+    )
+    result.reader = openPdf(file)
+    result.list =
+      result.reader.drawList(result.reader.page(result.reader.readPages, 0)).list
+
+  var source = page("/A gs " & "/F Do ".repeat(Count), Knockout)
+  var layers = source.paint().canvas.layers
+  doAssert layers.opened == Count and layers.laid <= Count * 8 * 8
+  doAssert layers.mixer.mixed <= Count * 8 * 8
+  source = page("/A gs " & "10 20 m 15 22 l 15 30 l B ".repeat(Count), "")
+  layers = source.paint().canvas.layers
+  doAssert layers.opened == Count and layers.laid <= Count * 8 * 9
+  # One path of many parts is one group.
+  source = page("/A gs " & "10 20 5 5 re ".repeat(100_000) & "B", "")
+  layers = source.paint().canvas.layers
+  doAssert layers.opened == 1 and layers.laid <= 8 * 8
+
 block deep:
   # Sixty in one another, each with an area of its own. Every layer is rounded to a byte, and
   # that of a depth counts by the opacities around it: at most 1/2 / (1 - 0.7) in all.
@@ -378,8 +650,24 @@ block deep:
   var source = open(parts)
   let (canvas, rgba) = source.paint()
   doAssert canvas.layers.opened == 60
-  let off = rgba.distance(composited(parts))
+  let off = rgba.distance(unrounded(parts))
   doAssert off <= 2, $off
+  source.checkTiles(rgba, Upright)
+
+block deepKnockout:
+  # Sixty in one another, in which every other one knocks out.
+  var
+    part = group([first(6)], alpha = 7, entry = Knockout)
+    parts = @Grounds
+  for i in 1 ..< 60:
+    let area = item(&"{i} {i} 60 30 re f", [(i mod 10) / 10, 0.5, 0.1], 1 + i mod 10)
+    part = group([area, part], alpha = 8, entry = if i mod 2 == 0: Knockout else: Plain)
+  parts.add part
+  var source = open(parts)
+  let (canvas, rgba) = source.paint()
+  doAssert canvas.layers.opened == 60
+  let off = rgba.distance(composited(parts))
+  doAssert off <= 1.01, $off
   source.checkTiles(rgba, Upright)
 
 block halves:
@@ -389,7 +677,7 @@ block halves:
     for i in 0 ..< 3:
       discard b.beginGroup(alpha = 0.7)
       b.fill([Point(x: float32(i)), Point(x: 150, y: 9), Point(x: 3, y: 160)])
-    discard b.beginGroup(knockout = true)
+    discard b.beginGroup(b.addClip(WholePage, ckText, Page), knockout = true)
     b.fill(Page)
     for i in 0 .. 3:
       b.endGroup()
@@ -412,6 +700,37 @@ block halves:
     doAssert drawn(width, height, 200).c.layers.opened > 3
 
   doAssert MaxLayerBytes == 256 * 1024 * 1024
+
+block halvesOfKnockout:
+  # The limit counts the shape of each layer inside of a group that knocks out, too.
+  let
+    over = item(Everywhere, Blue, 6, blend = bmHue)
+      # All alike, so that no part needs more.
+    inner = group([over, group([over], 7)], 7)
+    parts = @Grounds & group([over, inner], 8, entry = Knockout) & inner
+  var source = open(parts)
+  let
+    (whole, rgba) = source.paint()
+    room = whole.layers.room
+  doAssert whole.layers.opened == 5
+  doAssert source.paint(maxLayerBytes = 3 * 9 * Size * Size).canvas.layers.opened == 5
+  for limit in [room - 1, room div 3, 100, 0]:
+    let (parted, same) = source.paint(maxLayerBytes = limit)
+    doAssert parted.layers.opened > 5 and same == rgba
+    doAssert parted.layers.room <= max(limit, 27), $parted.layers.room & " of " & $limit
+  # Five in one another take 8 bytes a pixel and four times 9. That few are looked at, too.
+  var chain = group([over], 7)
+  for i in 1 .. 3:
+    chain = group([over, chain], 7)
+  source = open([group([over, chain], 8, entry = Knockout)])
+  const Taken = (8 + 4 * 9) * Size * Size
+  doAssert source.paint(maxLayerBytes = Taken).canvas.layers.opened == 5
+  doAssert source.paint(maxLayerBytes = 5 * 8 * Size * Size).canvas.layers.opened > 5
+  # No shape is counted for the groups that come after one that knocks out.
+  let small = item("20 20 9 9 re f", Blue, 6)
+  source = open([group([group([small], 7)], entry = Knockout), group([inner], 7)])
+  let least = source.paint().canvas.layers.room
+  doAssert source.paint(maxLayerBytes = least).canvas.layers.opened == 5
 
 block contracts:
   # The loops run without checks, so what does not fit is refused before.
@@ -453,6 +772,21 @@ block contracts:
     doAssertRaises AssertionDefect:
       layers.lay(c, 1)
 
+  block:
+    # A layer in one that knocks out has room for its shape, but what is given may be short.
+    var (c, layers) = start()
+    layers.open(c, PixelBox(right: 4, bottom: 4), knocksOut = true)
+    layers.open(c, PixelBox(right: 4, bottom: 4))
+    doAssert layers.mixer.hasShape and not layers.mixer.knocksOut
+    doAssert layers.room == 2 * 4 * 16 + 16, "the shape counts while its layer is open"
+    var two = newSeq[byte](8)
+    layers.mixer.mix(two, 0, [0'u8, 0, 0], [1'u32, 1])
+    layers.mixer.shape.setLen(15)
+    doAssertRaises AssertionDefect:
+      layers.mixer.mix(layers.pixels(c), 0, [0'u8, 0, 0], [1'u32])
+    doAssertRaises AssertionDefect: # Shapes for one pixel of two.
+      layers.mixer.mix(two, 0, [0'u8, 0, 0], [1'u32, 1], [1'u32])
+
 # Against the slow compositor
 
 block randomPages:
@@ -471,9 +805,53 @@ block randomPages:
     layers += whole.layers.opened
     doAssert source.paint(view, r.rand(40 .. 8000)).rgba == rgba, "halves, page " & $i
     source.checkTiles(rgba, view, 23)
-    let off = rgba.distance(composited(parts, view))
+    let off = rgba.distance(unrounded(parts, view))
     worst = max(worst, off)
     doAssert off <= 2, &"page {i} is {off} off"
   doAssert groups > 1000 and layers > 800
   when defined(measure):
     echo "worst ", worst, ", groups ", groups, ", layers ", layers
+
+block randomKnockout:
+  # A byte can differ from the slow compositor where a sum lies halfway between two, and
+  # where the library paints a group straight, and so rounds less often. In a mode whose
+  # formula jumps, such as ColorBurn, a pixel or two can then be further off.
+  const Modes = block:
+    var modes: seq[BlendMode] = @[]
+    for mode in bmMultiply .. bmLuminosity:
+      modes.add mode
+    modes
+  var
+    r = initRand(5)
+    knocking, shapes, off, far, bytes = 0
+  for i in 1 .. 1000:
+    let
+      view = if i mod 4 == 0: Turned else: Upright
+      parts =
+        r.randomParts(r.rand(1 .. 3), 2, Modes, knocksOut = true) &
+        group(
+          r.randomParts(3, 1, Modes, knocksOut = true),
+          alpha = 6,
+          entry = r.sample([Plain, Knockout, IsolatedKnockout]),
+          blend = r.sample(Modes),
+        )
+    var source = open(parts)
+    let (whole, rgba) = source.paint(view)
+    doAssert whole.skipped[dkFill] == 0 and whole.skipped[dkGroupBegin] == 0
+    for item in source.list.items:
+      shapes += ord(item.alphaIsShape)
+      knocking +=
+        ord(item.kind == dkGroupBegin and source.list.groups[item.data].knockout)
+    doAssert source.paint(view, r.rand(40 .. 8000)).rgba == rgba, "halves, page " & $i
+    source.checkTiles(rgba, view, 23)
+    let want = composited(parts, view)
+    bytes += rgba.len
+    for x, value in rgba:
+      let distance = abs(value.float64 - 255 * want[x div 4][x mod 4])
+      off += ord(distance > 0.51)
+      far += ord(distance > 2.01)
+  when defined(measure):
+    echo "off ", off, ", far ", far, " of ", bytes, ", knocking ", knocking
+  doAssert knocking > 1000 and shapes > 500
+  doAssert off <= bytes div 1000 and far <= bytes div 1_000_000,
+    &"{off} of {bytes} bytes are off, {far} of them by more than 2"

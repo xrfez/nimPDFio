@@ -25,13 +25,19 @@
 - The list of `drawList` has the transparency groups of a page: the parts of one stand
   between a `dkGroupBegin` and a `dkGroupEnd` item, which has the opacity. A program that
   paints the list by itself and passes over these two shows such parts too strongly. The
-  note `dfGroup` counts only the groups that are damaged or ask for knockout.
+  note `dfGroup` counts only the groups that are damaged, and a page that asks for knockout.
 - `blend` of an item in the list of `drawList` is the blend mode that the page asks for, one
   of 16. The note `dfBlendMode` counts only what names no known mode, no longer every use.
 - `picture` paints all 16 blend modes, of areas, lines, texts, images and groups. Such items
   were left out before, or drawn in the normal mode.
 - `picture` paints groups with their opacity, isolated or not, in one another and under any
   clip of paths.
+- In a group with `knockout`, `picture` lays each item over what is behind the group, not
+  over the items before it. `drawList` hands on the `/K` of a group, and the `/AIS` of the
+  page as `alphaIsShape` of an item.
+- An area and its outline painted by one operator, such as `B`, with an opacity below 1 or a
+  blend mode, stand in a group with `knockout` in the list of `drawList`. The line then hides
+  the area under it, where both showed before.
 
 ### Reading
 

@@ -17,6 +17,7 @@ const DrawResources* = """<</ExtGState<<
 /Pen<</LW 3/LC 1/LJ 2/ML 4/D[[2 1] 0.5]>>/Clear<</ca 0.25/CA 0.5>>/Odd<</LW/Wide/CA 0.5>>/Much<</ca 7/CA -1>>/Bad<</D[[2/x]0]>>
 /Blend<</BM/Multiply>>/Dodge<</BM/ColorDodge/ca .5>>/Soft<</BM/SoftLight>>/Hue<</BM/Hue/CA .7>>/Plain<</BM[/Normal/Multiply]/SMask/None>>/New<</BM/New>>/Zero<</D[[0]0]>>/Less<</D[[-1]0]>>/Mask<</SMask<</S/Alpha>>>>
 /Listed<</BM[/New/Screen/Normal]>>/Null<</LW null/D null/BM null>>/Wrong<</BM 1>>/WrongMask<</SMask 1>>
+/Shape<</AIS true>>/NoShape<</AIS false>>/OddShape<</AIS 1>>/NullShape<</AIS null>>
 /Away 9 0 R
 >>/ColorSpace<<
 /Ink[/Separation/Spot/DeviceCMYK<<>>]/Profile[/ICCBased 1 0 R]/Same/DeviceRGB/Boxed[/DeviceCMYK]
@@ -94,13 +95,15 @@ func text*(list: DrawList, id: PathId): string =
 
 func text*(d: PageDrawing): seq[string] =
   ## Each fill and stroke as kind, colour, blend mode and opacity when they are not the
-  ## usual ones, and path. A group begins as `group` or `isolated group`, with its mode and
-  ## opacity, and ends as `end`.
+  ## usual ones, and path. A group begins as `group`, with `isolated` and `knockout` before
+  ## it, its mode and its opacity, and ends as `end`. An opacity that is a shape says so.
   for item in d.list.items:
     var line = ""
     case item.kind
     of dkGroupBegin:
-      line = if d.list.groups[item.data].isolated: "isolated group" else: "group"
+      let group = d.list.groups[item.data]
+      line = if group.isolated: "isolated " else: ""
+      line.add if group.knockout: "knockout group" else: "group"
     of dkGroupEnd:
       line = "end"
     else:
@@ -113,6 +116,8 @@ func text*(d: PageDrawing): seq[string] =
       line.add " in " & ($item.blend)[2 .. ^1]
     if item.alpha != 1:
       line.add &" at {item.alpha:g}"
+    if item.alphaIsShape:
+      line.add " as shape"
     if item.kind in {dkFill, dkStroke}:
       line.add ": " & d.list.text(PathId(item.data))
     result.add line

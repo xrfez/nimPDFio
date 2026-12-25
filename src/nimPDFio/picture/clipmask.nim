@@ -231,8 +231,8 @@ proc maskAt(s: var Clips, c: var Coverage, list: DrawList): int =
 proc lay*(
     s: var Clips, c: var Coverage, list: DrawList, layers: var Layers, opacity: float64
 ) =
-  ## Lay the layer opened last over the one below through the selected clip, in the blend
-  ## mode of `layers.mixer`.
+  ## Lay the layer opened last over the one below through the selected clip, as
+  ## `layers.mixer` says.
   if s.cutsWholePixels(list):
     layers.lay(c, opacity)
   else:
@@ -250,8 +250,8 @@ proc paint*(
     rgba: var openArray[byte],
     mixer: var Mixer,
 ) =
-  ## Composite an upright image through the selected clip, in the blend mode of `mixer`. It
-  ## needs no `begin`.
+  ## Composite an upright image through the selected clip, as `mixer` says. It needs no
+  ## `begin`.
   let target = c.target.area
   case s.reach
   of rcUnknown:

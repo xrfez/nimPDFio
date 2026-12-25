@@ -10,6 +10,11 @@
 ## The backdrop is the layer over what lies behind it. The layer never holds what lies
 ## behind, so nothing has to be taken out of a group when it is finished.
 ##
+## In a group that knocks out, the backdrop is what lies behind the group alone, and an item
+## takes away what the layer holds as far as its shape reaches, however weak its colour is:
+##
+##     layer = level * mixed + (1 - shape) * layer
+##
 ## `a * ab * blend` is worked out in whole numbers from 0 to 255 * 255, and divided in
 ## float32 where a mode asks for it: once, a number that float32 holds, or nearly, by another.
 ## No product is added to unrounded, as the C compiler may round that in two ways, and the
@@ -28,6 +33,15 @@ type Mixer* = object
   behind*: seq[byte]
     ## What shows behind the current layer, a pixel for each of its own. Empty when nothing
     ## that is painted on it blends with that, or when nothing is there.
+  knocksOut*: bool
+    ## Each item replaces those before it on the current layer, as far as its shape reaches.
+  alphaIsShape*: bool ## The opacity of the next item counts in its shape.
+  hasShape*: bool
+    ## `shape` is kept for the current layer, as that lies in one that knocks out.
+  shape*: seq[byte]
+    ## How far all that was painted on the layer reaches together: a byte for each of its
+    ## pixels, and room beyond them.
+  shapes: seq[uint32]
   backdrop: seq[uint32]
   colour: uint32
   plain: seq[uint32] ## Pixels of `colour`, as many as were asked for so far.
@@ -39,6 +53,8 @@ const
     ## drift from their colours. 255 * 255 times this still fits 32 bits.
   ByteLevel* = Opaque div 255 ## The level of an opacity of 1/255.
   Whole = 255 * Opaque
+  WholeShape* = Whole ## The shape of a pixel that is covered whole.
+  ByteShape* = WholeShape div 255 ## That of one of which 1/255 is covered.
   (RedAt, GreenAt, BlueAt, AlphaAt) =
     when cpuEndian == littleEndian:
       (0, 8, 16, 24)
@@ -67,6 +83,20 @@ func setBackdrop*(backdrop: var openArray[uint32], layer, behind: openArray[uint
       cast[uint32](above.part(at) + (rest * below.part(at) + 127) div 255) shl at
 
     backdrop[x] = shown(0) or shown(8) or shown(16) or shown(24)
+
+func addShapes(shape: var openArray[byte], shapes: openArray[uint32]) =
+  ## Unites a row of a layer's shape with that of an item. It is rounded as the opacity of
+  ## the layer is, which therefore never exceeds it.
+  doAssert shape.len == shapes.len
+  for x in 0 ..< shape.len:
+    let sum = 255 * shapes[x] + (Whole - shapes[x]) * shape[x]
+    shape[x] = byte((sum + Whole div 2) div Whole)
+
+func setHidden(shapes: var openArray[uint32], source, levels: openArray[uint32]) =
+  ## Sets the shape of a row to how far it hides what lies below.
+  doAssert shapes.len == source.len and source.len == levels.len
+  for x in 0 ..< shapes.len:
+    shapes[x] = cast[uint32](source[x].part(AlphaAt)) * levels[x]
 
 template quotient(a, b: float32): int32 =
   ## Rounded. Both are whole numbers of which `b` is above 0.
@@ -218,17 +248,24 @@ template blended(mode: static BlendMode, s, b: Colour, a, ab: int32): Colour =
 
 func mixRow(
     layer: var openArray[uint32],
-    backdrop, source, levels: openArray[uint32],
+    backdrop, source, levels, shapes: openArray[uint32],
     mode: static BlendMode,
+    knocksOut: static bool,
 ) =
+  # The normal mode reads no backdrop, and only a layer that knocks out reads the shapes.
   for x in 0 ..< layer.len:
     let
-      (pixel, under, below, level) = (source[x], backdrop[x], layer[x], levels[x])
+      (pixel, below, level) = (source[x], layer[x], levels[x])
+      under =
+        when mode == bmNormal:
+          0'u32
+        else:
+          backdrop[x]
       a = pixel.part(AlphaAt)
       ab = under.part(AlphaAt)
       s: Colour = (pixel.part(RedAt), pixel.part(GreenAt), pixel.part(BlueAt))
       b: Colour = (under.part(RedAt), under.part(GreenAt), under.part(BlueAt))
-      rest = Whole - cast[uint32](a) * level
+      rest = Whole - (when knocksOut: shapes[x] else: cast[uint32](a) * level)
     template settled(mixed: int32, at: int): uint32 =
       let sum = level * cast[uint32](mixed) + rest * cast[uint32](below.part(at))
       ((sum + Whole div 2) div Whole) shl at
@@ -248,11 +285,15 @@ func mixRow(
 
 func mixRow(
     layer: var openArray[uint32],
-    backdrop, source, levels: openArray[uint32],
+    backdrop, source, levels, shapes: openArray[uint32],
     mode: BlendMode,
+    knocksOut: bool,
 ) =
   template by(known: static BlendMode) =
-    layer.mixRow(backdrop, source, levels, known)
+    if knocksOut:
+      layer.mixRow(backdrop, source, levels, shapes, known, true)
+    else:
+      layer.mixRow(backdrop, source, levels, shapes, known, false)
 
   case mode
   of bmNormal:
@@ -288,32 +329,77 @@ func mixRow(
   of bmLuminosity:
     by bmLuminosity
 
+func keepsShapes*(m: Mixer): bool {.inline.} =
+  ## Whether the current layer needs to know the shape of an item.
+  m.knocksOut or m.hasShape
+
+func needsShapes*(m: Mixer): bool {.inline.} =
+  ## Whether `mix` has to be given the shapes of the next item. Else it finds them itself.
+  m.keepsShapes and not m.alphaIsShape
+
+func seenMode(m: Mixer): BlendMode {.inline.} =
+  ## The mode that shows. Over nothing, each of them gives the colour of the item.
+  if m.knocksOut and m.behind.len == 0: bmNormal else: m.mode
+
+func isPlain*(m: Mixer, hidesItsShape: bool): bool {.inline.} =
+  ## Whether the next item only has to be laid over the layer. `hidesItsShape` tells that it
+  ## is opaque wherever its shape reaches.
+  m.seenMode == bmNormal and not m.hasShape and
+    (not m.knocksOut or hidesItsShape or m.alphaIsShape)
+
+proc setBackdrop(m: var Mixer, layer: openArray[byte], first, count: int) =
+  ## Finds what the next row blends with.
+  if m.knocksOut:
+    copyMem(addr m.backdrop[0], addr m.behind[4 * first], 4 * count)
+  elif m.behind.len > 0:
+    m.backdrop.toOpenArray(0, count - 1).setBackdrop(
+      layer.row(first, count), m.behind.row(first, count)
+    )
+  else:
+    copyMem(addr m.backdrop[0], addr layer[4 * first], 4 * count)
+
 proc mix*(
     m: var Mixer,
     layer: var openArray[byte],
     first: int,
     source: openArray[byte],
     levels: openArray[uint32],
+    shapes: openArray[uint32] = [],
 ) =
   ## Mix a row of premultiplied pixels into the current layer, from its pixel `first` on. Each
   ## counts as much as its level, up to `Opaque`, says. No colour may exceed its opacity.
+  ## `shapes` has the shape of each pixel, up to `WholeShape` and no less than its opacity
+  ## times its level, which it is when they are left out. It counts when `keepsShapes`.
   let
     count = levels.len
-    isOverOthers = m.behind.len > 0
+    mode = m.seenMode
   doAssert source.len == 4 * count and first >= 0 and 4 * (first + count) <= layer.len
-  doAssert not isOverOthers or m.behind.len == layer.len
+  doAssert m.behind.len == 0 or m.behind.len == layer.len
+  doAssert shapes.len == 0 or shapes.len == count
+  doAssert not m.hasShape or 4 * m.shape.len >= layer.len
   if count > 0:
     if m.backdrop.len < count:
       m.backdrop.setLen(count)
-    if isOverOthers:
-      m.backdrop.toOpenArray(0, count - 1).setBackdrop(
-        layer.row(first, count), m.behind.row(first, count)
-      )
-    else:
-      copyMem(addr m.backdrop[0], addr layer[4 * first], 4 * count)
+      m.shapes.setLen(count)
+    if mode != bmNormal:
+      m.setBackdrop(layer, first, count)
+    if m.keepsShapes:
+      if shapes.len > 0:
+        copyMem(addr m.shapes[0], addr shapes[0], count * sizeof(uint32))
+      else:
+        m.shapes.toOpenArray(0, count - 1).setHidden(source.row(0, count), levels)
     layer.row(first, count).mixRow(
-      m.backdrop.toOpenArray(0, count - 1), source.row(0, count), levels, m.mode
+      m.backdrop.toOpenArray(0, count - 1),
+      source.row(0, count),
+      levels,
+      m.shapes.toOpenArray(0, count - 1),
+      mode,
+      m.knocksOut,
     )
+    if m.hasShape:
+      m.shape.toOpenArray(first, first + count - 1).addShapes(
+        m.shapes.toOpenArray(0, count - 1)
+      )
     m.mixed += count
 
 proc mix*(
@@ -322,6 +408,7 @@ proc mix*(
     first: int,
     rgb: array[3, byte],
     levels: openArray[uint32],
+    shapes: openArray[uint32] = [],
 ) =
   ## The same for a row of one opaque colour.
   let
@@ -336,6 +423,6 @@ proc mix*(
     m.plain.add(colour)
   if count > 0:
     let source = cast[ptr UncheckedArray[byte]](addr m.plain[0])
-    m.mix(layer, first, source.toOpenArray(0, 4 * count - 1), levels)
+    m.mix(layer, first, source.toOpenArray(0, 4 * count - 1), levels, shapes)
 
 {.pop.}

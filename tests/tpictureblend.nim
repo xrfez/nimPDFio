@@ -13,7 +13,7 @@
 ## roomIsUsedAgain: what lies behind a layer given back to the one below, emptied for the
 ## next one, and made as large as needed
 ## contracts: each `doAssert` of blending.nim, and that of a layer beside what lies behind it
-import std/[assertions, importutils, math, random, strformat, strutils]
+import std/[assertions, importutils, math, random, strformat]
 import nimPDFio/geometry except Point
 import nimPDFio/draw/list except Part
 import nimPDFio/picture/[blending, coverage, layers]
@@ -21,121 +21,6 @@ import nimPDFio/picture/picture {.all.}
 import ./makegrouppage
 
 privateAccess(Canvas)
-
-const Slack = 1e-6 ## For float64.
-
-type
-  Rgb = array[3, float64]
-  Pixel = array[4, float64] ## Premultiplied, whole at 1.
-
-# The formulas of the standard, in float64
-
-func light(c: Rgb): float64 =
-  0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]
-
-func withLight(c: Rgb, light: float64): Rgb =
-  for i in 0 .. 2:
-    result[i] = c[i] + light - c.light
-  let
-    now = result.light
-    (low, high) = (min(result), max(result))
-  if low < -Slack:
-    for part in result.mitems:
-      part = now + (part - now) * now / (now - low)
-  if high > 1 + Slack:
-    for part in result.mitems:
-      part = now + (part - now) * (1 - now) / (high - now)
-
-func range(c: Rgb): float64 =
-  max(c) - min(c)
-
-func withRange(c: Rgb, range: float64): Rgb =
-  if c.range > 0:
-    for i in 0 .. 2:
-      result[i] = (c[i] - min(c)) * range / c.range
-
-func hardLight(b, s: float64): float64 =
-  if s <= 0.5:
-    2 * b * s
-  else:
-    b + (2 * s - 1) - b * (2 * s - 1)
-
-func softLight(b, s: float64): float64 =
-  let curve =
-    if b <= 0.25:
-      ((16 * b - 12) * b + 4) * b
-    else:
-      sqrt(b)
-  result =
-    if s <= 0.5:
-      b - (1 - 2 * s) * b * (1 - b)
-    else:
-      b + (2 * s - 1) * (curve - b)
-
-func blend(mode: BlendMode, b, s: Rgb): Rgb =
-  case mode
-  of bmHue:
-    result = s.withRange(b.range).withLight(b.light)
-  of bmSaturation:
-    result = b.withRange(s.range).withLight(b.light)
-  of bmColor:
-    result = s.withLight(b.light)
-  of bmLuminosity:
-    result = b.withLight(s.light)
-  else:
-    for i in 0 .. 2:
-      let (b, s) = (b[i], s[i])
-      result[i] =
-        case mode
-        of bmMultiply:
-          b * s
-        of bmScreen:
-          b + s - b * s
-        of bmOverlay:
-          hardLight(s, b)
-        of bmDarken:
-          min(b, s)
-        of bmLighten:
-          max(b, s)
-        of bmColorDodge:
-          if b <= 0:
-            0.0
-          elif s >= 1:
-            1.0
-          else:
-            min(1, b / (1 - s))
-        of bmColorBurn:
-          if b >= 1:
-            1.0
-          elif s <= 0:
-            0.0
-          else:
-            1 - min(1, (1 - b) / s)
-        of bmHardLight:
-          hardLight(b, s)
-        of bmSoftLight:
-          softLight(b, s)
-        of bmDifference:
-          abs(b - s)
-        of bmExclusion:
-          b + s - 2 * b * s
-        else:
-          s
-
-func step(layer, backdrop, source: Pixel, level: float64, mode: BlendMode): Pixel =
-  ## What a pixel painted at a level leaves on its layer, by the formula of the standard.
-  let (a, ab) = (source[3], backdrop[3])
-  var mixed: Rgb
-  if a > 0 and ab > 0:
-    var b, s: Rgb
-    for i in 0 .. 2:
-      b[i] = backdrop[i] / ab
-      s[i] = source[i] / a
-    mixed = mode.blend(b, s)
-  for i in 0 .. 2:
-    result[i] =
-      level * (source[i] * (1 - ab) + a * ab * mixed[i]) + (1 - level * a) * layer[i]
-  result[3] = level * a + (1 - level * a) * layer[3]
 
 # One step
 
@@ -160,9 +45,6 @@ proc randomPixel(r: var Rand): array[4, byte] =
   if r.rand(9) == 0:
     result[1] = result[0] # Two parts alike, or a grey.
     result[2] = result[r.rand(1) * 2]
-
-func whole(p: openArray[byte]): Pixel =
-  [p[0].float64 / 255, p[1].float64 / 255, p[2].float64 / 255, p[3].float64 / 255]
 
 block eachMode:
   # 20,000 pixels in rows of any length, with any opacity on both sides and any level.
@@ -205,102 +87,6 @@ block eachMode:
     doAssert worst <= 0.51, &"{mode} is {worst} of 255 off"
     when defined(measure):
       echo &"{mode}: largest {worst:.3f}, mean {sum / (4 * Count):.3f}"
-
-# The slow compositor for a page
-
-type Layer = object
-  rgba, behind: seq[Pixel]
-
-func rounded(p: Pixel): Pixel =
-  for i in 0 .. 3:
-    result[i] = floor(255 * p[i] + 0.5) / 255
-
-func backdrop(layer: Layer, x: int): Pixel =
-  for i in 0 .. 3:
-    result[i] = layer.rgba[x][i] + (1 - layer.rgba[x][3]) * layer.behind[x][i]
-  result = result.rounded
-
-func add(layer: var Layer, x: int, source: Pixel, level: float64, mode: BlendMode) =
-  ## Every step is rounded to a byte, as the layers of the library are. Only so can the
-  ## modes be compared whose formula jumps: from there on 1 of 255 can become 200.
-  layer.rgba[x] = layer.rgba[x].step(layer.backdrop(x), source, level, mode).rounded
-
-proc isBeside(part: PagePart, clip: string): bool =
-  ## Whether a path or text lies wholly beside the rectangle around a clip. It is not
-  ## painted then, though the two may share a pixel that the clip shows whole.
-  open([item(part.ops, clip = clip)]).list.items[0].box.isEmpty
-
-proc addItem(layer: var Layer, part: PagePart, clip: string, view: PictureView) =
-  ## What a path, text or image covers alone is taken from the library, painted in the normal
-  ## mode, and so are the colours of an image.
-  const Letters = "(AB) Tj"
-  let covered = paint([item(part.ops, part.ink, part.alpha, clip)], view).sums
-  if Letters in part.ops:
-    for letter in ["(A) Tj", "24 0 Td (B) Tj"]: # They overlap, and count one by one.
-      var alone = part
-      alone.ops = part.ops.replace(Letters, letter)
-      layer.addItem(alone, clip, view)
-  elif part.isPath or "Tj" in part.ops:
-    var ink = [0.0, 0, 0, 1]
-    for i in 0 .. 2:
-      ink[i] = round(255 * part.ink[i]) / 255
-    for x, pixel in covered:
-      layer.add(x, ink, pixel[3], part.blend)
-  else:
-    let colours = paint([item(part.ops)], view).sums
-    for x, pixel in covered:
-      if pixel[3] > 0:
-        layer.add(x, colours[x], pixel[3], part.blend)
-
-proc addPart(
-  layer: var Layer, part: PagePart, around, layers: string, view: PictureView
-)
-
-proc addGroup(
-    layer: var Layer, part: PagePart, clip, layers: string, view: PictureView
-) =
-  var inner =
-    Layer(rgba: newSeq[Pixel](layer.rgba.len), behind: newSeq[Pixel](layer.rgba.len))
-  if part.group != Isolated:
-    for x in 0 ..< inner.behind.len:
-      inner.behind[x] = layer.backdrop(x)
-  for child in part.parts:
-    inner.addPart(child, "", layers & clip, view)
-  var through = newSeq[Pixel](layer.rgba.len)
-  for pixel in through.mitems:
-    pixel[3] = 1
-  if clip.strip != "":
-    through = paint([item("-9 -9 200 200 re f", clip = clip)], view).sums
-  for x, pixel in inner.rgba:
-    # As fine as the library has it.
-    let level = floor(round(part.alpha / 10 * 65280) * through[x][3] + 0.5) / 65280
-    layer.add(x, pixel, level, part.blend)
-
-proc addPart(
-    layer: var Layer, part: PagePart, around, layers: string, view: PictureView
-) =
-  ## `around` clips what stands around the part and has no layer of its own, `layers` the
-  ## layers around that.
-  let clip = around & part.clip & " "
-  if not part.isForm:
-    if not part.isBeside(layers & clip):
-      layer.addItem(part, clip, view)
-  elif part.isGroup and
-      (part.alpha < 10 or part.group == Isolated or part.blend != bmNormal):
-    layer.addGroup(part, clip, layers, view)
-  else:
-    for child in part.parts:
-      var each = child
-      if not part.isGroup and each.blend == bmNormal:
-        each.blend = part.blend # A form that is no group hands its mode on.
-      layer.addPart(each, clip, layers, view)
-
-proc composited(parts: openArray[PagePart], view = Upright): seq[Pixel] =
-  let size = view.width * view.height
-  var page = Layer(rgba: newSeq[Pixel](size), behind: newSeq[Pixel](size))
-  for part in parts:
-    page.addPart(part, "", "", view)
-  result = page.rgba
 
 # The rows of the measured table
 
