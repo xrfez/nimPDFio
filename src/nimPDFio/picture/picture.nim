@@ -1,4 +1,7 @@
 ## Render a rectangle of a drawing list into memory.
+
+include ../buildmode
+
 import ../geometry, ../draw/list
 import ./[clipmask, coverage, imagerows, letters, pageimages, stroke]
 

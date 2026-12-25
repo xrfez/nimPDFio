@@ -1,6 +1,8 @@
 ## Reads the fields of an XMP packet, the XML in which a file says what it is: title,
 ## authors, dates, and the standards that it claims to follow.
 
+include ../buildmode
+
 import std/[options, parseutils, strutils, tables, unicode]
 import ../[limits, textstring]
 
