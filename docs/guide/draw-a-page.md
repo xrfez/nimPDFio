@@ -249,6 +249,64 @@ let styled = standIns(
 Read the fonts once and pass them for every page. One `StandIns` may be shared by threads that
 each draw from a reader of their own.
 
+To look for each font by its name instead, set `ask`: a proc that gets a `FontWish` and gives a
+font or none. This program looks in the folder `fonts`, which it makes beside itself. Put a
+`Helvetica.ttf` there and run it again:
+
+```nim fragment
+import std/[options, os]
+import nimPDFio
+import nimPDFio/draw/[interpret, list]
+
+proc fontsIn(folder: string): StandIns =
+  result = StandIns()
+  result.ask = proc(wish: FontWish): Option[StandIn] =
+    result = none(StandIn)
+    for path in walkFiles(folder / "*.ttf"):
+      if path.splitFile.name == wish.name:
+        try:
+          result = some(initStandIn(readFile(path), wish.styles))
+        except IOError, PdfError:
+          echo "cannot use ", path, ": ", getCurrentExceptionMsg()
+
+createDir("fonts")
+var c: Content
+c.text(10, 50, sfHelvetica, 20, "Map")
+var doc = initPdfDocument()
+doc.addPage(PageSize(width: 100, height: 100), c)
+doc.finish()
+
+var r = openPdf(doc.take())
+let drawing = r.drawList(r.page(r.readPages, 0), fonts = fontsIn("fonts"))
+for font in drawing.list.fonts:
+  if font.standIn.len > 0:
+    echo font.name, " is drawn with ", font.standIn
+  else:
+    echo font.name, " has no letters"
+```
+
+- `ask` is called once for each missing font of a page, also when the forms of the page use it,
+  and not for one that no text shows. Two fonts of one name are two questions. The next page
+  asks again, so keep what you have read when there are many pages.
+- `name` of the wish is what the file says, without the mark of a subset, and may be empty. It
+  can hold `../`: compare it with the names of the files you have, as above, and build no path
+  from it. `standard` is the standard font that the name stands for, `Helvetica` for
+  `ArialMT`, and `styles` are those that a font of the set would be picked by.
+- What it gives is taken, whatever its style, and letters that it lacks are counted in
+  `unshaped`. With none, the font gets the nearest of the set, for `ask` can be set on what
+  `standIns` returns. Without a set it stays without letters.
+- An error that it raises ends `drawList` and reaches you as it is. No list is left, and the
+  reader can be used on. The compiler lets it raise `PdfError` and what derives from it, so
+  that `drawList` raises nothing else: catch an `IOError` in it, or raise a `PdfError` instead.
+- The compiler also wants it safe for threads, so it can use no global `string`, `seq` or `ref`.
+  Make it in a proc, as above, and it can use what the proc was given.
+- It may read from the reader of the page, and draw another page with it, but with other fonts:
+  with the same `StandIns` it would be asked again, without an end.
+- Threads that share one `StandIns` run its `ask` at the same time, so what it uses must not
+  change. Do not copy such a `StandIns` to another thread. The simple way is to make one on each.
+
+Whichever way the fonts come:
+
 - The font stands in where the file has no program for a font, or one that cannot be read
   here: damaged, CFF or Type 1. Of a program that is cut off, the letters that it still has are
   drawn, and the font gives the others. It never replaces the drawings of a Type 3 font, nor
@@ -262,8 +320,8 @@ each draw from a reader of their own.
 - `standIn` of a font in the list has the name of the font handed over, `standIn` of a glyph
   info is true for each of its letters, and `dfStandIn` counts the operators. To leave those
   letters out, pass over the glyphs whose info says so.
-- A font whose encoding cannot be read has no letters all the same. With a font handed over
-  it is in `fonts` too, with its name, `fpEncoding` in `missing` and no run.
+- A font whose encoding cannot be read has no letters all the same, and `ask`
+  is not called for it. With a font handed over, or with `ask`, it is in `fonts` too, with its name, `fpEncoding` in `missing` and no run.
 - The shapes are copied into the list, each once. Drawing the list needs no font, and it
   counts them toward `maxPoolLen`.
 - A missing font wishes for a style. A standard name or one of its other spellings, such as

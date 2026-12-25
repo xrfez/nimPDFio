@@ -6,10 +6,11 @@ include ../buildmode
 import std/[options, tables]
 import ../[filters, geometry, limits, objects, reader]
 import ../doc/[layers, pages]
+from ../fonts/std14 import Std14Font
 import ../text/standin
 import ./[forms, list, painter, resources, scan, textpainter, textstate, visibility]
 
-export DrawFeature
+export DrawFeature, Std14Font
 export standin except GlyphOutline, outline
 
 const MaxEdge = 3.4e38 ## A page box may be larger than a float32 can say.
@@ -471,6 +472,9 @@ proc drawList*(
   ## `standIns` says. Their shapes are copied into the list, which needs no font
   ## afterwards. The text, the places and the widths stay those of the file. `standIn` of a font and of a glyph info
   ## says where that was done, and `dfStandIn` counts it.
+  ##
+  ## Every error is a `PdfError`, also one that `ask` of `fonts` raises, which is passed on
+  ## as it is. No list is left then, and `r` can be used on.
   let budget = ValueBudget()
   var p = Interpreter(
     painter:
@@ -481,7 +485,11 @@ proc drawList*(
   let resources = pageResources(page, p.forms, budget)
   var content = p.readContent(r, page.contents)
   p.contentBytes = content.len
-  p.run(r, layers, fonts, resources[], content)
+  try:
+    p.run(r, layers, fonts, resources[], content)
+  except ValueError as error:
+    # The builder has it for unsound rules, which are not made here.
+    raise newException(PdfValueError, error.msg, error)
   p.text.finish(p.painter)
   result = PageDrawing(list: p.painter.finish())
   for feature, count in p.painter.counts:

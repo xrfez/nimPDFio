@@ -8,6 +8,7 @@ import ./[build, list, painter, resources, scan, textstate]
 
 const
   Unset = -1'i32
+  NoFace = -2'i32 ## Nothing stands in for the font, as was found out.
   LowestCell = -0.25'f32
     ## A code without a shape takes the room from here to the top of the em.
 
@@ -23,7 +24,7 @@ type
   UsedFont = object
     index: int32 = Unset ## In the list, once something was shown.
     codes: Table[uint64, int32] ## The codes shown so far. Each is an index in `known`.
-    face: int32 = Unset ## Of the stand-ins, the one for it, once a code asked.
+    face: int32 = Unset ## Its stand-in as `chooseFace` says, once a code needed one.
     standIn: string ## The name of that font, once it gave a shape.
     unshaped: int ## How many of its codes in the list have no outline.
 
@@ -43,6 +44,7 @@ type
     ## The fonts and codes of a page. Construct with `initTextPainter`.
     fonts: PageFonts
     used: seq[UsedFont] ## One for each of `fonts`.
+    given: seq[StandIn] ## What `ask` gave for them, equal ones once.
     known: seq[KnownCode]
     glyphs: seq[Glyph] ## Of the operator that is running. Used again, as are the others.
     bytes: seq[byte]
@@ -148,21 +150,62 @@ func lacksShape(font: PdfFont, status: GlyphStatus, shape: Option[GlyphOutline])
     result =
       font.kind != ftType3 and status in {gsNotEmbedded, gsUnsupported, gsDamaged}
 
+proc chooseFace(given: var seq[StandIn], standIns: StandIns, font: PdfFont): int32 =
+  ## Asks for a stand-in, else takes the nearest of the set. The index counts those of the
+  ## set first and goes on in `given`. `NoFace` when there is none.
+  var answer = none(StandIn)
+  if standIns.ask != nil:
+    answer = standIns.ask(font.wish)
+  if answer.isSome:
+    # A file can lack a thousand fonts, and a program may have the same answer for each.
+    var at = given.find(answer.get)
+    if at < 0:
+      at = given.len
+      given.add move(answer.get)
+    result = int32(standIns.len + at)
+  elif standIns.len > 0:
+    result = int32(standIns.faceFor(font))
+  else:
+    result = NoFace
+
+func letter(
+    standIns: StandIns,
+    given: seq[StandIn],
+    index: int32,
+    info: GlyphInfo,
+    vertical: bool,
+): Option[GlyphOutline] =
+  ## The shape for a code from the font that `chooseFace` meant.
+  let width = info.facts.width * 1000
+  if index < standIns.len:
+    standIns[index].outline(info.facts.text.text, width, vertical)
+  else:
+    given[index - standIns.len].outline(info.facts.text.text, width, vertical)
+
+func faceName(standIns: StandIns, given: seq[StandIn], index: int32): string =
+  if index < standIns.len:
+    standIns[index].name
+  else:
+    given[index - standIns.len].name
+
 proc findShape(
-    font: PdfFont, standIns: StandIns, face: var int32, info: var GlyphInfo
+    font: PdfFont,
+    standIns: StandIns,
+    given: var seq[StandIn],
+    index: var int32,
+    info: var GlyphInfo,
 ): Option[GlyphOutline] =
   ## The shape for the code of `info`: the font's own, else that of a stand-in font. Marks
-  ## in `info` which it is. `face` is the stand-in of this font, `Unset` until it is chosen.
+  ## in `info` which it is. `index` is the stand-in of this font, `Unset` until it is chosen.
   result = font.outline(info.code)
-  if standIns.len > 0 and font.lacksShape(info.facts.glyph.status, result):
-    if face == Unset:
-      face = int32(standIns.faceFor(font))
-    let shape = standIns[face].outline(
-      info.facts.text.text, info.facts.width * 1000, font.vertical
-    )
-    if shape.isSome:
-      result = shape
-      info.standIn = true
+  if font.lacksShape(info.facts.glyph.status, result):
+    if index == Unset:
+      index = given.chooseFace(standIns, font)
+    if index != NoFace:
+      let shape = standIns.letter(given, index, info, font.vertical)
+      if shape.isSome:
+        result = shape
+        info.standIn = true
   if result.isSome:
     info.incomplete = result.get.incomplete
     info.substituted = info.facts.glyph.status != gsFound and not info.standIn
@@ -171,7 +214,8 @@ proc learn(
     b: var DrawBuilder,
     font: PdfFont,
     standIns: StandIns,
-    face: var int32,
+    given: var seq[StandIn],
+    index: var int32,
     code: CmapCode,
 ): KnownCode =
   ## Asks the font about a code and puts the answers and the outline into the list.
@@ -187,7 +231,7 @@ proc learn(
       result.advance = info.vertical.advance
       result.originX = info.vertical.originX.toCoordinate
       result.originY = info.vertical.originY.toCoordinate
-    let shape = font.findShape(standIns, face, info)
+    let shape = font.findShape(standIns, given, index, info)
     result.isShaped = shape.isSome
     result.isStandIn = info.standIn
     if shape.isSome:
@@ -211,9 +255,9 @@ proc knownCode(
   result = t.used[font].codes.getOrDefault(key, Unset)
   if result == Unset:
     # The list holds as many infos, and its limit is that of this index.
-    let known = b.learn(t.fonts[font], standIns, t.used[font].face, code)
+    let known = b.learn(t.fonts[font], standIns, t.given, t.used[font].face, code)
     if known.isStandIn and t.used[font].standIn.len == 0:
-      t.used[font].standIn = standIns[t.used[font].face].name
+      t.used[font].standIn = standIns.faceName(t.given, t.used[font].face)
     if known.info != Unset and not known.isShaped:
       inc t.used[font].unshaped
     t.known.add known
@@ -393,7 +437,7 @@ proc showText*(
     if font == NoFont:
       p.tell(dfText)
     elif t.fonts[font].isNil:
-      if standIns.len > 0:
+      if standIns.len > 0 or standIns.ask != nil:
         discard t.fontInList(p.builder, font)
       p.tell(dfText)
     else:

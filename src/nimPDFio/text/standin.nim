@@ -7,7 +7,8 @@
 
 import std/[options, strutils, unicode]
 import ../[geometry, limits]
-import ../fonts/[glyf, sfnt, sfntcmap]
+from ../objects import PdfError
+import ../fonts/[glyf, sfnt, sfntcmap, std14]
 from ./fontprogram import hasUnicode
 
 export GlyphOutline
@@ -25,11 +26,35 @@ type
     font: SfntFont
     styles: set[FaceStyle]
 
+  FontWish* = object ## A font that a page lacks, as the PDF describes it.
+    name*: string
+      ## The /BaseFont without the mark of a subset, `Arial,Bold` for example, and empty
+      ## when there is none. It is whatever the file says, so do not build a path from it:
+      ## compare it with the names of the files that you have.
+    standard*: Option[Std14Font] ## The standard font that the name stands for.
+    styles*: set[FaceStyle] ## What the name, or else the descriptor, says of its look.
+
   StandIns* = object
     ## What stands in for the fonts that a PDF does not carry: fonts in several styles, one,
-    ## or none, which is the default. Construct with `standIns`. Threads may draw pages with
-    ## it at once.
+    ## or none, which is the default. Construct with `standIns`. Do not change it while a
+    ## page is drawn with it. Threads may draw pages with it at once, but see `ask`.
     faces: seq[StandIn]
+    ask*: proc(wish: FontWish): Option[StandIn] {.closure, gcsafe, raises: [PdfError].}
+      ## Finds the font for a missing one. None leaves it to those of `standIns`, if any.
+      ##
+      ## It is called when a page first shows a code that a font has no shape for, once for
+      ## each such font of the page, its forms included, and again for the next page. The
+      ## fonts it gives are kept until the page is drawn, equal ones once.
+      ##
+      ## What it raises ends `drawList`, and the reader can be used on. Turn any other error
+      ## into a `PdfError`, or into none.
+      ##
+      ## It may use the reader that the page is drawn from, and draw a page itself, but not
+      ## with this `ask`: each question would then lead to the next, without an end.
+      ##
+      ## It runs on the thread that draws. Threads that share it can be in it at once, so
+      ## what it uses must not change, nor hold a `ref`. A copy of it counts its owners
+      ## without regard to other threads: make one on each thread, or share the address.
 
 const
   NoName = "unnamed font"
@@ -82,7 +107,7 @@ func standIns*(faces: varargs[StandIn]): StandIns =
   StandIns(faces: @faces)
 
 func len*(fonts: StandIns): int {.inline.} =
-  ## How many fonts can stand in.
+  ## How many fonts were handed over, without those that `ask` can give.
   fonts.faces.len
 
 func `[]`*(fonts: StandIns, index: int): lent StandIn {.inline.} =
