@@ -38,6 +38,7 @@ const Sides = [
   ("nimPDFio/serialize", Writing),
   ("nimPDFio/stdfonts", Writing),
   ("nimPDFio/doc/", Reading),
+  ("nimPDFio/doc/xmp", Shared), # It works on bytes and needs no reader.
   ("nimPDFio/draw/forms", Reading),
   ("nimPDFio/draw/functionreader", Reading),
   ("nimPDFio/draw/interpret", Reading),
