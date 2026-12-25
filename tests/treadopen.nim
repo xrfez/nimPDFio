@@ -2,12 +2,14 @@
 ## case named for it failed. Letting an entry inside a stream end it, even one that leads
 ## to the text of an object header, makes oneMoreEntryAtEveryByte fail.
 ## An object that holds a name with `#00` could not be loaded: namesWithZeroByte.
-## An object that cannot be read was read again for every call. Not keeping its error, or
-## raising it without a new stack trace, makes unreadableObjectReadOnce fail, and keeping
-## it without counting it, keptErrorsShareTheCache.
+## An object that cannot be read was read again for every call. Not keeping what its error
+## said makes unreadableObjectReadOnce fail, and keeping it without counting it,
+## keptErrorsShareTheCache. While the reader kept the error itself and raised that one
+## object for every call, eachCallItsOwnError failed in each of its three parts.
 
 import std/[assertions, importutils, strutils, tables]
 import nimPDFio/[document, filewriter, limits, objects, reader, serialize, xref]
+import nimPDFio/doc/[layers, pages]
 import ./fuzz/fopen
 from ./fuzz/fdocpages import fileOf
 
@@ -707,25 +709,54 @@ block changedBytes:
         checkOpen(changed)
       changed[i] = original
 
-block unreadableObjectReadOnce:
-  # Object 2 is damaged and 3 is beyond a limit. Each is read once: every later call
-  # raises the error of the first one, with a stack trace that does not grow.
-  var r =
-    openPdf(fileOf(["<<>>", "[(a)<<", "(too long)"]), PdfLimits(maxStringBytes: 4))
-  proc errorOf(r: var PdfReader, num: int32): ref PdfError =
-    result = nil
-    try:
-      discard r.load(PdfRef(num: num))
-    except PdfError as error:
-      result = error
+type Door = enum ## A way to ask the reader for an object.
+  byLoad
+  byLookUp
+  byPeek
 
-  for num in [2'i32, 3]:
-    let first = r.errorOf(num)
+proc errorOf(r: var PdfReader, num: int32, door = byLoad): ref PdfError =
+  ## The error that asking for an object raises, or nil.
+  result = nil
+  try:
+    case door
+    of byLoad:
+      discard r.load(PdfRef(num: num))
+    of byLookUp:
+      discard r.lookUp(toPdf(PdfRef(num: num)))
+    of byPeek:
+      discard r.peek(toPdf(PdfRef(num: num)))
+  except PdfError as error:
+    result = error
+
+func told(error: ref PdfError): string =
+  ## The kind of an error, its words and its one field.
+  result = "no error"
+  if not error.isNil:
+    result = $error.name & ": " & error.msg
+    if error of PdfSyntaxError:
+      result.add ", offset " & $(ref PdfSyntaxError)(error).offset
+    elif error of PdfLimitError:
+      result.add ", limit " & (ref PdfLimitError)(error).limit
+    elif error of PdfUnsupportedError:
+      result.add ", feature " & (ref PdfUnsupportedError)(error).feature
+
+block unreadableObjectReadOnce:
+  # Object 2 is damaged and 3 is beyond a limit. Each is read once: with its bytes mended
+  # in the reader's copy of the file, only what was kept can still refuse it.
+  const Mended = [("[(a)<<", "[(a)] "), ("(too long)", "(ok)      ")]
+  var r =
+    openPdf(fileOf(["<<>>", Mended[0][0], Mended[1][0]]), PdfLimits(maxStringBytes: 4))
+  for i, (broken, sound) in Mended:
+    let
+      num = int32(i + 2)
+      first = r.errorOf(num)
+      at = r.data.find(broken)
     doAssert not first.isNil
+    r.data[at ..< at + broken.len] = sound
     for _ in 0 ..< 1000:
-      doAssert r.errorOf(num) == first, "object " & $num & " was read again"
-    doAssert first.getStackTraceEntries.len < 100,
-      "the stack trace of a kept error grows"
+      let again = r.errorOf(num)
+      doAssert not again.isNil, "object " & $num & " was read again"
+      doAssert again.told == first.told, again.told
   doAssert r.errorOf(2) of PdfSyntaxError and r.errorOf(3) of PdfLimitError
   # As null for `peek`, noted by their own numbers, and an error for `lookUp`.
   for num in [2'i32, 3]:
@@ -738,6 +769,87 @@ block unreadableObjectReadOnce:
     ]
   doAssertRaises(PdfLimitError):
     discard r.lookUp(toPdf(PdfRef(num: 3)))
+
+block eachCallItsOwnError:
+  # What the reader keeps of an error is its kind, its words and its one field. Every
+  # call raises a new error with them, which its caller may change or hold.
+  const Catalog = "<</Type/Catalog/Pages 2 0 R/X(too long)>>"
+  let
+    plain = fileOf([Catalog, "<</Kids[]/Count 0>>", "[(a)<<"])
+    small = PdfLimits(maxStringBytes: 4)
+    damagedAt = plain.find("[(a)<<") + "[(a)<<".len + 1
+  var packed = ""
+  for seed in openSeeds():
+    if "/Type/ObjStm" in seed:
+      packed = seed # Its objects 4 to 7 lie in an object stream.
+  doAssert packed.len > 0
+  for (pdf, limits, num, expected) in [
+    (
+      plain,
+      small,
+      3'i32,
+      "PdfSyntaxError: expected a PDF dictionary name at byte " & $damagedAt &
+        ", offset " & $damagedAt,
+    ),
+    (
+      plain, small, 1'i32,
+      "PdfLimitError: PDF limit exceeded: maxStringBytes, limit maxStringBytes",
+    ),
+    (
+      packed,
+      PdfLimits(maxObjectStreamObjects: 1),
+      5'i32,
+      "PdfLimitError: PDF limit exceeded: maxObjectStreamObjects, " &
+        "limit maxObjectStreamObjects",
+    ),
+    (
+      packed.replace("/Type/ObjStm", "/Filter/LZW "),
+      PdfLimits(),
+      5'i32,
+      "PdfUnsupportedError: unsupported PDF feature: LZWDecode as a filter, " &
+        "feature LZWDecode",
+    ),
+  ]:
+    var r = openPdf(pdf, limits)
+    let held = r.errorOf(num)
+    doAssert held.told == expected, held.told
+    doAssert not r.kept.getOrDefault(num).error.isNil, "nothing is kept of " & expected
+    let trace = held.getStackTrace
+    # A caller that changes its error changes nobody else's.
+    held.msg = "object " & $num & ": " & held.msg
+    var later = @[r.errorOf(num), r.errorOf(num)]
+    if not (held of PdfSyntaxError):
+      # A damaged object is null for `lookUp`, and one beyond a limit for `peek` too.
+      later.add r.errorOf(num, byLookUp)
+    if held of PdfUnsupportedError:
+      later.add r.errorOf(num, byPeek)
+    for i, error in later:
+      doAssert error.told == expected, error.told
+      doAssert error != held, "a call raised the error that another caller holds"
+      doAssert i == 0 or error != later[i - 1]
+    # An error that the program holds keeps the stack trace of its own call.
+    doAssert held.getStackTrace == trace, "a later call wrote into a held error"
+    if pdf != plain:
+      # An object stream is refused once for all of its objects: without the file, the
+      # next of them is refused in the same words.
+      r.data = ""
+      doAssert r.errorOf(num + 1).told == expected, r.errorOf(num + 1).told
+
+  # The catalog is beyond a limit. While its error is handled, whoever asks for it again
+  # gets an error of their own: handled, it leaves the first one current, and then none.
+  var r = openPdf(plain, small)
+  let root = toPdf(PdfRef(num: 1))
+  try:
+    discard r.readPages
+    doAssert false, "the catalog was read"
+  except PdfLimitError as first:
+    doAssertRaises(PdfLimitError):
+      discard r.layers
+    doAssert r.errorOf(1, byLookUp) of PdfLimitError
+    doAssert r.peek(root).value.kind == pkNull # Catches the error itself.
+    doAssert r.errorOf(3) of PdfSyntaxError
+    doAssert getCurrentException() == first, "a handler lost the error it handles"
+  doAssert getCurrentException().isNil, "an error stays current after its handlers"
 
 block keptErrorsShareTheCache:
   # Each of many damaged objects leaves its error behind, within maxCachedBytes.

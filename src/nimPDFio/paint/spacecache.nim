@@ -1,6 +1,7 @@
 ## Keeps the colour spaces a reference leads to, so that each is read and converted once.
-## What could not be read is kept as the error it raised. One written in place is kept with
-## the resources it stands in.
+## What could not be read is kept as a `Refusal`, what its error said, as the reader keeps
+## it for an object that it could not read. One written in place is kept with the
+## resources it stands in.
 
 import std/[deques, hashes, options, tables, typetraits]
 import ../[limits, objects]
@@ -16,7 +17,9 @@ type
     rfUnsupported
     rfLimit
 
-  Refusal = object ## An error without its stack trace, which grows when raised again.
+  Refusal* = object
+    ## What is kept of an error: its kind, its words and its one field. The error itself
+    ## is not kept, as raising it twice would hand two callers the same object.
     message: string
     case kind: RefusalKind
     of rfSyntax:
@@ -46,23 +49,28 @@ type
     most: int ## The entries that the table has had room for since it was made.
     state: ReadState
 
-func refused*(error: ref PdfSyntaxError): KeptSpace =
-  ## Keeps the error in place of a space.
-  KeptSpace(refusal: Refusal(kind: rfSyntax, message: error.msg, offset: error.offset))
+func refusal*(error: ref PdfSyntaxError): Refusal =
+  ## Returns what `raiseRefusal` needs to raise an error like this one.
+  Refusal(kind: rfSyntax, message: error.msg, offset: error.offset)
 
-func refused*(error: ref PdfUnsupportedError): KeptSpace =
-  ## Keeps the error in place of a space.
-  KeptSpace(
-    refusal: Refusal(kind: rfUnsupported, message: error.msg, feature: error.feature)
-  )
+func refusal*(error: ref PdfUnsupportedError): Refusal =
+  ## Returns what `raiseRefusal` needs to raise an error like this one.
+  Refusal(kind: rfUnsupported, message: error.msg, feature: error.feature)
 
-func refused*(error: ref PdfLimitError): KeptSpace =
-  ## Keeps the error in place of a space.
-  KeptSpace(refusal: Refusal(kind: rfLimit, message: error.msg, limit: error.limit))
+func refusal*(error: ref PdfLimitError): Refusal =
+  ## Returns what `raiseRefusal` needs to raise an error like this one.
+  Refusal(kind: rfLimit, message: error.msg, limit: error.limit)
 
-proc raiseRefusal*(kept: KeptSpace) {.noreturn.} =
-  ## Raises the error that was kept in place of a space, with its kind and words.
-  let refusal = kept.refusal
+func refused*(
+    error: ref PdfSyntaxError | ref PdfUnsupportedError | ref PdfLimitError
+): KeptSpace =
+  ## Keeps the error in place of a space.
+  KeptSpace(refusal: refusal(error))
+
+proc raiseRefusal*(refusal: Refusal) {.noreturn.} =
+  ## Raises a new error of the kind, with the words and the field, of the one that
+  ## `refusal` was made from. Each call raises an error of its own, so that a caller who
+  ## holds one, or changes it, leaves the next caller's alone.
   case refusal.kind
   of rfSyntax:
     let error = newException(PdfSyntaxError, refusal.message)
@@ -76,6 +84,10 @@ proc raiseRefusal*(kept: KeptSpace) {.noreturn.} =
     let error = newException(PdfLimitError, refusal.message)
     error.limit = refusal.limit
     raise error
+
+proc raiseRefusal*(kept: KeptSpace) {.noreturn.} =
+  ## Raises the error that was kept in place of a space, with its kind and words.
+  raiseRefusal(kept.refusal)
 
 func bytesBehind[T](value: T): int {.raises: [].} =
   ## The memory that a value refers to, without its own size. Goes through every field, so

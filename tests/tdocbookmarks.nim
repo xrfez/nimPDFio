@@ -30,10 +30,10 @@
 ## removed maxDepth (bookmarks.nim:160): deepList
 ## removed root is a dictionary (bookmarks.nim:183): noList
 ## removed bookmark is a dictionary (bookmarks.nim:188): circles
-## removed error of an unreadable object kept (reader.nim:546): oneObjectBehindManyReferences
-## removed limit counts as null for `peek` (reader.nim:574): unreadableObjectReadOnce
-## removed hop limit counts as null for `peek` (reader.nim:562): goodObjectsStayGood
-## removed note at the first reference (reader.nim:565): goodObjectsStayGood
+## removed error of an unreadable object kept (reader.nim:553): oneObjectBehindManyReferences
+## removed limit counts as null for `peek` (reader.nim:581): unreadableObjectReadOnce
+## removed hop limit counts as null for `peek` (reader.nim:569): goodObjectsStayGood
+## removed note at the first reference (reader.nim:572): goodObjectsStayGood
 ## removed look-up counted (nametree.nim:33): textsLimited
 ## added a `load` of what is looked up (nametree.nim:31): streamDataStaysInTheFile
 ##
