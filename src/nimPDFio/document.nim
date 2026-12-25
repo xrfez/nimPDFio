@@ -333,6 +333,11 @@ proc packedStream(
   else:
     result = toPdf(dict, content)
 
+func hasPicture*(d: PdfDocument, handle: ImageHandle): bool =
+  ## Whether `handle` stands for a picture of this document, so that `addPage` accepts
+  ## a page that draws it.
+  handle in d.images
+
 proc register(d: var PdfDocument, picture: PdfRef): ImageHandle =
   result = nextImageHandle()
   d.images[result] = picture
