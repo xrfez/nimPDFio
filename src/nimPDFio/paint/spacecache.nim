@@ -77,7 +77,7 @@ proc raiseRefusal*(kept: KeptSpace) {.noreturn.} =
     error.limit = refusal.limit
     raise error
 
-func bytesBehind[T](value: T): int =
+func bytesBehind[T](value: T): int {.raises: [].} =
   ## The memory that a value refers to, without its own size. Goes through every field, so
   ## that whatever palettes and tables a colour space comes to hold are counted.
   result = 0

@@ -240,7 +240,7 @@ proc readOrder(
   items: PdfObject,
   num: int32,
   level: var OrderLevel,
-) {.raises: [PdfError].}
+) {.gcsafe, raises: [PdfError].}
 
 proc addLayer(list: var Listing, r: var PdfReader, level: var OrderLevel, id: LayerId) =
   level.last = -1
@@ -553,7 +553,7 @@ proc addExpression(
   parts: PdfObject,
   num: int32,
   depth: int,
-): int32 {.raises: [PdfError].}
+): int32 {.gcsafe, raises: [PdfError].}
 
 proc addOperand(
     b: var RuleReader,
