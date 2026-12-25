@@ -68,6 +68,10 @@ let pdf = r.take()
 
 A heading never stands alone at the foot of a page: it moves on with what follows it.
 
+Text copied from Word, a web page or a Mac may hold characters that the standard fonts lack. A
+no-break hyphen (`\u2011`) prints as `-`, the invisible `\u2060` and `\uFEFF` print nothing, and
+no line breaks at any of them. A letter and its accent stored apart (`e\u0301`) print as one, `é`.
+
 ## Tables, columns and the total
 
 `beginTable` takes the columns, `row` one cell for each of them, and `endTable` closes the table.

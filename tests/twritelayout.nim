@@ -481,6 +481,25 @@ block secondWay:
     if checkBytes(data, face) > 1:
       inc withAccents
   doAssert withAccents > 500, $withAccents
+  # What the standard fonts print otherwise than it is written: 250 is a no-break hyphen, 251
+  # and 252 show nothing, 253 is an accent, which only an a takes, 0 starts a run in the
+  # same font and 4 one in the font file.
+  var withSubstitutes = 0
+  for _ in 0 ..< 20_000:
+    var data = @[byte(20 + rng.rand(80))]
+    if rng.rand(3) == 0:
+      data.add 4
+    for _ in 0 .. 4 + rng.rand(20):
+      case rng.rand(12)
+      of 0, 1, 2:
+        data.add [20'u8, 253]
+      of 3:
+        data.add [20'u8, 0, 253]
+      else:
+        data.add rng.sample([20'u8, 21, 23, 23, 23, 26, 30, 31, 250, 251, 252, 252, 0])
+    if checkBytes(data, face) > 1:
+      inc withSubstitutes
+  doAssert withSubstitutes > 5_000, $withSubstitutes
 
 proc seconds(runs: openArray[TextRun], width: float64): float64 =
   ## The shortest of three times that it takes to wrap the runs, or to refuse them.

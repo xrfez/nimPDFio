@@ -7,9 +7,9 @@
 ## a zero-width space where a line may end. No letter is ever shrunk or cut.
 
 import std/[options, strutils]
-from std/unicode import Rune, `==`, fastRuneAt, isAlpha, isCombining, runeOffset
+from std/unicode import Rune, `==`, add, fastRuneAt, isAlpha, isCombining, runeOffset
 import ../[content, objects, stdfonts]
-import ./fontface
+import ./[fontface, substitutes]
 
 type
   TextFont* = object
@@ -54,9 +54,13 @@ type
 
   Atom = object
     kind: AtomKind
+    substitutes: bool ## Whether the font prints something else for some of the ink.
+    accent: Rune
+      ## The accent at the start of the next run that belongs to the last letter of the ink,
+      ## 0 for none.
     run: int
-    first, size: int
-      ## Of ink the bytes in the text of the run. Of blanks `size` is their number.
+    first: int ## Where it starts in the text of the run, in bytes.
+    size: int ## Of ink the bytes, of blanks their number.
     width: float64 ## Of a soft hyphen the width of the hyphen it would show.
 
   Splitter = object # What is known of the text so far, also from the runs before.
@@ -65,6 +69,11 @@ type
     before: Rune
       ## The character before `last`. Where accents stand there, it is the one that carries
       ## them: the `e` of an é that is written as `e` and U+0301.
+    printed: Rune
+      ## What the font prints for `last`, or for the character before it when it prints
+      ## nothing for that.
+    substitutes: bool
+      ## Whether the ink since the last atom holds a substituted character.
 
 const
   Hair = 0.001 ## Points that text may pass the width by, since sums are rounded.
@@ -137,6 +146,20 @@ func textWidth*(run: TextRun, s: string): float64 =
   else:
     result = run.font.standard.textWidth(run.size, s)
 
+func substitutes(font: TextFont): bool =
+  ## Whether characters that the font lacks are printed as `substituted` says. A font file
+  ## shows what it holds, and Symbol and ZapfDingbats have no Latin letters.
+  not font.fromFile and font.standard notin {sfSymbol, sfZapfDingbats}
+
+func printed*(font: TextFont, text: string): string =
+  ## What stands on the page for the text in this font. It differs from the text only in a
+  ## standard font, for the characters that `wrapped` names. Raises `PdfValueError` for bytes
+  ## that are no UTF-8 in such a font.
+  result = text
+  if font.substitutes:
+    if font.standard.firstUnencodable(text) >= 0:
+      result = text.substituted
+
 func shownPoints*(n: float64): string =
   ## A length for an error message, with at most three decimals.
   result = formatFloat(n, ffDecimal, 3)
@@ -181,35 +204,84 @@ func isAccent(r: Rune): bool =
   ## diacritical mark, as in an é of two characters, or a voicing mark of Japanese.
   r.isCombining or int(r) in [0x3099, 0x309A]
 
-func addInk(s: var Splitter, run: TextRun, number, first, stop: int) =
-  if stop > first:
-    s.atoms.add Atom(
-      kind: akInk,
-      run: number,
-      first: first,
-      size: stop - first,
-      width: run.textWidth(run.text.substr(first, stop - 1)),
-    )
+func inkText(
+    run: TextRun, first, size: int, substitutes: bool, accent = Rune(0)
+): string {.inline.} =
+  ## What ink of the run prints: `size` bytes from `first` on, and the accent behind them.
+  result = run.text.substr(first, first + size - 1)
+  if substitutes:
+    if accent != Rune(0):
+      result.add accent
+    result = result.substituted
 
-func breaksBefore(s: Splitter, r: Rune, kind: AtomKind): bool =
+func inkText(runs: openArray[TextRun], ink: Atom): string {.inline.} =
+  runs[ink.run].inkText(ink.first, ink.size, ink.substitutes, ink.accent)
+
+func addInk(s: var Splitter, run: TextRun, number, first, stop: int) =
+  ## Adds the bytes from `first` up to `stop`. Ink that prints nothing gets no atom, so that
+  ## no soft hyphen takes it for a word and no line ends in the blanks before it.
+  if stop > first:
+    let text = run.inkText(first, stop - first, s.substitutes)
+    if text.len > 0:
+      s.atoms.add Atom(
+        kind: akInk,
+        substitutes: s.substitutes,
+        run: number,
+        first: first,
+        size: stop - first,
+        width: run.textWidth(text),
+      )
+    s.substitutes = false
+
+func takeAccent(s: var Splitter, runs: openArray[TextRun], number: int): int =
+  ## Gives an accent at the start of a run to the ink of the run before, when both have the
+  ## same font and that has one letter for the accent and the letter before it. Returns the
+  ## bytes of the accent, 0 when none was taken.
+  result = 0
+  if runs[number].text.len > 0 and runs[number].font.substitutes:
+    var
+      accent: Rune
+      stop = 0
+    fastRuneAt(runs[number].text, stop, accent)
+    if precomposed(s.last, accent) != Rune(0):
+      template ink(): untyped = # It ends with that letter.
+        s.atoms[^1]
+
+      if runs[ink.run].font == runs[number].font:
+        ink.accent = accent
+        ink.substitutes = true
+        ink.width = runs[ink.run].textWidth(runs.inkText(ink))
+        s.before = s.last
+        s.last = accent
+        result = stop
+
+func noteSubstituted(s: var Splitter, r: Rune) =
+  ## Notes that the ink since the last atom holds a substituted character.
+  s.substitutes = true
+  if r.isNoBreakHyphen:
+    s.printed = Rune('-')
+  elif not r.isInvisible:
+    s.printed = r
+
+func breaksBefore(s: Splitter, r: Rune, kind: AtomKind): bool {.inline.} =
   ## Whether a line may break before the character because a hyphen or dash stands before
   ## it: only between two letters, as in `well-known`. So `19,-`, `10–12`, `2024-12-24` and
   ## `-5` stay whole, and so does a word with a character that no rule here names, such as
   ## a no-break space. The letter before the hyphen may carry accents that are characters of
   ## their own. A soft hyphen behind a hyphen breaks there and shows no second one.
-  if not s.last.isHyphen:
-    result = false
-  elif kind == akHyphen:
-    result = true
+  if kind == akHyphen:
+    result = s.printed.isHyphen
   else:
-    result = kind == akInk and s.before.isAlpha and r.isAlpha
+    result = s.last.isHyphen and kind == akInk and s.before.isAlpha and r.isAlpha
 
-func split(s: var Splitter, run: TextRun, number: int) =
-  ## Adds the atoms of a run. A word that runs on into the next run has no break between.
+func split(s: var Splitter, run: TextRun, number, first: int) =
+  ## Adds the atoms of a run from the byte `first` on. A word that runs on into the next run
+  ## has no break between.
+  let substitutes = run.font.substitutes
   var
-    inkStart = 0
+    inkStart = first
     blankWidth = -1.0 # Measured for the first blank, as a font may lack it.
-    i = 0
+    i = first
   while i < run.text.len:
     let start = i
     var r: Rune
@@ -217,11 +289,15 @@ func split(s: var Splitter, run: TextRun, number: int) =
     let kind = kindOf(r)
     if s.breaksBefore(r, kind):
       s.addInk(run, number, inkStart, start)
-      s.atoms.add Atom(kind: akBreak, run: number)
+      s.atoms.add Atom(kind: akBreak, run: number, first: start)
       inkStart = start
     if kind != akInk:
       s.addInk(run, number, inkStart, start)
       inkStart = i
+    if substitutes and int(r) >= LeastSubstituted and r.isSubstituted:
+      s.noteSubstituted(r)
+    else:
+      s.printed = r
     case kind
     of akInk:
       discard # Added with its neighbours.
@@ -230,15 +306,21 @@ func split(s: var Splitter, run: TextRun, number: int) =
         blankWidth = run.textWidth(" ")
       let count = if r == Rune('\t'): TabBlanks else: 1
       s.atoms.add Atom(
-        kind: akBlanks, run: number, size: count, width: float64(count) * blankWidth
+        kind: akBlanks,
+        run: number,
+        first: start,
+        size: count,
+        width: float64(count) * blankWidth,
       )
     of akHyphen:
-      s.atoms.add Atom(kind: akHyphen, run: number, width: run.textWidth("-"))
+      s.atoms.add Atom(
+        kind: akHyphen, run: number, first: start, width: run.textWidth("-")
+      )
     of akBreak:
-      s.atoms.add Atom(kind: akBreak, run: number)
+      s.atoms.add Atom(kind: akBreak, run: number, first: start)
     of akLineEnd:
       if not (s.last == Rune('\r') and r == Rune('\n')): # CR LF ends one line.
-        s.atoms.add Atom(kind: akLineEnd, run: number)
+        s.atoms.add Atom(kind: akLineEnd, run: number, first: start)
     if not s.last.isAccent: # An accent goes with the character before it.
       s.before = s.last
     s.last = r
@@ -287,8 +369,7 @@ func lineOf(
     let atom = atoms[i]
     case atom.kind
     of akInk:
-      let text = runs[atom.run].text.substr(atom.first, atom.first + atom.size - 1)
-      result.add(runs[atom.run], text, atom.width, gap)
+      result.add(runs[atom.run], runs.inkText(atom), atom.width, gap)
     of akBlanks:
       result.add(runs[atom.run], spaces(atom.size), atom.width, gap)
     of akBreak, akHyphen, akLineEnd:
@@ -299,6 +380,20 @@ func lineOf(
   elif ending.kind == akHyphen:
     result.add(runs[ending.run], "-", ending.width, gap)
 
+func textBetween(runs: openArray[TextRun], first, stop: Atom): string =
+  ## The text as it was given, from the start of one atom to that of another, or enough of
+  ## it for an error message.
+  result = ""
+  for number in first.run .. stop.run:
+    if result.len <= ShownCharacters * 4: # Bytes enough for the characters shown.
+      let start = if number == first.run: first.first else: 0
+      let ending =
+        if number == stop.run:
+          stop.first
+        else:
+          runs[number].text.len
+      result.add runs[number].text.substr(start, ending - 1)
+
 func tooWide(
     runs: openArray[TextRun], atoms: openArray[Atom], first: int, width: float64
 ) {.noinline, noreturn.} =
@@ -306,14 +401,12 @@ func tooWide(
   var i = first
   while atoms[i].kind != akInk:
     inc i
-  var word = ""
+  let start = atoms[i]
   var needed = 0.0
   while atoms[i].kind == akInk:
-    let atom = atoms[i]
-    if word.len <= ShownCharacters * 4: # Bytes enough for the characters shown.
-      word.add runs[atom.run].text.substr(atom.first, atom.first + atom.size - 1)
-    needed += atom.width
+    needed += atoms[i].width
     inc i
+  var word = runs.textBetween(start, atoms[i])
   if atoms[i].kind == akHyphen:
     word.add '-'
     needed += atoms[i].width
@@ -335,9 +428,9 @@ proc wrap(
   var splitter = Splitter()
   for number, run in runs:
     run.check()
-    splitter.split(run, number)
+    splitter.split(run, number, splitter.takeAccent(runs, number))
   if runs.len > 0:
-    splitter.atoms.add Atom(kind: akLineEnd, run: runs.high)
+    splitter.atoms.add Atom(kind: akLineEnd, run: runs.high, first: runs[^1].text.len)
   template atoms(): untyped =
     splitter.atoms
 
@@ -402,6 +495,12 @@ proc wrapped*(runs: openArray[TextRun], width: float64): seq[TextLine] =
   ##   `"https://\u200Bexample.org/\u200Binvoice"`: wider than the line, it is refused.
   ## - A no-break space (U+00A0, U+202F, U+2007) is no blank, and a no-break hyphen (U+2011)
   ##   no hyphen: no line breaks at them, in a font that has them.
+  ## - The standard fonts, all but `sfSymbol` and `sfZapfDingbats`, print a no-break hyphen as
+  ##   `-`, and nothing for a word joiner (U+2060) and for U+FEFF, which still keep what
+  ##   stands beside them together. They print a letter and an accent behind it as one letter
+  ##   if they have it: `e` and U+0301 as é. The accent may start the next run, in the same
+  ##   font: the letter then has the size and the colour of the first. The pieces of a line
+  ##   hold the text as it is printed, an error message quotes it as it was given.
   ## - CR LF, CR, LF, U+2028 and U+2029 end a line. One at the end of the text is followed by
   ##   an empty line. An empty line is as high as the font of the run in which it ends.
   ## - No runs give no lines, runs without text one empty line.

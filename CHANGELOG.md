@@ -6,6 +6,9 @@
 
 - Write a report with `initReport`: headings, text, tables with a total, pictures and page
   numbers, laid out on as many pages as they need. See [the guide](docs/guide/write-a-report.md).
+- Text copied from Word, a web page or a Mac prints in the standard fonts of a report: a
+  no-break hyphen as `-`, a letter and its accent stored apart as one letter, and nothing for
+  the invisible signs U+2060 and U+FEFF. No line breaks at any of them.
 
 ## 0.2.0
 
