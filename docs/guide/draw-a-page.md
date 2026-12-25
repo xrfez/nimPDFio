@@ -317,12 +317,12 @@ proc fontsIn(folder: string): StandIns =
   result = StandIns()
   result.ask = proc(wish: FontWish): Option[StandIn] =
     result = none(StandIn)
-    for path in walkFiles(folder / "*.ttf"):
-      if path.splitFile.name == wish.name:
-        try:
+    try:
+      for path in walkFiles(folder / "*.ttf"):
+        if path.splitFile.name == wish.name:
           result = some(initStandIn(readFile(path), wish.styles))
-        except IOError, PdfError:
-          echo "cannot use ", path, ": ", getCurrentExceptionMsg()
+    except IOError, OSError, PdfError:
+      echo "no font for ", wish.name, ": ", getCurrentExceptionMsg()
 
 createDir("fonts")
 var c: Content
@@ -352,7 +352,8 @@ for font in drawing.list.fonts:
   `standIns` returns. Without a set it stays without letters.
 - An error that it raises ends `drawList` and reaches you as it is. No list is left, and the
   reader can be used on. The compiler lets it raise `PdfError` and what derives from it, so
-  that `drawList` raises nothing else: catch an `IOError` in it, or raise a `PdfError` instead.
+  that `drawList` raises nothing else: catch `IOError` and `OSError` in it, or raise a
+  `PdfError` instead.
 - The compiler also wants it safe for threads, so it can use no global `string`, `seq` or `ref`.
   Make it in a proc, as above, and it can use what the proc was given.
 - It may read from the reader of the page, and draw another page with it, but with other fonts:
