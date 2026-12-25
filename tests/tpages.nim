@@ -7,6 +7,10 @@
 ## Restoring the longer README failed the 150-line limit.
 ## Taking the SECURITY.md line out of docs/index.md failed with "SECURITY.md cannot be
 ## reached".
+## An entry of docs/api.md without a text of its own fails. `nim jsondoc` drops the comment
+## of a routine that returns `var` or `lent` and ends in a bare expression. With `r.doc` in
+## place of `result = r.doc` in write/report.nim: "Entries of
+## docs/api.md without text: document".
 
 import std/[assertions, os, sets, sequtils, strscans, strutils, tempfiles, uri]
 from std/unicode import Rune, `$`, `==`, isAlpha, runes, size, toLower
@@ -133,6 +137,37 @@ proc linkProblem(page, link: string): string =
   elif fragment >= 0 and fragment + 1 < link.len and target.endsWith(".md"):
     if decodeUrl(link.substr(fragment + 1), false) notin target.headings:
       result = "a heading that is not there"
+
+func entriesWithoutText(api: string): seq[string] =
+  ## The entries that have a signature and perhaps the line on errors, but no doc comment.
+  result = @[]
+  var
+    entry = ""
+    fenced = false
+  for line in api.splitLines & "#":
+    if line.startsWith("```"):
+      fenced = not fenced
+    elif not fenced and line.startsWith("#"):
+      if entry.len > 0:
+        result.add entry
+      entry =
+        if line.startsWith("### "):
+          line.split('`')[1]
+        else:
+          ""
+    elif not fenced and line.len > 0 and not line.startsWith("Raises: ") and
+        line != "Raises nothing.":
+      entry = ""
+
+block entriesOfTheApi:
+  const Signature = "\n\n```text\nproc # x\n```\n"
+  let api =
+    "# API\n\nEverything.\n\n## a\n\n### `bare`" & Signature &
+    "\nRaises: ValueError.\n\n### `told`" & Signature &
+    "\nRaises `ValueError` for none.\n\nRaises: ValueError.\n\n### `quiet`" & Signature &
+    "\nRaises nothing.\n\n## b\n\n### `last`" & Signature
+  doAssert api.entriesWithoutText == @["bare", "quiet", "last"],
+    "entries without text: " & $api.entriesWithoutText
 
 block inlineLinks:
   let scratch = createTempDir("nimPDFio-link-fixture-", "")
@@ -286,5 +321,7 @@ block documentationPages:
   when not defined(windows): # the compiler words some effects by platform
     let api = apiText(root)
     doAssert "\nRaises:  " notin api, "the API should put one space after Raises:"
+    let bare = api.entriesWithoutText
+    doAssert bare.len == 0, "Entries of docs/api.md without text: " & bare.join(", ")
     doAssert readFile(root / "docs" / "api.md") == api,
       "docs/api.md is out of date: run `nim apidoc`"

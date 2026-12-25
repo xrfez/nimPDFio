@@ -81,6 +81,8 @@ Raises nothing.
 func bytes(c: Content): lent string
 ```
 
+Borrows the uncompressed PDF content stream. Raises `PdfValueError` inside a `saved` or `layer` block, where the stream is incomplete.
+
 Raises: PdfValueError.
 
 ### `fonts`
@@ -99,6 +101,8 @@ Raises nothing.
 func faces(c: Content): lent seq[FontFace]
 ```
 
+Borrows the distinct font files in order of first use, starting with F1.
+
 Raises nothing.
 
 ### `opacities`
@@ -106,6 +110,8 @@ Raises nothing.
 ```text
 func opacities(c: Content): lent seq[Opacity]
 ```
+
+Borrows the distinct opacity pairs in stream order, starting with GS1.
 
 Raises nothing.
 
@@ -115,6 +121,8 @@ Raises nothing.
 func images(c: Content): lent seq[ImageHandle]
 ```
 
+Borrows the distinct pictures in order of first use, starting with Im1.
+
 Raises nothing.
 
 ### `layers`
@@ -122,6 +130,8 @@ Raises nothing.
 ```text
 func layers(c: Content): lent seq[LayerHandle]
 ```
+
+Borrows the distinct layers in order of first use, starting with L1.
 
 Raises nothing.
 
@@ -679,6 +689,8 @@ When something marked with an `/OC` entry shows. The last step decides. Without 
 func `[]`(layers: PdfLayers; id: LayerId): lent PdfLayer
 ```
 
+Borrows a layer. `id` must come from the same file and not be `NoLayer`.
+
 Raises nothing.
 
 ### `states`
@@ -905,6 +917,8 @@ TargetKind = enum
   tgLaunch,                 ## A program to start, or a file to open with its program.
   tgScript                   ## JavaScript, which is not read.
 ```
+
+What kind of place a `Target` leads to.
 
 ### `Target`
 
@@ -1936,6 +1950,8 @@ Raises nothing.
 func `==`(a, b: PdfObject): bool
 ```
 
+Compares kind and content recursively, including dictionary key order.
+
 Raises nothing.
 
 ## nimPDFio/paint/color
@@ -2018,6 +2034,8 @@ Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError.
 func trailer(r: PdfReader): lent PdfDict
 ```
 
+Borrows the newest trailer. Its `/Root` refers to the document catalog. For a table that is a stream it is the stream's dictionary, with entries such as `/W`. It is empty when a damaged file has neither a trailer nor a catalog.
+
 Raises nothing.
 
 ### `bytes`
@@ -2025,6 +2043,8 @@ Raises nothing.
 ```text
 func bytes(r: PdfReader): lent string
 ```
+
+Borrows the whole file as it was given to `openPdf`. The strings and streams of a protected file are encrypted there.
 
 Raises nothing.
 
@@ -2222,6 +2242,8 @@ What a font file says about being embedded.
 proc `=destroy`(font: FontFace)
 ```
 
+Lets go of the font, which is freed with its last copy.
+
 Raises nothing.
 
 ### `=wasMoved`
@@ -2229,6 +2251,8 @@ Raises nothing.
 ```text
 proc `=wasMoved`(font: var FontFace)
 ```
+
+Leaves the default value, which is no font.
 
 Raises nothing.
 
@@ -2238,6 +2262,8 @@ Raises nothing.
 proc `=dup`(source: FontFace): FontFace
 ```
 
+Gives another name for the same font.
+
 Raises nothing.
 
 ### `=copy`
@@ -2245,6 +2271,8 @@ Raises nothing.
 ```text
 proc `=copy`(target: var FontFace; source: FontFace)
 ```
+
+Makes `target` another name for the font of `source`.
 
 Raises nothing.
 
@@ -2417,6 +2445,8 @@ Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValu
 proc document(r: var Report): var PdfDocument
 ```
 
+Gives access to the document for registering resources used on its pages. Use the report to add and finish pages and to take bytes: a page added here has no footer and is not counted in one.
+
 Raises nothing.
 
 ### `y`
@@ -2434,6 +2464,8 @@ Raises nothing.
 ```text
 proc content(r: var Report): var Content
 ```
+
+Gives the open page for hand drawing, placing waiting headings first. Call `need` before it, so that a heading and the drawing share a page. Close any graphics or layer scope before a page can end.
 
 Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 
@@ -2722,6 +2754,8 @@ ReportTheme = object
 
 Fonts, colours and dimensions in points. A margin left at `none` is worked out from the page's size, for lines of 60 to 90 letters on A4 and Letter. Set one with `some(36.0)`; the others are still worked out.
 
+Set a font with `toTextFont`, as in `ReportTheme(bodyFont: toTextFont(sfTimesRoman))`. `toTextFont(newFontFace(bytes))` takes a font file. The fonts that are not set stay as they are, and the head of a table has its own in `table.headFont`.
+
 ### `ReportPart`
 
 ```text
@@ -2804,7 +2838,27 @@ TextFont = object
     standard*: StandardFont  ## The standard font when `fromFile` is false.
 ```
 
-One of the 14 standard fonts or a font file.
+One of the 14 standard fonts or a font file. Made with `toTextFont`.
+
+### `toTextFont`
+
+```text
+func toTextFont(font: StandardFont): TextFont
+```
+
+One of the 14 standard fonts, as `toTextFont(sfTimesRoman)`.
+
+Raises nothing.
+
+### `toTextFont`
+
+```text
+func toTextFont(font: FontFace): TextFont
+```
+
+The font of a file, as `toTextFont(newFontFace(bytes))`.
+
+Raises nothing.
 
 ### `TextRun`
 
@@ -2813,7 +2867,8 @@ TextRun = object
   text*: string              ## The Unicode text to wrap.
   font*: TextFont            ## The font used to measure and draw the text.
   size*: float64             ## In points.
-  color*: Option[PdfColor]   ## Without one the text takes the fill colour in force where it is drawn.
+  color*: Option[PdfColor] ## Without one the text takes the theme's body colour in a report, and elsewhere the
+                           ## fill colour in force where it is drawn.
 ```
 
 Text in one font, size and colour. Made with `textRun`.
@@ -2825,7 +2880,7 @@ func textRun[F: StandardFont | FontFace](text: sink string; font: F;
     size: float64): TextRun
 ```
 
-Text in the fill colour that is in force where it is drawn. Checked by `wrapped`.
+Text in a font and a size of its own, in points. In a report it takes the theme's body colour. The text, the font and the size are checked when the run is laid out, in a report by the call that is given it.
 
 ### `textRun`
 
@@ -2834,7 +2889,7 @@ func textRun[F: StandardFont | FontFace](text: sink string; font: F;
     size: float64; color: PdfColor): TextRun
 ```
 
-Text in a colour of its own. Checked by `wrapped`.
+Text in a font, a size and a colour of its own. The colour is checked with the rest.
 
 ### `TextAlign`
 
@@ -2843,7 +2898,7 @@ TextAlign = enum
   taLeft, taRight, taCentre
 ```
 
-Where the lines stand in the width given to `draw`.
+Where text or a picture stands in the width there is for it, such as that between the margins of a page.
 
 ## nimPDFio/xref
 

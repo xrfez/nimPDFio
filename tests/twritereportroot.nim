@@ -1,16 +1,18 @@
 ## A whole report with `import nimPDFio` as the only import of the library.
 ##
 ## Seen to fail: without `export report` in nimPDFio.nim this file did not compile
-## (undeclared identifier: 'ReportTheme').
+## (undeclared identifier: 'ReportTheme'). Without `toTextFont` in the exports of
+## write/report.nim neither block compiled (undeclared identifier: 'toTextFont').
 
 import nimPDFio
 import std/[assertions, strutils]
+from ./fuzz/ffontsfnt import fontFile, triangleTables
 
 block wholeReport:
   let theme = ReportTheme(
     left: some(36.0),
     footerAlign: taCentre,
-    bodyFont: textRun("", sfTimesRoman, 1).font,
+    bodyFont: toTextFont(sfTimesRoman),
     table: TableStyle(gap: 6, headFill: rgb(0.9, 0.9, 0.9)),
   )
   var r = initReport(
@@ -50,3 +52,18 @@ block wholeReport:
     "Page " & $count & " of " & $count,
   ]:
     doAssert "(" & wanted in file, wanted
+
+block themeFromFontFile:
+  # Each letter and digit has the same glyph: only that the font can be chosen is asked.
+  var characters: seq[tuple[code, glyph: int]] = @[(ord(' '), 4)]
+  for letter in Letters + Digits:
+    characters.add (ord(letter), 1)
+  let face = newFontFace(fontFile(triangleTables(characters)))
+  var r = initReport(
+    PageA6, theme = ReportTheme(bodyFont: toTextFont(face)), compressionLevel = 0
+  )
+  r.paragraph("Ridge 7")
+  r.finish()
+  let file = r.take()
+  doAssert "/FontFile2" in file
+  doAssert "/Helvetica" notin file

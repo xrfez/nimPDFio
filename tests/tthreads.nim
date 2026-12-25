@@ -255,7 +255,8 @@ proc writesDocument(drawn: Content, jpeg, png: string): string {.anyThread.} =
   result = dated.take() & doc.take()
 
 proc writesReport(text: string): string {.anyThread.} =
-  var r = initReport(PageA4, text, ReportTheme(table: TableStyle(gap: 6)))
+  let theme = ReportTheme(bodyFont: toTextFont(sfTimesRoman), table: TableStyle(gap: 6))
+  var r = initReport(PageA4, text, theme)
   r.heading(text, 2)
   r.paragraph(text, bold(text), italic(text))
   r.paragraph(toReportPart(textRun(text, sfHelvetica, 10)))

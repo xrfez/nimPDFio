@@ -73,7 +73,7 @@ nim depsSync && nim c -r squares.nim
 
 | Task | What you get | Guide |
 | --- | --- | --- |
-| Write a report | Write a ruled table across pages, one page at a time. | [Tables](docs/guide/write-a-table.md) |
+| Write a report (after 0.2.0) | Give text, tables and pictures. Pages break and number themselves. | [Reports](docs/guide/write-a-report.md), [Tables by hand](docs/guide/write-a-table.md) |
 | Draw a plot | Place vector lines, shapes and clips. | [Plots](docs/guide/write-shapes.md) |
 | Add images or fonts | Place PNG and JPEG images or embed a TrueType font. | [Images](docs/guide/write-images.md), [Fonts](docs/guide/write-text-in-a-font.md) |
 | Write layers | Give a layer to the document, then draw on it. Viewers can let users switch unlocked layers. | [Layers](docs/guide/write-layers.md) |

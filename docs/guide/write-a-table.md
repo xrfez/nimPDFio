@@ -1,5 +1,9 @@
 # Write a table to a PDF file
 
+This page places every line of a table by hand. Take it when you want to decide where each thing
+stands, as on a form or beside a plot. For a table that wraps its text, starts new pages and
+repeats its head by itself, [write a report](write-a-report.md).
+
 Save the program below as `squares.nim` in a Nimble package that
 [requires nimPDFio](../../README.md#install). Compile and run it from that package.
 It replaces `squares.pdf` in the current directory and writes 60 rows across

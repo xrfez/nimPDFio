@@ -11,6 +11,10 @@ type
     ## Fonts, colours and dimensions in points. A margin left at `none` is worked out
     ## from the page's size, for lines of 60 to 90 letters on A4 and Letter. Set one
     ## with `some(36.0)`; the others are still worked out.
+    ##
+    ## Set a font with `toTextFont`, as in `ReportTheme(bodyFont: toTextFont(sfTimesRoman))`.
+    ## `toTextFont(newFontFace(bytes))` takes a font file. The fonts that are not set stay
+    ## as they are, and the head of a table has its own in `table.headFont`.
     bodyFont*: TextFont = TextFont(fromFile: false, standard: sfHelvetica)
     boldFont*: TextFont = TextFont(fromFile: false, standard: sfHelveticaBold)
     italicFont*: TextFont = TextFont(fromFile: false, standard: sfHelveticaOblique)

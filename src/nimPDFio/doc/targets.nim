@@ -46,7 +46,7 @@ type
     tfBaseWrong =
       "the web address is relative, and the file gives no usable base for it"
 
-  TargetKind* = enum
+  TargetKind* = enum ## What kind of place a `Target` leads to.
     tgNone ## Nowhere. Without a fault, there was neither a `/Dest` nor an `/A`.
     tgPage ## A page of this file.
     tgFile ## A place in another file.
