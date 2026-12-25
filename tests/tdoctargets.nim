@@ -1,13 +1,13 @@
 ## Before the modules existed, importing them failed. Each line is one guard removed
 ## alone, and the case that failed first.
 ##
-## removed maxTargetBytes (nametree.nim:24): namesLimited
+## removed maxTargetBytes (nametree.nim:25): namesLimited
 ## removed limit counts as null for `peek` (reader.nim:574): objectsUnreadable
-## removed object met by its reference (nametree.nim:51): treeInCircles
-## removed object met through another reference (nametree.nim:58): treeInCircles
-## removed kind of a part (nametree.nim:60): treePartsWrong
-## removed note on half a pair (nametree.nim:68): treePartsWrong
-## removed first of two names (nametree.nim:80): nameTwice
+## removed object met by its reference (nametree.nim:65): treeInCircles
+## removed object met through another reference (nametree.nim:72): treeInCircles
+## removed kind of a part (nametree.nim:74): treePartsWrong
+## removed note on half a pair (nametree.nim:99): treePartsWrong
+## removed first of two names (nametree.nim:133): nameTwice
 ## removed first scheme letter (targets.nim:101): webAddresses
 ## removed characters of a scheme (targets.nim:102): webAddresses
 ## removed base with a scheme (targets.nim:407): webAddresses

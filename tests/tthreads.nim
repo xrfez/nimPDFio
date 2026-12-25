@@ -83,6 +83,7 @@ proc readsPages(r: var PdfReader) {.anyThread.} =
   discard pages.pageCount + pages.find(PdfRef())
   discard r.page(pages, 0)
   discard r.bookmarks(pages)
+  discard r.pageLabels(pages)
 
 proc readsMap(r: var PdfReader, page: PdfPage) {.anyThread.} =
   discard r.mapPositions(page)

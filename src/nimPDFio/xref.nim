@@ -138,6 +138,13 @@ type
       "the list of bookmarks leads back to an object already used, and ends there"
     nkBookmarkDepth =
       "what stands below the bookmark is nested too deep and is left out"
+    nkPageLabelList = "the list of page labels holds something that cannot be used"
+    nkPageLabelRepeated =
+      "the list of page labels holds an object or a page more than once"
+    nkPageLabelEntry =
+      "the prefix, style or start of a range of page labels is not wholly usable"
+    nkPageLabelLong =
+      "a page label is longer than allowed, so the page has its plain number"
 
   PdfNote* = object ## One fault that was worked around.
     what*: PdfNoteKind

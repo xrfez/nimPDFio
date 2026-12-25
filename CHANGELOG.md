@@ -13,6 +13,13 @@
 - `breakable` marks where a web address, a file path or an e-mail address may wrap in a
   report, without a sign more in what is printed or copied.
 
+### Reading
+
+- `r.pageLabels(pages)` returns the number that a viewer shows for each page, such as "iv" or
+  "A-3". A file without labels of its own gives "1", "2", "3", and `fromFile` is false. See
+  [the guide](docs/guide/pages.md#the-labels-of-the-pages).
+- `PdfLimits.maxPageLabelBytes` bounds one label, by default to 1,024 bytes.
+
 ### Drawing a page
 
 - The list of `drawList` has the transparency groups of a page: the parts of one stand

@@ -56,6 +56,86 @@ to the media box. "Above" is the way the walk came down. `/Parent` is not consul
 A file can have up to `maxPages` pages and `maxPageTreeDepth` levels of nodes. Beyond
 that `readPages` raises `PdfLimitError`. An index without a page raises `PdfError`.
 
+## The labels of the pages
+
+A viewer often shows "iv" or "A-3" as the number of a page, as the file asks. `pageLabels`
+returns these texts, one for each page:
+
+```nim fragment
+import nimPDFio
+
+var r = openPdf(readFile("report.pdf"))
+let labels = r.pageLabels(r.readPages)
+echo "The first page is called ", labels.texts[0]
+```
+
+The example makes a file with two pages of preface, two of text and an appendix in memory,
+and touches no file. Its last lines read the labels:
+
+```nim
+import nimPDFio
+
+func dict(entries: varargs[(string, PdfObject)]): PdfObject =
+  toPdf(initPdfDict(@entries))
+
+func name(text: string): PdfObject =
+  toPdf(PdfName(text))
+
+var w = initPdfWriter()
+let tree = w.reserve()
+var pages: seq[PdfObject]
+for _ in 1 .. 5:
+  pages.add toPdf(w.add(dict({"Type": name("Page"), "Parent": toPdf(tree)})))
+w.put(
+  tree, dict({"Type": name("Pages"), "Kids": toPdf(pages), "Count": toPdf(5)})
+)
+# Each range starts at a page, counted from 0, and goes on up to the next one.
+let ranges = toPdf(
+  @[
+    toPdf(0), dict({"S": name("r")}),
+    toPdf(2), dict({"S": name("D")}),
+    toPdf(4), dict({"S": name("D"), "P": toPdf("A-"), "St": toPdf(3)}),
+  ]
+)
+let labelTree = dict({"Nums": ranges})
+w.finish(
+  w.add(
+    dict({"Type": name("Catalog"), "Pages": toPdf(tree), "PageLabels": labelTree})
+  )
+)
+
+var r = openPdf(w.take())
+let labels = r.pageLabels(r.readPages)
+for i, text in labels.texts:
+  echo "page ", i + 1, " is called ", text
+```
+
+It prints:
+
+```text
+page 1 is called i
+page 2 is called ii
+page 3 is called 1
+page 4 is called 2
+page 5 is called A-3
+```
+
+`fromFile` is false when the file does not say how to label any page. The texts are the plain
+numbers "1", "2", "3" and so on then. A label is for people: two pages can have the same one,
+and it can be empty. `page` takes the index of a page, not its label.
+
+| In the file | The labels |
+|---|---|
+| Style `D`; `R` or `r`; `A` or `a` | 1, 2, 3; Roman numbers; A to Z, then AA to ZZ, AAA to ZZZ |
+| No style | The prefix alone |
+| Roman 4,000 and more | An M for each thousand: MMMM |
+| A start below 1 | The prefix alone, up to the page with the number 1 |
+| Pages before the first range | 1, 2, 3 |
+| Two ranges that start at one page | The later one counts, with a note |
+
+A label takes up to `maxPageLabelBytes`, 1,024 by default. `pageLabels` raises `PdfLimitError`
+when all labels, with what was looked up for them, take more than `maxTargetBytes`.
+
 ## The catalog
 
 The catalog is the dictionary from which the pages, bookmarks and layers of a file
@@ -107,3 +187,7 @@ that kind there.
 | `nkMediaBoxMissing` | The page gets Letter size, 612 by 792 units. |
 | `nkRotateWrong`, `nkUserUnitWrong`, `nkResourcesWrong` | The value counts as absent, so that of the node above or the default is used. |
 | `nkContentsWrong` | What is no stream is left out of `contents`. |
+| `nkPageLabelList` | `/PageLabels` that is no dictionary gives no labels. In its tree, what is no node, no range or no index of a page is left out. |
+| `nkPageLabelRepeated` | A part of the tree of labels is used only the first time. Of two ranges that start at one page the later one counts. |
+| `nkPageLabelEntry` | An unusable prefix or style of a range counts as absent, and an unusable start as 1. Unreadable bytes of a prefix became U+FFFD. |
+| `nkPageLabelLong` | A label is longer than `maxPageLabelBytes`. The page has its plain number, counted from 1, instead. |
