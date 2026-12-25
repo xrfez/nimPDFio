@@ -9,6 +9,8 @@
 ## in the common list, fails nestedDictionaries. Room for eight entries in every dictionary fails
 ## smallDictionariesTakeLittle.
 ## Parsing a value inside the pair that already holds its key leaks the key on an error.
+##
+## Seen to fail, for how work grows, with a look through the earlier keys at every 32nd one: manyDictionaryKeys.
 
 import std/[assertions, strutils, times]
 import nimPDFio/[limits, objects, parser, serialize]
@@ -239,12 +241,13 @@ block manyDictionaryKeys:
   let ordinary = parse(numberedKeys(5_000)).dictVal
   doAssert ordinary.len == 5_000 and ordinary["K5000"] == toPdf(5_000)
 
-  # Inserting these keys one at a time would take over a billion comparisons.
-  let many = numberedKeys(50_000)
+  # Inserting these keys one at a time would take over a hundred billion comparisons. On
+  # the clock, as the comparing of keys is the hot loop, with ten times the room.
+  let many = numberedKeys(500_000)
   let started = cpuTime()
-  doAssert parse(many).dictVal.len == 50_000
+  doAssert parse(many).dictVal.len == 500_000
   let elapsed = cpuTime() - started
-  doAssert elapsed < 5.0, "50,000 keys took " & $elapsed & " CPU seconds"
+  doAssert elapsed < 50.0, "500,000 keys took " & $elapsed & " CPU seconds"
 
   let input = numberedKeys(1_000_001)
   limitIs(input, PdfLimits(), "maxDictEntries")

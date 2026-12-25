@@ -30,8 +30,10 @@
 ## A page with /Type /Page, real /Kids and /Contents dropped those kids and added no note.
 ## Negative numbers made up for things without one: pagesUnderTrailerCatalog failed with
 ## the notes -2 and -3.
+##
+## Seen to fail, for how work grows, with a copy of the open node at each kid: largeObjectListedOften.
 
-import std/[assertions, importutils, sequtils, strutils, tables, times]
+import std/[assertions, importutils, sequtils, strutils, tables]
 import nimPDFio/[document, limits, objects, reader]
 import nimPDFio/doc/[catalog, pages]
 import ./fuzz/fdocpages
@@ -370,24 +372,38 @@ block nodesThatMultiply:
   var r = openPdf(tree(objects))
   doAssert r.readPages.pageCount == 0
 
-block largeObjectListedOften:
-  # Each object is looked at once, and no list is copied for each of its entries. Doing
-  # either takes over 20 seconds, and this takes a tenth of one.
+template allocations(body: untyped): int =
+  ## How many allocations `body` takes.
+  block:
+    privateAccess(AllocStats)
+    let before = getAllocStats()
+    body
+    (getAllocStats() - before).allocCount
+
+proc listedOften(count: int): int =
+  ## The allocations of reading a tree that names one page `count` times, with a list and
+  ## dictionaries that grow along. A string beside each kid makes a copy of the kids
+  ## cost an allocation for each, where one of references alone would cost one in all.
   var entries = ""
-  for i in 0 ..< 20_000:
+  for i in 0 ..< 2 * count div 3:
     entries.add "/K" & $i & " 0"
-  let start = cpuTime()
-  var r = openPdf(
-    tree(
-      "<</Type/Pages/Kids[" & repeat("3 0 R ", 30_000) & "]>>",
-      "<<" & Sized & "/Contents[" & repeat("4 0 R ", 10_000) & "]" & entries & ">>",
-      "<</Length 1" & entries & ">>stream\nx\nendstream",
-    )
+  let pdf = tree(
+    "<</Type/Pages/Kids[" & repeat("3 0 R (x) ", count) & "]>>",
+    "<<" & Sized & "/Contents[" & repeat("4 0 R ", count div 3) & "]" & entries & ">>",
+    "<</Length 1" & entries & ">>stream\nx\nendstream",
   )
-  let pages = r.readPages
-  doAssert pages.pageCount == 30_000
-  doAssert r.page(pages, 29_999).contents.len == 10_000
-  doAssert cpuTime() - start < 10
+  result = allocations:
+    var r = openPdf(pdf)
+    let pages = r.readPages
+    doAssert pages.pageCount == count
+    doAssert r.page(pages, count - 1).contents.len == count div 3
+
+block largeObjectListedOften:
+  # Each object is looked at once, and no list is copied for each of its entries. So
+  # eight times the file takes at most eight times the allocations, not 64 times.
+  let (few, many) = (listedOften(1_000), listedOften(8_000))
+  echo "listed often: ", few, " and ", many, " allocations"
+  doAssert many <= 8 * few + 200
 
 block unusableKids:
   let page = "<<" & Sized & ">>"

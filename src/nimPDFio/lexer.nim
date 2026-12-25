@@ -42,6 +42,10 @@ const
   NumberStart = Digits + {'+', '-', '.'}
   LineEnds = {'\r', '\n'}
 
+when defined(pdfCountScans):
+  var scannedBytes* = 0
+    ## Bytes read by `nextToken` and searched by `findStreamEnd`, for tests.
+
 func classify(): array[char, CharClass] =
   result = default(array[char, CharClass])
   for c in White + Delimiters:
@@ -331,6 +335,9 @@ proc nextToken*(data: openArray[byte], pos: var int, limits = PdfLimits()): PdfT
       else:
         result.kind = tkKeyword
         result.text = copyWord(data, result.offset, cursor)
+  when defined(pdfCountScans):
+    {.cast(noSideEffect).}: # A count for tests changes nothing that a caller sees.
+      scannedBytes += cursor - pos
   pos = cursor
 
 proc readStringBytes*(

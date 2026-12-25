@@ -40,8 +40,10 @@
 ## Following references by `lookUp` as well parsed one object for every bookmark that led
 ## to it: oneObjectBehindManyReferences. A walk that calls itself for each level ended in
 ## deepListOnASmallStack.
+##
+## Seen to fail, for how work grows, with loading every bookmark met again at every 64th one: longList.
 
-import std/[assertions, importutils, options, os, osproc, streams, strutils, times]
+import std/[assertions, importutils, options, os, osproc, streams, strutils]
 import nimPDFio/[limits, objects, reader]
 import nimPDFio/doc/[bookmarks, pages, targets]
 import nimPDFio/paint/color
@@ -361,24 +363,31 @@ block deepListOnASmallStack:
   joinThread(thread)
   doAssert count == Levels + 3
 
-block longList:
-  # Every bookmark has all the entries that a program writes.
-  const Count = 50_000
-  var items = newSeqOfCap[string](Count)
-  for i in 0 ..< Count:
+func longListFile(count: int): string =
+  ## A list whose every bookmark has all the entries that a program writes.
+  var items = newSeqOfCap[string](count)
+  for i in 0 ..< count:
     var entries =
       "/Parent 6 0 R/Count 0/Dest[" & $(i mod 3 + 3) & " 0 R/XYZ null 700 null]"
     if i > 0:
       entries.add "/Prev " & $(i + 6) & " 0 R"
-    if i < Count - 1:
+    if i < count - 1:
       entries.add "/Next " & $(i + 8) & " 0 R"
     items.add item("Sheet " & $i, entries)
-  let pdf = listed(items)
-  let started = cpuTime()
+  result = listed(items)
+
+block longList:
+  const Count = 50_000
+  # Eight times the bookmarks take at most eight times the allocations. Reading the list
+  # again for each bookmark would take some 64 times.
+  let few = allocations(longListFile(Count div 8))
+  let many = allocations(longListFile(Count))
+  doAssert many <= 8 * few + 100,
+    "the list was read more than once: " & $few & ", then " & $many
+  let pdf = longListFile(Count)
   # A twentieth of a million fits into a twentieth of the default.
   let (list, notes) =
     read(pdf, PdfLimits(maxTargetBytes: PdfLimits().maxTargetBytes div 20))
-  doAssert cpuTime() - started < 30, "the list was read more than once"
   doAssert list.len == Count and notes.len == 0
   for i in 0 ..< Count:
     doAssert list[i].title == "Sheet " & $i and list[i].target.page == some(i mod 3)
