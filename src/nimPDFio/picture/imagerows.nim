@@ -231,16 +231,13 @@ func setMeans(means: var openArray[uint16], sums: openArray[uint32]) =
 
 {.push boundChecks: off, overflowChecks: off, rangeChecks: off.}
 
-func sumsUnder(
-    means: openArray[uint16], spans: Spans, first, x: int, channels: static int
-): array[channels, uint64] {.inline.} =
-  ## Sums the cells under pixel `x` of a row, the first of `means` being cell `first`.
-  result = default(array[channels, uint64])
+template addUnder(sums, means, spans, first, x: untyped, channels: static int) =
+  ## Adds to `sums` the cells under pixel `x` of a row, the first of `means` being cell `first`.
   var at = (spans.cells[x] - first) * channels
   for i in spans.starts[x] ..< spans.starts[x + 1]:
     let weight = spans.weights[i].uint64
     for channel in 0 ..< channels:
-      result[channel] += means[at + channel].uint64 * weight
+      sums[channel] += means[at + channel].uint64 * weight
     at += channels
 
 func setLine(
@@ -253,7 +250,8 @@ func setLine(
   ## Sets a row of pixels to the means of the cells under them.
   doAssert line.len == 4 * spans.cells.len
   for x in 0 ..< spans.cells.len:
-    let sums = means.sumsUnder(spans, first, x, channels)
+    var sums: array[channels, uint64]
+    sums.addUnder(means, spans, first, x, channels)
     for channel in 0 .. 2:
       line[4 * x + channel] =
         byte((sums[min(channel, channels - 1)] + HalfSum) shr SumBits)
@@ -271,9 +269,12 @@ func setLineThrough(
   ## premultiplied, others are here, and rounded once.
   doAssert line.len == 4 * spans.cells.len and alphaSpans.cells.len == spans.cells.len
   for x in 0 ..< spans.cells.len:
-    let
-      sums = means.sumsUnder(spans, first, x, channels)
-      opacity = alphaMeans.sumsUnder(alphaSpans, alphaFirst, x, 1)[0]
+    var
+      sums: array[channels, uint64]
+      opacities: array[1, uint64]
+    sums.addUnder(means, spans, first, x, channels)
+    opacities.addUnder(alphaMeans, alphaSpans, alphaFirst, x, 1)
+    let opacity = opacities[0]
     for channel in 0 .. 2:
       let sum = sums[min(channel, channels - 1)]
       line[4 * x + channel] =
