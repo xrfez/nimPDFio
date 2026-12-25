@@ -2,8 +2,9 @@
 ## Before the module existed, this file did not compile.
 ##
 ## Guards of standin.nim, each removed alone, under the block that failed first without it.
-## In `initStandIn`: refusedPrograms: a collection. refusedOutlines: an empty glyf, an empty
-## loca. cutPrograms: `tableRange` for glyf and for loca, with `presentPart` in its place.
+## In `initStandIn`: refusedPrograms: an empty file, a collection. refusedOutlines: an empty
+## glyf, an empty loca. cutPrograms: `tableRange` for a table that is cut off whole, and
+## `presentPart` for glyf and for loca, with `tableRange` in its place.
 ## refusedCharacters: `hasUnicode`, and the question for a character that finds a format not
 ## read here.
 ## In `meantCharacter`: noSingleCharacter: the empty text, and the text written out again.
@@ -171,7 +172,8 @@ block askedOften:
     doAssert sans.outline("l", 500) == first
 
 block refusedPrograms:
-  refused(PdfSyntaxError, "font table ends early", "")
+  refused(PdfSyntaxError, "an empty font file", "")
+  refused(PdfSyntaxError, "font table ends early", "\0")
   refused(PdfSyntaxError, "not a TrueType or OpenType font", "%!PS-AdobeFont-1.0")
   refused(PdfUnsupportedError, "wOF2", "wOF2" & sansFile)
   for fonts in [@[@[chars] & sansTables()], @[@[chars] & sansTables(), sansTables()]]:
@@ -211,11 +213,21 @@ block cutPrograms:
     for table in rest:
       if table.tag == last:
         tables.add table
-    let file = fontFile(tables)
-    let whole = parseSfnt(file, 0xFFFF).tableRange(last).b + 1
-    for size in 0 ..< whole:
+    let
+      file = fontFile(tables)
+      place = parseSfnt(file, 0xFFFF).tableRange(last)
+    # Before the first byte of the outlines nothing useful is left.
+    for size in 0 .. place.a:
       refused(PdfSyntaxError, " at byte ", file[0 ..< size])
-    discard initStandIn(file[0 ..< whole])
+    for size in place.a + 1 .. place.b:
+      # "l" is the last glyph. Of a letter that the cut leaves whole nothing changes.
+      let face = initStandIn(file[0 ..< size])
+      doAssert face.outline("l", 1000).get.incomplete, last & " " & $size
+      let first = face.outline("A", 600).get
+      doAssert first.incomplete or first == own(1), last & " " & $size
+    let nearlyWhole = initStandIn(file[0 ..< place.b])
+    doAssert nearlyWhole.outline("A", 600) == some(own(1)), last
+    doAssert initStandIn(file[0 .. place.b]).outline("l", 1000) == some(own(Slanted))
 
 block changedPrograms:
   for seed in standInSeeds():

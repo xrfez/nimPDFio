@@ -6,7 +6,7 @@
 ## wider than that is narrowed to it, and any other keeps its shape.
 
 import std/[options, strutils, unicode]
-import ../geometry
+import ../[geometry, limits]
 import ../fonts/[glyf, sfnt, sfntcmap]
 from ./fontprogram import hasUnicode
 
@@ -36,13 +36,19 @@ proc initStandIn*(program: sink string, styles: set[FaceStyle] = {}): StandIn =
   ## Raises `PdfUnsupportedError` for a font collection, a WOFF file, a font without TrueType
   ## outlines, as OpenType fonts with CFF outlines are, and one without a Unicode table that
   ## can be read.
-  ## Raises `PdfSyntaxError` for bytes that are no font, a font that is cut off before the end
-  ## of its outlines, and the damage that `parseSfnt` raises for.
+  ## Raises `PdfSyntaxError` for an empty file, bytes that are no font, and the damage that
+  ## `parseSfnt` raises for. A file that ends within its outlines is read: the letters that
+  ## it cuts are `incomplete`, or have an empty path.
+  if program.len == 0:
+    raise syntaxError(0, "an empty font file")
   if program.startsWith("ttcf"):
     raise unsupported("a font collection as a stand-in")
   let font = parseSfnt(program, MaxGlyphs)
-  if font.tableRange("glyf").len == 0 or font.tableRange("loca").len == 0:
-    raise unsupported("a stand-in font without TrueType outlines")
+  for tag in ["glyf", "loca"]:
+    if font.presentPart(tag).table.len == 0:
+      # Raises when the file has the table, but ends before its first byte.
+      discard font.tableRange(tag)
+      raise unsupported("a stand-in font without TrueType outlines")
   if not font.hasUnicode:
     raise unsupported("a stand-in font without a readable Unicode table")
   # Raises when the table is in a format not read here, whatever the character.
