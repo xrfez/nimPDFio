@@ -25,8 +25,8 @@ const
     ## its points. `SlackShare` of the largest coordinate comes on top.
   SlackShare = 1e-12
   Huge* = 1e99
-    ## Past this `distant` moves a point, and a stretch is laid whole, as is one under a
-    ## clip with a corner so far out.
+    ## Past this `distant` moves a point, and a stretch is laid whole. A clip with a
+    ## corner so far out is worked without its corners.
 
 func depth*(p: Vec, side: HalfPlane): float64 {.inline.} =
   ## How far inside a side of the clip a point lies, in pixels. Negative outside.
@@ -49,8 +49,8 @@ func clearOf(around: Curve, side: HalfPlane, slack: float64): int =
 func lie*(w: Window, q: Curve, sides: array[4, HalfPlane], sided, cornered: bool): Lie =
   ## Tell whether a stretch of a curve, given by its control points without `place`, can
   ## be left out, taken as one edge, or has to be looked at more closely. Under a clip at
-  ## an angle, `sided`, `sides` are its sides; `cornered` says that their corners can be
-  ## worked with.
+  ## an angle, `sided`, `sides` are its sides, opposite ones next to each other, with some
+  ## area between them; `cornered` says that their corners can be worked with.
   # Where the steps of a curve lie once they are laid. They stay within its control
   # points, to `slack`, and whatever `edge` does to all of them alike it does to
   # `around`, which so goes on holding them. Where it could treat two of them
@@ -92,19 +92,25 @@ func lie*(w: Window, q: Curve, sides: array[4, HalfPlane], sided, cornered: bool
     around = [lo, Vec(x: hi.x, y: lo.y), hi, Vec(x: lo.x, y: hi.y)]
   if sided:
     # `cut` moves what lies outside a side of the clip onto it, side after side.
+    var settled = -1 # The side opposite the one that the points were moved onto.
     for i, side in sides:
-      let clear = around.clearOf(side, slack)
-      sound = sound and clear != 0
-      if clear < 0:
-        for p in around.mitems:
-          p = p - side.normal * p.depth(side)
-        measure()
-        if i < 2 and cornered:
-          for later in 2 .. 3:
-            let beyond = around.clearOf(sides[later], slack)
-            if sound and beyond < 0:
-              return lUnseen # `onto` makes one vertex of them all.
-            sound = sound and beyond > 0
+      # Points on a side all lie the clip's width inside the opposite one, however thin
+      # the clip is. Where rounding puts one outside, `cut` moves it by no more than
+      # that, which `slack` has room for.
+      if i != settled:
+        let clear = around.clearOf(side, slack)
+        sound = sound and clear != 0
+        if clear < 0:
+          for p in around.mitems:
+            p = p - side.normal * p.depth(side)
+          measure()
+          settled = i xor 1
+          if i < 2 and cornered:
+            for later in 2 .. 3:
+              let beyond = around.clearOf(sides[later], slack)
+              if sound and beyond < 0:
+                return lUnseen # `onto` makes one vertex of them all.
+              sound = sound and beyond > 0
   if sound:
     # `line` holds what it is given to the square, wherever the frame lies.
     lo = lo.held(Far)

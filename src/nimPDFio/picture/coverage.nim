@@ -31,7 +31,8 @@ type
     # The rest describes the item's own frame of whole pixels inside the picture.
     frame: PixelBox ## Its place in the picture.
     origin: Spot ## `page` as seen from the frame.
-    right, bottom: int64 ## The far corner, as seen from the frame.
+    right, bottom: int64
+      ## The far corner, as seen from the frame. Zero under a clip without area.
     sided: bool ## Whether the item is also cut to `sides`.
     sides: array[4, HalfPlane]
     cornered: bool ## Whether `corners` can be worked with.
@@ -54,6 +55,7 @@ type
 const
   Few = 16 ## A stretch of so few steps is laid without a look at where it lies.
   BatchSize = 32 ## Vertices held before laying the edges of lines and short curves.
+
 func width*(b: PixelBox): int {.inline.} =
   ## Count the columns.
   b.right - b.left
@@ -245,9 +247,9 @@ func onto(c: Coverage, p: Vec, side: int, depth: float64): Vec {.noinline.} =
   # a corner so becomes one vertex, to the last bit, and the boundaries between such
   # vertices add nothing, however many they are. In sheared views, from 6e7 pixels a
   # point up, going to the corner can change the bytes of a tile.
-  # Not inlined, for the reason `point` is not: a vertex that two boundaries share has to
-  # come out the same to the last bit, which copies in `cut` could break, each fusing
-  # multiplications and additions in its own way.
+  # Not inlined as a precaution: a vertex that two boundaries share has to come out the
+  # same to the last bit, and copies might be compiled differently. No such difference has
+  # been seen.
   result = p - c.sides[side].normal * depth
   if side < 2 and c.cornered:
     for later in 2 .. 3:
@@ -407,18 +409,14 @@ proc stretch(c: var Coverage, w: Window, q: Curve, steps, i0, i1: int) =
       c.stretch(w, q, steps, i0, middle)
       c.stretch(w, q, steps, middle, i1)
 
-proc fill*(
+proc outline(
     c: var Coverage,
     verbs: openArray[PathVerb],
     pts: openArray[Point],
     m: Matrix,
-    place = Vec(),
+    place: Vec,
 ) =
-  ## Add every contour of a path that `m`, without its translation, and then the offset
-  ## `place` put on the picture's pixels. An open contour is closed. Lines and short
-  ## curves are laid in batches of at most 32 vertices. Longer curves are laid directly,
-  ## leaving out stretches that come to lie beyond the top, bottom or right of the frame
-  ## or in one corner of a clip at an angle, and laying one edge for a stretch left of it.
+  # Lay the contours of a path for `fill`.
   var
     vertices {.noinit.}: array[BatchSize, Vec]
     used = 0
@@ -491,6 +489,22 @@ proc fill*(
     of pvClose:
       close()
   close()
+
+proc fill*(
+    c: var Coverage,
+    verbs: openArray[PathVerb],
+    pts: openArray[Point],
+    m: Matrix,
+    place = Vec(),
+) =
+  ## Add every contour of a path that `m`, without its translation, and then the offset
+  ## `place` put on the picture's pixels. An open contour is closed. Lines and short
+  ## curves are laid in batches of at most 32 vertices. Longer curves are laid directly,
+  ## leaving out stretches that come to lie beyond the top, bottom or right of the frame
+  ## or in one corner of a clip at an angle, and laying one edge for a stretch left of it.
+  ## The path is not looked at when the item has no pixels to show in.
+  if c.bottom > 0:
+    c.outline(verbs, pts, m, place)
 
 proc fill*(c: var Coverage, verbs: openArray[PathVerb], pts: openArray[Point]) =
   ## Add every contour of a path in page coordinates.
@@ -580,16 +594,21 @@ proc begin*(c: var Coverage, area: PixelBox) =
 
 proc begin*(c: var Coverage, area: PixelBox, clip: Box) =
   ## Start an item that shows only in the pixels of `area` and inside a rectangle in page
-  ## coordinates that stands at an angle in the picture.
+  ## coordinates that stands at an angle in the picture. One without area shows nothing.
   c.begin(area)
-  c.sided = true
-  c.sides = c.toPixels.clipSides(clip)
-  c.cornered = true
-  for i in 0 .. 1:
-    for k in 0 .. 1:
-      let corner = meeting(c.sides[i], c.sides[2 + k])
-      c.corners[i][k] = corner
-      c.cornered = c.cornered and abs(corner.x) <= Huge and abs(corner.y) <= Huge
+  if clip.x0 < clip.x1 and clip.y0 < clip.y1:
+    c.sided = true
+    c.sides = c.toPixels.clipSides(clip)
+    c.cornered = true
+    for i in 0 .. 1:
+      for k in 0 .. 1:
+        let corner = meeting(c.sides[i], c.sides[2 + k])
+        c.corners[i][k] = corner
+        c.cornered = c.cornered and abs(corner.x) <= Huge and abs(corner.y) <= Huge
+  else:
+    # No boundary finds a pixel. The frame stays, as `lower` counts its mask by it.
+    c.right = 0
+    c.bottom = 0
 
 proc everywhere*(c: var Coverage) =
   ## Add a square around all that can be drawn, for a clip at an angle to cut.
