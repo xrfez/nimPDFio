@@ -281,6 +281,8 @@ proc ruleExamples() =
     "report belongs to the writing side"
   doAssert sideOf("nimPDFio/write/reporttable", Sides) == Writing,
     "reporttable belongs to the writing side"
+  doAssert sideOf("nimPDFio/write/reporttheme", Sides) == Writing,
+    "reporttheme belongs to the writing side"
   doAssert sideOf("nimPDFio/edit/a", Sides) == Edit, "edit/ missing from Sides"
   const sides = [
     ("root", Root),

@@ -3,55 +3,19 @@
 ## out the current paragraph or table row before drawing it.
 
 import std/options
-import ../[content, document, objects, stdfonts]
-import ./[reporttable, textlayout]
+import ../[content, document, objects]
+import ./[reporttable, reporttheme, textlayout]
 
 export
   reporttable.ColumnWidth, reporttable.TableColumn, reporttable.TableStyle,
   reporttable.share, reporttable.column, reporttable.numberColumn
+export
+  reporttheme.ReportTheme, reporttheme.ReportPart, reporttheme.toReportPart,
+  reporttheme.bold, reporttheme.italic
 export textlayout.TextFont, textlayout.TextRun, textlayout.textRun
 export options.Option, options.some, options.none # A caller writes margins with them.
 
 type
-  ReportTheme* = object
-    ## Fonts, colours and dimensions in points. A margin left at `none` is worked out
-    ## from the page's size, for lines of 60 to 90 letters on A4 and Letter. Set one
-    ## with `some(36.0)`; the others are still worked out.
-    bodyFont*: TextFont = TextFont(fromFile: false, standard: sfHelvetica)
-    boldFont*: TextFont = TextFont(fromFile: false, standard: sfHelveticaBold)
-    italicFont*: TextFont = TextFont(fromFile: false, standard: sfHelveticaOblique)
-    headingFont*: TextFont = TextFont(fromFile: false, standard: sfHelveticaBold)
-    bodySize*: float64 = 11
-    headingSizes*: array[1 .. 3, float64] = [23.0, 17, 13]
-    bodyColor*: PdfColor = rgb(0.13, 0.17, 0.21)
-    headingColor*: PdfColor = rgb(0.11, 0.23, 0.32)
-    lineGap*: float64 = 4 ## Minimum room below the baseline.
-    headingAbove*: array[1 .. 3, float64] = [18.0, 14, 8]
-      ## Extra room above a heading of each level, none at the top of a page.
-    headingBelow*: array[1 .. 3, float64] = [10.0, 6, 3]
-      ## Extra room below a heading of each level.
-    paragraphGap*: float64 = 8 ## Extra room after a paragraph.
-    left*, right*: Option[float64]
-      ## `none` leaves a column of 425 points in the middle, with margins of at least 28.
-    top*: Option[float64] ## `none` is a twelfth of the page's height, at least 28.
-    bottom*: Option[float64] ## `none` is 10 more than `top` at `none`, at least 52.
-    table*: TableStyle ## The look of every table.
-
-  PartStyle = enum
-    psPlain
-    psBold
-    psItalic
-    psRun
-
-  ReportPart* = object
-    ## Text of a paragraph or of a table's cell in a theme style or in an explicit
-    ## `TextRun`.
-    case style: PartStyle
-    of psRun:
-      run: TextRun
-    else:
-      text: string
-
   BlockKind = enum
     bkHeading
     bkParagraph
@@ -65,9 +29,6 @@ type
     height: float64 # Of the lines alone.
     above, below: float64 # The theme's gaps; `below` also holds every `space` since.
     role: BlockRole
-
-  Edges = object # Of the text, in points from the left and the bottom of the page.
-    left, right, top, bottom: float64
 
   Placement = object # Where the waiting headings go, given what follows them.
     newPage: bool
@@ -89,34 +50,7 @@ type
     brokeInSpace: bool # The page was started by a `space`, and nothing came since.
     open: bool
 
-const
-  FurthestPoint = 1e12
-  Rounding = 0.0000001 ## Exact fits can be rounded by the sum of line heights.
-
-func toReportPart*(text: sink string): ReportPart =
-  ## Uses the theme's body style.
-  ReportPart(style: psPlain, text: text)
-
-func toReportPart*(run: sink TextRun): ReportPart =
-  ## Uses the run's font, size and optional colour.
-  ReportPart(style: psRun, run: run)
-
-func toReportPart*(part: sink ReportPart): ReportPart {.inline.} =
-  ## Keeps the selected style when a paragraph mixes strings and parts.
-  part
-
-func toReportPart*(number: SomeInteger): ReportPart =
-  ## Writes a whole number in digits, in the theme's body style. There is none for a
-  ## float: how it is rounded is the caller's, as in `formatFloat(x, ffDecimal, 2)`.
-  ReportPart(style: psPlain, text: $number)
-
-func bold*(text: sink string): ReportPart =
-  ## Uses the theme's bold body font.
-  ReportPart(style: psBold, text: text)
-
-func italic*(text: sink string): ReportPart =
-  ## Uses the theme's italic body font.
-  ReportPart(style: psItalic, text: text)
+const Rounding = 0.0000001 ## Exact fits can be rounded by the sum of line heights.
 
 func left*(r: Report): float64 {.inline.} =
   ## The left text edge in points.
@@ -142,32 +76,6 @@ func height(r: Report): float64 {.inline.} =
 func fits(height, available: float64): bool {.inline.} =
   height <= available + Rounding
 
-func spacing(value: float64): bool {.inline.} =
-  value >= 0 and value <= FurthestPoint
-
-func edges(size: PageSize, theme: ReportTheme): Edges =
-  let side = max(28.0, (size.width - 425) / 2)
-  let top = max(28.0, size.height / 12)
-  Edges(
-    left: theme.left.get(side),
-    right: size.width - theme.right.get(side),
-    top: size.height - theme.top.get(top),
-    bottom: theme.bottom.get(max(52.0, top + 10)),
-  )
-
-proc requireMargins(theme: ReportTheme) =
-  for (name, margin) in [
-    ("left", theme.left),
-    ("right", theme.right),
-    ("top", theme.top),
-    ("bottom", theme.bottom),
-  ]:
-    if not spacing(margin.get(0)):
-      raise newException(
-        PdfValueError,
-        "report margin " & name & " outside 0..1e12 points: " & $margin.get,
-      )
-
 proc initReport*(
     size: PageSize,
     title = "",
@@ -183,22 +91,8 @@ proc initReport*(
       raise newException(
         PdfValueError, "report page " & name & " outside 0.000001..1e12 points"
       )
-  requireMargins(theme)
+  theme.check(size)
   result = Report(size: size, theme: theme, edges: edges(size, theme), open: true)
-  if not (result.width > 0 and result.height > 0):
-    raise newException(
-      PdfValueError,
-      "report margins leave no room for text on the page: width " & $result.width &
-        ", height " & $result.height & " points",
-    )
-  var gapsFit = spacing(theme.paragraphGap)
-  for level in 1 .. 3:
-    gapsFit =
-      gapsFit and spacing(theme.headingAbove[level]) and
-      spacing(theme.headingBelow[level])
-  if not gapsFit:
-    raise newException(PdfValueError, "report block spacing outside 0..1e12 points")
-  theme.table.check()
   let body =
     TextRun(font: theme.bodyFont, size: theme.bodySize, color: some(theme.bodyColor))
   let line = wrapped([body], result.width, theme.lineGap)[0]
@@ -478,16 +372,6 @@ proc heading*(r: var Report, text: sink string, level: range[1 .. 3] = 1) =
     )
     inc r.blocks
 
-func resolve(theme: ReportTheme, part: ReportPart): TextRun =
-  let color = some(theme.bodyColor)
-  case part.style
-  of psRun:
-    result = part.run
-    result.color = some(result.color.get(theme.bodyColor))
-  of psPlain, psBold, psItalic:
-    let font = [theme.bodyFont, theme.boldFont, theme.italicFont][part.style.ord]
-    result = TextRun(text: part.text, font: font, size: theme.bodySize, color: color)
-
 func pageCuts(lines: openArray[TextLine], capacity: float64, minimum: int): seq[int] =
   ## For each line, the furthest legal cut on a fresh page. Zero means that the
   ## suffix cannot be paginated. Working backwards lets a cut account for tall
@@ -714,10 +598,7 @@ proc totalRow(r: Report, cells: openArray[ReportPart]): TableRow =
   ## Wraps the cells of a total, the plain ones in the font of the head.
   var runs = newSeqOfCap[TextRun](cells.len)
   for cell in cells:
-    var run = r.theme.resolve(cell)
-    if cell.style == psPlain:
-      run.font = r.theme.table.headFont
-    runs.add run
+    runs.add r.theme.resolve(cell, plainFont = r.theme.table.headFont)
   r.table.get.wrappedTotal(runs)
 
 proc endTable*(r: var Report, cells: varargs[ReportPart, toReportPart]) =
