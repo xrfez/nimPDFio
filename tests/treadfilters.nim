@@ -11,6 +11,7 @@
 
 import std/[assertions, options, strutils]
 import nimPDFio/[filters, limits, objects, reader]
+from nimPDFio/read/unpack import imageFilterOf
 from nimDeflate/deflate as zlib import nil
 import ./fuzz/[fcodec, ffilters]
 

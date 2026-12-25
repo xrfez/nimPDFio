@@ -95,7 +95,7 @@ block aliases:
   check("/S0", "/S0/S1/S1/DeviceRGB", "rgb, adjusted")
   check("/S0", "/S0/S1/S1/S2/S2[/DeviceCMYK]", "cmyk, adjusted")
   check("/S0", "/S0 8 0 R/S1 9 0 R", "gray, adjusted", ["/S1", "/DeviceGray"])
-  check("/S0", "/S0/S1/S1[/Indexed 5]", "unsupported Indexed")
+  check("/S0", "/S0/S1/S1[/Pattern 5]", "unsupported Pattern")
 
 block shortNames:
   for (name, expected) in {"/G": "gray", "/RGB": "rgb", "/CMYK": "cmyk"}:
@@ -105,11 +105,10 @@ block shortNames:
     # As a resource, the name is one like any other.
     check(name, name & "/DeviceRGB", "rgb")
     check(name, name & "[/DeviceCMYK]", "cmyk")
-    check(name, name & "[/Indexed 5]", "unsupported Indexed")
+    check(name, name & "[/Pattern 5]", "unsupported Pattern")
 
 block kindsNotRead:
-  for kind in ["Indexed", "Pattern"]:
-    checkEachWay("[/" & kind & " 5]", "unsupported " & kind)
+  checkEachWay("[/Pattern 5]", "unsupported Pattern")
   # Only a pattern needs nothing but its name, which no resource can take.
   checkEachWay("/Pattern", "unsupported Pattern")
   check("/Pattern", "/Pattern/DeviceRGB", "unsupported Pattern")

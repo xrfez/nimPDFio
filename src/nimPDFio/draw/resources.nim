@@ -1,9 +1,10 @@
 ## Looks up the names that a page's content uses. Each name is looked up once, and
 ## that of a colour space again with another reader or after a correction of its table.
 
-import std/[options, tables]
+import std/[math, options, tables]
 import ../[limits, objects, reader]
 import ../paint/spacecache
+from ../filters import decoded
 import ../text/font
 from ../text/fontparts import name
 from ./list import DrawImage, VisId
@@ -139,6 +140,31 @@ proc takeColour*(budget: ValueBudget, r: PdfReader, bytes: Natural) =
   if budget.colourBytes > r.limits.maxColourBytes:
     raise limitError("maxColourBytes")
 
+func colourBytes*(budget: ValueBudget): int {.inline.} =
+  ## What the colour spaces of the page have taken of `maxColourBytes` so far.
+  budget.colourBytes
+
+proc unpackedColour*(budget: ValueBudget, r: var PdfReader, id: PdfRef): seq[byte] =
+  ## Unpacks a stream that a colour space needs: the table of a palette, the samples of a
+  ## function. It counts towards `maxColourBytes` with its packed or its unpacked bytes,
+  ## whichever is more, each time: many spaces can name one stream.
+  ##
+  ## Raises like `decoded`. Raises `PdfLimitError` past `maxColourBytes`, and then before
+  ## anything is unpacked. A stream refused at `maxDecodedStreamBytes` had unpacked to that
+  ## much, which counts as well: a page that asks for it again and again ends here.
+  let packed = r.streamPlace(id).len
+  # Asked first: past the limit a page unpacks nothing more.
+  budget.takeColour(r, packed)
+  try:
+    result = r.decoded(id)
+  except PdfLimitError as error:
+    if error.limit == "maxDecodedStreamBytes":
+      # Counted without a word of its own: the caller is told of the stream's limit.
+      let refused = max(0, r.limits.maxDecodedStreamBytes - packed)
+      budget.colourBytes += min(refused, high(int) - budget.colourBytes)
+    raise
+  budget.takeColour(r, max(0, result.len - packed))
+
 func budget*(res: Resources): ValueBudget {.inline.} =
   ## What counts the values read for the page of these resources.
   res.budget
@@ -222,6 +248,15 @@ func number*(value: PdfObject): Option[float64] =
     some(value.realVal)
   else:
     none(float64)
+
+func whole*(value: PdfObject): Option[int] =
+  ## The number, when it is a whole one of 32 bits.
+  result = none(int)
+  let number = value.number
+  if number.isSome:
+    let written = number.get
+    if written == written.trunc and abs(written) <= float64(high(int32)):
+      result = some(int(written))
 
 proc readDash(
     res: var Resources, r: var PdfReader, value: PdfObject, change: var StateChange

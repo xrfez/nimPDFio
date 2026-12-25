@@ -1295,16 +1295,6 @@ Raises: PdfValueError.
 
 ## nimPDFio/filters
 
-### `imageFilterOf`
-
-```text
-proc imageFilterOf(r: var PdfReader; dict: PdfDict): Option[FilterKind]
-```
-
-The image filter that `decodedForImage` leaves on the data of a stream with the dictionary `dict`, or none when it undoes all filters. Reads the names of the filters and no data, and raises `PdfUnsupportedError` and `PdfLimitError` for them as `decodedForImage` does. A stream with no bytes has none, whatever this says.
-
-Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError.
-
 ### `decodedForImage`
 
 ```text

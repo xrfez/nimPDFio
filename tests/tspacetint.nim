@@ -9,8 +9,9 @@
 ## `eachWay`. The word on cubic interpolation: `functionStreams`, on padded or cut numbers:
 ## `counts`. The count of entries and the kind of the name: `entries`. The ink None, only
 ## where it is chosen itself, and `paints`: `inks`. Of `maxColourBytes`: the check, the bytes
-## of a stream as stored, and what is kept: `limitFromBothSides`; those unpacked:
-## `packedOrUnpacked`; that it is not kept as the outcome of a space: `limitOfOnePage`.
+## of a stream as stored, and what is kept: `limitFromBothSides`; those unpacked, and the
+## limit of a stream that was refused at it: `packedOrUnpacked`; that it is not kept as the
+## outcome of a space: `limitOfOnePage`.
 
 import std/[assertions, importutils, random, sequtils, strutils]
 import nimPDFio/[limits, objects, parser, reader]
@@ -402,6 +403,16 @@ block packedOrUnpacked:
   doAssert chosen("", [spot("/DeviceGray", "1 0 R")], [blank], 100) == 100
   limited("maxColourBytes"):
     discard chosen("", [spot("/DeviceGray", "1 0 R")], [blank], 99)
+  # Samples refused at the limit of one stream had unpacked to that much, which counts.
+  let
+    refused = streamOf(Shade & "/Filter/RunLengthDecode", "\x81a".repeat(16) & "\x80")
+    budget = ValueBudget()
+  var
+    r = openPdf(fileOf([refused]), PdfLimits(maxDecodedStreamBytes: 1000))
+    res = resources("", budget)
+  limited("maxDecodedStreamBytes"):
+    discard res.readSpace(r, parsed(spot("/DeviceGray", "1 0 R")))
+  doAssert budget.colourBytes == 1000, $budget.colourBytes
 
 block sharedByThousand:
   # A thousand spot colours over one function of 100,000 bytes. Forms share the limit.

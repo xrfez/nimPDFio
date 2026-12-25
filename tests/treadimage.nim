@@ -8,8 +8,10 @@
 ## missing ones: `rowsOfData`; of damage: `jpegsCutAndDamaged`; a size below 1: `sizes`; the
 ## range of the bits, whole numbers of 32 bits, the word on bits: `bits`; the missing colour
 ## space, the ink None, the word on tints: `noColourToGoBy`; the word on a space:
-## `coloursBitsAndHalvings`; an entry and a word on `/Decode`: `decodes`; the four entries, the
-## table and each word on a palette, its bytes: `palettes`; a stencil, the size, the components
+## `coloursBitsAndHalvings`; an entry and a word on `/Decode`: `decodes`; the word on a
+## palette, which `readSpace` reads: `palettes`; what the colour space of an image took,
+## counted for the page, and apart from the image's data: `paletteOfManyImages`; counted
+## when the space is refused, at either limit: `paletteRefused`; a stencil, the size, the components
 ## and the missing space of a JPEG: `jpegs`; the limits on samples, cells and rows, four inks
 ## in a row, the count of a JPEG: `limitsOfOneImage`; the count of unpacked data:
 ## `countedOnce`, as for the check before unpacking ("unpacked past the limit"), counting
@@ -234,6 +236,18 @@ block palettes:
     let image = read("/BitsPerComponent 8/ColorSpace" & spec, "\x02\x01", 2, 1)
     doAssert image.colour.bytes == @[byte 30, 30, 30, 20, 20, 20], spec
     doAssert image.faults == {ifColourSpace}, spec
+  # Bytes past the last colour are of no interest.
+  let longer =
+    read("/BitsPerComponent 8/ColorSpace[/Indexed/G 1<0A141E>]", "\x00\x01", 2, 1)
+  doAssert longer.colour.bytes == @[byte 10, 10, 10, 20, 20, 20]
+  for (spec, words) in {
+    "[/Indexed/DeviceGray 2<>]": "without a colour",
+    "[/Indexed/DeviceGray 2 7]": "without a table",
+    "[/Indexed[/Indexed/DeviceGray 0<00>]0<00>]": "has /Indexed as its base",
+    "[/Indexed/Pattern 0<00>]": "has /Pattern as its base",
+  }:
+    leftOut PdfSyntaxError, words:
+      read("/BitsPerComponent 8/ColorSpace" & spec, "\x00", 1, 1)
   leftOut PdfSyntaxError, "fewer than four entries":
     read("/BitsPerComponent 8/ColorSpace[/Indexed/DeviceGray 2]", "\x00", 1, 1)
   leftOut PdfSyntaxError, "without a table":
@@ -344,8 +358,8 @@ block noColourToGoBy:
     read("/BitsPerComponent 8/ColorSpace 9 0 R", "\x00", 1, 1)
   leftOut PdfSyntaxError, "PDF has no colour space /CS0":
     read("/BitsPerComponent 8/ColorSpace/CS0", "\x00", 1, 1)
-  leftOut PdfUnsupportedError, "DeviceN":
-    read("/BitsPerComponent 8/ColorSpace[/DeviceN[/A]/DeviceRGB<<>>]", "\x00", 1, 1)
+  leftOut PdfUnsupportedError, "Pattern":
+    read("/BitsPerComponent 8/ColorSpace[/Pattern/DeviceRGB]", "\x00", 1, 1)
   leftOut PdfSyntaxError, "None":
     read(
       "/BitsPerComponent 8/ColorSpace[/Separation/None/DeviceGray<<>>]", "\x00", 1, 1
@@ -548,6 +562,90 @@ block refusedAtItsLimit:
     limited("maxImageBytes"):
       discard r.readImage(imageAt(num, 1), 0, count)
   doAssert count.bytes == 3000 and r.notes.len == 0, "unpacked past the limit"
+
+func paletteOver(table: int, data: string): string =
+  ## An image whose palette of three grays is written in place, its table by reference.
+  streamObject(
+    "/BitsPerComponent 8/ColorSpace[/Indexed/DeviceGray 2 " & $table & " 0 R]", data
+  )
+
+block paletteOfManyImages:
+  # Small images over one table that unpacks to much. Nothing of a space written in place
+  # is kept, so that the table counts for each image: the page ends at `maxImageBytes`.
+  let
+    packed = deflate(newSeq[byte](2000)).text
+    table = streamObject("/Filter/FlateDecode", packed)
+    small = paletteOver(2, "\x00\x01\x02\x00")
+    # Unpacking the table of this one leaves a note.
+    cut = streamObject("/Filter/FlateDecode", packed[0 .. ^9])
+  var r = openPdf(
+    fileOf(
+      ["<</Type/Catalog>>", table, small, small, small, small, paletteOver(8, "x"), cut]
+    ),
+    PdfLimits(maxImageBytes: 7000),
+  )
+  var count = ImageCount()
+  # Read again, the table is unpacked again and counts nothing more.
+  for (num, counted) in [(3, 2004), (3, 2004), (4, 4008), (5, 6012)]:
+    doAssert r.readImage(imageAt(num, 2), 0, count).rows == 2
+    doAssert count.bytes == counted, $num & " counted " & $count.bytes
+  for (num, side) in [(6, 2), (7, 1)]:
+    limited("maxImageBytes"):
+      discard r.readImage(imageAt(num, side), 0, count)
+  doAssert r.notes.len == 0, "unpacked past the limit"
+
+block paletteRefused:
+  # A table refused at a limit was unpacked that far, which counts each time: asked for
+  # again, by this image or another, it is unpacked again.
+  let
+    packed = deflate(newSeq[byte](2000)).text
+    table = streamObject("/Filter/FlateDecode", packed)
+    small = paletteOver(2, "\x00\x01\x02\x00")
+    cut = streamObject("/Filter/FlateDecode", packed[0 .. ^9])
+    file = fileOf(["<</Type/Catalog>>", table, small, small, paletteOver(6, "x"), cut])
+  for (limits, name, each) in [
+    (PdfLimits(maxColourBytes: 1000, maxImageBytes: 5000), "maxColourBytes", 2000),
+    (
+      PdfLimits(maxDecodedStreamBytes: 1000, maxImageBytes: 2500),
+      "maxDecodedStreamBytes",
+      1000,
+    ),
+  ]:
+    var r = openPdf(file, limits)
+    var count = ImageCount()
+    for (num, times) in [(3, 1), (4, 2), (3, 3)]:
+      limited(name):
+        discard r.readImage(imageAt(num, 2), 0, count)
+      doAssert count.bytes == times * each, name & " counted " & $count.bytes
+    limited("maxImageBytes"):
+      discard r.readImage(imageAt(5, 1), 0, count)
+    doAssert r.notes.len == 0, "unpacked past the limit"
+
+block paletteKept:
+  # A palette behind a reference is kept by the reader like any space: under five images
+  # its table is unpacked once, and counts with the first.
+  const Entries = "/BitsPerComponent 8/ColorSpace 3 0 R"
+  let
+    table = streamObject("/Filter/FlateDecode", deflate(newSeq[byte](2000)).text)
+    small = streamObject(Entries, "\x00\x01\x02\x00")
+    file = fileOf(
+      [
+        "<</Type/Catalog>>", table, "[/Indexed/DeviceGray 2 2 0 R]", small, small,
+        small, small, small,
+      ]
+    )
+  var r = openPdf(file)
+  var count = ImageCount()
+  for num in 4 .. 8:
+    doAssert r.readImage(imageAt(num, 2), 0, count).rows == 2
+  doAssert count.bytes == 2000 + 3 * sizeof(Rgb) + 5 * 4, $count.bytes
+  # So is the error of one that was refused: the second image unpacks nothing.
+  var strict = openPdf(file, PdfLimits(maxDecodedStreamBytes: 1000))
+  var refused = ImageCount()
+  for num in 4 .. 5:
+    limited("maxDecodedStreamBytes"):
+      discard strict.readImage(imageAt(num, 2), 0, refused)
+    doAssert refused.bytes == 1000, $refused.bytes
 
 block limitsOfOneImage:
   # A JPEG counts what it unpacks to, not its packed data.

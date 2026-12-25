@@ -4,10 +4,11 @@ import std/[math, options, tables]
 import ../[filters, limits, objects, reader]
 import ../images/[dct, raw]
 import ../paint/[color, images, planes]
+from ../read/unpack import imageFilterOf
 from ../xref import refuse
 from ./list import DrawImage
 from ./resources import
-  Resources, budget, find, follow, initResources, number, takeColour
+  Resources, budget, colourBytes, find, follow, initResources, number, whole
 from ./spaces import paints, readSpace, value
 
 export planes
@@ -21,25 +22,24 @@ type
     decode: seq[float64] ## As `decodeImage` and `decodeStencil` take it.
     isStencil: bool
 
+  ImagePart = enum ## What is unpacked for an image.
+    ipData ## Its own stream.
+    ipColours ## What its colour space needs, such as the table of a palette.
+
+  Counted = tuple[image: PdfRef, part: ImagePart]
+    ## The parts count apart: either can be refused where the other was read, and a JPEG
+    ## is unpacked before its colour space is read, other data after it.
+
   ImageCount* = object
     ## What the images of one page have unpacked to, held against `maxImageBytes`. Start one
     ## for each page, and hand it to every `readImage` of that page for as long as the page
     ## is shown.
-    sizes: Table[PdfRef, int] ## The unpacked bytes of each image that was read.
-    bytes: int64 ## Their sum, and what refused images had unpacked.
+    sizes: Table[Counted, int] ## The unpacked bytes of each part that was read.
+    bytes: int64 ## Their sum, and what refused parts had unpacked.
 
 func imageError(message: string): ref PdfSyntaxError =
   result = newException(PdfSyntaxError, "PDF image: " & message)
   result.offset = -1
-
-func whole(value: PdfObject): Option[int] =
-  ## The number, when it is a whole one of 32 bits.
-  result = none(int)
-  let number = value.number
-  if number.isSome:
-    let written = number.get
-    if written == written.trunc and abs(written) <= float64(high(int32)):
-      result = some(int(written))
 
 # What the images of a page unpack to
 
@@ -47,10 +47,10 @@ func bytes*(count: ImageCount): int64 {.inline.} =
   ## The unpacked bytes counted so far, those of refused images included.
   count.bytes
 
-proc add(count: var ImageCount, id: PdfRef, bytes: Natural, limits: PdfLimits) =
-  ## Counts what the image `id` unpacks to. Counted again, only what is more than before adds
+proc add(count: var ImageCount, id: Counted, bytes: Natural, limits: PdfLimits) =
+  ## Counts what the part `id` unpacks to. Counted again, only what is more than before adds
   ## to it. Raises `PdfLimitError` when that passes `maxImageBytes`, and from then on for
-  ## each image that is not counted yet, so that a call with 0 bytes tells before the work
+  ## each part that is not counted yet, so that a call with 0 bytes tells before the work
   ## of unpacking.
   let isNew = id notin count.sizes
   var fits = not isNew or count.bytes <= limits.maxImageBytes
@@ -65,9 +65,9 @@ proc add(count: var ImageCount, id: PdfRef, bytes: Natural, limits: PdfLimits) =
   if not fits:
     raise limitError("maxImageBytes")
 
-proc addRefused(count: var ImageCount, id: PdfRef, bytes: Natural) =
-  ## Counts what the data of the image `id` had unpacked to when it was refused. The image
-  ## is not remembered as read: asked for again, it counts again.
+proc addRefused(count: var ImageCount, id: Counted, bytes: Natural) =
+  ## Counts what the part `id` had unpacked to when it was refused. It is not remembered
+  ## as read: asked for again, it counts again.
   count.bytes += min(int64(bytes), high(int64) - count.bytes) # No limit can overflow it.
   count.sizes.del(id)
 
@@ -81,9 +81,9 @@ proc unpacked(
     result = r.decodedForImage(id, sizeHint)
   except PdfLimitError as error:
     if error.limit == "maxDecodedStreamBytes":
-      count.addRefused(id, max(0, r.limits.maxDecodedStreamBytes))
+      count.addRefused((id, ipData), max(0, r.limits.maxDecodedStreamBytes))
     raise
-  count.add(id, result.data.len, r.limits)
+  count.add((id, ipData), result.data.len, r.limits)
 
 # What the dictionary says
 
@@ -116,59 +116,30 @@ proc decodeOf(
   elif entry.kind != pkNull:
     result.add NaN
 
-proc paletteTable(res: Resources, r: var PdfReader, entry: PdfObject): seq[byte] =
-  ## The colours of an Indexed space, which are a string or a stream.
-  let found = res.budget.find(r, entry)
-  case found.value.kind
-  of pkString:
-    result = @(found.value.strVal.toOpenArrayByte(0, found.value.strVal.high))
-  of pkStream:
-    result = r.decoded(found.id)
-    res.budget.takeColour(r, result.len)
-  else:
-    raise imageError("Indexed colour space without a table")
-
-proc readPalette(
+proc readColourSpace(
     res: var Resources,
     r: var PdfReader,
-    parts: openArray[PdfObject],
+    spec: PdfObject,
+    image: PdfRef,
+    count: var ImageCount,
     faults: var set[ImageFault],
 ): ColorSpace =
-  ## Reads `[/Indexed base highest table]`.
-  if parts.len < 4:
-    raise imageError("Indexed colour space with fewer than four entries")
-  let
-    base = res.readSpace(r, parts[1])
-    table = res.paletteTable(r, parts[3])
-    written = res.follow(r, parts[2]).whole
-    # Without the highest index the table says how many colours there are.
-    highest = written.get(table.len div base.value.componentCount - 1)
-  result = initIndexed(base.value, highest, table)
-  if written.isNone or base.adjusted or result.mends != {}:
-    faults.incl ifColourSpace
-
-proc readColourSpace(
-    res: var Resources, r: var PdfReader, spec: PdfObject, faults: var set[ImageFault]
-): ColorSpace =
-  ## Reads the colour space of an image. `readSpace` knows no Indexed one.
-  let
-    direct = res.follow(r, spec)
-    family =
-      if direct.kind == pkArray and direct.arrayVal.len > 0:
-        res.follow(r, direct.arrayVal[0])
-      else:
-        toPdf()
-  if family.kind == pkName and string(family.nameVal) in ["Indexed", "I"]:
-    if string(family.nameVal) == "I": # Meant for inline images.
-      faults.incl ifColourSpace
-    result = res.readPalette(r, direct.arrayVal, faults)
-  else:
+  ## Reads the colour space of the image. What that took of `maxColourBytes`, above all
+  ## the unpacked table of a palette, counts for the page like the image's data: once for
+  ## a space that was read, and each time for one that was refused. Many small images can
+  ## name one large table.
+  result = DeviceGray
+  try:
     let space = res.readSpace(r, spec)
     if not space.paints:
       raise imageError("the ink None paints nothing")
     if space.adjusted:
       faults.incl ifColourSpace
     result = space.value
+  except PdfError:
+    count.addRefused((image, ipColours), res.budget.colourBytes)
+    raise
+  count.add((image, ipColours), res.budget.colourBytes, r.limits)
 
 # From samples to cells
 
@@ -274,7 +245,7 @@ proc readPlain(
     let spec = dict.getOrDefault("ColorSpace")
     if res.follow(r, spec).kind == pkNull:
       raise imageError("no colour space")
-    colours.space = res.readColourSpace(r, spec, result.faults)
+    colours.space = res.readColourSpace(r, spec, source.id, count, result.faults)
     layout.components = colours.space.componentCount
     layout.bitsPerComponent = res.bitsOf(r, dict, result.faults)
   colours.decode = res.decodeOf(r, dict, layout.components)
@@ -295,13 +266,15 @@ proc decodeJpeg(
     raise limitError("maxDecodedStreamBytes")
   let transform = res.follow(r, stream.imageParms.getOrDefault("ColorTransform")).whole
   result = jpegDecode(stream.data, transform, high(int))
-  count.add(id, result.samples.len, r.limits)
+  count.add((id, ipData), result.samples.len, r.limits)
 
 proc jpegSpace(
     res: var Resources,
     r: var PdfReader,
+    source: DrawImage,
     dict: PdfDict,
     components: int,
+    count: var ImageCount,
     faults: var set[ImageFault],
 ): ColorSpace =
   ## The colour space of the dictionary, or that of the JPEG data itself when there is none
@@ -311,7 +284,7 @@ proc jpegSpace(
     isMissing = res.follow(r, spec).kind == pkNull
   result = DeviceGray
   if not isMissing:
-    result = res.readColourSpace(r, spec, faults)
+    result = res.readColourSpace(r, spec, source.id, count, faults)
   if isMissing or result.componentCount != components:
     faults.incl ifOwnColours
     result =
@@ -337,7 +310,7 @@ proc readJpeg(
   if layout.width != source.width or layout.height != source.height:
     result.faults.incl ifSize
   let colours = Colours(
-    space: res.jpegSpace(r, dict, layout.components, result.faults),
+    space: res.jpegSpace(r, source, dict, layout.components, count, result.faults),
     decode: res.decodeOf(r, dict, layout.components),
   )
   result.reduce(
@@ -363,19 +336,22 @@ proc readImage*(
   ##
   ## `count` adds up what the images of one page unpack to: start an `ImageCount` for each
   ## page. An image counts the first time that it is read, so that reading it again, halved
-  ## otherwise or after it was dropped, takes nothing of the limit. Nothing of an image stays
-  ## in the reader, which only takes the notes.
+  ## otherwise or after it was dropped, takes nothing of the limit. What its colour space
+  ## took of `maxColourBytes`, above all the unpacked table of a palette, counts with it.
+  ## Nothing of an image stays in the reader, which only takes the notes and keeps a colour
+  ## space that a reference leads to, as `readSpace` says.
   ##
   ## Raises a `PdfError` for an image that is to be left out; others can still be read. That is
   ## `PdfUnsupportedError` for JPEG 2000, CCITT and JBIG2 data, whose `feature` is the name of
   ## the filter, and like `decodedForImage` and `readSpace` for other filters and colour spaces.
   ## `PdfSyntaxError` when no whole row can be read, and without a size or a colour space.
-  ## `PdfLimitError` for the image whose data takes `count` past `maxImageBytes`, and from
-  ## then on for each image not read before, which is then not unpacked; when a row takes
-  ## more than `maxPredictorRowBytes` with 8 bits a component; and when the samples or the
-  ## cells take more than `maxDecodedStreamBytes`. Samples refused at that limit count with
-  ## it, each time that they are asked for.
-  count.add(image.id, 0, r.limits)
+  ## `PdfLimitError` for the image whose data or colour space takes `count` past
+  ## `maxImageBytes`, and from then on for each image not read before, which is then not
+  ## unpacked; when a row takes more than `maxPredictorRowBytes` with 8 bits a component;
+  ## and when the samples or the cells take more than `maxDecodedStreamBytes`. Samples
+  ## refused at that limit count with it, each time that they are asked for, and so does
+  ## what a colour space had unpacked when it was refused.
+  count.add((image.id, ipData), 0, r.limits)
   var res = initResources(PdfDict())
   let
     dict = res.dictionary(r, image.id)

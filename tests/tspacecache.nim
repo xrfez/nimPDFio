@@ -180,8 +180,8 @@ block refusals:
   const Expected = {
     "/Lost": NoSpace,
     "/Number": NoSpace,
-    "/Kind": "unsupported Indexed",
-    "/Here": "unsupported Indexed",
+    "/Kind": "syntax: PDF colour space /Indexed has fewer than four entries",
+    "/Here": "syntax: PDF colour space /Indexed has fewer than four entries",
     "/Pattern1": "unsupported Pattern",
     "/Far": "limit maxReferenceHops",
     "/Self": "syntax: PDF colour space /Self refers back to itself",
@@ -201,10 +201,10 @@ block refusals:
   # A caller can do with the error as it likes.
   for _ in 1 .. 2:
     try:
-      discard res.readSpace(r, parsed("/Kind"))
+      discard res.readSpace(r, parsed("/Pattern1"))
       doAssert false
     except PdfUnsupportedError as error:
-      doAssert error.feature == "Indexed"
+      doAssert error.feature == "Pattern"
       error.feature = "changed"
       error.msg = "changed"
 

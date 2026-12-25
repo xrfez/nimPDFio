@@ -1,6 +1,5 @@
 ## Unpacks the data of a file's streams by undoing their filters.
 
-import std/options
 import ./[limits, objects, reader]
 import ./read/unpack
 
@@ -33,13 +32,6 @@ proc unpack(
   result = r.unpackStream(stream, keepImage, faults, sizeHint)
   for what in faults:
     r.addNote(what, num)
-
-proc imageFilterOf*(r: var PdfReader, dict: PdfDict): Option[FilterKind] =
-  ## The image filter that `decodedForImage` leaves on the data of a stream with the
-  ## dictionary `dict`, or none when it undoes all filters. Reads the names of the filters
-  ## and no data, and raises `PdfUnsupportedError` and `PdfLimitError` for them as
-  ## `decodedForImage` does. A stream with no bytes has none, whatever this says.
-  unpack.imageFilterOf(r, dict)
 
 proc decodedForImage*(r: var PdfReader, at: PdfRef, sizeHint: Natural = 0): StreamData =
   ## Undoes the filters of the stream `at` refers to, up to an image filter at the end of
