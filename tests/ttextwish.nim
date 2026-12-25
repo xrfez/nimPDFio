@@ -463,12 +463,12 @@ proc fontsIn(folder: string): StandIns =
   result = StandIns()
   result.ask = proc(wish: FontWish): Option[StandIn] =
     result = none(StandIn)
-    for path in walkFiles(folder / "*.ttf"):
-      if path.splitFile.name == wish.name:
-        try:
+    try:
+      for path in walkFiles(folder / "*.ttf"):
+        if path.splitFile.name == wish.name:
           result = some(initStandIn(readFile(path), wish.styles))
-        except IOError, PdfError:
-          echo "cannot use ", path, ": ", getCurrentExceptionMsg()
+    except IOError, OSError, PdfError:
+      echo "no font for ", wish.name, ": ", getCurrentExceptionMsg()
 
 block folder:
   let dir = createTempDir("ttextwish-", "")

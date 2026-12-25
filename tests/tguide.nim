@@ -10,6 +10,9 @@
 ## without fmWrite, or allowing it on other pages, fails it too.
 ## A `nim fragment` block is a whole program that is compiled and never run, so it may
 ## name a file of the reader's. Full Nim blocks are compiled and run.
+## An example that imports std/os is also checked with `nim check --os:windows`, which
+## fails for a program that walkFiles on Windows could make raise OSError beyond its `try`.
+## Removing that check fails windows_check.
 ## Without the leading blank lines, the compiler reports the temporary file's line.
 ## A fragment sent to `nim check` accepted `ensureMove` of a copied string. Running
 ## every fragment executed `quit 1`.
@@ -107,6 +110,24 @@ func scan(
   if result.len == 0:
     problems.add "0 documentation examples checked"
 
+func libraryPaths(): seq[string] =
+  @[
+    "--path:" & Root / "src",
+    "--path:" & Root / "deps" / "checksums" / "src",
+    "--path:" & Root / "deps" / "nimdeflate" / "src",
+    "--path:" & Root / "deps" / "nimjpegio" / "src",
+    "--path:" & Root / "deps" / "checksums" / "src",
+    "--path:" & Root / "deps" / "nimcrypto",
+  ]
+
+func importsOs(code: string): bool =
+  # Also finds `os` in a list, as in `import std/[options, os]`.
+  for line in code.splitLines():
+    if line.startsWith("import ") or line.startsWith("from "):
+      for token, isIdentifier in line.tokenize(IdentChars):
+        if isIdentifier and token == "os":
+          return true
+
 proc startExample(example: Example, dir: string): Process =
   createDir(dir)
   let source = dir / "example.nim"
@@ -114,20 +135,9 @@ proc startExample(example: Example, dir: string): Process =
   writeFile(source, "\n".repeat(example.line) & example.code)
   # Every example goes through the whole compiler: `nim check` stops before the pass
   # that refuses a copy, and accepts a program that `nim c` rejects.
-  var args = @[
-    "c",
-    "--hints:off",
-    "--warnings:off",
-    "--path:" & Root / "src",
-    "--path:" & Root / "deps" / "checksums" / "src",
-    "--path:" & Root / "deps" / "nimdeflate" / "src",
-    "--path:" & Root / "deps" / "nimjpegio" / "src",
-    "--path:" & Root / "deps" / "checksums" / "src",
-    "--path:" & Root / "deps" / "nimcrypto",
-    "--nimcache:" & dir / "cache",
-    "--outdir:" & dir,
-    "--parallelBuild:1",
-  ]
+  var args =
+    @["c", "--hints:off", "--warnings:off"] & libraryPaths() &
+    @["--nimcache:" & dir / "cache", "--outdir:" & dir, "--parallelBuild:1"]
   if not example.fragment:
     args.add "-r"
   args.add source
@@ -135,15 +145,35 @@ proc startExample(example: Example, dir: string): Process =
     getCurrentCompilerExe(), workingDir = dir, args = args, options = {poStdErrToStdOut}
   )
 
+proc startWindowsCheck(dir: string): Process =
+  # On Windows `walkFiles` may raise OSError where Linux raises nothing, so a program that
+  # compiles here can fail there. It checks the source that startExample wrote in dir.
+  result = startProcess(
+    getCurrentCompilerExe(),
+    workingDir = dir,
+    args =
+      @["check", "--os:windows", "--hints:off", "--warnings:off"] & libraryPaths() &
+      @["--nimcache:" & dir / "windows-cache", dir / "example.nim"],
+    options = {poStdErrToStdOut},
+  )
+
 proc checkExamples(all: seq[Example], scratch: string): seq[string] =
   # Bound the number of compilers on a shared machine. Each owns its directory and cache.
+  # An example that imports std/os is also checked for Windows, beside its compile.
   const Jobs = 4
   var first = 0
   while first < all.len:
     var children: seq[Process]
+    var labels: seq[string]
     try:
       for i in first ..< min(first + Jobs, all.len):
-        children.add startExample(all[i], scratch / $i)
+        let dir = scratch / $i
+        let place = all[i].page & ":" & $all[i].line
+        children.add startExample(all[i], dir)
+        labels.add place
+        if all[i].code.importsOs and not defined(windows):
+          children.add startWindowsCheck(dir)
+          labels.add place & " --os:windows check"
     finally:
       for i, child in children:
         defer:
@@ -151,9 +181,7 @@ proc checkExamples(all: seq[Example], scratch: string): seq[string] =
         let output = child.outputStream.readAll()
         let code = child.waitForExit()
         if code != 0:
-          let example = all[first + i]
-          result.add output & example.page & ":" & $example.line & " (exit " & $code &
-            ")"
+          result.add output & labels[i] & " (exit " & $code & ")"
     first += Jobs
 
 const NimPage = (name: "README.md", text: "```nim\ndiscard\n```")
@@ -348,6 +376,30 @@ block fragment_compiled_not_run:
   )
   doAssert failures.len == 1 and "cannot move 's'" in failures[0] and
     "copy.md:1 (exit " in failures[0], "fragments: " & failures.join("\n")
+
+block windows_check:
+  # The guide's program before the fix: `walkFiles` may raise OSError on Windows, and
+  # `ask` may raise PdfError alone. Linux compiles it, so only the Windows check refuses it.
+  when not defined(windows):
+    let oldProgram = [
+      "import std/[options, os]", "import nimPDFio",
+      "import nimPDFio/draw/[interpret, list]",
+      "proc fontsIn(folder: string): StandIns =", "  result = StandIns()",
+      "  result.ask = proc(wish: FontWish): Option[StandIn] =",
+      "    result = none(StandIn)", "    for path in walkFiles(folder / \"*.ttf\"):",
+      "      if path.splitFile.name == wish.name:", "        try:",
+      "          result = some(initStandIn(readFile(path), wish.styles))",
+      "        except IOError, PdfError:",
+      "          echo \"cannot use \", path, \": \", getCurrentExceptionMsg()",
+    ].join("\n")
+    let scratch = createTempDir("nimPDFio-windows-", "")
+    defer:
+      removeDir(scratch)
+    let failures = checkExamples(
+      @[Example(page: "old.md", line: 1, fragment: true, code: oldProgram)], scratch
+    )
+    doAssert failures.len == 1 and "old.md:1 --os:windows check (exit " in failures[0],
+      "the Windows check did not refuse the old program:\n" & failures.join("\n")
 
 block documentation:
   let started = epochTime()
