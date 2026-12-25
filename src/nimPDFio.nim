@@ -1,6 +1,6 @@
 ## Writes PDF files page by page, and opens PDF files to read their objects, pages,
-## bookmarks, layers, map positions, streams and what they say about themselves. Works on
-## bytes held in memory and opens no file.
+## page labels, bookmarks, layers, map positions, streams and what they say about
+## themselves. Works on bytes held in memory and opens no file.
 ##
 ## `openPdf` starts reading, `initPdfDocument` starts writing, and `initReport` starts a
 ## report that lays its pages out.
@@ -11,8 +11,8 @@ import nimPDFio/[objects, serialize, filewriter, document, stdfonts, content]
 import nimPDFio/write/[fontface, image, layer, report]
 import nimPDFio/paint/color
 import nimPDFio/[filters, limits, mapposition, reader]
-import
-  nimPDFio/doc/[bookmarks, catalog, info, infojoin, layers, mapread, pages, targets]
+import nimPDFio/doc/[bookmarks, catalog, info, infojoin, layers]
+import nimPDFio/doc/[mapread, pagelabels, pages, targets]
 
 export objects except mpairs
 export serialize
@@ -28,4 +28,6 @@ export infojoin.InfoPlace, infojoin.Standard, infojoin.StandardClaim
 export color.Rgb
 export limits except limitError, syntaxError
 export reader except addNote, isProtected, keepSpace, memoryBytes, peek, spaces
-export bookmarks, catalog, filters, info, layers, mapposition, mapread, pages, targets
+export
+  bookmarks, catalog, filters, info, layers, mapposition, mapread, pagelabels, pages,
+  targets

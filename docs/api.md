@@ -768,6 +768,30 @@ Raises `PdfLimitError` when an object the maps need exceeds a limit, and when al
 
 Raises: PdfError, PdfLimitError, PdfUnsupportedError.
 
+## nimPDFio/doc/pagelabels
+
+### `PageLabels`
+
+```text
+PageLabels = object
+  texts*: seq[string] ## One for each page, in order, as valid UTF-8. The file may give several pages the
+                      ## same one, or an empty one.
+  fromFile*: bool ## Whether the file says how to label any of its pages. When it does not, the texts
+                  ## are "1", "2", "3" and so on.
+```
+
+What a viewer shows as the numbers of the pages. Construct with `pageLabels`.
+
+### `pageLabels`
+
+```text
+proc pageLabels(r: var PdfReader; pages: PdfPages): PageLabels
+```
+
+Returns what a viewer shows as the number of each page, from the catalog's `/PageLabels`. `pages` must belong to the same reader. The ranges of the file may stand in any order. Of two for one page the later one counts. Pages before the first range are numbered from 1. After Z come AA and BB, and Roman numbers have an M for each thousand. A page whose number is below 1 has the prefix of its range alone. A range that cannot be used is left out, and an unusable prefix, style or start counts as absent. A label longer than `maxPageLabelBytes` gives way to the plain number of the page, counted from 1. Each of these adds a note, and so does a second range for one page. A null or missing `/PageLabels` adds none. Raises `PdfLimitError` when the labels with all that was looked up for them exceed `maxTargetBytes`, `PdfSyntaxError` when the file has no catalog, and `PdfUnsupportedError` like `lookUp`.
+
+Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError.
+
 ## nimPDFio/doc/pages
 
 ### `PdfBox`
@@ -1529,7 +1553,10 @@ PdfLimits = object
   maxTargetBytes*: int = 536870912 ## Approximate memory of the objects looked up for the named places of a file and
                                    ## for all targets read with them. An object counts each time it is looked up.
                                    ## Counted apart, it also bounds the list of bookmarks together with the titles,
-                                   ## colours and other entries looked up for it.
+                                   ## colours and other entries looked up for it, and the labels of all pages together
+                                   ## with what is looked up for them.
+  maxPageLabelBytes*: int = 1024 ## UTF-8 bytes in the label of one page. A longer label raises no error: the page
+                                 ## has its plain number instead, with the note `nkPageLabelLong`.
   maxGlyphs*: int = 65535    ## Glyphs in one font program.
   maxFontEntries*: int = 1000000 ## Entries read from the lists of one font.
   maxCmapEntries*: int = 262144 ## Mappings and code space ranges in one character map.
@@ -2983,7 +3010,7 @@ PdfNoteKind = enum
   nkAuthorDiffers = "/Info and the XMP packet give different authors",
   nkSubjectDiffers = "/Info and the XMP packet give different subjects",
   nkKeywordsDiffers = "/Info and the XMP packet give different keywords", nkCreatorDiffers = "/Info and the XMP packet name different programs that made the document", nkProducerDiffers = "/Info and the XMP packet name different programs that made the PDF", nkCreatedDiffers = "/Info and the XMP packet give different dates of creation", nkModifiedDiffers = "/Info and the XMP packet give different dates of change", nkClaimDiffers = "/Info and the XMP packet claim different versions of one standard", nkLangWrong = "the catalog\'s /Lang is no text string, or is partly unreadable",
-  nkVersionWrong = "the header or the catalog\'s /Version gives no version", nkBookmarkList = "the list of bookmarks ends early at something that is no dictionary", nkBookmarkEntry = "the title, colour, style or open state of the bookmark is not wholly usable", nkBookmarkRepeated = "the list of bookmarks leads back to an object already used, and ends there", nkBookmarkDepth = "what stands below the bookmark is nested too deep and is left out"
+  nkVersionWrong = "the header or the catalog\'s /Version gives no version", nkBookmarkList = "the list of bookmarks ends early at something that is no dictionary", nkBookmarkEntry = "the title, colour, style or open state of the bookmark is not wholly usable", nkBookmarkRepeated = "the list of bookmarks leads back to an object already used, and ends there", nkBookmarkDepth = "what stands below the bookmark is nested too deep and is left out", nkPageLabelList = "the list of page labels holds something that cannot be used", nkPageLabelRepeated = "the list of page labels holds an object or a page more than once", nkPageLabelEntry = "the prefix, style or start of a range of page labels is not wholly usable", nkPageLabelLong = "a page label is longer than allowed, so the page has its plain number"
 ```
 
 The faults a reader works around instead of refusing the file. The text of each says to a user what is wrong. At most one `nkRebuilt` note is given for a file.

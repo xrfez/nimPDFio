@@ -1,11 +1,12 @@
-## Reads the catalog and every page of a file whose objects the fuzzer writes.
+## Reads the catalog, every page and the page labels of a file whose objects the fuzzer
+## writes.
 ##
 ## Build and run it with `nim fuzz fdocpages`.
 ## Fuzz settings: release, max_len=4096, timeout=5
 
-import std/[options, strutils]
+import std/[options, strutils, unicode]
 import nimPDFio/[limits, objects, reader]
-import nimPDFio/doc/[catalog, pages]
+import nimPDFio/doc/[catalog, pagelabels, pages]
 
 const Separator = "\n\xFF\n" ## Between the bodies of objects in the fuzzer's input.
 
@@ -42,6 +43,13 @@ proc pageSeeds*(): seq[string] =
       "<</Contents[5 0 R 5 0 R null]/UserUnit 2.5/Rotate -90/BleedBox[1 1 9 9]>>",
       "[8 0 R 0 300 300]", "7 0 R",
     ].join(Separator),
+    [
+      "<</Type/Catalog/Pages 2 0 R/PageLabels 4 0 R>>",
+      "<</Type/Pages/Kids[3 0 R 3 0 R 3 0 R 3 0 R]/Count 4>>", "<</Type/Page>>",
+      "<</Kids[5 0 R 4 0 R 6 0 R]/Limits[9 1]/Nums[3 7 0 R 0<</S/r>>0<</S/D>>1]>>",
+      "<</Nums[1<</S/A/St 26/P<FEFF4E2D>>>-2<</S/a>>]>>", "<</Nums 8 0 R>>",
+      "<</S/R/St 3999/P 9 0 R>>", "[2.0<</S/a/St 2147483648>>]", "(p\200)",
+    ].join(Separator),
   ]
 
 proc tryOpen(data: string, limits: PdfLimits): Option[PdfReader] {.raises: [].} =
@@ -70,6 +78,12 @@ proc tryPage(
   except PdfError:
     result = none(PdfPage)
 
+proc tryLabels(r: var PdfReader, pages: PdfPages): Option[PageLabels] {.raises: [].} =
+  try:
+    result = some(r.pageLabels(pages))
+  except PdfError:
+    result = none(PageLabels)
+
 func liesIn(box, bounds: PdfBox): bool =
   bounds.left <= box.left and box.left < box.right and box.right <= bounds.right and
     bounds.bottom <= box.bottom and box.bottom < box.top and box.top <= bounds.top
@@ -82,13 +96,20 @@ proc checkPage(page: PdfPage) =
   for at in page.contents:
     doAssert at.num > 0
 
+proc checkLabels(labels: PageLabels, count: int, limits: PdfLimits) =
+  doAssert labels.texts.len == count
+  for i, text in labels.texts:
+    doAssert validateUtf8(text) == -1
+    if text != $(i + 1):
+      doAssert labels.fromFile and text.len <= limits.maxPageLabelBytes
+
 func same(a, b: PdfPage): bool =
   a.id == b.id and toPdf(a.dict) == toPdf(b.dict) and a.mediaBox == b.mediaBox and
     a.cropBox == b.cropBox and a.rotation == b.rotation and
     toPdf(a.resources) == toPdf(b.resources) and a.contents == b.contents
 
 proc checkFile(file: string) =
-  ## A reader that keeps nothing must find the same pages.
+  ## A reader that keeps nothing must find the same pages and labels.
   var opened = tryOpen(file, PdfLimits(maxPages: 1000))
   var forgetful = tryOpen(file, PdfLimits(maxPages: 1000, maxCachedBytes: 0))
   doAssert opened.isSome == forgetful.isSome
@@ -107,6 +128,10 @@ proc checkFile(file: string) =
         if page.isSome:
           checkPage(page.get)
           doAssert same(page.get, other.get), "keeping objects changed a page"
+      let labels = opened.get.tryLabels(pages.get)
+      doAssert labels == forgetful.get.tryLabels(pages.get)
+      if labels.isSome:
+        checkLabels(labels.get, pages.get.pageCount, opened.get.limits)
     doAssert opened.get.notes == forgetful.get.notes
 
 proc checkPages*(input: string) {.raises: [].} =

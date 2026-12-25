@@ -153,6 +153,7 @@ For a file you trust, raise just the field it exceeds. For example,
 | `maxLayerTextBytes` | Files with very many or long layer names |
 | `maxLayerSearch` | Files with more to search for layers that no list names |
 | `maxTargetBytes` | Files with very large named places |
+| `maxPageLabelBytes` | Page labels longer than 1,024 bytes. No error names this field: a page with a longer label has its plain number in `r.pageLabels(pages)`, with the note `nkPageLabelLong`. |
 | `maxGlyphs` | A Type 1 font with more glyphs. A TrueType or OpenType font cannot have more. |
 | `maxFontEntries` | Fonts with very long width lists |
 | `maxCmapEntries` | Fonts with a longer table from codes to characters |

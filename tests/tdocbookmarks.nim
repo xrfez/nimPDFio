@@ -34,8 +34,8 @@
 ## removed limit counts as null for `peek` (reader.nim:581): unreadableObjectReadOnce
 ## removed hop limit counts as null for `peek` (reader.nim:569): goodObjectsStayGood
 ## removed note at the first reference (reader.nim:572): goodObjectsStayGood
-## removed look-up counted (nametree.nim:33): textsLimited
-## added a `load` of what is looked up (nametree.nim:31): streamDataStaysInTheFile
+## removed look-up counted (nametree.nim:34): textsLimited
+## added a `load` of what is looked up (nametree.nim:32): streamDataStaysInTheFile
 ##
 ## Following references by `lookUp` as well parsed one object for every bookmark that led
 ## to it: oneObjectBehindManyReferences. A walk that calls itself for each level ended in

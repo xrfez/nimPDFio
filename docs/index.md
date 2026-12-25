@@ -8,6 +8,7 @@ For people and for coding agents. Start here, read the one page your task needs.
 | list the bookmarks of a file and tell where they lead | [guide/bookmarks.md](guide/bookmarks.md) |
 | read a map’s position | [guide/map-position.md](guide/map-position.md) |
 | count the pages, read their size and what stands on them | [guide/pages.md](guide/pages.md) |
+| tell the number that a viewer shows for each page, such as iv or A-3 | [guide/pages.md](guide/pages.md#the-labels-of-the-pages) |
 | get the lines, areas, texts and images of a page, to draw it yourself | [guide/draw-a-page.md](guide/draw-a-page.md) |
 | write a report or an invoice: text, tables and pictures that fill pages by themselves | [guide/write-a-report.md](guide/write-a-report.md) |
 | place each line of a multi-page table yourself | [guide/write-a-table.md](guide/write-a-table.md) |

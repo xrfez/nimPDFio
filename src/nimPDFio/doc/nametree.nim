@@ -1,5 +1,5 @@
-## Reads the trees in which a file keeps values by name, and bounds what looking up the
-## parts of them costs.
+## Reads the trees in which a file keeps values by name or by number, and bounds what
+## looking up the parts of them costs.
 
 import std/[sets, tables]
 import ../[limits, objects, reader]
@@ -8,14 +8,15 @@ type
   Lookups* = object ## What the names and targets of one file have looked up so far.
     bytes: int
 
-  Part = object ## A piece of the tree.
-    value: PdfObject
-    num: int32 ## For notes: its own number, or that of the object it stands in.
+  TreePart* = object ## A piece of a tree.
+    value*: PdfObject
+    num*: int32 ## For notes: its own number, or that of the object it stands in.
 
-  Walk = object
-    names: Table[string, PdfObject]
-    met: HashSet[PdfRef] ## The objects used so far: nodes, arrays and keys.
-    waiting: seq[Part] ## Nodes still to be read, the next one last.
+  TreeWalk* = object ## The way through one tree. Construct with `initTreeWalk`.
+    pairsKey: string ## Where a node has its pairs.
+    wrong, repeated: PdfNoteKind
+    met: HashSet[PdfRef] ## The objects used so far: nodes, arrays and names.
+    waiting: seq[TreePart] ## Nodes still to be read, the next one last.
 
 proc count*(seen: var Lookups, r: PdfReader, bytes: int) =
   ## Adds to what was looked up. Raises `PdfLimitError` past `maxTargetBytes`, and then
@@ -32,17 +33,30 @@ proc peek*(seen: var Lookups, r: var PdfReader, value: sink PdfObject): PdfFound
   if result.id.num != 0:
     seen.count(r, result.value.memoryBytes)
 
+proc initTreeWalk*(
+    root: sink PdfObject, holder: int32, pairsKey: string, wrong, repeated: PdfNoteKind
+): TreeWalk =
+  ## Starts at the root of a tree whose nodes have their pairs in `pairsKey`: `Names` or
+  ## `Nums`. `holder` is the number of the object that has the root. A part that cannot be
+  ## used is noted as `wrong`, and one that was used before as `repeated`.
+  TreeWalk(
+    pairsKey: pairsKey,
+    wrong: wrong,
+    repeated: repeated,
+    waiting: @[TreePart(value: root, num: holder)],
+  )
+
 proc take(
-    walk: var Walk,
+    walk: var TreeWalk,
     seen: var Lookups,
     r: var PdfReader,
     value: sink PdfObject,
     holder: int32,
     kinds: set[PdfKind],
-): Part =
+): TreePart =
   ## Looks up a piece that stands in object `holder`. It is null, with a note, when it is
   ## of another kind, and when its object was used before.
-  result = Part(num: holder)
+  result = TreePart(num: holder)
   let named =
     if value.kind == pkRef:
       value.refVal
@@ -50,60 +64,71 @@ proc take(
       PdfRef()
   if named.num != 0 and walk.met.containsOrIncl(named):
     # Not loaded again, so that a long list of one large object costs little.
-    r.addNote(nkNamesRepeated, named.num)
+    r.addNote(walk.repeated, named.num)
   else:
     var found = seen.peek(r, value)
     if found.id.num != 0:
       result.num = found.id.num
     if found.id != named and walk.met.containsOrIncl(found.id):
-      r.addNote(nkNamesRepeated, found.id.num)
+      r.addNote(walk.repeated, found.id.num)
     elif found.value.kind in kinds:
       result.value = move(found.value)
     else:
-      r.addNote(nkNamesWrong, result.num)
+      r.addNote(walk.wrong, result.num)
 
-proc addNames(walk: var Walk, seen: var Lookups, r: var PdfReader, names: var Part) =
-  ## Adds the pairs of a `/Names` array. The first of two equal names counts.
-  let len = names.value.arrayVal.len
-  if len mod 2 != 0:
-    r.addNote(nkNamesWrong, names.num)
-  for i in countup(0, len - 2, 2):
-    var key = walk.take(
-      seen, r, move(names.value.arrayVal[i]), names.num, {pkString, pkName}
-    ).value
-    if key.kind != pkNull:
-      let name =
-        if key.kind == pkName:
-          string(move(key.nameVal))
-        else:
-          move(key.strVal)
-      if walk.names.hasKeyOrPut(name, move(names.value.arrayVal[i + 1])):
-        r.addNote(nkNamesRepeated, names.num)
-
-proc readNameTree*(
-    r: var PdfReader, seen: var Lookups, root: sink PdfObject, holder: int32
-): Table[string, PdfObject] =
-  ## Returns the values of a name tree by the bytes of their names, as they stand there:
-  ## a reference is not followed. `holder` is the number of the object that has the root.
-  ## Neither the order of the names nor any `/Limits` is relied on. Every node is read
-  ## once, whatever the depth. What is no node or name, or is met again, is left out with
-  ## a note. Raises `PdfLimitError` past `maxTargetBytes`, and `PdfUnsupportedError` like
-  ## `lookUp`.
-  var walk = Walk(waiting: @[Part(value: root, num: holder)])
-  while walk.waiting.len > 0:
+proc nextPairs*(
+    walk: var TreeWalk, seen: var Lookups, r: var PdfReader, pairs: var TreePart
+): bool =
+  ## Reads the next array of keys and values in the order of the tree, as they stand there:
+  ## a reference is not followed. Returns false when there is none left. An odd entry at
+  ## the end of the array is noted, and left to the caller to pass over.
+  ## No `/Limits` is relied on. Every node is read once, whatever the depth. What is no
+  ## node, or is met again, is left out with a note. Raises `PdfLimitError` past
+  ## `maxTargetBytes`, and `PdfUnsupportedError` like `lookUp`.
+  result = false
+  while not result and walk.waiting.len > 0:
     var next = walk.waiting.pop()
     let node = walk.take(seen, r, move(next.value), next.num, {pkDict})
     if node.value.kind == pkDict:
-      let names = node.value.dictVal.getOrDefault("Names")
-      if names.kind != pkNull:
-        var part = walk.take(seen, r, names, node.num, {pkArray})
-        if part.value.kind == pkArray:
-          walk.addNames(seen, r, part)
+      let own = node.value.dictVal.getOrDefault(walk.pairsKey)
+      if own.kind != pkNull:
+        pairs = walk.take(seen, r, own, node.num, {pkArray})
+        if pairs.value.kind == pkArray:
+          result = true
+          if pairs.value.arrayVal.len mod 2 != 0:
+            r.addNote(walk.wrong, pairs.num)
       let kids = node.value.dictVal.getOrDefault("Kids")
       if kids.kind != pkNull:
         var part = walk.take(seen, r, kids, node.num, {pkArray})
         if part.value.kind == pkArray:
           # From the last to the first, as the next one is taken from the end.
           for i in countdown(part.value.arrayVal.high, 0):
-            walk.waiting.add Part(value: move(part.value.arrayVal[i]), num: part.num)
-  result = move(walk.names)
+            walk.waiting.add TreePart(
+              value: move(part.value.arrayVal[i]), num: part.num
+            )
+
+proc readNameTree*(
+    r: var PdfReader, seen: var Lookups, root: sink PdfObject, holder: int32
+): Table[string, PdfObject] =
+  ## Returns the values of a name tree by the bytes of their names, as they stand there:
+  ## a reference is not followed. `holder` is the number of the object that has the root.
+  ## Neither the order of the names nor any `/Limits` is relied on. The first of two equal
+  ## names counts. Every node is read once, whatever the depth. What is no node or name,
+  ## or is met again, is left out with a note. Raises `PdfLimitError` past
+  ## `maxTargetBytes`, and `PdfUnsupportedError` like `lookUp`.
+  result = initTable[string, PdfObject]()
+  var walk = initTreeWalk(root, holder, "Names", nkNamesWrong, nkNamesRepeated)
+  var names = TreePart()
+  while walk.nextPairs(seen, r, names):
+    for i in countup(0, names.value.arrayVal.len - 2, 2):
+      var key = walk.take(
+        seen, r, move(names.value.arrayVal[i]), names.num, {pkString, pkName}
+      ).value
+      if key.kind != pkNull:
+        let name =
+          if key.kind == pkName:
+            string(move(key.nameVal))
+          else:
+            move(key.strVal)
+        if result.hasKeyOrPut(name, move(names.value.arrayVal[i + 1])):
+          r.addNote(nkNamesRepeated, names.num)

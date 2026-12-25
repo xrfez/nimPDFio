@@ -65,7 +65,11 @@ type
       ## Approximate memory of the objects looked up for the named places of a file and
       ## for all targets read with them. An object counts each time it is looked up.
       ## Counted apart, it also bounds the list of bookmarks together with the titles,
-      ## colours and other entries looked up for it.
+      ## colours and other entries looked up for it, and the labels of all pages together
+      ## with what is looked up for them.
+    maxPageLabelBytes*: int = 1024
+      ## UTF-8 bytes in the label of one page. A longer label raises no error: the page
+      ## has its plain number instead, with the note `nkPageLabelLong`.
     maxGlyphs*: int = 65_535 ## Glyphs in one font program.
     maxFontEntries*: int = 1_000_000 ## Entries read from the lists of one font.
     maxCmapEntries*: int = 262_144
