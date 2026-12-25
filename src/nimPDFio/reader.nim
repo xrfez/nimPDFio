@@ -637,9 +637,9 @@ proc load*(r: var PdfReader, at: PdfRef): PdfObject =
   ## table starts at a wrong number can be loaded from then on.
   ## Raises `PdfSyntaxError` when the scan does not find the object either, or would
   ## refuse the file, or when the object is damaged, and `PdfLimitError` when it exceeds
-  ## a limit. Such an object is read once: the kind, the words and the `offset` or `limit`
-  ## of its error are kept like a parsed object, and every call raises an error of its own
-  ## with them, which the caller may hold or change.
+  ## a limit. Such an object is read once: the kind, the words and the `offset`, `limit`
+  ## or `feature` of its error are kept like a parsed object, and every call raises an
+  ## error of its own with them, which the caller may hold or change.
   ## An object that lies in an object stream is null instead, and noted, when it cannot be
   ## read there. The object stream is unpacked at the first call for one of its objects and
   ## kept up to `maxCachedBytes`, ahead of the parsed objects and of colour spaces kept by
