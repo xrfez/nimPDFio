@@ -9,7 +9,7 @@ import ../doc/[layers, pages]
 import ../text/standin
 import ./[forms, list, painter, resources, scan, textpainter, textstate, visibility]
 
-export DrawFeature, FaceStyle, StandIn, StandIns, initStandIn, standIns
+export DrawFeature, standin
 
 const MaxEdge = 3.4e38 ## A page box may be larger than a float32 can say.
 

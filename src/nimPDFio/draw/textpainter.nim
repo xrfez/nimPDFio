@@ -402,4 +402,4 @@ proc finish*(t: TextPainter, p: var Painter) =
   ## Says of each font in the list where its shapes come from, once all text is shown.
   for used in t.used:
     if used.index != Unset:
-      p.builder.setShapes(used.index, used.standIn, used.unshaped)
+      p.builder.setStandIn(used.index, used.standIn, used.unshaped)

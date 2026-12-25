@@ -27,6 +27,7 @@
 ## What may pass between threads:
 ## - A `PdfReader` belongs to one thread at a time. Every call that reads changes it.
 ## - A finished `DrawList` may be read by any number of threads.
+## - A `StandIns` may be shared by threads that each draw from a reader of their own.
 ## - A `FontFace` made on one thread may be used on others, each with its own copy: its
 ##   owners are counted atomically (tfontface.nim and tdocument.nim run that).
 ## - A `PdfFont` and a `Space` are counted without that, so they stay with their reader.
@@ -479,6 +480,36 @@ BT /Shapes 20 Tf 10 60 Td (AB) Tj ET /Mark Do"""
   block eachItsOwnReader:
     for job in run(bytes, nil):
       doAssert job.seen == here, "a thread read or painted something else"
+
+  type Drawer = object
+    bytes: string
+    fonts: ptr StandIns
+    list: DrawList
+    error: string
+
+  proc drawWith(job: ptr Drawer) {.thread.} =
+    try:
+      var r = openPdf(job.bytes)
+      job.list = r.drawList(r.page(r.readPages, 0), fonts = job.fonts[]).list
+    except CatchableError as error:
+      job.error = error.msg
+
+  block oneFaceForBoth:
+    # Courier is not in the file, so both letters come from the face.
+    let
+      file = pageFile(["BT /T5 20 Tf 10 60 Td (AB) Tj ET"])
+      face = standIns(initStandIn(fontFile(triangleTables([(65, 3), (66, 5)]))))
+    var
+      jobs: array[2, Drawer]
+      threads: array[2, Thread[ptr Drawer]]
+    for i, job in jobs.mpairs:
+      job = Drawer(bytes: file, fonts: addr face)
+      createThread(threads[i], drawWith, addr job)
+    joinThreads(threads)
+    for job in jobs:
+      doAssert job.error == "", job.error
+      doAssert job.list.pathCount == 2, "the face gave no shapes"
+    doAssert jobs[0].list == jobs[1].list, "the threads made unequal lists"
 
   block oneListForAll:
     for job in run("", addr here.drawing.list):

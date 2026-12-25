@@ -278,12 +278,17 @@ proc fontObjects(): seq[string] =
     fileStream(Bare),
   ]
 
-proc drawnWithLayers(streams, more: openArray[string], limits: PdfLimits): PageDrawing =
+let Face = standIns(initStandIn(Program))
+  ## Stands in for the fonts above that have no program.
+
+proc drawnWithLayers(
+    streams, more: openArray[string], limits: PdfLimits, fonts: StandIns
+): PageDrawing =
   var r = openPdf(pageFile(streams, more = more), limits)
   let
     pages = r.readPages
     known = r.layers(pages, [0])
-  result = r.drawList(r.page(pages, 0), known)
+  result = r.drawList(r.page(pages, 0), known, fonts)
 
 proc checkDraw*(input: string) {.raises: [].} =
   ## A page drawn from any bytes is a usable list, or a limit is passed. The page's
@@ -298,12 +303,16 @@ proc checkDraw*(input: string) {.raises: [].} =
         middle = content.len div 2
         # Few forms, as three that draw each other soon ask for a million.
         limits = PdfLimits(maxStateDepth: 50, maxForms: 40)
-      checkDrawing(drawnWithLayers([content], more, limits))
-      checkDrawing(
-        drawnWithLayers(
-          [content[0 ..< middle], content[middle .. ^1]], more, PdfLimits(maxForms: 40)
+      for fonts in [StandIns(), Face]:
+        checkDrawing(drawnWithLayers([content], more, limits, fonts))
+        checkDrawing(
+          drawnWithLayers(
+            [content[0 ..< middle], content[middle .. ^1]],
+            more,
+            PdfLimits(maxForms: 40),
+            fonts,
+          )
         )
-      )
     except PdfLimitError:
       discard
 
