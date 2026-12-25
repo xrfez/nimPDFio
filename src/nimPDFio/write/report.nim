@@ -43,7 +43,9 @@ type
     psItalic
     psRun
 
-  ReportPart* = object ## Paragraph text in a theme style or in an explicit `TextRun`.
+  ReportPart* = object
+    ## Text of a paragraph or of a table's cell in a theme style or in an explicit
+    ## `TextRun`.
     case style: PartStyle
     of psRun:
       run: TextRun
@@ -223,8 +225,8 @@ proc document*(r: var Report): var PdfDocument {.inline.} =
 #   content,    draw it here, or on a fresh page when it does not fit with the room below
 #   moveTo      it. How much is drawn by hand after it only `need` can tell.
 #   row         takes it along to the page where the table's head and first row stand.
-#   beginTable, leave it waiting: a table without rows draws nothing.
-#   endTable
+#   beginTable  leaves it waiting: a table without rows draws nothing.
+#   endTable    takes it along when the table has a total and no row, else leaves it.
 #   newPage,    draw it here if it fits, else on a fresh page: nothing follows it.
 #   finish
 #   y           tells where `content` would leave off, and draws nothing.
@@ -561,6 +563,7 @@ proc paragraph*(r: var Report, parts: varargs[ReportPart, toReportPart]) =
   ## Paragraphs of four or more lines keep at least two lines together on each page.
   ## Empty text consumes no space. A layout error gives the block number and
   ## leaves the report as it was before the call.
+  ## A `from ... import` that names `paragraph` has to name `toReportPart` too.
   r.requireOpen()
   var runs: seq[TextRun]
   for part in parts:
@@ -601,6 +604,31 @@ proc requireRowFits(r: Report, row: TableRow) =
         ", a page has " & $r.height,
     )
 
+proc requireTotalFits(r: Report, total: TableRow) =
+  ## Raises for a total that no page can hold together with the last row, the head of the
+  ## table and, before the first row is drawn, the heading above the table.
+  let
+    table = r.table.get
+    head = table.headHeight
+    together = r.withHeading(head + table.heldRowHeight + total.height)
+  if not together.fits(r.height):
+    let
+      row =
+        if table.holdsRow:
+          ", the last row " & $table.heldRowHeight
+        else:
+          ""
+      heading =
+        if r.pending.len > 0:
+          ", with the heading above " & $together
+        else:
+          ""
+    raise newException(
+      PdfValueError,
+      "it needs " & $total.height & " points" & row & " and the table's head " & $head &
+        heading & ", a page has " & $r.height,
+    )
+
 func startsPage(r: Report, row: TableRow): bool =
   ## Whether a row given now goes to a fresh page, once the held one is drawn.
   if r.table.get.holdsRow:
@@ -608,23 +636,24 @@ func startsPage(r: Report, row: TableRow): bool =
   else:
     result = r.placement(r.table.get.headHeight + row.height).newPage
 
-proc drawHeld(r: var Report) =
-  ## Draws the held row, if there is one, on this page or below the head on a fresh one.
-  ## Raises before anything is drawn when a drawing scope keeps the page from ending.
-  if r.table.get.holdsRow:
-    let place = r.placement(r.table.get.heldHeight(freshPage = false))
+proc drawHeld(r: var Report, total = none(TableRow)) =
+  ## Draws the held row and `total` below it, as far as there are any, both on this page
+  ## or both below the head on a fresh one. Raises before anything is drawn when a drawing
+  ## scope keeps the page from ending.
+  if r.table.get.holdsRow or total.isSome:
+    let place = r.placement(r.table.get.heldHeight(freshPage = false, total))
     if place.newPage:
       discard r.page.bytes
     r.place(place)
-    r.nextY = r.table.get.drawHeld(r.page, r.left, r.nextY, place.newPage)
+    r.nextY = r.table.get.drawHeld(r.page, r.left, r.nextY, place.newPage, total)
 
 proc beginTable*(r: var Report, columns: openArray[TableColumn]) =
   ## Starts a table as wide as the text, or narrower when every column has a width in
-  ## points. Give it its rows with `row` and close it with `endTable`. Until then every
-  ## other call that draws, moves or ends a page raises `PdfValueError`.
+  ## points. Give it its rows with `row` and close it with `endTable`, which also takes
+  ## a total. Until then every other call that draws, moves or ends a page raises `PdfValueError`.
   ##
   ## The titles of the columns are the head. It is drawn with the first row, so that a
-  ## table without rows leaves no trace, and again on each page that the table reaches.
+  ## table without rows and without a total leaves no trace, and again on each page that the table reaches.
   ##
   ## Raises `PdfValueError` for no column, a width or share not above 0 and up to 1e12,
   ## widths that do not fit the page or leave nothing for the shares, a column without
@@ -647,6 +676,8 @@ proc row*(r: var Report, cells: varargs[ReportPart, toReportPart]) =
   ##
   ## The row is checked at once and drawn when the next one or `endTable` comes, so
   ## memory does not grow with the number of rows.
+  ##
+  ## A `from ... import` that names `row` has to name `toReportPart` too.
   ##
   ## Raises `PdfValueError` for a row without exactly one cell for each column, for a word
   ## wider than its column, for a row that is higher than a page with the head above it,
@@ -678,17 +709,55 @@ proc row*(r: var Report, cells: openArray[string]) =
     parts.add toReportPart(cell)
   r.row(parts)
 
-proc endTable*(r: var Report) =
+proc totalRow(r: Report, cells: openArray[ReportPart]): TableRow =
+  ## Wraps the cells of a total, the plain ones in the font of the head.
+  var runs = newSeqOfCap[TextRun](cells.len)
+  for cell in cells:
+    var run = r.theme.resolve(cell)
+    if cell.style == psPlain:
+      run.font = r.theme.table.headFont
+    runs.add run
+  r.table.get.wrappedTotal(runs)
+
+proc endTable*(r: var Report, cells: varargs[ReportPart, toReportPart]) =
   ## Draws the last row and closes the table. The next block, or what is drawn by hand,
-  ## goes on below it. Raises `PdfValueError` without an open table, and for an open scope
-  ## at a page break: the table then stays open.
+  ## goes on below it.
+  ##
+  ## Cells given here are the total, one for each column, taken as `row` takes them:
+  ## `r.endTable("Total", "", "60.40")`. A plain cell takes the font of the head, a rule
+  ## stands above the total and none below it; `TableStyle` has its values. The total is
+  ## never on a page without the last row: when both do not fit, the row goes to the next
+  ## page with it, below the head. A table without rows draws nothing, unless it has a
+  ## total: that is a result of its own, so the head and the total are drawn.
+  ##
+  ## Raises `PdfValueError` without an open table, and for an open scope at a page break.
+  ## For a total it also raises what `row` raises for cells, and when the total, the last
+  ## row and the head are higher than a page. The message names the total and the column.
+  ## The table then stays open and as it was, so that another total can be given.
   r.requireTable()
   r.naming:
-    r.drawHeld()
+    if cells.len == 0:
+      r.drawHeld()
+    else:
+      let total = r.totalRow(cells)
+      try:
+        r.requireTotalFits(total)
+        r.drawHeld(some(total))
+      except PdfError as error:
+        error.msg = "table total: " & error.msg
+        raise
   if r.table.get.started:
     r.nextY -= r.theme.table.gap
     inc r.blocks
   r.table = none(ReportTable)
+
+proc endTable*(r: var Report, cells: openArray[string]) =
+  ## Closes the table with a total of plain text, for cells that come from data as an
+  ## array or a seq. An empty one ends the table without a total.
+  var parts = newSeqOfCap[ReportPart](cells.len)
+  for cell in cells:
+    parts.add toReportPart(cell)
+  r.endTable(parts)
 
 proc take*(r: var Report): string {.inline.} =
   ## Transfers PDF bytes written so far. Keep every chunk in order, including
