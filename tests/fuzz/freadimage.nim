@@ -1,5 +1,5 @@
 ## Reads an image whose dictionary, data and size are arbitrary, whole and halved, and so is
-## the soft mask that its dictionary may name.
+## the soft mask that its dictionary may name, or the colour key that it may hold.
 ##
 ## Build and run it with `nim fuzz freadimage`.
 ## Fuzz settings: release, max_len=4096, timeout=5
@@ -163,8 +163,8 @@ proc checkImage*(input: openArray[byte]) {.raises: [].} =
         discard
 
 func imageSeeds*(): seq[string] =
-  ## An input for each way that samples are stored, each kind of colour space and masks of
-  ## some sizes.
+  ## An input for each way that samples are stored, each kind of colour space, masks of some
+  ## sizes and colour keys.
   const
     Data = Separator & "\x00\x40\x80\xC0\xFF\x20\x60\xA0\xE0\x10\x50\x90"
     Masked = "/ColorSpace/DeviceGray/BitsPerComponent 8/SMask 5 0 R" & Data & Separator
@@ -182,6 +182,15 @@ func imageSeeds*(): seq[string] =
     "\x08\x03\x01\x01/ColorSpace/DeviceGray/BitsPerComponent 1" & Data,
     "\x01\x00\x08\x08/Filter/DCTDecode" & Separator,
     "\x01\x00\x08\x08/Filter/JPXDecode" & Data,
+    "\x01\x00\x02\x02/ColorSpace/DeviceRGB/BitsPerComponent 8/Mask[0 0 64 64 128 128]" &
+      Data,
+    "\x02\x00\x05\x04/ColorSpace/DeviceGray/BitsPerComponent 4/Mask[4 9 1 1]/Decode[1 0]" &
+      Data,
+    "\x01\x00\x03\x02/ColorSpace/DeviceGray/BitsPerComponent 16/Mask[.5 32896.5]" & Data,
+    "\x01\x01\x05\x04/ColorSpace[/Indexed/DeviceRGB 1<000000FF0000>]/BitsPerComponent 2/Mask[2 3]" &
+      Data,
+    "\x01\x00\x03\x01/ColorSpace/DeviceCMYK/BitsPerComponent 8/Mask[0 1 0 99 0 200 0 255]" &
+      Data,
     "\x01\x00\x03\x04" & Masked &
       "/Width 3/Height 4/ColorSpace/DeviceGray/BitsPerComponent 8" & Data,
     "\x02\x00\x04\x03" & Masked &
