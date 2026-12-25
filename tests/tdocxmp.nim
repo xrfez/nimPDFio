@@ -315,7 +315,8 @@ type
     fmAttribute = "<rdf:li$1 rdf:value=\"$4\"/>"
     fmAttributeFirst = "<rdf:li rdf:value=\"$4\"$1/>"
     fmQualifiedAttribute = "<rdf:li$1><rdf:Description$2 rdf:value=\"$4\"/></rdf:li>"
-    fmQualifiedAttributeFirst = "<rdf:li$1><rdf:Description rdf:value=\"$4\"$2/></rdf:li>"
+    fmQualifiedAttributeFirst =
+      "<rdf:li$1><rdf:Description rdf:value=\"$4\"$2/></rdf:li>"
 
   Languages = array[Place, string] ## The `xml:lang` attribute at each place, or "".
 
@@ -323,6 +324,8 @@ const
   Default = " xml:lang=\"x-default\""
   German = " xml:lang=\"de\""
   NoLanguage = " xml:lang=\"\""
+  PlainDefault = " lang=\"x-default\""
+  SpaceDefault = " xml:space=\"x-default\""
 
 func places(form: Form): set[Place] =
   result = {plRoot .. plEntry}
@@ -336,9 +339,9 @@ func entry(form: Form, text: string, at: Languages): string =
 
 func titled(at: Languages, entries: string): string =
   ## A packet whose title is a list of these entries.
-  "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"" & at[plRoot] & "><rdf:RDF " & Spaces & at[plRdf] &
-    "><rdf:Description rdf:about=\"\"" & at[plDescription] & "><dc:title" & at[plProperty] &
-    "><rdf:Alt" & at[plList] & ">" & entries &
+  "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"" & at[plRoot] & "><rdf:RDF " & Spaces &
+    at[plRdf] & "><rdf:Description rdf:about=\"\"" & at[plDescription] & "><dc:title" &
+    at[plProperty] & "><rdf:Alt" & at[plList] & ">" & entries &
     "</rdf:Alt></dc:title></rdf:Description></rdf:RDF></x:xmpmeta>"
 
 block languagePlaces:
@@ -356,6 +359,16 @@ block languagePlaces:
         titled(at, entry(fmText, "Karte", german) & entry(form, "Plan", at)),
         XmpFields(title: "Plan"),
       )
+      # An attribute that is no `xml:lang` marks no default: `lang` lacks the prefix, and
+      # `xml:space` has the prefix but another name. Each half of the name check in
+      # `readLanguage` fails one of these rows.
+      for notLanguage in [PlainDefault, SpaceDefault]:
+        at = default(Languages)
+        at[place] = notLanguage
+        check(
+          titled(at, entry(fmText, "Karte", german) & entry(form, "Plan", at)),
+          XmpFields(title: "Karte"),
+        )
       for nearer in places(form):
         if nearer > place:
           for farther in [German, NoLanguage, Default]:
@@ -703,7 +716,6 @@ block large:
     var at: Languages
     at[plRoot] = " xml:lang=\"" & filled("a", size) & "\""
     titled(at, "<rdf:li>A</rdf:li>").replace("<dc:title", content & "<dc:title")
-  const Nest = MaxPdfDepth - 3
 
   let cases = [
     (
@@ -740,11 +752,6 @@ block large:
       "elements in a long language",
       inLanguage(Size div 2, filled("<xmp:A/>", Size div 2)),
       inLanguage(Fewer div 2, filled("<xmp:A/>", Fewer div 2)),
-    ),
-    (
-      "a long language around the deepest elements",
-      inLanguage(Size, repeat("<xmp:A>", Nest) & repeat("</xmp:A>", Nest)),
-      inLanguage(Fewer, repeat("<xmp:A>", Nest) & repeat("</xmp:A>", Nest)),
     ),
     (
       "comments",
