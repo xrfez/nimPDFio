@@ -5,6 +5,8 @@
 ## Removing the package version, the 0.1.0 heading or the changelog link each fails this
 ## test.
 ## Restoring the longer README failed the 150-line limit.
+## Taking the SECURITY.md line out of docs/index.md failed with "SECURITY.md cannot be
+## reached".
 
 import std/[assertions, os, sets, sequtils, strscans, strutils, tempfiles, uri]
 from std/unicode import Rune, `$`, `==`, isAlpha, runes, size, toLower
@@ -248,7 +250,7 @@ block changelogVersion:
 block documentationPages:
   let root = currentSourcePath().parentDir.parentDir
   let index = root / "docs" / "index.md"
-  var pages = @[root / "README.md", root / "CHANGELOG.md"]
+  var pages = @[root / "README.md", root / "CHANGELOG.md", root / "SECURITY.md"]
   for page in walkDirRec(root / "docs"):
     if page.endsWith(".md"):
       pages.add page

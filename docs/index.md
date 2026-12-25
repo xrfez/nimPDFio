@@ -17,6 +17,7 @@ For people and for coding agents. Start here, read the one page your task needs.
 | open a PDF and read its objects and streams | [guide/reading.md](guide/reading.md) |
 | see what an error message means and what helps, or raise a limit | [limits.md](limits.md) |
 | look up a function, a type or what it raises | [api.md](api.md) |
+| report a security problem, or handle files you do not trust | [SECURITY.md](../SECURITY.md) |
 | see what changed between versions | [CHANGELOG.md](../CHANGELOG.md) |
 | change its code | [architecture.md](architecture.md) |
 

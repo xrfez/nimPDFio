@@ -2,7 +2,11 @@
 
 A PDF calls its layers optional content groups. `layers` returns all of them, which is
 what a viewer needs for its layer panel. The first half of this example writes a small map
-with two layers, so that there is something to read. The end is about [what a choice of layers shows](#what-a-choice-of-layers-shows):
+with two layers, so that there is something to read. The end is about [what a choice of layers shows](#what-a-choice-of-layers-shows).
+
+The example prints the lines of the layer panel, so a layer that no panel lists is not
+among them. To print every layer, loop over `map.list` instead:
+`for layer in map.list: echo layer.name, " ", layer.on`.
 
 ```nim
 import std/strutils
