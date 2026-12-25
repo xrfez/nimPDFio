@@ -72,7 +72,8 @@ proc checkGlyphsOf(
   for glyph in glyphs & 0'u16 & damaged:
     let before = font.outline(glyph)
     let after = cut.outline(glyph)
-    doAssert after.advance == before.advance or glyph in damaged
+    # A part cut short by the file's end draws the glyph whole, but its width is the other's.
+    doAssert after.advance == before.advance or glyph in damaged or before.incomplete
     if glyph in damaged:
       doAssert after.path.verbs.len == 0 and not after.incomplete
       doAssert before.incomplete or shares, "a sound glyph was left empty"
@@ -131,7 +132,8 @@ func subsetSeeds*(): seq[string] =
 
 func subsetFindings*(): seq[string] =
   ## Inputs that failed here once. In the first, glyphs 1 and 5 are damaged and have sound
-  ## parts, whose bearings a second subset leaves out.
+  ## parts, whose bearings a second subset leaves out. In the second, composite glyph 3 has
+  ## a part, glyph 1, that runs past the end of the file: its width comes from its second part.
   const DamagedWithParts =
     "00010000000600000000000068656164000000000000006C000000366868656100000000000000A400000024" &
     "686D747800000000000000C8000000186D61787000000000000000E0000000066C6F636100000000000000E8" &
@@ -148,7 +150,19 @@ func subsetFindings*(): seq[string] =
     "000A0506070014030201FFFF0000000000000000002B00014100000000000000000500052000010000000102" &
     "0002696EFFFF000000000000000002030002000700000001000000000000000000020000F8FE010000005AFF" &
     "A600000000E9E9E9E9E9E9E9E9E9E9E9E9E9E9E9E9005A00"
-  result = @[parseHexStr(DamagedWithParts)]
+  const CompositeWidth =
+    "00010000000600000000000068656164000000000000006C000000366868656100000000000000A400000024" &
+    "686D747800000000000000C8000000186D61787000000000000000E0000000066C6F636100000000000000E8" &
+    "0000000E676C796600000000000000F80000008C0001000000000000000000005F0F3CF5000003E800000000" &
+    "000000000000000000000000FFCEFF30038403200000000800020000000000000401000002EEFF06005A0258" &
+    "00000000000001000000000000400000000000000000000601F400000258000002BC00000320000003840000" &
+    "03E8000000010000000600000000000F2E00001F003700370046000000010000000000000000000200000101" &
+    "010000005AFFA600000000005A000001000000000000000000040003696E7301370F0131000A050607001403" &
+    "0201FFFF0000000000000000002B000102EEFF06005A02580000000000000001000000000000000000000000" &
+    "0000000601F400000258000002BC0000032000000384000003E8000000010000000600000000000F001F002E" &
+    "003700370046000000010000000000000000000200000101010000005AFFA600000000005A00000100000000" &
+    "0101000000A60059FFFFFFFF005A00"
+  result = @[parseHexStr(DamagedWithParts), parseHexStr(CompositeWidth)]
 
 when isMainModule:
   when defined(fuzzSeeds):
