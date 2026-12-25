@@ -279,6 +279,8 @@ proc violations(arrows: openArray[Arrow], sides: openArray[SideEntry]): seq[stri
 proc ruleExamples() =
   doAssert sideOf("nimPDFio/write/report", Sides) == Writing,
     "report belongs to the writing side"
+  doAssert sideOf("nimPDFio/write/reporttable", Sides) == Writing,
+    "reporttable belongs to the writing side"
   doAssert sideOf("nimPDFio/edit/a", Sides) == Edit, "edit/ missing from Sides"
   const sides = [
     ("root", Root),

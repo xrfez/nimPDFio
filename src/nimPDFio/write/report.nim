@@ -1,11 +1,14 @@
 ## Writes a report as its blocks fill pages. Drain `take` between calls to write
 ## the bytes as they become available. The report keeps one open page and lays
-## out the current paragraph before drawing it.
+## out the current paragraph or table row before drawing it.
 
 import std/options
 import ../[content, document, objects, stdfonts]
-import ./textlayout
+import ./[reporttable, textlayout]
 
+export
+  reporttable.ColumnWidth, reporttable.TableColumn, reporttable.TableStyle,
+  reporttable.share, reporttable.column, reporttable.numberColumn
 export textlayout.TextFont, textlayout.TextRun, textlayout.textRun
 export options.Option, options.some, options.none # A caller writes margins with them.
 
@@ -32,6 +35,7 @@ type
       ## `none` leaves a column of 425 points in the middle, with margins of at least 28.
     top*: Option[float64] ## `none` is a twelfth of the page's height, at least 28.
     bottom*: Option[float64] ## `none` is 10 more than `top` at `none`, at least 52.
+    table*: TableStyle ## The look of every table.
 
   PartStyle = enum
     psPlain
@@ -68,7 +72,8 @@ type
     behind: int # How many stay on the page before, when `newPage`.
 
   Report* = object
-    ## Owns a document, an open page and headings waiting for their following block.
+    ## Owns a document, an open page, headings waiting for their following block and
+    ## the last row of an open table.
     ## Start with `initReport` and call `finish` before taking the last byte chunk.
     doc: PdfDocument
     page: Content
@@ -77,6 +82,7 @@ type
     edges: Edges
     nextY: float64
     pending: seq[PendingHeading]
+    table: Option[ReportTable] # Between `beginTable` and `endTable`.
     pagesWritten, blocks: int
     brokeInSpace: bool # The page was started by a `space`, and nothing came since.
     open: bool
@@ -96,6 +102,11 @@ func toReportPart*(run: sink TextRun): ReportPart =
 func toReportPart*(part: sink ReportPart): ReportPart {.inline.} =
   ## Keeps the selected style when a paragraph mixes strings and parts.
   part
+
+func toReportPart*(number: SomeInteger): ReportPart =
+  ## Writes a whole number in digits, in the theme's body style. There is none for a
+  ## float: how it is rounded is the caller's, as in `formatFloat(x, ffDecimal, 2)`.
+  ReportPart(style: psPlain, text: $number)
 
 func bold*(text: sink string): ReportPart =
   ## Uses the theme's bold body font.
@@ -163,8 +174,8 @@ proc initReport*(
 ): Report =
   ## Starts a report with a fixed page size and theme. Raises `PdfValueError`
   ## for a margin outside 0..1e12 points, when the margins or page size leave no
-  ## room for a body line, or when the page dimensions, title or theme's body
-  ## style cannot be represented.
+  ## room for a body line, or when the page dimensions, title, theme's body
+  ## style or a dimension or colour of `theme.table` cannot be represented.
   for (name, side) in [("width", size.width), ("height", size.height)]:
     if not (side >= 1e-6 and side <= FurthestPoint):
       raise newException(
@@ -185,6 +196,7 @@ proc initReport*(
       spacing(theme.headingBelow[level])
   if not gapsFit:
     raise newException(PdfValueError, "report block spacing outside 0..1e12 points")
+  theme.table.check()
   let body =
     TextRun(font: theme.bodyFont, size: theme.bodySize, color: some(theme.bodyColor))
   let line = wrapped([body], result.width, theme.lineGap)[0]
@@ -210,6 +222,9 @@ proc document*(r: var Report): var PdfDocument {.inline.} =
 #   heading     leaves it waiting; both go on together, unless they fill more than a page.
 #   content,    draw it here, or on a fresh page when it does not fit with the room below
 #   moveTo      it. How much is drawn by hand after it only `need` can tell.
+#   row         takes it along to the page where the table's head and first row stand.
+#   beginTable, leave it waiting: a table without rows draws nothing.
+#   endTable
 #   newPage,    draw it here if it fits, else on a fresh page: nothing follows it.
 #   finish
 #   y           tells where `content` would leave off, and draws nothing.
@@ -244,18 +259,36 @@ func placement(r: Report, height: float64): Placement =
         not (r.waiting(result.behind, count, atTop = true) + height).fits(r.height):
       inc result.behind
 
+func below(r: Report, place: Placement): float64 =
+  ## The y below the waiting headings once they are placed.
+  let start = if place.newPage: r.top else: r.nextY
+  start - r.waiting(place.behind, r.pending.len, place.newPage or r.atTop)
+
+func belowHeld(r: Report): float64 =
+  ## The y below the held row of the open table once it is drawn.
+  let place = r.placement(r.table.get.heldHeight(freshPage = false))
+  r.below(place) - r.table.get.heldHeight(place.newPage)
+
 func y*(r: Report): float64 =
   ## The top of the next block in points. When a heading is waiting, gives the
-  ## position below it as `content` would place it for drawing by hand.
-  result = r.nextY
-  if r.pending.len > 0:
-    let place = r.placement(0)
-    if place.newPage:
-      result = r.top
-    result -= r.waiting(place.behind, r.pending.len, place.newPage or r.atTop)
+  ## position below it as `content` would place it for drawing by hand. Inside a table
+  ## gives the position below the last row.
+  if r.table.isSome and r.table.get.holdsRow:
+    result = r.belowHeld
+  elif r.pending.len > 0:
+    result = r.below(r.placement(0))
+  else:
+    result = r.nextY
 
-proc requireOpen(r: Report) {.inline.} =
+proc requireOpen(r: Report) =
+  ## Every call that ends, moves or adds something outside a table passes here.
   assert r.open, "report is uninitialised or finished"
+  if r.table.isSome:
+    raise newException(
+      PdfValueError,
+      "report block " & $(r.blocks + 1) &
+        " is a table that is still open: close it with endTable first",
+    )
 
 proc closePage(r: var Report) =
   # Borrow the stream before moving the page so an open scope can still be closed.
@@ -364,8 +397,9 @@ proc need*(r: var Report, height: float64) =
 proc space*(r: var Report, height: float64) =
   ## Advances y by `height` points. A space that does not fit ends the page, and the
   ## next one starts at its top. A space after a heading keeps the heading waiting, and
-  ## moves with it to the page of what follows. After a space has ended the page,
-  ## a second one is swallowed too, until something else comes.
+  ## moves with it to the page of what follows. Use `moveTo(r.y - h)` for room at the
+  ## top of a page. After a space has ended the page, a second one is swallowed too,
+  ## until something else comes.
   ## Raises `PdfValueError` like `need`.
   r.requireOpen()
   if height != 0:
@@ -379,14 +413,20 @@ proc space*(r: var Report, height: float64) =
       r.nextY -= height
     inc r.blocks
 
-proc layout(r: Report, runs: openArray[TextRun], role: BlockRole): seq[TextLine] =
+template naming(r: Report, body: untyped) =
+  ## Puts the numbers of the block being given and of the open page before the message of
+  ## an error.
   try:
-    result = wrapped(runs, r.width, r.theme.lineGap)
+    body
   except PdfError as error:
     error.msg =
-      "report block " & $role.number & " (page " & $(r.pagesWritten + 1) & "): " &
+      "report block " & $(r.blocks + 1) & " (page " & $(r.pagesWritten + 1) & "): " &
       error.msg
     raise
+
+proc layout(r: Report, runs: openArray[TextRun]): seq[TextLine] =
+  r.naming:
+    result = wrapped(runs, r.width, r.theme.lineGap)
 
 proc height(lines: openArray[TextLine]): float64 =
   result = 0.0
@@ -409,7 +449,7 @@ proc heading*(r: var Report, text: sink string, level: range[1 .. 3] = 1) =
       size: r.theme.headingSizes[level],
       color: some(r.theme.headingColor),
     )
-    let lines = r.layout([run], role)
+    let lines = r.layout([run])
     let height = lines.height
     if not height.fits(r.height):
       raise newException(
@@ -517,8 +557,8 @@ proc flow(r: var Report, lines: openArray[TextLine], role: BlockRole) =
   r.nextY -= r.theme.paragraphGap
 
 proc paragraph*(r: var Report, parts: varargs[ReportPart, toReportPart]) =
-  ## Wraps strings, `bold`, `italic` and `textRun` parts together. Paragraphs
-  ## of four or more lines keep at least two lines together on each page.
+  ## Wraps strings, whole numbers, `bold`, `italic` and `textRun` parts together.
+  ## Paragraphs of four or more lines keep at least two lines together on each page.
   ## Empty text consumes no space. A layout error gives the block number and
   ## leaves the report as it was before the call.
   r.requireOpen()
@@ -529,9 +569,126 @@ proc paragraph*(r: var Report, parts: varargs[ReportPart, toReportPart]) =
       runs.add run
   if runs.len > 0:
     let role = BlockRole(kind: bkParagraph, number: r.blocks + 1)
-    let lines = r.layout(runs, role)
+    let lines = r.layout(runs)
     r.flow(lines, role)
     inc r.blocks
+
+proc requireTable(r: Report) =
+  if r.table.isNone:
+    raise
+      newException(PdfValueError, "report has no open table: start one with beginTable")
+
+proc requireRowFits(r: Report, row: TableRow) =
+  ## Raises for a row that no page can hold below the head of the table, and for a first
+  ## row that no page can hold together with the heading above the table.
+  let head = r.table.get.headHeight
+  # The heading waits until the first row is drawn, yet only that row has to stand with it.
+  let first = not r.table.get.holdsRow
+  let together =
+    if first:
+      r.withHeading(head + row.height)
+    else:
+      head + row.height
+  if not together.fits(r.height):
+    let heading =
+      if first and r.pending.len > 0:
+        ", with the heading above " & $together
+      else:
+        ""
+    raise newException(
+      PdfValueError,
+      "it needs " & $row.height & " points and the table's head " & $head & heading &
+        ", a page has " & $r.height,
+    )
+
+func startsPage(r: Report, row: TableRow): bool =
+  ## Whether a row given now goes to a fresh page, once the held one is drawn.
+  if r.table.get.holdsRow:
+    result = not row.height.fits(r.belowHeld - r.bottom)
+  else:
+    result = r.placement(r.table.get.headHeight + row.height).newPage
+
+proc drawHeld(r: var Report) =
+  ## Draws the held row, if there is one, on this page or below the head on a fresh one.
+  ## Raises before anything is drawn when a drawing scope keeps the page from ending.
+  if r.table.get.holdsRow:
+    let place = r.placement(r.table.get.heldHeight(freshPage = false))
+    if place.newPage:
+      discard r.page.bytes
+    r.place(place)
+    r.nextY = r.table.get.drawHeld(r.page, r.left, r.nextY, place.newPage)
+
+proc beginTable*(r: var Report, columns: openArray[TableColumn]) =
+  ## Starts a table as wide as the text, or narrower when every column has a width in
+  ## points. Give it its rows with `row` and close it with `endTable`. Until then every
+  ## other call that draws, moves or ends a page raises `PdfValueError`.
+  ##
+  ## The titles of the columns are the head. It is drawn with the first row, so that a
+  ## table without rows leaves no trace, and again on each page that the table reaches.
+  ##
+  ## Raises `PdfValueError` for no column, a width or share not above 0 and up to 1e12,
+  ## widths that do not fit the page or leave nothing for the shares, a column without
+  ## room for text, and a title with a word wider than its column. The report then stays
+  ## as it was.
+  r.requireOpen()
+  let body = r.theme.resolve(toReportPart(""))
+  r.naming:
+    r.table =
+      some(initReportTable(columns, r.width, r.theme.table, body, r.theme.lineGap))
+
+proc row*(r: var Report, cells: varargs[ReportPart, toReportPart]) =
+  ## Adds a row to the open table, with one cell for each column. A cell is what a
+  ## paragraph takes as a part: a string, `bold`, `italic`, a `textRun`, or a whole number.
+  ## A float does not compile: format it first, which says how it is rounded.
+  ##
+  ## Text wraps in its cell as in a paragraph, and the highest cell sets the height of
+  ## the row. A row is never torn: one that does not fit goes to the next page, below a
+  ## new head. The first one takes the heading above the table along.
+  ##
+  ## The row is checked at once and drawn when the next one or `endTable` comes, so
+  ## memory does not grow with the number of rows.
+  ##
+  ## Raises `PdfValueError` for a row without exactly one cell for each column, for a word
+  ## wider than its column, for a row that is higher than a page with the head above it,
+  ## and for an open scope at a page break. The message has the numbers of row and column,
+  ## counted from 1. Every row given is counted, so a refused one keeps its number, and
+  ## the table goes on with the next as if it had not been given.
+  r.requireTable()
+  var runs = newSeqOfCap[TextRun](cells.len)
+  for cell in cells:
+    runs.add r.theme.resolve(cell)
+  r.table.get.countRow()
+  r.naming:
+    let row = r.table.get.wrapped(runs)
+    try:
+      r.requireRowFits(row)
+      # Checked before the held row is drawn, so that a refused one leaves it held.
+      if r.startsPage(row):
+        discard r.page.bytes
+      r.drawHeld()
+    except PdfError as error:
+      error.msg = r.table.get.rowName & ": " & error.msg
+      raise
+    r.table.get.hold(row)
+
+proc row*(r: var Report, cells: openArray[string]) =
+  ## Adds a row of plain text, for cells that come from data as an array or a seq.
+  var parts = newSeqOfCap[ReportPart](cells.len)
+  for cell in cells:
+    parts.add toReportPart(cell)
+  r.row(parts)
+
+proc endTable*(r: var Report) =
+  ## Draws the last row and closes the table. The next block, or what is drawn by hand,
+  ## goes on below it. Raises `PdfValueError` without an open table, and for an open scope
+  ## at a page break: the table then stays open.
+  r.requireTable()
+  r.naming:
+    r.drawHeld()
+  if r.table.get.started:
+    r.nextY -= r.theme.table.gap
+    inc r.blocks
+  r.table = none(ReportTable)
 
 proc take*(r: var Report): string {.inline.} =
   ## Transfers PDF bytes written so far. Keep every chunk in order, including
@@ -541,7 +698,7 @@ proc take*(r: var Report): string {.inline.} =
 
 proc finish*(r: var Report) =
   ## Places any final headings and writes the last page and the PDF trailer.
-  ## Raises `PdfValueError` for an empty report or an open drawing scope.
+  ## Raises `PdfValueError` for an empty report, an open table or an open drawing scope.
   ## After success use `take` to collect the last bytes.
   r.requireOpen()
   r.newPage()
