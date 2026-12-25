@@ -297,7 +297,8 @@ neither. None of this is checked against the file.
 
 `created` and `modified` each have the `text` as written and a `date` when the text is one:
 its `year`, `month`, `day`, `hour`, `minute` and `second`, and in `offsetMinutes` the minutes
-east of UTC when the file tells them. Import `nimPDFio/textstring` to name its type `PdfDate`.
+east of UTC when the file tells them. Its `precision` is the last of these that the text
+had: `dpDay` for `D:20240315`. Import `nimPDFio/textstring` to name its type `PdfDate`.
 Shortened dates are read, and so are dates without `D:`, with blanks around them, with
 every usual spelling of the zone, in the ISO form `2024-03-15T12:30:45+01:00`, also without
 the zone or the time, and with the year 2000 written as `19100`. An impossible date, such
@@ -349,12 +350,16 @@ and nothing is corrected. These count as the same:
 
 - texts that differ only in the blanks at their ends, or in the kind and number of blanks and
   line ends between words;
-- several authors in the packet, and one text in `/Info` that joins them with `, ` or `; `. In
-  `author`, those of the packet are joined with `; `;
-- dates that name the same second, also in two zones. When one of them tells no zone, their
-  fields are compared as they stand. A date without a time is at midnight.
+- several authors in the packet, and one text in `/Info` that has their names in the same
+  order, however it joins them: `Ann Lee; Bo Chen`, `Ann Lee,Bo Chen`, `Ann Lee and Bo Chen`
+  or `Ann Lee & Bo Chen`. A name may stand in double quotes, as in `"Lee, Ann"; Bo Chen`, and
+  is never cut at a comma of its own. In `author`, those of the packet are joined with `; `;
+- dates that are the same as far as both are written, also in two zones: `D:20240315` is any
+  moment of that day, and `2024-03-15T12:30+01:00` any second of that minute. When one of
+  them tells no zone, their fields are compared as they stand.
 
-A text that is empty, or blanks alone, in one of the places differs from nothing.
+A text that is empty, or blanks alone, in one of the places differs from nothing. Neither
+does an entry of `/Info` that is no text: `nkInfoText` tells of it, once.
 
 `claims` lists the standards that the file says it follows: PDF/A, PDF/UA and PDF/X from the
 packet, and PDF/A and PDF/X from `/GTS_PDFA1Version` and `/GTS_PDFXVersion` in `/Info`, where
@@ -373,9 +378,9 @@ What is absent or null adds no note. These are added to the reader's `notes`:
 | `nkInfoWrong` | `/Info` is a number, an array, a reference to nothing or the like, so it gives nothing. |
 | `nkInfoText` | An entry of `/Info` that is no string is left out. Unreadable bytes of a text became U+FFFD. |
 | `nkInfoDate` | A date has its text only. |
-| `nkPacketUnread` | The packet gives nothing. `/Metadata` leads to no stream, or to one that is damaged, packed with LZW or beyond a limit. |
+| `nkPacketUnread` | The packet gives nothing. `/Metadata` leads to no stream, or to one that is packed with LZW or beyond a limit. A stream whose packed data is damaged is told by `nkDataDamaged` instead: the packet is what comes before the damage, which may be nothing. |
 | `nkPacketFault` | The packet is damaged, or a part of it cannot be read. The fields before the damage count, and so does what else could be read. |
-| `nkTitleDiffers`, `nkAuthorDiffers`, `nkSubjectDiffers`, `nkKeywordsDiffers`, `nkCreatorDiffers`, `nkProducerDiffers`, `nkCreatedDiffers`, `nkModifiedDiffers` | The field is that of `/Info`, or the packet's when the entry of `/Info` is no text. The number is that of the object with the entry of `/Info`. |
+| `nkTitleDiffers`, `nkAuthorDiffers`, `nkSubjectDiffers`, `nkKeywordsDiffers`, `nkCreatorDiffers`, `nkProducerDiffers`, `nkCreatedDiffers`, `nkModifiedDiffers` | The field is that of `/Info`. The number is that of the object with the entry of `/Info`. |
 | `nkClaimDiffers` | Both claims are listed. The number is that of the object with the claim in `/Info`. |
 | `nkLangWrong` | The same as `nkInfoText`, for `/Lang`. |
 | `nkVersionWrong` | The header, for which the number is 0, or the catalog's `/Version` gives no version, so the other one counts. |

@@ -22,9 +22,12 @@
 ## - the packet where /Info has none or blanks alone, and where it came from: packetAlone,
 ##   bothPlaces, oneIsEmpty
 ## - the note on two that differ, and none when one is empty: bothPlaces, oneIsEmpty
-## - an entry of /Info that is no text differs from the packet's: infoIsNoText
-## - blanks, authors joined either way, authors that are blank: sameTexts, sameAuthors
+## - an entry of /Info that is no text is told once and differs from nothing: infoIsNoText
+## - blanks, authors that are blank: sameTexts, sameAuthors
 ## - zones, a date without one, a date that is none: sameDates
+## - dates written less exactly than each other, authors however they are joined and a
+##   name with a comma of its own, a claim in small letters: pairsOfBothPlaces, whose
+##   rows that were not the same before failed, 29 of them
 ## - a packet that cannot be read is noted, whatever the reason, under its own number or
 ##   that of the way to it: packetUnread, packetBehindAnUnreadableStream,
 ##   packetBeyondItsLimits
@@ -35,7 +38,7 @@
 import std/[assertions, options, sequtils, strutils]
 import nimPDFio
 import nimPDFio/crypto/standard
-from nimPDFio/textstring import PdfDate
+from nimPDFio/textstring import PdfDate, DatePrecision
 import ./cryptsamples except hex
 import ./fuzz/fdocpages
 
@@ -95,9 +98,8 @@ block everyEntry:
         offsetMinutes: some(330),
       )
     )
-  doAssert info.modified == DocumentDate(
-    date: some(PdfDate(year: 2025)), text: "D:2025"
-  )
+  doAssert info.modified ==
+    DocumentDate(date: some(PdfDate(year: 2025, precision: dpYear)), text: "D:2025")
 
 block writtenByTheLibrary:
   var made = initPdfDocument(title = "Größe 😀")
@@ -182,7 +184,7 @@ func dated(text: string): string =
   fileWith("/Info 3 0 R", "<</CreationDate" & hex(text) & "/ModDate 4 0 R>>", hex(text))
 
 block dates:
-  let day = PdfDate(year: 2024, month: 3, day: 15)
+  let day = PdfDate(year: 2024, month: 3, day: 15, precision: dpDay)
   var time = PdfDate(year: 2024, month: 3, day: 15, hour: 12, minute: 30, second: 45)
   func at(date: PdfDate, zone: int): PdfDate =
     result = date
@@ -190,13 +192,17 @@ block dates:
 
   var minute = time
   minute.second = 0
+  minute.precision = dpMinute
   var bug = time
   bug.year = 2000
   for (text, date) in [
-    ("D:2024", PdfDate(year: 2024)),
-    ("D:202403", PdfDate(year: 2024, month: 3)),
+    ("D:2024", PdfDate(year: 2024, precision: dpYear)),
+    ("D:202403", PdfDate(year: 2024, month: 3, precision: dpMonth)),
     ("D:20240315", day),
-    ("D:2024031512", PdfDate(year: 2024, month: 3, day: 15, hour: 12)),
+    (
+      "D:2024031512",
+      PdfDate(year: 2024, month: 3, day: 15, hour: 12, precision: dpHour),
+    ),
     ("D:202403151230", minute),
     ("D:20240315123045", time),
     ("20240315123045", time),
@@ -218,7 +224,7 @@ block dates:
     ("2024-03-15T12:30", minute),
     ("2024-03-15 12:30:45", time),
     ("2024-03-15", day),
-    ("2024-03", PdfDate(year: 2024, month: 3)),
+    ("2024-03", PdfDate(year: 2024, month: 3, precision: dpMonth)),
     (" D:2024-03-15T12:30:45Z", time.at(0)),
     ("D:191000315123045", bug),
     ("D:19100 0315123045", bug),
@@ -229,7 +235,7 @@ block dates:
     doAssert info.modified == info.created, text
   # A date in UTF-16 is the same date.
   doAssert dated("\xfe\xff\0D\0:\x002\x000\x002\x004").read.created ==
-    DocumentDate(date: some(PdfDate(year: 2024)), text: "D:2024")
+    DocumentDate(date: some(PdfDate(year: 2024, precision: dpYear)), text: "D:2024")
 
 block datesThatAreNone:
   for text in [
@@ -400,9 +406,8 @@ block packetAlone:
     doAssert info.texts == ["t", "A; B, C", "s", "k", "c", "p"]
     doAssert info.created.text == "2024-03-15T12:30:45Z"
     doAssert info.created.date.get.hour == 12
-    doAssert info.modified == DocumentDate(
-      date: some(PdfDate(year: 2025)), text: "2025"
-    )
+    doAssert info.modified ==
+      DocumentDate(date: some(PdfDate(year: 2025, precision: dpYear)), text: "2025")
     for origin in info.origins:
       doAssert origin == ipPacket
 
@@ -443,16 +448,19 @@ block oneIsEmpty:
       ("", "", ipNowhere), (entryOf(key, "x"), "x", ipInfo)
     ]:
       for property in [Properties[i].replace("#"), Properties[i].replace("#", " ")]:
-        # An author of blanks alone is none. Any other text of blanks stays as it is.
+        # Blanks alone in the packet say nothing, and never become the field.
         let info = both(entry, property).read
-        doAssert info.texts[i].strip == expected, key
-        doAssert info.origins[field] == origin or info.texts[i] == " ", key
+        doAssert info.texts[i] == expected and info.origins[field] == origin, key
   # Blanks alone in both places are those of /Info.
   let blanks = both(entryOf("Title", "  "), Properties[0].replace("#", " ")).read
   doAssert blanks.title == "  " and blanks.origins[ifTitle] == ipInfo
   for i, key in DateKeys:
     let date = both(entryOf(key, ""), DateProperties[i].replace("#", "2024")).read
     doAssert [date.created, date.modified][i].text == "2024", key
+    var r = openPdf(both("", DateProperties[i].replace("#", " ")))
+    let blank = r.documentInfo
+    doAssert [blank.created, blank.modified][i].text == "", key
+    doAssert blank.origins[InfoField(ord(ifCreated) + i)] == ipNowhere, key
     doAssert both(entryOf(key, "D:2024"), DateProperties[i].replace("#")).read.origins[
       InfoField(ord(ifCreated) + i)
     ] == ipInfo, key
@@ -461,17 +469,16 @@ block infoIsNoText:
   for value in ["42", "/One", "9 0 R"]:
     let num = if value == "9 0 R": 9'i32 else: 3
     for i, key in Keys:
+      # It is told once: what is no text says nothing that could differ.
       let info = both("/" & key & " " & value, Properties[i].replace("#", "One")).read(
-          [note(nkInfoText, num), note(Different[i], num)]
+          [note(nkInfoText, num)]
         )
       doAssert info.texts[i] == "One" and info.origins[InfoField(i)] == ipPacket, key
   for i, key in DateKeys:
     let property = DateProperties[i].replace("#", "2024")
-    let info = both("/" & key & " 42", property).read(
-        [note(nkInfoText, 3), note(DifferentDates[i], 3)]
-      )
-    doAssert [info.created, info.modified][i].date == some(PdfDate(year: 2024)), key
-  # With nothing in the packet there is nothing to differ from.
+    let info = both("/" & key & " 42", property).read([note(nkInfoText, 3)])
+    doAssert [info.created, info.modified][i].date ==
+      some(PdfDate(year: 2024, precision: dpYear)), key
   doAssert both("/Title 42", "").read([note(nkInfoText, 3)]).title == ""
 
 block sameTexts:
@@ -520,7 +527,9 @@ block sameDates:
     ("D:20230301003000+01'00'", "2023-02-28T23:30Z", true),
     ("D:20010101003000+01'00'", "2000-12-31T23:30Z", true),
     ("D:20240315", "2024-03-15T00:00", true),
-    ("D:20240315", "2024-03-15T12:30", false),
+    # A date that ends with its day is any moment of that day.
+    ("D:20240315", "2024-03-15T12:30", true),
+    ("D:20240315", "2024-03-16T00:00", false),
     # One of them or both are none.
     ("soon", " soon", true),
     ("soon", "later", false),
@@ -528,6 +537,150 @@ block sameDates:
     ("D:20240315", "soon", false),
   ]:
     check(a, b, isSame)
+
+block pairsOfBothPlaces:
+  # What /Info says, what the packet says, whether the two are the same, and a program
+  # that writes the pair so, where one is known. A note tells of each pair that differs,
+  # and of no other.
+  var wrong: seq[string] = @[]
+  proc check(
+      info, properties: string, differs: PdfNoteKind, isSame: bool, row: string
+  ) =
+    var r = openPdf(both(info, properties))
+    discard r.documentInfo
+    if (note(differs, 3) in r.notes) == isSame:
+      wrong.add row & (if isSame: ": a note" else: ": no note")
+
+  const
+    Exact = "Acrobat, Ghostscript, LibreOffice"
+    Shorter = "a form of the XMP specification, as ExifTool writes it when given so"
+    Fraction = "Date.toISOString of JavaScript"
+  for (a, b, isSame, writer) in [
+    # Both to the second.
+    ("D:20240315123045+01'00'", "2024-03-15T12:30:45+01:00", true, Exact),
+    ("D:20240315123045Z", "2024-03-15T12:30:45Z", true, Exact),
+    ("D:20240315123045Z00'00'", "2024-03-15T12:30:45Z", true, "macOS"),
+    ("D:20240315113045Z", "2024-03-15T12:30:45+01:00", true, ""),
+    ("D:20240315003045+01'00'", "2024-03-14T23:30:45Z", true, ""),
+    ("D:20240315123045", "2024-03-15T12:30:45", true, ""),
+    ("D:20240315123045", "2024-03-15T12:30:45+01:00", true, ""),
+    ("D:191240315123045", "2024-03-15T12:30:45", true, ""),
+    ("D:20240315123045+01'00'", "2024-03-15T12:30:46+01:00", false, ""),
+    ("D:20240315123045+02'00'", "2024-03-15T12:30:45Z", false, ""),
+    ("D:20240315123045", "2024-03-15T12:31:45+01:00", false, ""),
+    # With a fraction of the second, which is left out.
+    ("D:20240315123045Z", "2024-03-15T12:30:45.250Z", true, Fraction),
+    ("D:20240315123045Z", "2024-03-15T12:30:45.999Z", true, Fraction),
+    ("D:20240315123045+01'00'", "2024-03-15T12:30:45.1234567+01:00", true, ""),
+    ("D:20240315123045Z", "2024-03-15T12:30:44.999Z", false, ""),
+    # The packet to the minute, the day, the month or the year.
+    ("D:20240315123045+01'00'", "2024-03-15T12:30+01:00", true, Shorter),
+    ("D:20240315113045Z", "2024-03-15T12:30+01:00", true, Shorter),
+    ("D:20240315123045", "2024-03-15T12:30", true, Shorter),
+    ("D:20240315123045+01'00'", "2024-03-15T12:30", true, Shorter),
+    ("D:20240315123045+01'00'", "2024-03-15", true, Shorter),
+    ("D:20240315233045-08'00'", "2024-03-15", true, Shorter),
+    ("D:20240315123045+01'00'", "2024-03", true, Shorter),
+    ("D:20240315123045+01'00'", "2024", true, Shorter),
+    ("D:20240315123045+01'00'", "2024-03-15T12:31+01:00", false, ""),
+    ("D:20240315123045Z", "2024-03-15T12:30+01:00", false, ""),
+    ("D:20240315123045+01'00'", "2024-03-16", false, ""),
+    ("D:20240315123045+01'00'", "2024-04", false, ""),
+    ("D:20240315123045+01'00'", "2023", false, ""),
+    # /Info to the minute, the hour, the day or the year.
+    ("D:202403151230", "2024-03-15T12:30:45", true, ""),
+    ("D:2024031512", "2024-03-15T12:30:45+01:00", true, ""),
+    ("D:20240315", "2024-03-15T12:30:45+01:00", true, ""),
+    ("D:20240315", "2024-03-15", true, ""),
+    ("D:20240315", "2024-03", true, ""),
+    ("D:2024", "2024-03-15T12:30:45Z", true, ""),
+    ("D:202403151230", "2024-03-15T12:31:00", false, ""),
+    ("D:2024031512", "2024-03-15T13:00", false, ""),
+    ("D:20240315", "2024-03-16T00:00:00", false, ""),
+    ("D:2024", "2023-12-31T23:59:59Z", false, ""),
+  ]:
+    check(
+      entryOf("CreationDate", a),
+      DateProperties[0].replace("#", b),
+      nkCreatedDiffers,
+      isSame,
+      a & " and " & b & " (" & writer & ")",
+    )
+
+  const
+    Two = "Ann Lee|Bo Chen"
+    Three = "Ann Lee|Bo Chen|Cy Diaz"
+    Comma = "Lee, Ann|Bo Chen"
+  # The names of the packet stand with | between them.
+  for (a, names, isSame, writer) in [
+    ("Ann Lee; Bo Chen", Two, true, "Acrobat"),
+    ("Ann Lee, Bo Chen", Two, true, "ExifTool, hyperxmp"),
+    ("Ann Lee;Bo Chen", Two, true, ""),
+    ("Ann Lee,Bo Chen", Two, true, ""),
+    ("Ann Lee and Bo Chen", Two, true, "typed by hand, as for LaTeX"),
+    ("Ann Lee & Bo Chen", Two, true, "typed by hand"),
+    ("Ann Lee&Bo Chen", Two, true, ""),
+    (" Ann  Lee ;\n Bo Chen ", Two, true, ""),
+    ("Ann Lee, Bo Chen, Cy Diaz", Three, true, "ExifTool, hyperxmp"),
+    ("Ann Lee, Bo Chen and Cy Diaz", Three, true, "typed by hand"),
+    ("Ann Lee, Bo Chen, and Cy Diaz", Three, true, "typed by hand"),
+    ("Ann Lee; Bo Chen & Cy Diaz", Three, true, ""),
+    ("\"Lee, Ann\"; Bo Chen", Comma, true, "Acrobat"),
+    ("Lee, Ann; Bo Chen", Comma, true, ""),
+    ("\"Lee, Ann\"", "Lee, Ann", true, "Acrobat"),
+    ("Lee, Ann", "Lee, Ann", true, ""),
+    ("Lee, Ann", "Lee|Ann", true, ""),
+    ("Ann Lee; Bo Chen", "Ann Lee; Bo Chen", true, "Ghostscript, LibreOffice"),
+    ("Andy Roe and Sandy Poe", "Andy Roe|Sandy Poe", true, ""),
+    ("Sandy Poe, andy roe", "Sandy Poe|andy roe", true, ""),
+    ("Ann Lee", Two, false, ""),
+    ("Bo Chen; Ann Lee", Two, false, ""),
+    ("Ann Lee Bo Chen", Two, false, ""),
+    ("Ann LeeBo Chen", Two, false, ""),
+    ("Ann LeeandBo Chen", Two, false, ""),
+    ("Ann Leeand Bo Chen", Two, false, ""),
+    ("Ann Lee andBo Chen", Two, false, ""),
+    ("Ann Lee; Bo Chan", Two, false, ""),
+    ("Ann Lee; Bo Chen; Cy Diaz", Two, false, ""),
+    ("Ann Lee; Bo Chen;", Two, false, ""),
+    ("Ann Lee; Bo Chen", Three, false, ""),
+    ("Ann Lee; Bo Chen", "Ann Lee, Bo Chen", false, ""),
+    ("Ann Lee", "Lee, Ann", false, ""),
+    ("Lee; Ann", "Lee, Ann", false, ""),
+    ("\"Lee, Ann; Bo Chen", Comma, false, ""),
+    ("\"Lee, AnnX; Bo Chen", Comma, false, ""),
+    ("Ann; Bo Chen", Comma, false, ""),
+  ]:
+    check(
+      entryOf("Author", a),
+      authors(names.split('|')),
+      nkAuthorDiffers,
+      isSame,
+      a & " and " & names & " (" & writer & ")",
+    )
+
+  # A text that is no text, blanks alone, and a claim in small letters.
+  const Level = "<pdfaid:part>1</pdfaid:part><pdfaid:conformance>#</pdfaid:conformance>"
+  for (info, properties, differs, isSame) in [
+    ("/Title 42", "<dc:title>One</dc:title>", nkTitleDiffers, true),
+    ("/Title/One", "<dc:title>One</dc:title>", nkTitleDiffers, true),
+    ("/Title[(One)]", "<dc:title>Two</dc:title>", nkTitleDiffers, true),
+    (
+      "/CreationDate 2024", "<xmp:CreateDate>2023</xmp:CreateDate>", nkCreatedDiffers,
+      true,
+    ),
+    ("/Title(One)", "<dc:title> \n </dc:title>", nkTitleDiffers, true),
+    ("/Title( )", "<dc:title>One</dc:title>", nkTitleDiffers, true),
+    ("/Author(Ann Lee)", authors(" ", ""), nkAuthorDiffers, true),
+    ("/Title(One  Two)", "<dc:title>One\nTwo</dc:title>", nkTitleDiffers, true),
+    ("/Title(One)", "<dc:title>one</dc:title>", nkTitleDiffers, false),
+    ("/Title(42)", "<dc:title>One</dc:title>", nkTitleDiffers, false),
+    ("/GTS_PDFA1Version(PDF/A-1b:2005)", Level.replace("#", "b"), nkClaimDiffers, true),
+    ("/GTS_PDFA1Version(PDF/A-1B)", Level.replace("#", "b"), nkClaimDiffers, true),
+    ("/GTS_PDFA1Version(PDF/A-1b:2005)", Level.replace("#", "a"), nkClaimDiffers, false),
+  ]:
+    check(info, properties, differs, isSame, info & " and " & properties)
+  doAssert wrong.len == 0, "\n" & wrong.join("\n")
 
 block packetUnread:
   let good = packet("<dc:title>x</dc:title>")
@@ -607,7 +760,11 @@ block packetDamaged:
   let broken = withMetadata("4 0 R", "", stream(hexed, "/Filter/ASCIIHexDecode"))
   var r = openPdf(broken)
   doAssert r.documentInfo.title == "x"
-  doAssert note(nkPacketFault, 4) in r.notes and r.notes.len == 2, $r.notes
+  doAssert r.notes == @[note(nkDataDamaged, 4), note(nkPacketFault, 4)], $r.notes
+  doAssert r.xmpPacket == whole.substr(0, whole.find("<pdf:Pro") - 1)
+  # Data that cannot be unpacked at all leaves no packet, and is told as damaged data.
+  let noData = withMetadata("4 0 R", "", stream("no deflate", "/Filter/FlateDecode"))
+  doAssert noData.read([note(nkDataDamaged, 4)]) == Nothing
   for other in ["no xml", "<html/>"]:
     doAssert withMetadata("4 0 R", "", stream(other)).read([note(nkPacketFault, 4)]) ==
       Nothing

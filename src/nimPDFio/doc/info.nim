@@ -173,9 +173,7 @@ proc readPacket(r: var PdfReader, catalog: PdfCatalog): Packet =
 
 proc readFields(r: var PdfReader, packet: Packet): XmpFields =
   try:
-    # It reads the digits of `&#228;` with `fromHex`, which gets nothing but digits there.
-    {.cast(raises: [PdfLimitError]).}:
-      result = parseXmp(packet.data, r.limits)
+    result = parseXmp(packet.data, r.limits)
     if result.faults != {}:
       r.addNote(nkPacketFault, packet.num)
   except PdfLimitError:
@@ -195,39 +193,44 @@ proc settle(
     join: var Join,
     r: var PdfReader,
     field: InfoField,
-    entry: Entry,
+    num: int32,
     ofInfo, ofPacket: string,
     isSame: bool,
 ) =
-  ## Says which place a field is taken from, and notes when the two differ. A text of
-  ## blanks alone says nothing. An entry of `/Info` that is no text says something else.
+  ## Says which place a field is taken from, and notes under `num` when the two differ.
+  ## A text of blanks alone says nothing. Neither does an entry of `/Info` that is no
+  ## text, which has a note of its own.
+  let infoSays = not ofInfo.isBlank
   let packetSays = not ofPacket.isBlank
-  let infoSays =
-    not ofInfo.isBlank or (entry.isWritten and entry.value.kind != pkString)
   if infoSays and packetSays and not isSame:
-    r.addNote(Differs[field], entry.num)
-  if ofInfo.isBlank and (packetSays or ofInfo.len == 0) and ofPacket.len > 0:
+    r.addNote(Differs[field], num)
+  if packetSays and not infoSays:
     join.origins[field] = ipPacket
   elif ofInfo.len > 0:
     join.origins[field] = ipInfo
 
 proc text(
-    join: var Join,
-    r: var PdfReader,
-    field: InfoField,
-    key: string,
-    spellings: varargs[string],
+    join: var Join, r: var PdfReader, field: InfoField, key, ofPacket: string
 ): string =
-  ## Returns the text of a field. `spellings` are the ways to write what the packet says,
-  ## and the first is taken where `/Info` says nothing.
+  ## Returns the text of a field: that of `/Info`, or the packet's where `/Info` says
+  ## nothing.
   let entry = r.entry(join.info, key, join.num)
   result = r.textOf(entry, nkInfoText)
-  var isSame = false
-  for spelling in spellings:
-    isSame = isSame or sameText(result, spelling)
-  join.settle(r, field, entry, result, spellings[0], isSame)
+  join.settle(r, field, entry.num, result, ofPacket, sameText(result, ofPacket))
   if join.origins[field] == ipPacket:
-    result = spellings[0]
+    result = ofPacket
+
+proc author(join: var Join, r: var PdfReader, authors: seq[string]): string =
+  ## Returns the authors. The packet lists them one by one and `/Info` has one text, so
+  ## the two are compared name by name. Where `/Info` says nothing, those of the packet
+  ## stand with semicolons between them.
+  let entry = r.entry(join.info, "Author", join.num)
+  result = r.textOf(entry, nkInfoText)
+  let ofPacket = authors.listed("; ")
+  let isSame = sameAuthors(result, authors)
+  join.settle(r, ifAuthor, entry.num, result, ofPacket, isSame)
+  if join.origins[ifAuthor] == ipPacket:
+    result = ofPacket
 
 proc date(
     join: var Join, r: var PdfReader, field: InfoField, key: string, ofPacket: XmpDate
@@ -237,7 +240,7 @@ proc date(
   var isSame = sameText(result.text, ofPacket.text)
   if result.date.isSome and ofPacket.date.isSome:
     isSame = sameMoment(result.date.get, ofPacket.date.get)
-  join.settle(r, field, entry, result.text, ofPacket.text, isSame)
+  join.settle(r, field, entry.num, result.text, ofPacket.text, isSame)
   if join.origins[field] == ipPacket:
     result = DocumentDate(date: ofPacket.date, text: ofPacket.text)
 
@@ -258,7 +261,8 @@ proc xmpPacket*(r: var PdfReader): string =
   ## for.
   ##
   ## Unpacks the stream at each call. One that cannot be read, such as one beyond
-  ## `maxDecodedStreamBytes` or packed with LZW, gives nothing and is noted. A file
+  ## `maxDecodedStreamBytes` or packed with LZW, gives nothing and is noted. One whose
+  ## packed data is damaged gives the bytes before the damage, with `nkDataDamaged`. A file
   ## without a catalog is noted like by `documentInfo`, which tells when
   ## `PdfUnsupportedError` is raised.
   let catalog = r.findCatalog
@@ -275,15 +279,17 @@ proc documentInfo*(r: var PdfReader): DocumentInfo =
   ## things, a note such as `nkTitleDiffers` names the field, and nothing is corrected.
   ## These count as the same: texts that differ only in blanks at the ends or in the kind
   ## and number of blanks and line ends between words; the authors of the packet and one
-  ## text that joins them with a comma or a semicolon and a blank; and dates that name the
-  ## same second, whatever their zones. When one of two dates tells no zone, their fields are compared as they
-  ## stand. A date without a time is at midnight.
+  ## text that has their names in the same order, joined by commas, semicolons, `&` or
+  ## `and`, a name in double quotes or not; and dates that are the same as far as both
+  ## are written, whatever their zones: `D:20240315` is any moment of that day. When one
+  ## of two dates tells no zone, their fields are compared as they stand.
   ##
   ## `claims` has what the packet says of PDF/A, PDF/UA and PDF/X, and what older files
   ## say in the `/GTS_PDFA1Version` and `/GTS_PDFXVersion` of `/Info`. When both places
   ## claim one standard differently, both claims are listed, with a note.
   ##
-  ## A text or date of `/Info` that is no string is left out. A date that is none, such as
+  ## A text or date of `/Info` that is no string is left out, and does not differ from
+  ## what the packet says. A date that is none, such as
   ## one in a month 13, is given as its text alone and never as another date.
   ## `parsePdfDate` in `nimPDFio/textstring` tells which spellings are read. All of this is
   ## noted, as are an `/Info` that is no dictionary, a packet that cannot be read or has a
@@ -303,9 +309,7 @@ proc documentInfo*(r: var PdfReader): DocumentInfo =
   let packet = r.readFields(r.readPacket(catalog))
   var join = r.initJoin
   result.title = join.text(r, ifTitle, "Title", packet.title)
-  result.author = join.text(
-    r, ifAuthor, "Author", packet.authors.listed("; "), packet.authors.listed(", ")
-  )
+  result.author = join.author(r, packet.authors)
   result.subject = join.text(r, ifSubject, "Subject", packet.subject)
   result.keywords = join.text(r, ifKeywords, "Keywords", packet.keywords)
   result.creator = join.text(r, ifCreator, "Creator", packet.creatorTool)

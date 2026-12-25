@@ -19,6 +19,8 @@ proc checkDate(input: string) {.raises: [].} =
   except PdfSyntaxError:
     return
   try:
+    # All fields are written, so the date read back is exact to the second.
+    date.precision = dpSecond
     doAssert parsePdfDate(formatPdfDate(date)) == date, "PDF date changed on round trip"
   except PdfError as error:
     doAssert false, "PDF date failed to round trip: " & error.msg

@@ -204,9 +204,15 @@ proc addNumber(x: var Packet, text: var string, digits: string) =
   let base = if isHex: 16 else: 10
   var isNumber = true
   for i in first ..< digits.len:
-    if digits[i] in Digits or (isHex and digits[i] in HexDigits):
+    let c = digits[i]
+    if c in Digits or (isHex and c in HexDigits):
+      let digit =
+        if c in Digits:
+          ord(c) - ord('0')
+        else:
+          ord(c.toLowerAscii) - ord('a') + 10
       # Stays above the last character once it is, so that no number overflows.
-      code = min(code * base + fromHex[int]($digits[i]), 0x110000)
+      code = min(code * base + digit, 0x110000)
     else:
       isNumber = false
   # Without a digit it is 0, which is no character either.

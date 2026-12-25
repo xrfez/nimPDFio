@@ -542,7 +542,7 @@ proc xmpPacket(r: var PdfReader): string
 
 Returns the bytes of the file's XMP packet as they stand, with the filters of its stream undone and decrypted: XML in the encoding that the file chose. Empty when the catalog has no `/Metadata`. `parseXmp` of `nimPDFio/doc/xmp` reads its fields and tells its faults one by one. The packets of single pages and images are not looked for.
 
-Unpacks the stream at each call. One that cannot be read, such as one beyond `maxDecodedStreamBytes` or packed with LZW, gives nothing and is noted. A file without a catalog is noted like by `documentInfo`, which tells when `PdfUnsupportedError` is raised.
+Unpacks the stream at each call. One that cannot be read, such as one beyond `maxDecodedStreamBytes` or packed with LZW, gives nothing and is noted. One whose packed data is damaged gives the bytes before the damage, with `nkDataDamaged`. A file without a catalog is noted like by `documentInfo`, which tells when `PdfUnsupportedError` is raised.
 
 Raises: PdfError, PdfUnsupportedError.
 
@@ -554,11 +554,11 @@ proc documentInfo(r: var PdfReader): DocumentInfo
 
 Returns what the file says about itself: the entries of the `/Info` dictionary that the newest trailer names, the fields of the XMP packet that the catalog's `/Metadata` leads to, the catalog's language, and the version. An `/Info` that only an older trailer names does not count. None of it is checked against the file.
 
-Each field is that of `/Info`, as viewers show it. Where `/Info` has none, or blanks alone, it is the packet's, and `origins` tells which. Where the two say different things, a note such as `nkTitleDiffers` names the field, and nothing is corrected. These count as the same: texts that differ only in blanks at the ends or in the kind and number of blanks and line ends between words; the authors of the packet and one text that joins them with a comma or a semicolon and a blank; and dates that name the same second, whatever their zones. When one of two dates tells no zone, their fields are compared as they stand. A date without a time is at midnight.
+Each field is that of `/Info`, as viewers show it. Where `/Info` has none, or blanks alone, it is the packet's, and `origins` tells which. Where the two say different things, a note such as `nkTitleDiffers` names the field, and nothing is corrected. These count as the same: texts that differ only in blanks at the ends or in the kind and number of blanks and line ends between words; the authors of the packet and one text that has their names in the same order, joined by commas, semicolons, `&` or `and`, a name in double quotes or not; and dates that are the same as far as both are written, whatever their zones: `D:20240315` is any moment of that day. When one of two dates tells no zone, their fields are compared as they stand.
 
 `claims` has what the packet says of PDF/A, PDF/UA and PDF/X, and what older files say in the `/GTS_PDFA1Version` and `/GTS_PDFXVersion` of `/Info`. When both places claim one standard differently, both claims are listed, with a note.
 
-A text or date of `/Info` that is no string is left out. A date that is none, such as one in a month 13, is given as its text alone and never as another date. `parsePdfDate` in `nimPDFio/textstring` tells which spellings are read. All of this is noted, as are an `/Info` that is no dictionary, a packet that cannot be read or has a fault, a version that is none, and a file without a catalog, which has neither a language nor a packet. A catalog beyond a limit is noted under the object `/Root` names; without a usable `/Root`, under 0. What is absent or null is not noted.
+A text or date of `/Info` that is no string is left out, and does not differ from what the packet says. A date that is none, such as one in a month 13, is given as its text alone and never as another date. `parsePdfDate` in `nimPDFio/textstring` tells which spellings are read. All of this is noted, as are an `/Info` that is no dictionary, a packet that cannot be read or has a fault, a version that is none, and a file without a catalog, which has neither a language nor a packet. A catalog beyond a limit is noted under the object `/Root` names; without a usable `/Root`, under 0. What is absent or null is not noted.
 
 Each call unpacks and reads the packet again, however large, so keep the result. An object beyond a limit counts as null, with a note. Raises `PdfUnsupportedError` when an object it needs, other than the packet, lies in an object stream with a filter that `decoded` refuses.
 

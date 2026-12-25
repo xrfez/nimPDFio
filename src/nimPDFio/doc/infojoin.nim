@@ -2,7 +2,7 @@
 ## packet: tells which texts and dates mean the same, and which standards the file claims.
 
 import std/[options, parseutils, sequtils, strutils]
-from std/times import Month, getDayOfYear
+from std/times import Month, getDayOfYear, getDaysInMonth, getDaysInYear
 import ../textstring
 import ./xmp
 
@@ -59,21 +59,118 @@ func listed*(authors: openArray[string], separator: string): string =
   ## Writes the authors of a packet as one text, each without the blanks at its ends.
   authors.mapIt(it.strip(chars = Blanks)).filterIt(it.len > 0).join(separator)
 
-func seconds(date: PdfDate): int64 =
-  ## Counts from the start of the year 1, as if the date were in UTC.
+func afterText(text: string, start: int, word: string): int =
+  ## Returns where `text` goes on after `word`, or -1 when `word` does not stand at
+  ## `start`. Blanks count as in `sameText`: any run in one is as good as any in the other.
+  var i = start
+  var j = 0
+  var isThere = true
+  while isThere and j < word.len:
+    if i >= text.len:
+      isThere = false
+    elif text[i] in Blanks and word[j] in Blanks:
+      i += text.skipWhile(Blanks, i)
+      j += word.skipWhile(Blanks, j)
+    else:
+      isThere = text[i] == word[j]
+      inc i
+      inc j
+  result = if isThere: i else: -1
+
+func afterName(text: string, start: int, name: string): int =
+  ## Returns where `text` goes on after `name` at `start`, or -1 when it does not stand
+  ## there. Acrobat puts a name that has a comma of its own in double quotes.
+  result = text.afterText(start, name)
+  if result < 0 and text.continuesWith("\"", start):
+    let closing = text.afterText(start + 1, name)
+    if closing >= 0:
+      if text.continuesWith("\"", closing):
+        result = closing + 1
+
+func afterJoin(text: string, start: int): int =
+  ## Returns where `text` goes on after what joins two names at `start`: a comma or a
+  ## semicolon, `&` or the word `and`, or the mark and then the word, with any blanks
+  ## around. Returns `start` when none of them stands there: blanks alone join nothing.
+  var pos = start + text.skipWhile(Blanks, start)
+  let hasBlank = pos > start
+  let mark = max(text.skip(",", pos), text.skip(";", pos))
+  pos += mark
+  pos += text.skipWhile(Blanks, pos)
+  var word = text.skip("&", pos)
+  if word == 0 and (hasBlank or mark > 0):
+    # `and` joins as a word of its own, not as the end of one name or the start of the
+    # next: Sandy Poe, andy roe.
+    let finish = pos + text.skip("and", pos)
+    if finish > pos:
+      if text.skipWhile(Blanks, finish) > 0:
+        word = finish - pos
+  result =
+    if mark + word > 0:
+      pos + word + text.skipWhile(Blanks, pos + word)
+    else:
+      start
+
+func sameAuthors*(ofInfo: string, authors: openArray[string]): bool =
+  ## True when the text of `/Info` is the packet's authors in their order, however it
+  ## joins them: with a comma, a semicolon, `&` or `and`, with or without blanks. Each
+  ## name is looked for as a whole, plain or in double quotes, and the text is never cut
+  ## into names at a guess: `Lee, Ann` as one author of the packet does not become two.
+  ## Authors of blanks alone are left out.
+  var pos = ofInfo.skipWhile(Blanks)
+  var isFirst = true
+  result = true
+  for author in authors:
+    let name = author.strip(chars = Blanks)
+    if result and name.len > 0:
+      if not isFirst:
+        let joined = ofInfo.afterJoin(pos)
+        result = joined > pos
+        pos = joined
+      isFirst = false
+      if result:
+        pos = ofInfo.afterName(pos, name)
+        result = pos >= 0
+  result = result and pos + ofInfo.skipWhile(Blanks, pos) == ofInfo.len
+
+func span(date: PdfDate): Slice[int64] =
+  ## The seconds that a date names, counted from the start of the year 1 as if it were in
+  ## UTC: one when it is written to the second, those of a whole day when it ends with
+  ## the day.
   let before = date.year - 1
   let days =
     365 * before + before div 4 - before div 100 + before div 400 +
     getDayOfYear(date.day, Month(date.month), date.year)
-  result = ((days * 24 + date.hour) * 60 + date.minute) * 60 + date.second
+  let start = ((int64(days) * 24 + date.hour) * 60 + date.minute) * 60 + date.second
+  let length =
+    case date.precision
+    of dpYear:
+      86400 * getDaysInYear(date.year)
+    of dpMonth:
+      86400 * getDaysInMonth(Month(date.month), date.year)
+    of dpDay:
+      86400
+    of dpHour:
+      3600
+    of dpMinute:
+      60
+    of dpSecond:
+      1
+  result = start .. start + length - 1
 
 func sameMoment*(a, b: PdfDate): bool =
-  ## True when two dates name the same second. Unless both tell their zone, nobody can say
-  ## how far apart they are, so their fields are compared as they stand.
-  var apart = a.seconds - b.seconds
+  ## True when two dates are the same as far as both are written: one that ends with its
+  ## minute or its day names all of it, and is the same as any moment in it. Unless both
+  ## tell their zone, nobody can say how far apart they are, so their fields are compared
+  ## as they stand.
+  let first = a.span
+  var second = b.span
   if a.offsetMinutes.isSome and b.offsetMinutes.isSome:
-    apart -= 60 * (a.offsetMinutes.get - b.offsetMinutes.get)
-  result = apart == 0
+    # What the clock of `a` shows at the moments of `b`.
+    let apart = 60 * (a.offsetMinutes.get - b.offsetMinutes.get)
+    second = second.a + apart .. second.b + apart
+  result =
+    (first.a <= second.a and second.b <= first.b) or
+    (second.a <= first.a and first.b <= second.b)
 
 func packetClaims*(fields: XmpFields): seq[StandardClaim] =
   ## Lists the claims of a packet, at most one of each standard. A level of PDF/A without
