@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Dependencies
+
+- nimDeflate now requires `>= 0.7.0 & < 0.8.0`. Compressed stream bytes can differ
+  from earlier releases for the same content.
+
 ### Writing
 
 - Write a report with `initReport`: headings, text, tables with a total, pictures and page

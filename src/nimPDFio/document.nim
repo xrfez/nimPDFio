@@ -310,10 +310,11 @@ func streamRoom(bytes: int, picture: bool): int =
   ## Bytes set aside for the packed form of `bytes` bytes. A page asks for one
   ## stored block at most: it packs to a fraction, and a page longer than a block
   ## would reserve a second copy of itself for nothing. Pixels and a mask ask for
-  ## the longest result, every block stored: they may pack badly, and a string
+  ## the longest result, allowing a stored block per 16,383 input bytes as
+  ## nimDeflate documents for levels 1 to 9. Pixels may pack badly, and a string
   ## that grows holds its old bytes and its new ones at once.
   if picture:
-    bytes + 5 * (bytes div 65535 + 1) + 6
+    bytes + 5 * (bytes div 16383 + 1) + 6
   else:
     min(bytes, 65535) + 11
 
