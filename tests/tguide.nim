@@ -165,8 +165,9 @@ proc exampleCommands(all: seq[Example], scratch: string): seq[ExampleCommand] =
         )
 
 proc exampleJobs(value: string): int =
+  # The tester runs other files beside this one; more than eight has not been measured.
   try:
-    result = max(1, parseInt(value))
+    result = min(8, max(1, parseInt(value)))
   except ValueError:
     result = 4
 
@@ -426,7 +427,7 @@ block os_modules:
   doAssert not importsOs("import tempfiles\nlet logos = 0\n"), "matched part of a name"
 
 block job_count:
-  doAssert exampleJobs("4") == 4 and exampleJobs("8") == 8
+  doAssert exampleJobs("4") == 4 and exampleJobs("8") == 8 and exampleJobs("16") == 8
   doAssert exampleJobs("") == 4 and exampleJobs("many") == 4
   doAssert exampleJobs("0") == 1 and exampleJobs("-2") == 1
 
