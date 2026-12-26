@@ -485,9 +485,7 @@ func mayPart(address: string, i: int): bool =
   elif behind in {'?', '&', '=', '#', ';', ','}:
     result = true
   else:
-    # Keep runs of sentence punctuation together, at the start of the next line.
-    result =
-      ahead in {'_', '~', '%', '@'} or (ahead in {'.', '-'} and behind notin {'.', '-'})
+    result = behind notin {'.', '-'} and ahead in {'.', '-', '_', '~', '%', '@'}
 
 func markedAt(address: string, i: int): bool =
   ## Whether a zero-width space of the text's own ends or starts at the byte `i`.
@@ -507,8 +505,9 @@ func breakable*(address: string): string =
   ##
   ## - Behind `?`, `&`, `=`, `#`, `;`, `,`, and behind a `:` that no `/` or ``\`` follows.
   ##
-  ## - In front of a run of `.` and `-`, or in front of `_`, `~`, `%` and `@`, so that no
-  ##   line ends in a full stop or a hyphen that reads as the sentence's.
+  ## - In front of `.`, `-`, `_`, `~`, `%` and `@`, unless the preceding character is
+  ##   `.` or `-`. This avoids adding a break after a full stop or hyphen that could
+  ##   read as the sentence's punctuation.
   ##
   ## No mark is added at the start or the end, between `%` and two hex digits, or beside a
   ## zero-width space that the text holds, which stays. Nothing is checked and nothing

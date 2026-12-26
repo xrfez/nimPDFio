@@ -14,6 +14,7 @@
 ## did the check of its bytes in `printed`.
 ## Without the space substitution, noBreakSpacesInReports failed.
 ## Without the check for adjacent dots and hyphens, punctuationRuns put marks inside them.
+## Without the check behind dots and hyphens before other signs, addressPairs failed.
 
 import
   std/[assertions, options, os, osproc, random, sequtils, strutils, tempfiles, unicode]
@@ -391,7 +392,7 @@ block noBreakSpacesInReports:
   let theme = reportTheme(toTextFont(face))
   for numbers in ["", " $page of $pages"]:
     let pdf = report(Given, Given & numbers, theme)
-    doAssert pdf != report(Shown, Shown & numbers, theme)
+    doAssert pdf != report(Shown, Given & numbers, theme)
     doAssert report("10", Given & numbers, theme) != report(
       "10", Shown & numbers, theme
     )
@@ -445,6 +446,33 @@ block punctuationRuns:
     doAssert breakable(once) == once, text
   doAssert wrappedTexts(breakable(Punycode), 60)[0] == "https://xn"
 
+block addressPairs:
+  # Each row gives the signs behind the mark and all the signs allowed ahead.
+  const
+    Signs = "/\\?&=#;,:.-_~%@a1"
+    Rows =
+      [("/\\:", "?&=#;,:.-_~%@a1"), ("?&=#;,", Signs), (".-", ""), ("_~%@a1", ".-_~%@")]
+  for (behind, allowed) in Rows:
+    for left in behind:
+      for right in Signs:
+        let pair = $left & right
+        let expected =
+          if right in allowed:
+            $left & "|" & right
+          else:
+            pair
+        doAssert marked(pair) == expected, pair
+  const Prefix = "https://example.org/a"
+  let width = measure(Prefix & "--")
+  doAssert wrappedTexts(breakable(Prefix & "--_b"), width) == @[Prefix, "--_b"]
+  doAssert wrappedTexts(breakable(Prefix & "--\u200B_b"), width) ==
+    @[Prefix & "--", "_b"]
+  # The joined piece is 100.859 points. An explicit break lets it fit.
+  doAssertRaises PdfValueError:
+    discard wrappedTexts(breakable("meeting--_recommendations"), 100)
+  doAssert wrappedTexts(breakable("meeting--\u200B_recommendations"), 100) ==
+    @["meeting--", "_recommendations"]
+
 block everyMark:
   doAssert marked(Address) == Parted, marked(Address)
   # Behind each sign, and behind a run of slashes of either kind.
@@ -469,7 +497,7 @@ block oddInput:
     doAssert marked(sign) == sign, sign
   # Never at the start or the end.
   doAssert marked(".a/") == ".a/"
-  doAssert marked("?&=#;,:.-_~%@") == "?|&|=|#|;|,|:|.-|_|~|%|@"
+  doAssert marked("?&=#;,:.-_~%@") == "?|&|=|#|;|,|:|.-_|~|%|@"
   doAssert marked("a b. c/ d") == "a b|. c/| d"
   # A mark that the text has stays, and gets no second one beside it.
   for text in ["a/\u200Bb", "a\u200B.b", "a.\u200B.b"]:

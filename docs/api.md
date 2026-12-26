@@ -2957,7 +2957,7 @@ A line may end in these places.
 
 - Behind `?`, `&`, `=`, `#`, `;`, `,`, and behind a `:` that no `/` or `\` follows.
 
-- In front of a run of `.` and `-`, or in front of `_`, `~`, `%` and `@`, so that no line ends in a full stop or a hyphen that reads as the sentence's.
+- In front of `.`, `-`, `_`, `~`, `%` and `@`, unless the preceding character is `.` or `-`. This avoids adding a break after a full stop or hyphen that could read as the sentence's punctuation.
 
 No mark is added at the start or the end, between `%` and two hex digits, or beside a zero-width space that the text holds, which stays. Nothing is checked and nothing raises: bytes that are no UTF-8 stay, and are refused where the text is laid out.
 

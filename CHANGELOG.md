@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Writing
+
+- In a report, U+202F and U+2007 take the width of U+00A0 in the standard fonts that
+  support it.
+- Adjacent dots and hyphens stay together in `breakable`.
+
 ## 0.3.0
 
 ### Changed
