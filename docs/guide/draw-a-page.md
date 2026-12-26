@@ -475,6 +475,9 @@ leaves open ends with it, and a `Q` in it cannot undo a `q` of the page.
   is drawn without its clip, and one with an unusable `/Matrix` or `/Resources` as if it
   had none. `dfDamage` counts each time it is drawn.
 - A form is read and unpacked once for a page, however often it is drawn.
+- A soft mask set by `gs` is the innermost link of the operation's clip chain.
+  Its alpha or luminosity comes from a range of `partItems`. Its placement uses the
+  transform at `gs`. An image with its own soft mask uses that mask instead.
 - A form with `/S /Transparency` under `/Group` is a transparency group: its parts are put
   together first, and the result is laid over the page with one opacity. Its parts stand
   between a `dkGroupBegin` and a `dkGroupEnd`. `alpha`, `clip` and `vis` of the first are
@@ -612,7 +615,7 @@ count.
 | `dfGroup` | Each drawing of a form whose `/Group` is damaged, and once such a `/Group` of the page, or one that asks for knockout (`/K true`) | The parts of a page do not knock each other out, as in other programs. A `/Group` without `/S /Transparency` counts as none, and an `/I` or `/K` that is neither true nor false as false. |
 | `dfLayer` | Each part, form or image marked with `/OC` that names no layer among those passed | It always shows, or as the marks around it say. |
 | `dfBlendMode` | Each time a `/BM` is set that names no known mode, or whose array has something else than a name before the first known one | What follows has the normal mode. |
-| `dfSoftMask` | Each time one is set | What follows is drawn without it. |
+| `dfSoftMask` | Each use of a damaged soft mask or an unknown mask name | A group that cannot be read or a dictionary without a known mask subtype clears the mask. A bad transfer uses the identity. An unknown name leaves the current mask in force. |
 | `dfColourSpace` | Each time one is set that is no device space | One component is read as grey, three as RGB and four as CMYK. Any other number gives black. A tint of 1 is therefore white. |
 | `dfDamage` | Each operator | An operator takes the operands directly before it. With more before those it is carried out, with fewer or one of another kind it is left out, a mark excepted, which still opens; each is counted. Programs that show PDFs differ in both cases. An unknown operator or a `Q` or `EMC` without its beginning is left out. A path with a coordinate too large for a `float32` is left out whole, and so is one that is never painted, or not before the form that follows it. The clip such a path was to set is left out with it. A `W` or `W*` without any path sets no clip. Text shown outside `BT` and `ET` is listed, and so is text after a `BT` within another, or without an `ET`. A `Tr` other than 0 to 7 changes nothing. What is neither a string nor a number in the array of a `TJ` is passed over alone. A wrong digit in a hex string counts as 0, and half a code at the end of a string as a code. A stroke of text that is too wide is left out alone. |
 | `dfContent` | Each stream, and each use of a form | A stream of the page that cannot be unpacked is left out. When there is no other, its error is raised. A form that cannot be unpacked is left out. |

@@ -44,7 +44,9 @@ type
 
   GraphicsState = object
     matrix*: Matrix = IdentityMatrix
-    clip: ClipId
+    clip, masked: ClipId
+    mask: int32 = Unset
+    maskBounds: Box
     fill*, stroke*: Colour
     blend: BlendMode
     fillAlpha: float32 = 1
@@ -60,6 +62,13 @@ type
     spMoved ## A starting point that is not in the path yet.
     spOpen
     spClosed ## The current point is the start of the subpath just closed.
+
+  MaskPath* = object ## The path suspended while the content of a mask runs.
+    subpath: Subpath
+    start, current: UserPoint
+    verbs: seq[PathVerb]
+    points: seq[UserPoint]
+    rule: ClipRule
 
   UserPoint = tuple[x, y: float64]
     ## A point as the content wrote it. The matrix has not placed it on the page yet.
@@ -416,8 +425,6 @@ proc apply*(p: var Painter, change: var StateChange, limits: PdfLimits): bool =
     p.state.blend = change.blend.get
   if change.oddBlend:
     p.tell(dfBlendMode)
-  if change.masks:
-    p.tell(dfSoftMask)
   if change.width.isSome:
     result = p.setWidth(change.width.get) and result
   if change.cap.isSome:
@@ -491,8 +498,31 @@ proc withoutPatterns(p: var Painter, how: Painting): Painting =
   if result != how:
     p.tell(dfPattern)
 
+func hasMask*(p: Painter): bool =
+  ## Whether a soft mask is in force.
+  p.state.mask != Unset
+
+proc setMask*(p: var Painter, mask: int32, bounds = EmptyBox) =
+  ## Set the mask separately from the clip. Make their link only when it is used.
+  if p.state.mask != mask:
+    p.state.mask = mask
+    p.state.maskBounds = bounds
+    p.state.masked = WholePage
+
+proc setClip(p: var Painter, clip: ClipId) {.inline.} =
+  p.state.clip = clip
+  p.state.masked = WholePage
+
+proc itemClip(p: var Painter): ClipId {.inline.} =
+  result = p.state.clip
+  if p.hasMask():
+    if p.state.masked == WholePage:
+      let bounds =
+        if p.builder.inKnockout: p.builder.pageBounds else: p.state.maskBounds
+      p.state.masked = p.builder.addClip(result, ckMask, bounds, p.state.mask)
+    result = p.state.masked
+
 proc addItems(p: var Painter, how: Painting, path, style: int32) =
-  ## Puts an area and its outline into the list. They share the path.
   if how.fill:
     p.builder.addItem(
       DrawItem(
@@ -502,7 +532,7 @@ proc addItems(p: var Painter, how: Painting, path, style: int32) =
         evenOdd: how.evenOdd,
         alpha: p.state.fillAlpha,
         vis: p.marks.current,
-        clip: p.state.clip,
+        clip: p.itemClip(),
         paint: p.paintOf(p.state.fill),
         data: path,
       )
@@ -515,7 +545,7 @@ proc addItems(p: var Painter, how: Painting, path, style: int32) =
         alphaIsShape: p.state.alphaIsShape,
         alpha: p.state.strokeAlpha,
         vis: p.marks.current,
-        clip: p.state.clip,
+        clip: p.itemClip(),
         paint: p.paintOf(p.state.stroke),
         style: style,
         data: path,
@@ -525,25 +555,29 @@ proc addItems(p: var Painter, how: Painting, path, style: int32) =
 proc areOneThing(p: Painter, parts: Painting): bool =
   ## Whether an area and its outline have to be a group, in which the line replaces the area
   ## under it. Where both are opaque and in the normal mode, it covers that anyway.
-  parts.fill and parts.stroke and
-    (p.state.fillAlpha < 1 or p.state.strokeAlpha < 1 or p.state.blend != bmNormal)
+  parts.fill and parts.stroke and (
+    p.state.fillAlpha < 1 or p.state.strokeAlpha < 1 or p.state.blend != bmNormal or
+    p.hasMask()
+  )
 
 proc addParts(p: var Painter, how: Painting, path, style: int32) =
   ## Puts what one operator paints into the list.
   if p.areOneThing(how):
     # Each part has its own clip and opacity, and the group none.
+    let masked = p.state.masked
+    p.state.masked = WholePage
     discard p.builder.beginGroup(vis = p.marks.current, knockout = true)
     p.addItems(how, path, style)
     p.builder.endGroup()
+    p.state.masked = masked
   else:
     p.addItems(how, path, style)
 
 proc clipToBox(p: var Painter, box: Box) =
   ## Cuts what follows to a rectangle on the page. One without area hides all of it.
-  # The builder leaves the clip off an item within its box. In a box that is only a line,
-  # a hairline would be such an item, and it would show.
+  # An empty rectangle has to hide even a hairline on its edge.
   let area = if box.x0 < box.x1 and box.y0 < box.y1: box else: EmptyBox
-  p.state.clip = p.builder.addClip(p.state.clip, ckRect, area)
+  p.setClip(p.builder.addClip(p.state.clip, ckRect, area))
 
 proc usePath(p: var Painter, how: Painting) =
   ## Paints the path, then clips with it. The list keeps it once for both, or not at all
@@ -571,8 +605,9 @@ proc usePath(p: var Painter, how: Painting) =
       path = p.builder.endPath()
     p.addParts(parts, path.int32, style)
     if clipsWithPath:
-      p.state.clip =
+      p.setClip(
         p.builder.addPathClip(p.state.clip, path, evenOdd = p.clipRule == crEvenOdd)
+      )
   else:
     p.builder.dropPath()
   if rect.isSome:
@@ -644,7 +679,7 @@ proc addText*(
       box: bounds,
       alpha: p.state.fillAlpha,
       vis: p.marks.current,
-      clip: p.state.clip,
+      clip: p.itemClip(),
       paint:
         if p.state.fill.patterned:
           Unset
@@ -654,8 +689,6 @@ proc addText*(
       data: p.builder.addGlyphRun(glyphs, run),
     )
   )
-
-# Images and forms
 
 func imageBounds(m: Matrix): Box =
   ## Bound the transformed unit square in the range of the list's page coordinates.
@@ -669,8 +702,8 @@ func imageBounds(m: Matrix): Box =
     y1: edge(m[5] + max(0.0, m[1]) + max(0.0, m[3])),
   )
 
-proc addImage*(p: var Painter, image: DrawImage) =
-  ## Place an image with the current clip, visibility, and invertible transform.
+proc addImage*(p: var Painter, image: DrawImage, ownMask = false) =
+  ## Place an image in the current state. Its own mask, when present, replaces that state's mask.
   let m = p.state.matrix
   let source = p.builder.addSource(image)
   p.builder.addItem(
@@ -681,7 +714,7 @@ proc addImage*(p: var Painter, image: DrawImage) =
       box: m.imageBounds,
       alpha: p.state.fillAlpha,
       vis: p.marks.current,
-      clip: p.state.clip,
+      clip: (if ownMask: p.state.clip else: p.itemClip()),
       paint:
         if image.isStencil and not p.state.fill.patterned:
           p.paintOf(p.state.fill)
@@ -698,6 +731,32 @@ proc clipTo*(p: var Painter, box: PdfBox) =
   p.rectangle(box.left, box.bottom, box.right - box.left, box.top - box.bottom)
   if not p.paintPath(Painting()):
     p.tell(dfDamage)
+
+proc suspendPath*(p: var Painter): MaskPath =
+  ## Suspend an unfinished page path across the execution of a mask.
+  result = MaskPath(
+    subpath: p.subpath,
+    start: p.start,
+    current: p.current,
+    verbs: move(p.verbs),
+    points: move(p.points),
+    rule: p.clipRule,
+  )
+  p.subpath = spNone
+  p.clipRule = crNone
+
+proc resumePath*(p: var Painter, path: sink MaskPath) =
+  ## Restore the path suspended before the mask.
+  p.subpath = path.subpath
+  p.start = path.start
+  p.current = path.current
+  p.verbs = path.verbs
+  p.points = path.points
+  p.clipRule = path.rule
+
+proc freshState*(p: var Painter) =
+  ## Begin the contents of a mask with only the caller's transform.
+  p.state = GraphicsState(matrix: p.state.matrix)
 
 proc beginForm*(p: var Painter, limits: PdfLimits): int =
   ## Saves the state, which no `Q` of the form restores. `endForm` takes the result.
@@ -718,10 +777,14 @@ proc beginGroup*(p: var Painter, isolated, knockout: bool) =
   ## Starts a transparency group with the opacity, blend mode, clip and visibility in force.
   ## The state has to be saved before. Its content starts opaque and in the normal mode, as
   ## these count for the finished group.
-  p.state.clip = p.builder.beginGroup(
-    p.state.clip, p.marks.current, p.state.fillAlpha, p.state.blend, isolated, knockout,
-    p.state.alphaIsShape,
+  let clip = p.itemClip()
+  p.setClip(
+    p.builder.beginGroup(
+      clip, p.marks.current, p.state.fillAlpha, p.state.blend, isolated, knockout,
+      p.state.alphaIsShape,
+    )
   )
+  p.setMask(Unset)
   p.state.blend = bmNormal
   p.state.alphaIsShape = false
   p.state.fillAlpha = 1

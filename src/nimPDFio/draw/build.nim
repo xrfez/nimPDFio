@@ -23,6 +23,9 @@ type
     knocksOut: bool ## Each item or group right in it counts as one thing.
     blends: bool ## As that of `Group`. One without a group of its own hands it on, too.
 
+  PartFrame* = object ## The page state suspended by `beginPart`.
+    first, floor: int
+
   DrawBuilder* = object
     ## Builds a page by appending segments, clips and items in paint order.
     list: DrawList
@@ -30,6 +33,7 @@ type
     maxPoolLen: int ## The list refers to its pools with int32 indices and counts.
     clipStates: seq[ClipState]
     openGroups: seq[GroupFrame]
+    groupFloor, partDepth: int
     conjunctions: Table[(int32, int32), VisId]
     sourceIds: Table[PdfRef, int32]
 
@@ -213,25 +217,6 @@ proc addPathClip*(
   ## Attach a path clip using the bounds of its control points.
   b.addClip(parent, ckPath, b.list.box(path), path.int32, evenOdd)
 
-proc removeMask*(b: var DrawBuilder, clip, mask: ClipId): ClipId =
-  ## Remove a mask link from a chain, preserving later clips and existing chains.
-  ## If the chain does not contain the link, return the original clip.
-  var
-    at = clip
-    later: seq[ClipId] = @[]
-  while at != WholePage and at != mask:
-    later.add(at)
-    at = b.list.clips[at.int].parent
-  result = clip
-  if at != WholePage:
-    result = b.list.clips[at.int].parent
-    for i in countdown(later.high, 0):
-      let id = later[i]
-      let link = b.list.clips[id.int]
-      result = b.addClip(
-        result, link.kind, b.clipStates[id.int].bounds, link.data, link.evenOdd
-      )
-
 proc addPaint*(b: var DrawBuilder, paint: Paint): int32 =
   ## Store a paint definition and return its index.
   b.list.paints.append(paint, b.maxPoolLen)
@@ -310,7 +295,7 @@ proc addImage*(b: var DrawBuilder, image: ImagePlace): int32 =
   requireFinite(image.m, "an image transform")
   result = b.list.images.append(image, b.maxPoolLen)
 
-proc addMask*(b: var DrawBuilder, mask: Mask): int32 =
+proc addMask*(b: var DrawBuilder, mask: sink Mask): int32 =
   ## Store a soft mask backed by a part and return its index.
   b.list.masks.append(mask, b.maxPoolLen)
 
@@ -344,6 +329,38 @@ proc addPart*(b: var DrawBuilder, items: openArray[DrawItem]): Part =
     raise
   result = Part(first: first, count: items.len.int32)
 
+func inKnockout*(b: DrawBuilder): bool =
+  ## Whether a group around the current target needs the shape of its paint.
+  for i in b.groupFloor ..< b.openGroups.len:
+    if b.openGroups[i].knocksOut:
+      return true
+
+proc beginPart*(b: var DrawBuilder): PartFrame =
+  ## Begin an independent part whose items can include groups and other parts.
+  result = PartFrame(first: b.list.items.len, floor: b.groupFloor)
+  b.groupFloor = b.openGroups.len
+  inc b.partDepth
+  b.list.groupDepth = max(b.list.groupDepth, b.openGroups.len + b.partDepth)
+
+proc endPart*(b: var DrawBuilder, frame: PartFrame, bounds: var Box): Part =
+  ## Finish the part begun last and give its paint bounds in page coordinates.
+  assert b.openGroups.len == b.groupFloor
+  let stop = b.list.items.len
+  let first = poolIndex(b.list.partItems.len, b.maxPoolLen, stop - frame.first)
+  bounds = EmptyBox
+  for i in frame.first ..< stop:
+    let item = b.list.items[i]
+    bounds = bounds.union(item.box)
+    b.list.partItems.add(item)
+  b.list.items.setLen(frame.first)
+  b.groupFloor = frame.floor
+  dec b.partDepth
+  result = Part(first: first, count: int32(stop - frame.first))
+
+proc pageBounds*(b: DrawBuilder): Box {.inline.} =
+  ## The bounds of the whole page before additional clips.
+  b.list.clips[WholePage.int].box
+
 proc combined(b: var DrawBuilder, outer, inner: VisId): VisId =
   if outer == Always or outer == inner:
     result = inner
@@ -361,7 +378,7 @@ proc addItem*(b: var DrawBuilder, item: DrawItem) =
   ## stroke, see `strokeOutset`.
   ## Expand a device-space query for hairlines before picking their geometric bounds.
   var draw = b.prepared(item)
-  if b.openGroups.len > 0:
+  if b.openGroups.len > b.groupFloor:
     draw.box = draw.box.intersection(b.openGroups[^1].bounds)
     draw.vis = b.combined(b.openGroups[^1].vis, draw.vis)
     b.openGroups[^1].painted = b.openGroups[^1].painted.union(draw.box)
@@ -386,7 +403,7 @@ proc beginGroup*(
   let composited =
     alpha != 1 or blend != bmNormal or isolated or knockout or
     b.clipStates[clip.int].hasMask or
-    (b.openGroups.len > 0 and b.openGroups[^1].knocksOut)
+    (b.openGroups.len > b.groupFloor and b.openGroups[^1].knocksOut)
   var frame = GroupFrame(
     beginAt: -1,
     bounds: b.list.clips[clip.int].box,
@@ -394,7 +411,7 @@ proc beginGroup*(
     vis: vis,
     knocksOut: knockout,
   )
-  if b.openGroups.len > 0:
+  if b.openGroups.len > b.groupFloor:
     frame.bounds = frame.bounds.intersection(b.openGroups[^1].bounds)
     frame.vis = b.combined(b.openGroups[^1].vis, vis)
   result = clip
@@ -417,6 +434,7 @@ proc beginGroup*(
     frame.vis = Always
     result = WholePage
   b.openGroups.add(frame)
+  b.list.groupDepth = max(b.list.groupDepth, b.openGroups.len + b.partDepth)
 
 proc endGroup*(b: var DrawBuilder) =
   ## Leave the current group, fixing its bounds and count of enclosed operations.
@@ -433,7 +451,7 @@ proc endGroup*(b: var DrawBuilder) =
     blendsOutside =
       b.list.items[frame.beginAt].blend != bmNormal or
       (frame.blends and not b.list.groups[group].isolated)
-  if b.openGroups.len > 0:
+  if b.openGroups.len > b.groupFloor:
     b.openGroups[^1].painted = b.openGroups[^1].painted.union(frame.painted)
     b.openGroups[^1].blends = b.openGroups[^1].blends or blendsOutside
 

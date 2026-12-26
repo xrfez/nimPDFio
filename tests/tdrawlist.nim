@@ -188,13 +188,6 @@ block masksAndSharedGlyphs:
   let part = b.addPart([DrawItem(kind: dkFill, data: shape.int32)])
   let mask = b.addMask(Mask(content: part, luminosity: true))
   let masked = b.addClip(WholePage, ckMask, Near, mask)
-  let wide = Box(x0: 1, y0: 1, x1: 90, y1: 90)
-  let rect = b.addClip(masked, ckRect, wide)
-  let folded = b.addClip(rect, ckRect, Box(x1: 80, y1: 85))
-  let inner = b.addPathClip(folded, shape)
-  let unmasked = b.removeMask(folded, masked)
-  let unmaskedInner = b.removeMask(inner, masked)
-  doAssert b.removeMask(unmasked, masked) == unmasked, "absent mask leaves chain alone"
   let font = b.addFont(DrawFont())
   let info = b.addGlyphInfo(GlyphInfo(outline: shape.int32))
   let run = b.addGlyphRun(
@@ -202,7 +195,7 @@ block masksAndSharedGlyphs:
     GlyphRun(font: font, stroke: -1, m: [10'f32, 0, 0, 10]),
   )
   let image = b.addImage(ImagePlace(image: 2, m: IdentityMatrix))
-  b.addItem(DrawItem(kind: dkImage, data: image, box: Far, clip: unmasked))
+  b.addItem(DrawItem(kind: dkImage, data: image, box: Far))
   b.addItem(DrawItem(kind: dkGlyphs, data: run, box: Near))
   let l = b.finish()
   doAssert l.pathCount == 1 and l.runs[run].count == 2
@@ -212,12 +205,7 @@ block masksAndSharedGlyphs:
   doAssert l.images[image].image == 2 and l.items[0].box == Far
   doAssert l.partItems.len == 1 and l.masks[mask].content == part and
     l.masks[mask].luminosity
-  doAssert l.clips[folded.int].parent == masked and l.clips[folded.int].box == Near
-  doAssert l.clips[unmasked.int].parent == WholePage
-  doAssert l.clips[unmasked.int].box == Box(x0: 1, y0: 1, x1: 80, y1: 85),
-    "removing a mask restores the original rectangle bounds"
-  doAssert l.clips[l.clips[unmaskedInner.int].parent.int].box ==
-    l.clips[unmasked.int].box
+  doAssert l.clips[masked.int].data == mask and l.clips[masked.int].box == Near
   var picked = 0
   for item in l.pick(l.shown([]), Page):
     inc picked
@@ -661,11 +649,6 @@ block poolLimits:
     let path = b.endPath()
     let parent = b.addPathClip(WholePage, path)
     discard b.addPathClip(parent, path)
-  atAndPast("a reconstructed clip", 4):
-    let path = b.endPath()
-    let mask = b.addClip(WholePage, ckMask, Near)
-    let clip = b.addPathClip(mask, path)
-    discard b.removeMask(clip, mask)
   atAndPast("an item's combined rule", 4):
     let outer = b.addRule(voLayer, layer = LayerId(0))
     let inner = b.addRule(voLayer, layer = LayerId(1))
