@@ -187,7 +187,7 @@ that kind there.
 | `nkMediaBoxMissing` | The page gets Letter size, 612 by 792 units. |
 | `nkRotateWrong`, `nkUserUnitWrong`, `nkResourcesWrong` | The value counts as absent, so that of the node above or the default is used. |
 | `nkContentsWrong` | What is no stream is left out of `contents`. |
-| `nkPageLabelList` | `/PageLabels` that is no dictionary gives no labels. In its tree, what is no node, no range or no index of a page is left out. |
+| `nkPageLabelList` | `/PageLabels` that is no dictionary gives no labels. In its tree, what is no node or no range is left out. A range with a negative or non-whole page index is left out too; one that starts at or past the page count is passed over without a note. |
 | `nkPageLabelRepeated` | A part of the tree of labels is used only the first time. Of two ranges that start at one page the later one counts. |
 | `nkPageLabelEntry` | An unusable prefix or style of a range counts as absent, and an unusable start as 1. Unreadable bytes of a prefix became U+FFFD. |
 | `nkPageLabelLong` | A label is longer than `maxPageLabelBytes`. The page has its plain number, counted from 1, instead. |

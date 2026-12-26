@@ -295,10 +295,13 @@ raises `PdfUnsupportedError`. "Files with a password" tells the errors of protec
 the properties of a document:
 
 ```nim
-import std/options
+import std/[options, strutils, times]
 import nimPDFio
+import nimPDFio/textstring
 
-var made = initPdfDocument(title = "Report")
+var made = initPdfDocument(
+  title = "Report", creationDate = dateTime(2024, mMar, 15, 0, 0, 0, zone = utc())
+)
 made.addPage(PageSize(width: 612, height: 792), "")
 made.finish()
 
@@ -306,7 +309,13 @@ var r = openPdf(made.take())
 let info = r.documentInfo
 echo info.title, ", PDF ", info.version
 if info.created.date.isSome:
-  echo "made in ", info.created.date.get.year
+  let date = info.created.date.get
+  var shown = align($date.year, 4, '0')
+  if date.precision >= dpMonth:
+    shown.add "-" & align($date.month, 2, '0')
+  if date.precision >= dpDay:
+    shown.add "-" & align($date.day, 2, '0')
+  echo "made: ", shown
 elif info.created.text.len > 0:
   echo "made: ", info.created.text
 ```
@@ -319,7 +328,10 @@ neither. None of this is checked against the file.
 `created` and `modified` each have the `text` as written and a `date` when the text is one:
 its `year`, `month`, `day`, `hour`, `minute` and `second`, and in `offsetMinutes` the minutes
 east of UTC when the file tells them. Its `precision` is the last of these that the text
-had: `dpDay` for `D:20240315`. Import `nimPDFio/textstring` to name its type `PdfDate`.
+had: `dpDay` for `D:20240315`. Import `nimPDFio/textstring` to name the type `PdfDate` and
+values such as `dpDay`. The example shows `D:2024` as `2024`, not as a day that the file does
+not tell.
+
 Shortened dates are read, and so are dates without `D:`, with blanks around them, with
 every usual spelling of the zone, in the ISO form `2024-03-15T12:30:45+01:00`, also without
 the zone or the time, and with the year 2000 written as `19100`. An impossible date, such
