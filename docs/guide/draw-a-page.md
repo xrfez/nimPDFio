@@ -357,27 +357,30 @@ let styled = standIns(
 Read the fonts once and pass them for every page. One `StandIns` may be shared by threads that
 each draw from a reader of their own.
 
-To look for each font by its name instead, set `ask`: a proc that gets a `FontWish` and gives a
-font or none. This program looks in the folder `fonts`, which it makes beside itself. Put a
-`Helvetica.ttf` there and run it again:
+Set `ask` to look up fonts by name without regard to case. This program indexes `fonts`
+once. Put `arial.ttf` there to serve Arial and its aliases, including `ArialMT` and `Arial,Bold`.
 
 ```nim fragment
-import std/[options, os]
+import std/[options, os, strutils, tables]
 import nimPDFio
 import nimPDFio/draw/[interpret, list]
 
-proc fontsIn(folder: string): StandIns =
-  result = StandIns()
+proc asking(paths: Table[string, Option[string]]): StandIns =
   result.ask = proc(wish: FontWish): Option[StandIn] =
-    result = none(StandIn)
+    var path = paths.getOrDefault(wish.name.toLowerAscii)
+    if path.isNone and wish.standard.isSome:
+      let font = wish.standard.get
+      let name = if font in {Helvetica..HelveticaBoldOblique}: "arial" else: ($font).toLowerAscii
+      path = paths.getOrDefault(name)
     try:
-      for path in walkFiles(folder / "*.ttf"):
-        if path.splitFile.name == wish.name:
-          result = some(initStandIn(readFile(path), wish.styles))
-    except IOError, OSError, PdfError:
+      result = path.map(proc(file: string): StandIn = initStandIn(readFile(file), wish.styles))
+    except IOError, PdfError:
       echo "no font for ", wish.name, ": ", getCurrentExceptionMsg()
 
 createDir("fonts")
+var paths: Table[string, Option[string]]
+for path in walkFiles("fonts" / "*.ttf"):
+  paths[path.splitFile.name.toLowerAscii] = some(path)
 var c: Content
 c.text(10, 50, sfHelvetica, 20, "Map")
 var doc = initPdfDocument()
@@ -385,21 +388,17 @@ doc.addPage(PageSize(width: 100, height: 100), c)
 doc.finish()
 
 var r = openPdf(doc.take())
-let drawing = r.drawList(r.page(r.readPages, 0), fonts = fontsIn("fonts"))
-for font in drawing.list.fonts:
-  if font.standIn.len > 0:
-    echo font.name, " is drawn with ", font.standIn
-  else:
-    echo font.name, " has no letters"
+for font in r.drawList(r.page(r.readPages, 0), fonts = asking(paths)).list.fonts:
+  echo font.name, ": ", font.standIn
 ```
 
 - `ask` is called once for each missing font of a page, also when the forms of the page use it,
   and not for one that no text shows. Two fonts of one name are two questions. The next page
-  asks again, so keep what you have read when there are many pages.
+  asks again.
 - `name` of the wish is what the file says, without the mark of a subset, and may be empty. It
   can hold `../`: compare it with the names of the files you have, as above, and build no path
   from it. `standard` is the standard font that the name stands for, `Helvetica` for
-  `ArialMT`, and `styles` are those that a font of the set would be picked by.
+  `ArialMT`. The example uses it as a fallback. `styles` guides selection from a set.
 - What it gives is taken, whatever its style, and letters that it lacks are counted in
   `unshaped`. With none, the font gets the nearest of the set, for `ask` can be set on what
   `standIns` returns. Without a set it stays without letters.

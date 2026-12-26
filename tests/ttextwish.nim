@@ -25,7 +25,10 @@
 ## nestedAsks: lowering the depth limit to two refused the third callback.
 ## nestedError: removing the decrement left the depth full after several errors.
 ## recursiveAsk: removing the depth check exhausted the stack in debug and release.
-import std/[assertions, options, os, sequtils, strformat, strutils, tempfiles]
+## folder: case-sensitive names missed Verdana; removing standard lookup missed ArialMT.
+##   Looking up the standard name first picked the wrong face for Arial-Bold.
+##   Rescanning the directory found Late.ttf after the lookup was built.
+import std/[assertions, options, os, sequtils, strformat, strutils, tables, tempfiles]
 import nimPDFio/[limits, objects, reader]
 import nimPDFio/doc/pages
 import nimPDFio/draw/[interpret, list]
@@ -528,17 +531,31 @@ block sameReader:
   doAssert drawn.outer.list.glyphs.len == 4 and drawn.outer.notes.len == 1
   doAssert drawn.outer == drawn.inner
 
-proc fontsIn(folder: string): StandIns =
-  ## As in docs/guide/draw-a-page.md.
-  result = StandIns()
+# As in the guide.
+proc asking(paths: Table[string, Option[string]]): StandIns =
   result.ask = proc(wish: FontWish): Option[StandIn] =
-    result = none(StandIn)
+    var path = paths.getOrDefault(wish.name.toLowerAscii)
+    if path.isNone and wish.standard.isSome:
+      let font = wish.standard.get
+      let name =
+        if font in {Helvetica .. HelveticaBoldOblique}:
+          "arial"
+        else:
+          ($font).toLowerAscii
+      path = paths.getOrDefault(name)
     try:
-      for path in walkFiles(folder / "*.ttf"):
-        if path.splitFile.name == wish.name:
-          result = some(initStandIn(readFile(path), wish.styles))
-    except IOError, OSError, PdfError:
+      result = path.map(
+        proc(file: string): StandIn =
+          initStandIn(readFile(file), wish.styles)
+      )
+    except IOError, PdfError:
       echo "no font for ", wish.name, ": ", getCurrentExceptionMsg()
+
+proc fontsIn(folder: string): StandIns =
+  var paths: Table[string, Option[string]]
+  for path in walkFiles(folder / "*.ttf"):
+    paths[path.splitFile.name.toLowerAscii] = some(path)
+  result = asking(paths)
 
 block folder:
   let dir = createTempDir("ttextwish-", "")
@@ -549,11 +566,28 @@ block folder:
     @[(tag: "cmap", bytes: charTable(letters([0x41])))] &
       glyphFontTables(["", simpleGlyph(@[(0, 0, true), (9, 0, true), (0, 9, true)])])
   )
-  writeFile(dir / "fonts" / "Verdana.ttf", file)
+  writeFile(dir / "fonts" / "verdana.ttf", file)
+  writeFile(dir / "fonts" / "arial.ttf", file)
+  writeFile(dir / "fonts" / "courier.ttf", file)
+  let bold = fontFile(
+    @[(tag: "name", bytes: nameTable([(3, 1, 0x409, 6, "\0B\0o\0l\0d")]))] &
+      @[(tag: "cmap", bytes: charTable(letters([0x41])))] &
+      glyphFontTables(["", simpleGlyph(@[(0, 0, true), (9, 0, true), (0, 9, true)])])
+  )
+  writeFile(dir / "fonts" / "arial-bold.ttf", bold)
   writeFile(dir / "fonts" / "Broken.ttf", "no font")
   writeFile(dir / "Outside.ttf", file)
+  let fonts = fontsIn(dir / "fonts")
+  let named = fonts.given([simple("Verdana")])
+  doAssert named == @["unnamed font"], "case-insensitive name: " & $named
+  let aliases = fonts.given(
+    [simple("Arial"), simple("ArialMT"), simple("Arial,Bold"), simple("CourierNew")]
+  )
+  doAssert aliases == @["unnamed font", "unnamed font", "unnamed font", "unnamed font"],
+    "standard font fallback: " & $aliases
+  let exact = fonts.given([simple("Arial-Bold")])
+  doAssert exact == @["Bold"], "exact name before standard font: " & $exact
+  writeFile(dir / "fonts" / "Late.ttf", file)
   # A name out of the file never leads out of the folder. #2F is the slash.
-  let got = fontsIn(dir / "fonts").given(
-      [simple("Verdana"), simple("Broken"), simple("Arial"), simple("..#2FOutside")]
-    )
-  doAssert got == @["unnamed font", "", "", ""], $got
+  let missing = fonts.given([simple("Late"), simple("Broken"), simple("..#2FOutside")])
+  doAssert missing == @["", "", ""], "missing from the index: " & $missing
