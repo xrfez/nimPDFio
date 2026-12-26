@@ -16,11 +16,15 @@
 ## whatIsAsked: that the mark of a subset is taken off the name, and that the names of
 ##   `Std14Font` come with draw/interpret.nim (without them this file did not compile)
 ## askedOnce: that the answer is kept for the other codes of a font
+## sameReader: a callback draws the same page with a face or with default fonts.
 ## answers: that none leads to the set, that a page without a set goes on without a font,
 ##   that this is kept too, and that the fonts given are told from those of the set
 ## thousandFonts: that equal answers are kept once
 ## whatItRaises: that `drawList` turns the `ValueError` of its builder into a `PdfError`,
 ##   and that `ask` can raise nothing else (without either this file did not compile)
+## nestedAsks: lowering the depth limit to two refused the third callback.
+## nestedError: removing the decrement left the depth full after several errors.
+## recursiveAsk: removing the depth check exhausted the stack in debug and release.
 import std/[assertions, options, os, sequtils, strformat, strutils, tempfiles]
 import nimPDFio/[limits, objects, reader]
 import nimPDFio/doc/pages
@@ -283,6 +287,70 @@ func names(questions: Questions): seq[string] =
 proc draw(r: var PdfReader, fonts: StandIns): PageDrawing =
   r.drawList(r.page(r.readPages, 0), fonts = fonts)
 
+proc missingFontPage(): PdfReader =
+  openPdf(
+    pageFile(["BT /F 9 Tf (AB) Tj ET"], "<</Font<</F " & simple("Arial") & ">>>>")
+  )
+
+proc drawsWith(next: StandIns, face: StandIn): StandIns =
+  result.ask = proc(wish: FontWish): Option[StandIn] =
+    var r = missingFontPage()
+    let drawing = r.draw(next)
+    doAssert drawing.list.fonts[0].standIn == "Mine"
+    result = some(face)
+
+block nestedError:
+  proc refusing(): StandIns =
+    result.ask = proc(wish: FontWish): Option[StandIn] =
+      raise newException(NoFontError, "nested ask refused")
+
+  var r = missingFontPage()
+  let face = styled("Mine")
+  let fonts = drawsWith(refusing(), face)
+  for page in 1 .. 20:
+    var raised = ""
+    try:
+      discard r.draw(fonts)
+    except PdfError as error:
+      raised = error.msg
+    doAssert raised == "nested ask refused", "page " & $page & ": " & raised
+  doAssert r.draw(drawsWith(standIns(face), face)) == r.draw(standIns(face))
+
+block nestedAsks:
+  proc third(face: StandIn): StandIns =
+    result.ask = proc(wish: FontWish): Option[StandIn] =
+      some(face)
+
+  var r = missingFontPage()
+  let face = styled("Mine")
+  let fonts = drawsWith(drawsWith(third(face), face), face)
+  doAssert r.draw(fonts) == r.draw(standIns(face))
+
+proc checkRecursiveAsk() =
+  var
+    r = missingFontPage()
+    fonts = StandIns()
+    questions = 0
+  fonts.ask = proc(wish: FontWish): Option[StandIn] =
+    inc questions
+    discard r.draw(fonts)
+    result = none(StandIn)
+  defer:
+    fonts.ask = nil
+
+  var raised = ""
+  try:
+    discard r.draw(fonts)
+  except PdfError as error:
+    raised = error.msg
+  doAssert raised == "Stand-in font ask nesting exceeds 8", raised
+  doAssert questions == 8, $questions
+  let recovered = r.draw(standIns(styled("Mine")))
+  doAssert recovered.list.fonts[0].standIn == "Mine"
+
+block recursiveAsk:
+  checkRecursiveAsk()
+
 block whatIsAsked:
   let questions = Questions()
   discard questions.asking.given(
@@ -446,6 +514,8 @@ proc drawsWhileAsked(): tuple[outer, inner: PageDrawing, questions: int] =
   var fonts = faces
   fonts.ask = proc(wish: FontWish): Option[StandIn] =
     inc seen.questions
+    let bare = seen.r.drawList(seen.r.page(seen.r.readPages, 0))
+    doAssert bare.list.fonts.allIt(it.standIn.len == 0)
     seen.inner = seen.r.draw(faces)
     result = none(StandIn)
   result.outer = seen.r.draw(fonts)

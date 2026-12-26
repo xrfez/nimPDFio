@@ -409,8 +409,8 @@ for font in drawing.list.fonts:
   `PdfError` instead.
 - The compiler also wants it safe for threads, so it can use no global `string`, `seq` or `ref`.
   Make it in a proc, as above, and it can use what the proc was given.
-- It may read from the reader of the page, and draw another page with it, but with other fonts:
-  with the same `StandIns` it would be asked again, without an end.
+- It may use the same reader to draw another page with other fonts. A ninth nested call
+  to `ask` on the same thread ends `drawList` with a `PdfError`.
 - Threads that share one `StandIns` run its `ask` at the same time, so what it uses must not
   change. Do not copy such a `StandIns` to another thread. The simple way is to make one on each.
 

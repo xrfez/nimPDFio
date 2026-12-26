@@ -13,6 +13,7 @@
 ## `gcsafe` in doc/layers.nim, `readOrder`: `layers`; `addExpression`: `layerRule`
 ## `gcsafe` in draw/interpret.nim, `run`: `drawList`
 ## `gcsafe` in text/standin.nim, `ask`: `drawList`
+## Making the ask depth global made `oneAskForAll` refuse the last thread's nested ask.
 ## `gcsafe` in draw/spaces.nim, `build`: `readSpace`
 ## `gcsafe` in paint/calculator.nim, `parseProcedure`: `parseFunction`
 ## `gcsafe` in paint/functions.nim, `parsePart`: `parseFunction`; `eval`: `eval`
@@ -40,7 +41,7 @@
 ## nim c -r --cc:clang -d:useMalloc -d:noSignalHandler --threads:on -d:release
 ## --debugger:native --passC:-fsanitize=thread --passL:-fsanitize=thread tests/tthreads.nim
 
-import std/[assertions, options, os, sequtils, strutils, times]
+import std/[assertions, atomics, options, os, sequtils, strutils, times]
 import nimPDFio
 import nimPDFio/[geometry, lexer, parser, textstring]
 import nimPDFio/crypto/[chain, cms, x509]
@@ -546,25 +547,45 @@ BT /Shapes 20 Tf 10 60 Td (AB) Tj ET /Mark Do"""
       doAssert job.list.pathCount == 2, "the face gave no shapes"
     doAssert jobs[0].list == jobs[1].list, "the threads made unequal lists"
 
-  proc asksFor(face: StandIn): StandIns =
-    result = StandIns()
+  const AskingThreads = 8
+
+  type AskGroup = object
+    entered: Atomic[int]
+    finished: Atomic[bool]
+
+  proc asksFor(face: StandIn, file: string, group: ptr AskGroup): StandIns =
     result.ask = proc(wish: FontWish): Option[StandIn] =
-      if wish.name == "Courier":
-        result = some(face)
+      let entered = group.entered.fetchAdd(1) + 1
+      if entered == AskingThreads:
+        defer:
+          group.finished.store(true)
+        # All other threads are still inside their callbacks.
+        let nested = StandIns(
+          ask: proc(wish: FontWish): Option[StandIn] =
+            some(face)
+        )
+        var r = openPdf(file)
+        let drawing = r.drawList(r.page(r.readPages, 0), fonts = nested)
+        doAssert drawing.list.pathCount == 2
       else:
-        result = none(StandIn)
+        while not group.finished.load():
+          sleep(1)
+      result = some(face)
 
   block oneAskForAll:
-    # Every page asks, so the threads are in `ask` at once.
+    var group: AskGroup
     let
       file = pageFile(["BT /T5 20 Tf 10 60 Td (AB) Tj ET"])
-      fonts = asksFor(initStandIn(fontFile(triangleTables([(65, 3), (66, 5)]))))
+      face = initStandIn(fontFile(triangleTables([(65, 3), (66, 5)])))
+      fonts = asksFor(face, file, addr group)
     var
-      jobs: array[Threads, Drawer]
-      threads: array[Threads, Thread[ptr Drawer]]
+      jobs: array[AskingThreads, Drawer]
+      threads: array[AskingThreads, Thread[ptr Drawer]]
     for i, job in jobs.mpairs:
       job = Drawer(bytes: file, fonts: addr fonts)
       createThread(threads[i], drawWith, addr job)
+      while group.entered.load() <= i:
+        sleep(1)
     joinThreads(threads)
     for job in jobs:
       doAssert job.error == "", job.error
