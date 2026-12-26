@@ -1,8 +1,8 @@
 ## The bundled faces, from the original files through drawing and linking.
 ## Before the optional module existed, this test failed to import it.
-## With the licence emptied, one font byte flipped, an empty program parsed, a wrong
-## face supplied, a wrong style supplied or the width of W used, the corresponding
-## licence, file, parser, name, style and width checks failed.
+## Emptying the licence still passed the comparison with the file. Its hash check fails.
+## Flipping a font byte, parsing an empty program, supplying the wrong face or style,
+## and using the width of W each failed the corresponding check.
 ## Restricting choices to Sans, removing the single-family set, dropping the callback,
 ## removing fonts from the picture or a thread, and linking all faces in a family-only
 ## or unused-import probe each made its check fail.
@@ -19,6 +19,7 @@ import ./fuzz/fdocpages
 const
   Root = currentSourcePath().parentDir.parentDir
   FontDir = Root / "src" / "nimPDFio" / "standins"
+  LicenseHash = "93fed46019c38bbe566b479d22148e2e8a1e85ada614accb0211c37b2c61c19b"
   Libraries = [
     "deps/bearssl", "deps/checksums/src", "deps/nimcrypto", "deps/nimdeflate/src",
     "deps/nimjpegio/src",
@@ -93,6 +94,8 @@ proc checkWidths(font: SfntFont, standard: StandardFont) =
 
 block licence:
   doAssert liberationLicense == readFile(FontDir / "LICENSE"), "bundled licence differs"
+  doAssert $secureHash(static Sha_256, liberationLicense) == LicenseHash,
+    "bundled licence hash differs"
 
 let all = liberationFonts()
 

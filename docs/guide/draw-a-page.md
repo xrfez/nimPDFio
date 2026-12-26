@@ -303,8 +303,8 @@ for item in page.items:
 ### Fonts that the file lacks
 
 For a PDF that names an unembedded font such as Arial, Times New Roman or Courier New,
-pass `liberationFonts()` to `drawList`. It supplies Liberation Sans, Serif and Mono in
-regular, bold, italic and bold italic. This page uses the same stand-ins for Helvetica:
+pass `liberationFonts()` from `nimPDFio/standins` (after 0.2.0) to `drawList`. It supplies
+Liberation Sans, Serif and Mono in regular, bold, italic and bold italic. Here they serve Helvetica.
 
 ```nim
 import nimPDFio

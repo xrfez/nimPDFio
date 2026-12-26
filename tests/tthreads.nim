@@ -50,6 +50,7 @@ import nimPDFio/edit/[edit, update]
 import nimPDFio/images/[ccitt, dct, jbig2, png, raw]
 import nimPDFio/paint/[color, functions, images]
 import nimPDFio/picture/picture
+import nimPDFio/standins
 import nimPDFio/text/font
 import nimPDFio/write/report
 import ./fuzz/[fdrawpage, ffontsfnt]
@@ -127,6 +128,12 @@ proc listsPageWithFont(r: var PdfReader, page: PdfPage, file: string) {.anyThrea
   fonts.ask = proc(wish: FontWish): Option[StandIn] =
     some(initStandIn(file, wish.styles))
   discard r.drawList(page, fonts = fonts)
+
+proc loadsBundledFonts() {.anyThread.} =
+  discard liberationSans()
+  discard liberationSerif()
+  discard liberationMono()
+  discard liberationFonts()
 
 proc readsList(list: DrawList, id: PathId) {.anyThread.} =
   discard
