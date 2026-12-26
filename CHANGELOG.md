@@ -103,6 +103,11 @@
   The drawing list checks during page and form operators and inside long text and
   dash arrays. Unpacking one stream or font runs to completion.
 
+### Examples
+
+- Run a two-page invoice, a rainfall chart, a layered park map or a PDF inspector.
+  See the [standalone examples](docs/index.md#standalone-examples).
+
 ### Writing
 
 - `initReport` lays out headings, paragraphs, pictures and tables across pages.

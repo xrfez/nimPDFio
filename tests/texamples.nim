@@ -1,0 +1,293 @@
+## Runs the standalone examples from separate working directories and reads their PDFs back.
+## Removing the invoice footer or changing its amounts, opening all map layers, dropping a
+## chart series, skipping the inspection fields or replacing the hard links with moves makes
+## the corresponding assertions fail.
+
+import std/[assertions, base64, os, osproc, streams, strutils, tempfiles]
+import nimPDFio
+import nimPDFio/draw/[interpret, list]
+
+const
+  Root = currentSourcePath().parentDir.parentDir
+  Writers = ["invoice", "chart", "map_layers"]
+
+type
+  Command = object
+    program, folder: string
+    args: seq[string]
+
+  Output = object
+    text: string
+    code: int
+
+proc run(commands: openArray[Command]): seq[Output] =
+  # Start each batch first, then drain each merged pipe to EOF before waiting on that child.
+  let jobs = parseInt(getEnv("NIM_TEST_JOBS", "4")).clamp(1, 4)
+  for first in countup(0, commands.high, jobs):
+    var children: seq[Process]
+    try:
+      for i in first ..< min(first + jobs, commands.len):
+        let command = commands[i]
+        children.add startProcess(
+          command.program, command.folder, command.args, options = {poStdErrToStdOut}
+        )
+      for child in children:
+        let text = child.outputStream.readAll()
+        result.add Output(text: text, code: child.waitForExit())
+    finally:
+      for child in children:
+        if child.running:
+          child.terminate()
+          discard child.waitForExit()
+        child.close()
+
+proc build(name, folder: string): string =
+  result = folder / name.addFileExt(ExeExt)
+  let args =
+    @["c", "--hints:off", "--warnings:off"] & parseCmdLine(getEnv("NIM_TEST_FLAGS")) &
+    @[
+      "--parallelBuild:1",
+      "--nimcache:" & folder / "compiler-cache",
+      "-o:" & result,
+      Root / "examples" / (name & ".nim"),
+    ]
+  let built =
+    run([Command(program: getCurrentCompilerExe(), folder: Root, args: args)])[0]
+  doAssert built.code == 0, "Could not compile " & name & "\n" & built.text
+
+proc drawingText(drawing: DrawList): seq[string] =
+  for item in drawing.items:
+    if item.kind == dkGlyphs:
+      let run = drawing.runs[item.data]
+      var text = ""
+      for i in run.first ..< run.first + run.count:
+        text.add drawing.glyphInfo[drawing.glyphs[i].info].facts.text.text
+      result.add text
+
+proc checkInvoice(reader: var PdfReader, pages: PdfPages) =
+  doAssert pages.pageCount == 2, "Invoice must have two pages"
+  let first = reader.drawList(reader.page(pages, 0)).list.drawingText
+  let last = reader.drawList(reader.page(pages, 1)).list.drawingText
+  doAssert "Café Juniper Print Studio" in first.join(" "), "Sender lost its accent"
+  doAssert "Alder House Gallery" in first.join(" "), "Customer is missing"
+  doAssert "Description" in first and "Description" in last, "Table heading must repeat"
+  doAssert "Page 1 of 2" in first and "Page 2 of 2" in last, "Page totals are missing"
+  let amounts = last.join(" ").splitWhitespace
+  doAssert "897.50" in amounts, "Invoice subtotal is wrong"
+  doAssert "179.50" in amounts, "Invoice tax is wrong"
+  doAssert "1077.00" in amounts, "Invoice total is wrong"
+
+proc checkChart(reader: var PdfReader, pages: PdfPages) =
+  doAssert pages.pageCount == 1, "Chart must have one page"
+  let drawing = reader.drawList(reader.page(pages, 0)).list
+  let words = drawing.drawingText
+  doAssert "mm" in words and "4 May" in words and "8 Jun" in words,
+    "Chart axes need labels"
+  doAssert "North garden" in words and "South garden" in words,
+    "Chart needs both series"
+  var series: seq[array[3, uint8]]
+  for item in drawing.items:
+    if item.kind == dkStroke:
+      if drawing.styles[item.style].width > 2:
+        series.add drawing.paints[item.paint].rgb
+  doAssert series.len == 12, "Both series need five line segments and a legend swatch"
+  doAssert series[0] != series[^1], "Chart series need distinct colours"
+
+proc checkMap(reader: var PdfReader, pages: PdfPages) =
+  doAssert pages.pageCount == 1, "Map must have one page"
+  let layers = reader.layers
+  doAssert layers.states == @[true, true, false], "Survey stops must start hidden"
+  let drawing = reader.drawList(reader.page(pages, 0), layers).list
+  let words = drawing.drawingText
+  doAssert "Willow River" in words and "Meadow Loop" in words and "S1" in words,
+    "Map layers must contain their drawings"
+
+proc reports(output: Output, lines: openArray[string]) =
+  doAssert output.code == 0, output.text
+  let actual = output.text.splitLines
+  for line in lines:
+    doAssert line in actual, "Missing inspection line: " & line & "\n" & output.text
+
+# A one-page synthetic survey sheet protected with qpdf (AES-128), using known test
+# credentials. Inline so the test can run without qpdf, including on Windows.
+const Protected = """
+JVBERi0xLjcKJb/3ov4KMSAwIG9iago8PCAvT3V0bGluZXMgMyAwIFIgL1BhZ2VzIDQgMCBSIC9U
+eXBlIC9DYXRhbG9nID4+CmVuZG9iagoyIDAgb2JqCjw8IC9BdXRob3IgPDBlMWMyYTM4NDY1NDYy
+NzA3ZThjOWFhOGI2YzRkMmUwNTliZmUzY2MxZmVmMTkwMDcyNzQ4MTc4OTNiM2ExYzM+IC9DcmVh
+dGlvbkRhdGUgPDBlMWMyYTM4NDY1NDYyNzA3ZThjOWFhOGI2YzRkMmUwMjE0MWI2MmVkNzM5YTEx
+ODUxM2ViNTJhYjJiYzQwZDk+IC9Nb2REYXRlIDwwZTFjMmEzODQ2NTQ2MjcwN2U4YzlhYThiNmM0
+ZDJlMDA4NmZiOThmMjNmMzhiMWJlZWI3NWMxYjc1NWJmNzcyPiAvVGl0bGUgPDBlMWMyYTM4NDY1
+NDYyNzA3ZThjOWFhOGI2YzRkMmUwNTE5Zjg2MWMyNDc2NWQwNGM2MWE3ZjUxNGEwZWRkOGM+ID4+
+CmVuZG9iagozIDAgb2JqCjw8IC9Db3VudCAxIC9GaXJzdCA1IDAgUiAvTGFzdCA1IDAgUiAvVHlw
+ZSAvT3V0bGluZXMgPj4KZW5kb2JqCjQgMCBvYmoKPDwgL0NvdW50IDEgL0tpZHMgWyA2IDAgUiBd
+IC9UeXBlIC9QYWdlcyA+PgplbmRvYmoKNSAwIG9iago8PCAvRGVzdCBbIDYgMCBSIC9GaXQgXSAv
+UGFyZW50IDMgMCBSIC9UaXRsZSA8MGUxYzJhMzg0NjU0NjI3MDdlOGM5YWE4YjZjNGQyZTAyYzcx
+ZTZhZTY0ZTYzNjNlYmM2MTYzYjY0ZmVlNDRmYz4gPj4KZW5kb2JqCjYgMCBvYmoKPDwgL0NvbnRl
+bnRzIDcgMCBSIC9NZWRpYUJveCBbIDAgMCAxNDQgMjE2IF0gL1BhcmVudCA0IDAgUiAvUmVzb3Vy
+Y2VzIDw8IC9Gb250IDw8IC9GMSA4IDAgUiA+PiA+PiAvUm90YXRlIDkwIC9UeXBlIC9QYWdlIC9V
+c2VyVW5pdCAyIC9WUCBbIDw8IC9CQm94IFsgMCAwIDE0NCAyMTYgXSAvTWVhc3VyZSA8PCAvR0NT
+IDw8IC9FUFNHIDQzMjYgL1R5cGUgL0dFT0dDUyAvV0tUIDwwZTFjMmEzODQ2NTQ2MjcwN2U4Yzlh
+YThiNmM0ZDJlMGFkN2QwMDA2YjY3MjkxMDRkZTBlNTJmZDE0YjZmMTkxPiA+PiAvR1BUUyBbIDQw
+IC0xMDUgNDEgLTEwNSA0MSAtMTA0IDQwIC0xMDQgXSAvTFBUUyBbIDAgMCAwIDEgMSAxIDEgMCBd
+IC9TdWJ0eXBlIC9HRU8gPj4gPj4gPDwgL0JCb3ggWyAwIDAgNzIgMTA4IF0gL01lYXN1cmUgPDwg
+L0dDUyA8PCAvVHlwZSAvR0VPR0NTID4+IC9HUFRTIFsgNDAgLTEwNSA0MSAtMTA1IDQxIC0xMDQg
+NDAgLTEwNCBdIC9MUFRTIFsgMCAwIDAgMSAxIDEgMSAwIF0gL1N1YnR5cGUgL0dFTyA+PiA+PiBd
+ID4+CmVuZG9iago3IDAgb2JqCjw8IC9MZW5ndGggODAgL0ZpbHRlciAvRmxhdGVEZWNvZGUgPj4K
+c3RyZWFtCg4cKjhGVGJwfoyaqLbE0uDRuCxTcxLecNJvTjzPjF1D0aEg/NnUxaN+ft/t7S5cyy9F
+a2DKR4igxsTks9azpNFQj6DaLX/oxNL1GEbWWEUMZW5kc3RyZWFtCmVuZG9iago4IDAgb2JqCjw8
+IC9CYXNlRm9udCAvRXhhbXBsZU1pc3NpbmcgL0VuY29kaW5nIC9XaW5BbnNpRW5jb2RpbmcgL1N1
+YnR5cGUgL1RydWVUeXBlIC9UeXBlIC9Gb250ID4+CmVuZG9iago5IDAgb2JqCjw8IC9DRiA8PCAv
+U3RkQ0YgPDwgL0F1dGhFdmVudCAvRG9jT3BlbiAvQ0ZNIC9BRVNWMiAvTGVuZ3RoIDE2ID4+ID4+
+IC9GaWx0ZXIgL1N0YW5kYXJkIC9MZW5ndGggMTI4IC9PIDw1ZjQ4MjUzMmVlMTZkZTc4ZTg5ZGIx
+ZWEyZmM2YWJkZmY2OTk4NDY2Yjk2ODU5MjNmMGIzZWNjNGI4N2NlZmI2PiAvUCAtNCAvUiA0IC9T
+dG1GIC9TdGRDRiAvU3RyRiAvU3RkQ0YgL1UgPGNmOTA4OTg1MDVmNDVkNGZkNmM5ODkyZTIxZWJk
+NjhkMDEyMjQ1NmE5MWJhZTUxMzQyNzNhNmRiMTM0Yzg3YzQ+IC9WIDQgPj4KZW5kb2JqCnhyZWYK
+MCAxMAowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMTUgMDAwMDAgbiAKMDAwMDAwMDA4MCAw
+MDAwMCBuIAowMDAwMDAwNDA3IDAwMDAwIG4gCjAwMDAwMDA0NzggMDAwMDAgbiAKMDAwMDAwMDUz
+NyAwMDAwMCBuIAowMDAwMDAwNjY3IDAwMDAwIG4gCjAwMDAwMDEyMDggMDAwMDAgbiAKMDAwMDAw
+MTM1OCAwMDAwMCBuIAowMDAwMDAxNDYzIDAwMDAwIG4gCnRyYWlsZXIgPDwgL0luZm8gMiAwIFIg
+L1Jvb3QgMSAwIFIgL1NpemUgMTAgL0lEIFs8MzE0MTU5MjY1MzU4OTc5MzIzODQ2MjY0MzM4MzI3
+OTU+PDMxNDE1OTI2NTM1ODk3OTMyMzg0NjI2NDMzODMyNzk1Pl0gL0VuY3J5cHQgOSAwIFIgPj4K
+c3RhcnR4cmVmCjE3NjIKJSVFT0YK
+"""
+
+proc checkInspection(exe, folder: string, paths: array[3, string], invoice: string) =
+  let
+    protected = "field notes.pdf"
+    cut = "cut invoice.pdf"
+    missing = "missing file.pdf"
+    short = "short file.pdf"
+  writeFile(folder / protected, decode(Protected))
+  writeFile(folder / cut, invoice.substr(0, invoice.rfind("startxref") - 1))
+  writeFile(folder / short, invoice.substr(0, 4))
+  let outputs = run(
+    [
+      Command(program: exe, folder: folder, args: @[paths[0]]),
+      Command(program: exe, folder: folder, args: @[paths[1]]),
+      Command(program: exe, folder: folder, args: @[paths[2]]),
+      Command(program: exe, folder: folder, args: @[protected, "garden pass"]),
+    ]
+  )
+  outputs[0].reports(
+    [
+      "Title: \"Invoice 045\"", "Pages: 2",
+      "Page 1: 210.00 x 297.00 mm (rotation 0 degrees)", "Layers: 0", "Bookmarks: 0",
+    ]
+  )
+  outputs[1].reports(
+    [
+      "Title: \"Weekly rainfall\"", "Pages: 1",
+      "Page 1: 197.56 x 130.53 mm (rotation 0 degrees)", "Layers: 0", "Reader notes: 0",
+    ]
+  )
+  doAssert "Missing or unreadable font program" notin outputs[1].text,
+    "Standard fonts do not need an embedded program"
+  outputs[2].reports(
+    [
+      "Title: \"Willow Bend Park\"", "Pages: 1", "Layers: 3", "  on  \"River\"",
+      "  on  \"Trails\"", "  off \"Survey stops\"",
+    ]
+  )
+  outputs[3].reports(
+    [
+      "Title: \"Field notes\"", "Author: \"Alder Survey\"", "Created: \"D:20260312\"",
+      "Modified: \"D:20260313\"", "Page 1: 152.40 x 101.60 mm (rotation 90 degrees)",
+      "  EPSG: 4326", "  Coordinate system: \"WGS 84\"",
+      "  Missing or unreadable font program: \"ExampleMissing\"",
+      "  Drawing note: text (1)", "Bookmarks: 1", "  \"Survey sheet\" -> page 1",
+    ]
+  )
+  doAssert "latitude, longitude 40.0, -105.0" in outputs[3].text,
+    "Map tie point is missing"
+  doAssert outputs[3].text.count("  EPSG: ") == 1, "Do not print an absent EPSG code"
+  doAssert outputs[3].text.count("  Coordinate system: ") == 1,
+    "Do not print absent WKT"
+  let more = run(
+    [
+      Command(program: exe, folder: folder, args: @[cut]),
+      Command(program: exe, folder: folder, args: @[missing]),
+      Command(program: exe, folder: folder, args: @[protected, "wrong"]),
+      Command(program: exe, folder: folder),
+      Command(program: exe, folder: folder, args: @[short]),
+    ]
+  )
+  more[0].reports(
+    [
+      "Title: \"Invoice 045\"", "Pages: 2",
+      "  Object 0: the file's table of objects cannot be read, so it was rebuilt from the objects",
+    ]
+  )
+  doAssert more[1].code == 1 and
+    more[1].text.strip.startsWith("Cannot open \"missing file.pdf\":") and
+    more[1].text.strip.splitLines.len == 1, "Missing file should give one readable line"
+  doAssert more[2].code == 1 and
+    more[2].text.strip ==
+    "Cannot open \"field notes.pdf\": a valid password is required.",
+    "Wrong password must be refused"
+  doAssert more[3].code == 1 and more[3].text.strip == "Usage: inspect FILE [password]",
+    "Inspect should explain its arguments"
+  doAssert more[4].code == 1 and
+    more[4].text.strip.startsWith("Cannot open \"short file.pdf\":") and
+    more[4].text.strip.splitLines.len == 1,
+    "An unrepairable cut should give one readable line"
+
+proc checkWriters(folder: string): tuple[paths: array[3, string], invoice: string] =
+  var
+    defaults, custom: seq[Command]
+    originals: array[3, string]
+  for name in Writers:
+    let
+      program = build(name, folder)
+      work = folder / (name & " output")
+    createDir(work)
+    defaults.add Command(program: program, folder: work)
+    custom.add Command(program: program, folder: work, args: @[name & " copy.pdf"])
+  let standard = run(defaults)
+  let named = run(custom)
+  for i, name in Writers:
+    doAssert standard[i].code == 0, standard[i].text
+    doAssert named[i].code == 0, named[i].text
+    let
+      defaultPath = defaults[i].folder / (name & ".pdf")
+      path = custom[i].folder / custom[i].args[0]
+      data = readFile(path)
+    doAssert readFile(defaultPath) == data, "Different output for a custom name"
+    result.paths[i] = path
+    originals[i] = data
+    var reader = openPdf(data)
+    let pages = reader.readPages
+    case name
+    of "invoice":
+      checkInvoice(reader, pages)
+      result.invoice = data
+    of "chart":
+      checkChart(reader, pages)
+    of "map_layers":
+      checkMap(reader, pages)
+      doAssert standard[i].text.strip.splitLines ==
+        @["on  River", "on  Trails", "off Survey stops"],
+        "Map must print its layers after reopening the file"
+    else:
+      doAssert false, "Unexpected example"
+    # Different contents detect a write even though every example produces deterministic bytes.
+    writeFile(defaultPath, "already here")
+  let repeats = run(defaults)
+  let namedRepeats = run(custom)
+  for i, name in Writers:
+    let path = defaults[i].folder / (name & ".pdf")
+    doAssert readFile(path) == "already here", name & " must preserve existing bytes"
+    doAssert repeats[i].code == 1 and
+      repeats[i].text.startsWith("Cannot write " & name & ".pdf"),
+      name & " must refuse an existing output: " & repeats[i].text
+    doAssert namedRepeats[i].code == 1 and readFile(result.paths[i]) == originals[i],
+      name & " must refuse a second run with the custom output name"
+
+let folder = createTempDir("pdf examples ", "")
+try:
+  let inspect = build("inspect", folder)
+  let (paths, invoice) = checkWriters(folder)
+  let work = folder / "inspect output"
+  createDir(work)
+  checkInspection(inspect, work, paths, invoice)
+finally:
+  removeDir(folder)
