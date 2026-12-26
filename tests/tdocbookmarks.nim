@@ -43,10 +43,11 @@
 ##
 ## Seen to fail, for how work grows, with loading every bookmark met again at every 64th one: longList.
 
-import std/[assertions, importutils, options, os, osproc, streams, strutils]
+import std/[assertions, importutils, options, os, osproc, strutils]
 import nimPDFio/[limits, objects, reader]
 import nimPDFio/doc/[bookmarks, pages, targets]
 import nimPDFio/paint/color
+import ./childoutput
 import ./fuzz/fdocpages
 
 func note(what: PdfNoteKind, num: int32): PdfNote =
@@ -607,7 +608,7 @@ block sameAsMutool:
     let path = getTempDir() / "tdocbookmarks.pdf"
     writeFile(path, soundFile())
     let process = startProcess(tool, args = ["show", path, "outline"], options = {})
-    let output = process.outputStream.readAll()
+    let output = process.outputStream.readToEnd()
     doAssert process.waitForExit() == 0
     process.close()
     removeFile(path)
