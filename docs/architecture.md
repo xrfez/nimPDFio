@@ -84,6 +84,7 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5, SHA-1 and SHA-2 from
 
 ### Optional
 
+- `src/nimPDFio/standins.nim`: the bundled Liberation font families for missing PDF text fonts.
 - `src/nimPDFio/crypto/pubkey.nim` tells whether an RSA or ECDSA signature is right, with the nim-bearssl package.
 - `src/nimPDFio/crypto/x509.nim` reads a certificate into plain values.
 - `src/nimPDFio/crypto/chain.nim` looks for a way from a signer's certificate to a trusted one.

@@ -294,26 +294,43 @@ for item in page.items:
 
 ### Fonts that the file lacks
 
-Many files name a font, such as Arial, and do not carry it. Hand `drawList` a TrueType font
-file, and its letters are drawn instead:
+For a PDF that names an unembedded font such as Arial, Times New Roman or Courier New,
+pass `liberationFonts()` to `drawList`. It supplies Liberation Sans, Serif and Mono in
+regular, bold, italic and bold italic. This page uses the same stand-ins for Helvetica:
+
+```nim
+import nimPDFio
+import nimPDFio/draw/[interpret, list]
+import nimPDFio/standins
+
+var c: Content
+c.text(10, 40, sfHelvetica, 12, "Depth")
+var report = initPdfDocument()
+report.addPage(PageSize(width: 100, height: 100), c)
+report.finish()
+
+var r = openPdf(report.take())
+let drawing = r.drawList(r.page(r.readPages, 0), r.layers, liberationFonts())
+for font in drawing.list.fonts:
+  if font.standIn.len > 0:
+    echo font.name, " is drawn with ", font.standIn
+  if font.unshaped > 0:
+    echo font.name, " has ", font.unshaped, " codes without a letter"
+```
+
+To bundle one family, pass `standIns(liberationSans())`, `standIns(liberationSerif())`
+or `standIns(liberationMono())`. Include the copyright notices and licence text from
+`liberationLicense` when distributing a program that contains the fonts.
+
+You can also supply your own TrueType font:
 
 ```nim fragment
-import nimPDFio/reader
-import nimPDFio/doc/[layers, pages]
-import nimPDFio/draw/[interpret, list]
+import nimPDFio
+import nimPDFio/draw/interpret
 
 let fonts = standIns(initStandIn(readFile("DejaVuSans.ttf")))
 var r = openPdf(readFile("map.pdf"))
-let
-  tree = r.readPages
-  known = r.layers
-for i in 0 ..< tree.pageCount:
-  let drawing = r.drawList(r.page(tree, i), known, fonts)
-  for font in drawing.list.fonts:
-    if font.standIn.len > 0:
-      echo font.name, " is drawn with ", font.standIn
-    if font.unshaped > 0:
-      echo font.name, " has ", font.unshaped, " codes without a letter"
+let drawing = r.drawList(r.page(r.readPages, 0), r.layers, fonts)
 ```
 
 With fonts in several styles, say what each one is, and each missing font gets the nearest:

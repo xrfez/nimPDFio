@@ -114,3 +114,5 @@ with AVX2, build your program with `--passC:-march=x86-64-v3`; the library does 
 
 [MIT](LICENSE), with separate terms for the [Adobe glyph lists](tests/data/fonts/LICENSE.md)
 and [Adobe font metrics](tests/data/fonts/afm/readme.txt).
+
+The bundled Liberation fonts use the [SIL Open Font License 1.1](src/nimPDFio/standins/LICENSE).

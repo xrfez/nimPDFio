@@ -66,6 +66,7 @@ const Sides = [
   ("nimPDFio/crypto/chain", Optional),
   ("nimPDFio/crypto/pubkey", Optional),
   ("nimPDFio/crypto/x509", Optional),
+  ("nimPDFio/standins", Optional),
 ]
 
 type
