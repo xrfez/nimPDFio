@@ -4,7 +4,7 @@
 ## other clip becomes a mask of one byte a pixel: the coverage a fill of it would have.
 import std/algorithm
 import ../[geometry, limits], ../draw/list
-import ./[blending, coverage, imagerows, layers]
+import ./[blending, coverage, imagerows, layers, softmask]
 from ../paint/planes import ReducedImage
 
 type
@@ -19,6 +19,7 @@ type
     rcArea ## To whole pixels.
     rcBox ## To a rectangle at an angle.
     rcMask
+    rcSoft
 
   Clips* = object
     ## The clip selected for the next items, and masks kept for later ones.
@@ -27,6 +28,9 @@ type
     area: PixelBox ## For rcArea.
     box: Box ## For rcBox.
     current: int ## Index of the mask for rcMask.
+    soft: Mask ## The selected soft mask times its hard clip.
+    shape: seq[byte] ## Its hard clip alone, empty when it cuts to whole pixels.
+    outlineSoft: seq[byte] ## Soft opacity alone when the hard clip cuts the outline.
     kept: seq[Mask]
     room, taken: int ## The most bytes to keep, and those kept now.
     clock: int
@@ -154,7 +158,7 @@ proc select*(s: var Clips, c: var Coverage, list: DrawList, id: ClipId): bool =
     s.selected = id
     s.reach = c.reachOf(list, id)
     case s.reach
-    of rcUnknown:
+    of rcUnknown, rcSoft:
       discard
     of rcArea:
       s.area = c.areaOf(list, id)
@@ -183,6 +187,8 @@ func extent*(s: Clips, c: Coverage, bounds: Box): PixelBox =
     discard
   of rcMask:
     result = result.intersection(s.kept[s.current].area)
+  of rcSoft:
+    result = result.intersection(s.soft.area)
 
 func cutsWholePixels*(s: Clips, list: DrawList): bool =
   ## Whether an extent says all about what the selected clip lets through. So it does for the
@@ -196,7 +202,7 @@ proc begin*(s: Clips, c: var Coverage, bounds: Box) =
   # Large areas can take most of a polling interval in a single sweep.
   if area.width * area.height >= 256:
     c.stop.checkStop()
-  if s.reach == rcBox:
+  if s.reach == rcBox or (s.reach == rcSoft and s.outlineSoft.len > 0):
     c.begin(area, s.box)
   else:
     c.begin(area)
@@ -211,7 +217,16 @@ proc paint*(
     mixer: var Mixer,
 ) =
   ## Composite the item begun last through the selected clip, as `paint` of `Coverage`.
-  if s.reach == rcMask:
+  if s.reach == rcSoft:
+    if s.outlineSoft.len > 0:
+      c.paint(
+        evenOdd, rgb, alpha, rgba, mixer, s.outlineSoft, s.soft.area, softMask = true
+      )
+    else:
+      c.paint(
+        evenOdd, rgb, alpha, rgba, mixer, s.soft.bytes, s.soft.area, s.shape, true
+      )
+  elif s.reach == rcMask:
     c.paint(
       evenOdd, rgb, alpha, rgba, mixer, s.kept[s.current].bytes, s.kept[s.current].area
     )
@@ -232,12 +247,70 @@ proc maskAt(s: var Clips, c: var Coverage, list: DrawList): int =
     result = s.kept.high
     s.kept[result].used = s.clock
 
+proc selects*(s: Clips, id: ClipId): bool {.inline.} =
+  ## Whether this soft mask and its clip are already selected.
+  s.reach == rcSoft and s.selected == id
+
+proc selectSoft*(
+    s: var Clips,
+    c: var Coverage,
+    list: DrawList,
+    id: ClipId,
+    plane: SoftPlane,
+    tile: PixelBox,
+): bool =
+  ## Select the product of a soft mask and the preceding hard clip.
+  let link = list.clips[id.int]
+  result = s.select(c, list, link.parent)
+  if result:
+    let hard =
+      if s.reach == rcArea:
+        -1
+      else:
+        s.maskAt(c, list)
+    let clip =
+      if hard < 0:
+        s.area
+      else:
+        s.kept[hard].area
+    let area = tile.intersection(clip).intersection(c.areaOf(link))
+    s.soft.area = area
+    s.soft.bytes.setLen(area.width * area.height)
+    s.shape.setLen(if hard < 0: 0 else: s.soft.bytes.len)
+    let painted = area.intersection(plane.area)
+    s.soft.bytes.fill(plane.outside)
+    for y in painted.top ..< painted.bottom:
+      let
+        first = (y - area.top) * area.width + painted.left - area.left
+        source =
+          (y - plane.area.top) * plane.area.width + painted.left - plane.area.left
+      for x in 0 ..< painted.width:
+        s.soft.bytes[first + x] = plane.values[source + x]
+    s.outlineSoft.setLen(if s.reach == rcBox: s.soft.bytes.len else: 0)
+    if hard >= 0:
+      let outer = s.kept[hard].area
+      if s.outlineSoft.len > 0:
+        s.outlineSoft = s.soft.bytes
+      for y in area.top ..< area.bottom:
+        let
+          first = (y - area.top) * area.width
+          at = (y - outer.top) * outer.width + area.left - outer.left
+        for x in 0 ..< area.width:
+          let clip = s.kept[hard].bytes[at + x]
+          s.shape[first + x] = clip
+          s.soft.bytes[first + x] =
+            byte((clip.uint32 * s.soft.bytes[first + x] + 127) div 255)
+    s.reach = rcSoft
+    s.selected = id
+
 proc lay*(
     s: var Clips, c: var Coverage, list: DrawList, layers: var Layers, opacity: float64
 ) =
   ## Lay the layer opened last over the one below through the selected clip, as
   ## `layers.mixer` says.
-  if s.cutsWholePixels(list):
+  if s.reach == rcSoft:
+    layers.lay(c, opacity, s.soft.bytes, s.soft.area, s.shape, softMask = true)
+  elif s.cutsWholePixels(list):
     layers.lay(c, opacity)
   else:
     let at = s.maskAt(c, list)
@@ -263,6 +336,22 @@ proc paint*(
   of rcArea:
     let area = s.area.intersection(c.target.cut)
     painter.paint(image, lay, alpha, rgba, mixer, target, area)
+    c.target.touch(lay.pixels.intersection(area))
+  of rcSoft:
+    let area = s.soft.area.intersection(c.target.cut)
+    painter.paint(
+      image,
+      lay,
+      alpha,
+      rgba,
+      mixer,
+      target,
+      area,
+      s.soft.bytes,
+      s.soft.area,
+      s.shape,
+      softMask = true,
+    )
     c.target.touch(lay.pixels.intersection(area))
   of rcBox, rcMask:
     let

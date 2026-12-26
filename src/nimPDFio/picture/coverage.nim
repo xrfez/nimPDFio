@@ -701,10 +701,11 @@ proc paint*(
     mixer: var Mixer,
     mask: openArray[byte] = [],
     area = PixelBox(),
+    shapeMask: openArray[byte] = [],
+    softMask = false,
 ) =
   ## Composite the area inside the item's boundaries onto the premultiplied pixels of
-  ## the target as `mixer` says, and forget the boundaries. `alpha` must not be
-  ## NaN.
+  ## the target as `mixer` says, and forget the boundaries. `alpha` must not be NaN.
   ## The coverage of each pixel is multiplied by its byte in `mask`, unless that is empty.
   ## It has one for every pixel of `area`, in which the item has to lie.
   let
@@ -712,7 +713,8 @@ proc paint*(
     width = c.frame.width
     ink = initInk(rgb, alpha)
     maskWidth = if mask.len > 0: width else: 0
-    isPlain = mixer.isPlain(hidesItsShape = alpha >= 1)
+    shapeMaskWidth = if shapeMask.len > 0: width else: 0
+    isPlain = mixer.isPlain(hidesItsShape = alpha >= 1 and not softMask)
     shapeWidth = if mixer.needsShapes: width else: 0
   doAssert rgba.len == 4 * target.width * target.height and
     c.frame.intersection(target) == c.frame
@@ -730,16 +732,12 @@ proc paint*(
     template clip(): untyped =
       mask.toOpenArray(maskAt, maskAt + maskWidth - 1)
 
+    template pixels(): untyped =
+      rgba.toOpenArray(4 * at, 4 * (at + width) - 1)
+
     c.steps += (
       if isPlain:
-        paintRow(
-          c.cellsOf(row),
-          c.marksOf(row),
-          rgba.toOpenArray(4 * at, 4 * (at + width) - 1),
-          clip,
-          evenOdd,
-          ink,
-        )
+        paintRow(c.cellsOf(row), c.marksOf(row), pixels, clip, evenOdd, ink)
       else:
         blendRow(
           c.cellsOf(row),
@@ -752,6 +750,8 @@ proc paint*(
           evenOdd,
           ink,
           mixer,
+          shapeMask.toOpenArray(maskAt, maskAt + shapeMaskWidth - 1),
+          softMask,
         )
     )
   c.target.touch(

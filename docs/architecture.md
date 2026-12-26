@@ -150,6 +150,7 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5, SHA-1 and SHA-2 from
 - `src/nimPDFio/picture/pageimages.nim` reads the images that a view of a page shows, and holds them.
 - `src/nimPDFio/picture/imagerows.nim` paints the cells of an image onto the pixels of a picture.
 - `src/nimPDFio/picture/clipmask.nim` works out what the clips of a drawing list let through.
+- `src/nimPDFio/picture/softmask.nim` converts and caches soft masks for a tile.
 - `src/nimPDFio/picture/blending.nim` mixes rows of pixels into a layer by the blend modes.
 - `src/nimPDFio/picture/layers.nim` holds the layers that groups are painted on, and lays them over each other.
 - `src/nimPDFio/picture/letters.nim` paints the letters of a page's texts, filled and as outlines.

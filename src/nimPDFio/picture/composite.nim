@@ -168,7 +168,8 @@ iterator stretches(
     cells: var openArray[int64],
     marks: var openArray[uint64],
     levels, shapes: var openArray[uint32],
-    mask: openArray[byte],
+    mask, shapeMask: openArray[byte],
+    softMask: bool,
     evenOdd: bool,
     ink: Ink,
     read: var int,
@@ -201,7 +202,14 @@ iterator stretches(
         levels[pixel - first] = ByteLevel * uint32(ink.alpha(share, mask[pixel]))
       if isShaped:
         for pixel in start ..< stop:
-          shapes[pixel - first] = ByteShape * uint32(solid.alpha(share, mask[pixel]))
+          let level =
+            if not softMask:
+              mask[pixel]
+            elif shapeMask.len > 0:
+              shapeMask[pixel]
+            else:
+              255'u8
+          shapes[pixel - first] = ByteShape * uint32(solid.alpha(share, level))
       count = stop - first
     else:
       for pixel in start ..< stop:
@@ -223,12 +231,14 @@ proc blendRow*(
     evenOdd: bool,
     ink: Ink,
     mixer: var Mixer,
+    shapeMask: openArray[byte] = [],
+    softMask = false,
 ): int =
   # The same as `paintRow` by the mixer, for the row that begins at the pixel `at` of
   # `rgba`. `levels` is work space with one for each pixel of the row. So is `shapes`, which
   # is empty when the shape of the item is its opacity, or does not count.
   for (first, count) in stretches(
-    cells, marks, levels, shapes, mask, evenOdd, ink, result
+    cells, marks, levels, shapes, mask, shapeMask, softMask, evenOdd, ink, result
   ):
     mixer.mix(
       rgba,

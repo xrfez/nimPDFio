@@ -102,7 +102,9 @@ func take(side: var Side, isOpaque: bool) =
       side.first = middle.within(touched, max(touched, beyond - 1))
     side.stop = side.first + 1
 
-func lay*(image: ReducedImage, place, toPixels: Matrix, alpha: float64): ImageLay =
+func lay*(
+    image: ReducedImage, place, toPixels: Matrix, alpha: float64, softMask = false
+): ImageLay =
   ## Finds the pixels of an image that has colours. `place` puts the unit square on the page.
   ## With a soft mask or a colour key an image is never opaque, whatever that leaves out.
   let
@@ -112,8 +114,10 @@ func lay*(image: ReducedImage, place, toPixels: Matrix, alpha: float64): ImageLa
     up = toPixels.linear(Vec(x: place[2], y: place[3]))
     top = corner + up
     other = corner + right
-  result =
-    ImageLay(stance: stOther, isOpaque: alpha >= 1 and image.alpha.bytes.len == 0)
+  result = ImageLay(
+    stance: stOther,
+    isOpaque: alpha >= 1 and not softMask and image.alpha.bytes.len == 0,
+  )
   if right.x * up.y - right.y * up.x == 0:
     result.stance = stFlat
   elif corner.isNear and top.isNear and other.isNear:
@@ -630,6 +634,8 @@ proc paint*(
     area: PixelBox,
     mask: openArray[byte] = [],
     masked = PixelBox(),
+    shapeMask: openArray[byte] = [],
+    softMask = false,
 ) =
   ## Composites the part of an upright image that lies in `area` onto the premultiplied
   ## pixels of `target`, a part of the picture, as `mixer` says. `area` lies in
@@ -666,5 +672,11 @@ proc paint*(
       if row == 0 or mask.len > 0:
         painter.setLevels(part.width, clip, levels)
       if mixer.needsShapes and (row == 0 or mask.len > 0 or image.alphaIsShape):
-        painter.setShapes(part.width, image.alphaIsShape, clip)
+        if softMask:
+          let stop = start + (if shapeMask.len > 0: part.width else: 0) - 1
+          painter.setShapes(
+            part.width, image.alphaIsShape, shapeMask.toOpenArray(start, stop)
+          )
+        else:
+          painter.setShapes(part.width, image.alphaIsShape, clip)
       mixer.mix(rgba, first, painter.line, painter.levels, painter.shapes)

@@ -144,6 +144,7 @@ proc open*(
     area: PixelBox,
     seesBehind = false,
     knocksOut = false,
+    independent = false,
 ) =
   ## Make a transparent layer the target of `c`. `area` has to lie in the part of the
   ## current one that takes paint. What blends on the layer does so with what shows behind
@@ -151,7 +152,7 @@ proc open*(
   ## painted on it replaces what was before, and blends with what shows behind it alone.
   let
     around = c.target.area
-    needsShape = s.mixer.keepsShapes
+    needsShape = not independent and s.mixer.keepsShapes
     below = s.count - 1
   s.stack[below].target = c.target
   s.stack[below].behind = move(s.mixer.behind)
@@ -205,6 +206,8 @@ proc mixRows(
     level: uint32,
     mask: openArray[byte],
     masked: PixelBox,
+    shapeMask: openArray[byte],
+    softMask: bool,
 ) =
   # The same as the mixer says.
   let
@@ -217,19 +220,22 @@ proc mixRows(
   s.shapes.setLen(if keepsShapes: width else: 0)
   for y in shown.top ..< shown.bottom:
     let source = above.start(shown.left, y)
-    template setLevels(most: uint32) =
-      if mask.len > 0:
+    template setLevels(plane: openArray[byte], most: uint32) =
+      if plane.len > 0:
         let first = masked.start(shown.left, y)
-        s.levels.setLevels(mask.toOpenArray(first, first + width - 1), most)
+        s.levels.setLevels(plane.toOpenArray(first, first + width - 1), most)
       else:
         s.levels.fill(most)
 
     if keepsShapes:
-      setLevels(reach)
+      if softMask and not s.mixer.alphaIsShape:
+        setLevels(shapeMask, reach)
+      else:
+        setLevels(mask, reach)
       s.shapes.setShapes(
         s.stack[top].shape.toOpenArray(source, source + width - 1), s.levels
       )
-    setLevels(level)
+    setLevels(mask, level)
     s.mixer.mix(
       s.stack[top - 1].rgba.toOpenArray(0, 4 * below.width * below.height - 1),
       below.start(shown.left, y),
@@ -244,6 +250,9 @@ proc lay*(
     opacity: float64,
     mask: openArray[byte] = [],
     masked = PixelBox(),
+    shapeMask: openArray[byte] = [],
+    softMask = false,
+    discardPixels = false,
 ) =
   ## Lay the layer opened last over the one below, which is the target of `c` again, as the
   ## mixer says. A mask has a byte for each pixel of `masked`, in which all that
@@ -259,7 +268,7 @@ proc lay*(
     (mask.len == masked.width * masked.height and shown.intersection(masked) == shown)
   dec s.count
   c.target = s.stack[top - 1].target
-  doAssert done.area.intersection(c.target.area) == done.area
+  doAssert discardPixels or done.area.intersection(c.target.area) == done.area
   let hadShape = s.mixer.hasShape
   s.stack[top].behind = move(s.mixer.behind)
   s.stack[top].shape = move(s.mixer.shape)
@@ -267,18 +276,21 @@ proc lay*(
   s.mixer.shape = move(s.stack[top - 1].shape)
   s.mixer.knocksOut = s.stack[top - 1].knocksOut
   s.mixer.hasShape = s.stack[top - 1].hasShape
-  if s.mixer.mode == bmNormal and not s.mixer.keepsShapes:
-    s.layRows(shown, done.area, c.target.area, level, mask, masked)
-  else:
-    s.mixRows(shown, done.area, c.target.area, level, mask, masked)
+  if not discardPixels:
+    if s.mixer.mode == bmNormal and not s.mixer.keepsShapes:
+      s.layRows(shown, done.area, c.target.area, level, mask, masked)
+    else:
+      s.mixRows(
+        shown, done.area, c.target.area, level, mask, masked, shapeMask, softMask
+      )
+    c.target.touch(shown)
+    s.laid += width * shown.height
   # The next one to use the room finds it transparent.
   for y in shown.top ..< shown.bottom:
     let at = done.area.start(shown.left, y)
     zeroMem(addr s.stack[top].rgba[4 * at], 4 * width)
     if hadShape:
       zeroMem(addr s.stack[top].shape[at], width)
-  c.target.touch(shown)
-  s.laid += width * shown.height
 
 func room*(s: Layers): int =
   ## The bytes that the layers over the picture take, open or not.

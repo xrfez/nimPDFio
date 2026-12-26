@@ -478,6 +478,11 @@ leaves open ends with it, and a `Q` in it cannot undo a `q` of the page.
 - A soft mask set by `gs` is the innermost link of the operation's clip chain.
   Its alpha or luminosity comes from a range of `partItems`. Its placement uses the
   transform at `gs`. An image with its own soft mask uses that mask instead.
+- `picture` renders each mask in the tile. The mask multiplies opacity, and also
+  counts toward the shape used for knockout when `alphaIsShape` is set. The mask
+  form has its own graphics state and its own visibility marks.
+- The luminosity mask's backdrop reaches outside the mask form. The mask's transfer
+  is applied after the alpha or luminosity is found.
 - A form with `/S /Transparency` under `/Group` is a transparency group: its parts are put
   together first, and the result is laid over the page with one opacity. Its parts stand
   between a `dkGroupBegin` and a `dkGroupEnd`. `alpha`, `clip` and `vis` of the first are

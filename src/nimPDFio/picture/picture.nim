@@ -4,7 +4,12 @@ include ../buildmode
 
 import std/math
 import ../[geometry, limits], ../draw/list
-import ./[blending, clipmask, coverage, imagerows, layers, letters, pageimages, stroke]
+from ../objects import PdfValueError
+import
+  ./[
+    blending, clipmask, coverage, imagerows, layers, letters, pageimages, softmask,
+    stroke,
+  ]
 
 export pageimages except hasColours, isHeldFor, pageUnder
 
@@ -31,6 +36,7 @@ type
   Canvas = object ## What one picture is painted with.
     coverage: Coverage
     clips: Clips
+    masks: SoftMasks
     layers: Layers
     groups: seq[OpenGroup]
     missing: int ## Groups open, from one that cannot be painted on inwards.
@@ -115,11 +121,58 @@ proc beginGroup(canvas: var Canvas, list: DrawList, item: DrawItem) =
   else:
     canvas.layers.open(canvas.coverage, area, group.seesBehind, group.knockout)
 
-proc endGroup(canvas: var Canvas, list: DrawList) =
+proc paint(
+  canvas: var Canvas,
+  list: DrawList,
+  images: PageImages,
+  shown: openArray[bool],
+  item: DrawItem,
+) {.gcsafe, raises: [PdfStoppedError, PdfValueError, KeyError].}
+
+proc select(
+    canvas: var Canvas,
+    list: DrawList,
+    images: PageImages,
+    shown: openArray[bool],
+    id: ClipId,
+): bool =
+  if list.masks.len == 0 or list.clips[id.int].kind != ckMask:
+    result = canvas.clips.select(canvas.coverage, list, id)
+  elif canvas.clips.selects(id):
+    result = true
+  else:
+    let index = list.clips[id.int].data
+    if index in 0 ..< list.masks.len.int32:
+      let mask = list.masks[index]
+      if list.contains(mask.content) and canvas.masks.canPaint(index, list.groupDepth):
+        var at = canvas.masks.find(index)
+        if at < 0:
+          let tile = canvas.masks.tile
+          canvas.masks.begin(index)
+          var bounds = EmptyBox
+          for item in list.pick(mask.content, shown, canvas.query):
+            bounds = bounds.union(item.box)
+          let area = canvas.coverage.under(bounds, Around).intersection(tile)
+          canvas.layers.open(canvas.coverage, area, independent = true)
+          for item in list.pick(mask.content, shown, canvas.query):
+            canvas.paint(list, images, shown, item)
+          let plane =
+            softmask.coverage(mask, area, canvas.layers.pixels(canvas.coverage))
+          canvas.layers.lay(canvas.coverage, 0, discardPixels = true)
+          at = canvas.masks.keep(index, plane)
+        result = canvas.clips.selectSoft(
+          canvas.coverage, list, id, canvas.masks.plane(at), canvas.masks.tile
+        )
+      else:
+        result = false
+
+proc endGroup(
+    canvas: var Canvas, list: DrawList, images: PageImages, shown: openArray[bool]
+) =
   let group = canvas.groups.pop()
   if group.hasLayer:
     # It was found usable when the group began.
-    discard canvas.clips.select(canvas.coverage, list, group.clip)
+    discard canvas.select(list, images, shown, group.clip)
     canvas.layers.mixer.mode = group.blend
     canvas.layers.mixer.alphaIsShape = group.alphaIsShape
     canvas.clips.lay(canvas.coverage, list, canvas.layers, group.alpha)
@@ -135,7 +188,8 @@ proc paintImage(
       place = list.images[item.data]
       index = place.image
     if images.isHeldFor(list, index):
-      let lay = images[index].lay(place.m, canvas.toPixels, item.alpha)
+      let softMask = list.clips[item.clip.int].kind == ckMask
+      let lay = images[index].lay(place.m, canvas.toPixels, item.alpha, softMask)
       result = lay.stance != stOther
       if lay.stance == stUpright:
         canvas.clips.paint(
@@ -174,7 +228,13 @@ proc paintPath(canvas: var Canvas, list: DrawList, item: DrawItem) =
     canvas.layers.mixer,
   )
 
-proc paint(canvas: var Canvas, list: DrawList, images: PageImages, item: DrawItem) =
+proc paint(
+    canvas: var Canvas,
+    list: DrawList,
+    images: PageImages,
+    shown: openArray[bool],
+    item: DrawItem,
+) =
   # Paint an item, open a group or close one, or count what cannot be painted.
   if item.kind == dkGlyphs and list.inkOf(item) == {}:
     discard # Nothing is missing from the picture either.
@@ -183,10 +243,8 @@ proc paint(canvas: var Canvas, list: DrawList, images: PageImages, item: DrawIte
     canvas.missing += ord(item.kind == dkGroupBegin) - ord(item.kind == dkGroupEnd)
   elif item.kind == dkGroupEnd:
     canvas.coverage.stop.checkStop()
-    canvas.endGroup(list)
-  elif not (
-    list.supported(item) and canvas.clips.select(canvas.coverage, list, item.clip)
-  ):
+    canvas.endGroup(list, images, shown)
+  elif not (list.supported(item) and canvas.select(list, images, shown, item.clip)):
     inc canvas.skipped[item.kind]
     canvas.missing = ord(item.kind == dkGroupBegin)
   elif item.kind == dkGroupBegin:
@@ -267,16 +325,25 @@ proc paint(
   # the same whatever part it is painted with.
   let pixels = part.width * part.height
   # Few groups fit however large they are, and need no look at the list.
-  if pixels > 1 and list.groups.len > maxLayerBytes div (9 * pixels) and
-      canvas.layerBytes(list, shown, part) > maxLayerBytes:
+  let halvesNeeded =
+    if list.masks.len == 0:
+      list.groups.len > maxLayerBytes div (9 * pixels) and
+        canvas.layerBytes(list, shown, part) > maxLayerBytes
+    else:
+      # A reused mask can open a layer wherever it is referenced, at any group depth.
+      list.groups.len + list.masks.len > maxLayerBytes div (9 * pixels)
+  if pixels > 1 and halvesNeeded:
     for half in part.halves:
       canvas.coverage.stop.checkStop()
       canvas.paint(list, images, shown, half, maxLayerBytes)
   else:
     canvas.coverage.target.cut = part
+    if list.masks.len > 0:
+      canvas.masks = initSoftMasks(part)
+      canvas.clips = initClips(canvas.coverage)
     reset(canvas.skipped) # Every part goes through all items and counts the same ones.
     for item in list.pick(shown, canvas.query, canvas.coverage.stop):
-      canvas.paint(list, images, item)
+      canvas.paint(list, images, shown, item)
 
 proc paintCanvas(
     list: DrawList,
@@ -300,14 +367,15 @@ proc picture*(
 ): Picture =
   ## Draw colour fills, strokes, text and upright images through clips of any shape, and
   ## groups of them. Count unsupported operations, such as text that is filled or outlined
-  ## with a pattern, all items under a clip of text or a soft mask, and groups under such a
-  ## clip with all that is picked in them, in `skipped`.
+  ## with a pattern or items under a text clip, in `skipped`. Alpha and luminosity
+  ## masks are rendered in the tile and multiply the opacity of the operations under them.
+  ## A mask with missing content counts each affected operation in `skipped`.
   ## A group is painted by itself and laid over what is behind it with its opacity, cut once
   ## by its own clip. An opaque one in the normal blend mode shows as its parts would without
   ## it, unless it is isolated and something in it blends, or stands in one that knocks out.
   ## In a group with `knockout` each item, each letter and each group in it replaces what was
   ## painted before it in the group, as far as it reaches, and lies over what is behind the
-  ## group alone. Its opacity, and the soft mask of an image, do not count for how far it
+  ## group alone. Its opacity and soft mask do not count for how far it
   ## reaches, unless it has `alphaIsShape`. What a colour key hides is never part of an image.
   ## All 16 blend modes are painted, those of groups too. An item blends with all that is
   ## painted below it, but in an isolated group only with what that holds. Where there is
