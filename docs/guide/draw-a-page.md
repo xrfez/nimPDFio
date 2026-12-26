@@ -354,6 +354,7 @@ let styled = standIns(
 )
 ```
 
+The program makes a `fonts` folder beside itself. Put a font there and run the program again.
 Read the fonts once and pass them for every page. One `StandIns` may be shared by threads that
 each draw from a reader of their own.
 
@@ -365,22 +366,24 @@ import std/[options, os, strutils, tables]
 import nimPDFio
 import nimPDFio/draw/[interpret, list]
 
-proc asking(paths: Table[string, Option[string]]): StandIns =
+proc asking(paths: Table[string, string]): StandIns =
   result.ask = proc(wish: FontWish): Option[StandIn] =
     var path = paths.getOrDefault(wish.name.toLowerAscii)
-    if path.isNone and wish.standard.isSome:
+    if path.len == 0 and wish.standard.isSome:
       let font = wish.standard.get
+      # A PDF that names Arial means Helvetica; its file is called arial.ttf.
       let name = if font in {Helvetica..HelveticaBoldOblique}: "arial" else: ($font).toLowerAscii
       path = paths.getOrDefault(name)
     try:
-      result = path.map(proc(file: string): StandIn = initStandIn(readFile(file), wish.styles))
+      if path.len > 0:
+        result = some(initStandIn(readFile(path), wish.styles))
     except IOError, PdfError:
       echo "no font for ", wish.name, ": ", getCurrentExceptionMsg()
 
 createDir("fonts")
-var paths: Table[string, Option[string]]
+var paths: Table[string, string]
 for path in walkFiles("fonts" / "*.ttf"):
-  paths[path.splitFile.name.toLowerAscii] = some(path)
+  paths[path.splitFile.name.toLowerAscii] = path
 var c: Content
 c.text(10, 50, sfHelvetica, 20, "Map")
 var doc = initPdfDocument()
@@ -388,17 +391,22 @@ doc.addPage(PageSize(width: 100, height: 100), c)
 doc.finish()
 
 var r = openPdf(doc.take())
-for font in r.drawList(r.page(r.readPages, 0), fonts = asking(paths)).list.fonts:
-  echo font.name, ": ", font.standIn
+let drawing = r.drawList(r.page(r.readPages, 0), fonts = asking(paths))
+for font in drawing.list.fonts:
+  if font.standIn.len > 0:
+    echo font.name, " is drawn with ", font.standIn
+  else:
+    echo font.name, " has no letters"
 ```
 
 - `ask` is called once for each missing font of a page, also when the forms of the page use it,
-  and not for one that no text shows. Two fonts of one name are two questions. The next page
-  asks again.
+  and not for one that no text shows. Two fonts of one name are two questions. The next page asks
+  again, so keep what you have read when there are many pages.
 - `name` of the wish is what the file says, without the mark of a subset, and may be empty. It
   can hold `../`: compare it with the names of the files you have, as above, and build no path
   from it. `standard` is the standard font that the name stands for, `Helvetica` for
-  `ArialMT`. The example uses it as a fallback. `styles` guides selection from a set.
+  `ArialMT`. The example uses it as a fallback. `styles` are those that a font of the set would be
+  picked by.
 - What it gives is taken, whatever its style, and letters that it lacks are counted in
   `unshaped`. With none, the font gets the nearest of the set, for `ask` can be set on what
   `standIns` returns. Without a set it stays without letters.

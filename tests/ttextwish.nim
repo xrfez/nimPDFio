@@ -27,7 +27,7 @@
 ## recursiveAsk: removing the depth check exhausted the stack in debug and release.
 ## folder: case-sensitive names missed Verdana; removing standard lookup missed ArialMT.
 ##   Looking up the standard name first picked the wrong face for Arial-Bold.
-##   Rescanning the directory found Late.ttf after the lookup was built.
+##   Rescanning would find Late.ttf after the lookup was built.
 import std/[assertions, options, os, sequtils, strformat, strutils, tables, tempfiles]
 import nimPDFio/[limits, objects, reader]
 import nimPDFio/doc/pages
@@ -532,11 +532,12 @@ block sameReader:
   doAssert drawn.outer == drawn.inner
 
 # As in the guide.
-proc asking(paths: Table[string, Option[string]]): StandIns =
+proc asking(paths: Table[string, string]): StandIns =
   result.ask = proc(wish: FontWish): Option[StandIn] =
     var path = paths.getOrDefault(wish.name.toLowerAscii)
-    if path.isNone and wish.standard.isSome:
+    if path.len == 0 and wish.standard.isSome:
       let font = wish.standard.get
+      # A PDF that names Arial means Helvetica; its file is called arial.ttf.
       let name =
         if font in {Helvetica .. HelveticaBoldOblique}:
           "arial"
@@ -544,17 +545,15 @@ proc asking(paths: Table[string, Option[string]]): StandIns =
           ($font).toLowerAscii
       path = paths.getOrDefault(name)
     try:
-      result = path.map(
-        proc(file: string): StandIn =
-          initStandIn(readFile(file), wish.styles)
-      )
+      if path.len > 0:
+        result = some(initStandIn(readFile(path), wish.styles))
     except IOError, PdfError:
       echo "no font for ", wish.name, ": ", getCurrentExceptionMsg()
 
 proc fontsIn(folder: string): StandIns =
-  var paths: Table[string, Option[string]]
+  var paths: Table[string, string]
   for path in walkFiles(folder / "*.ttf"):
-    paths[path.splitFile.name.toLowerAscii] = some(path)
+    paths[path.splitFile.name.toLowerAscii] = path
   result = asking(paths)
 
 block folder:
