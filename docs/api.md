@@ -2951,11 +2951,13 @@ func breakable(address: string): string
 
 The text with a zero-width space (U+200B) wherever a line may end in it, for a web address, a file path, an e-mail address or other text without blanks. A report prints and a reader copies the address, without a sign more.
 
-A line may end:
+A line may end in these places.
 
-- behind a run of `/` or ``, so `https://` stays whole;
+- Behind a run of `/` or `\`, so `https://` stays whole.
 
-- behind `?`, `&`, `=`, `#`, `;`, `,`, and behind a `:` that no `/` or `` follows; - in front of `.`, `-`, `_`, `~`, `%` and `@`, so that no line ends in a full stop or a hyphen that reads as the sentence's.
+- Behind `?`, `&`, `=`, `#`, `;`, `,`, and behind a `:` that no `/` or `\` follows.
+
+- In front of a run of `.` and `-`, or in front of `_`, `~`, `%` and `@`.
 
 No mark is added at the start or the end, between `%` and two hex digits, or beside a zero-width space that the text holds, which stays. Nothing is checked and nothing raises: bytes that are no UTF-8 stay, and are refused where the text is laid out.
 

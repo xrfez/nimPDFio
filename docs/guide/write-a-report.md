@@ -267,10 +267,10 @@ let pdf = r.take()
 
 It prints the first message of this table. The second row may break. A web address is not
 parted by itself: `breakable` gives it back with a zero-width space wherever a line may end,
-behind a `/` or `=` and in front of a `.` or `-` for instance, and what is printed and copied
-is the address. File paths and e-mail addresses take it too. By hand, a line may end at a soft
-hyphen (`\u00AD`), which shows a hyphen there, and at a zero-width space (`\u200B`), which
-shows nothing. A piece without such a place that is wider than its line is still refused.
+behind a `/` or `=` and in front of a run of dots and hyphens, for instance. What is printed
+and copied is the address. File paths and e-mail addresses take it too. By hand, a line may end
+at a soft hyphen (`\u00AD`), which shows a hyphen there, and at a zero-width space (`\u200B`),
+which shows nothing. A piece without such a place that is wider than its line is still refused.
 
 | The message says | What helps |
 |---|---|

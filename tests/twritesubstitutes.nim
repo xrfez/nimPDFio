@@ -14,6 +14,7 @@
 ## did the check of its bytes in `printed`.
 ## Without the space substitution, noBreakSpacesInReports failed. Without ActualText,
 ## copiedText returned ordinary spaces for the substituted spaces.
+## Without the check for adjacent dots and hyphens, punctuationRuns put marks inside them.
 
 import
   std/[assertions, options, os, osproc, random, sequtils, strutils, tempfiles, unicode]
@@ -360,6 +361,11 @@ block randomParagraphs:
       inc several
   doAssert several > 900, $several
 
+func reportTheme(font: TextFont): ReportTheme =
+  ReportTheme(
+    bodyFont: font, boldFont: font, headingFont: font, table: TableStyle(headFont: font)
+  )
+
 proc report(text, footer: string, theme = ReportTheme()): string =
   ## A report with the text wherever a report takes text.
   var r = initReport(PageA4, theme = theme, footer = footer)
@@ -376,22 +382,14 @@ block noBreakSpacesInReports:
   const Given = "10\u202F000\u2007km"
   const Shown = "10\u00A0000\u00A0km"
   for font in LatinFonts:
-    let theme = ReportTheme(
-      bodyFont: toTextFont(font),
-      headingFont: toTextFont(font),
-      boldFont: toTextFont(font),
-      table: TableStyle(headFont: toTextFont(font)),
-    )
+    let theme = reportTheme(toTextFont(font))
     for numbers in ["", " $page of $pages"]:
       doAssert report(Given, Given & numbers, theme) ==
         report(Shown, Shown & numbers, theme), $font & numbers
   let face = triangleFont(
     (0x20 .. 0x7E).toSeq.mapIt((it, 1)) & @[(0xA0, 2), (0x2007, 3), (0x202F, 4)]
   )
-  let font = toTextFont(face)
-  let theme = ReportTheme(
-    bodyFont: font, headingFont: font, boldFont: font, table: TableStyle(headFont: font)
-  )
+  let theme = reportTheme(toTextFont(face))
   for numbers in ["", " $page of $pages"]:
     let pdf = report(Given, Given & numbers, theme)
     doAssert pdf != report(Shown, Shown & numbers, theme)
@@ -432,6 +430,22 @@ const
   Address = "https://example.com/a/b?x=1&y=%20z#top"
   Parted = "https://|example|.com/|a/|b?|x=|1&|y=|%20z#|top"
 
+block punctuationRuns:
+  const Punycode = "https://xn--bcher-kva.example/"
+  for (text, marks) in [
+    ("a--b", "a|--b"),
+    ("../../x", "../|../|x"),
+    ("...", "..."),
+    ("a.-b", "a|.-b"),
+    ("x-.y", "x|-.y"),
+    ("-at-start", "-at|-start"),
+    (Punycode, "https://|xn|--bcher|-kva|.example/"),
+  ]:
+    doAssert marked(text) == marks, marked(text)
+    let once = breakable(text)
+    doAssert breakable(once) == once, text
+  doAssert wrappedTexts(breakable(Punycode), 60)[0] == "https://xn"
+
 block everyMark:
   doAssert marked(Address) == Parted, marked(Address)
   # Behind each sign, and behind a run of slashes of either kind.
@@ -446,7 +460,7 @@ block everyMark:
   doAssert marked("/usr/share/x") == "/|usr/|share/|x"
   doAssert marked("ada@example.com") == "ada|@example|.com"
   doAssert marked("a%2Fb%%41") == "a|%2Fb|%|%41"
-  doAssert marked("a/.-b?/c") == "a/|.|-b?|/|c"
+  doAssert marked("a/.-b?/c") == "a/|.-b?|/|c"
 
 block oddInput:
   doAssert breakable("") == ""
@@ -456,7 +470,7 @@ block oddInput:
     doAssert marked(sign) == sign, sign
   # Never at the start or the end.
   doAssert marked(".a/") == ".a/"
-  doAssert marked("?&=#;,:.-_~%@") == "?|&|=|#|;|,|:|.|-|_|~|%|@"
+  doAssert marked("?&=#;,:.-_~%@") == "?|&|=|#|;|,|:|.-|_|~|%|@"
   doAssert marked("a b. c/ d") == "a b|. c/| d"
   # A mark that the text has stays, and gets no second one beside it.
   for text in ["a/\u200Bb", "a\u200B.b", "a.\u200B.b"]:
@@ -473,6 +487,8 @@ block longInput:
   # Time in step with the length: a scan back over the run would not end in the test's time.
   let slashes = repeat('/', 1_000_000)
   doAssert breakable(slashes) == slashes
+  let dotsAndHyphens = ".-".repeat(500_000)
+  doAssert breakable(dotsAndHyphens) == dotsAndHyphens
   doAssert breakable(repeat("a.", 500_000)).len == 1_000_000 + 500_000 * 3
 
 block reportLines:
@@ -488,39 +504,42 @@ block reportLines:
     discard wrapped([plain(breakable(repeat('a', 40) & "/b"))], 100)
 
   # A font file needs no glyph for the mark, which is never printed.
-  let bare = triangleFont((0x21 .. 0x7E).toSeq.mapIt((it, 1)))
+  let bare = triangleFont((0x20 .. 0x7E).toSeq.mapIt((it, 1)))
   let filed = wrapped([textRun(breakable(Address), bare, Size)], 100)
   doAssert filed.len > 1
   doAssert filed.mapIt(it.pieces.mapIt(it.run.text).join).join == Address
 
-  # The footer does not wrap: the marks are left out of it.
-  for numbers in ["", " $page of $pages"]:
-    doAssert report("a", breakable(Address) & numbers) == report("a", Address & numbers)
+  for theme in [ReportTheme(), reportTheme(toTextFont(bare))]:
+    # The footer does not wrap: the marks are left out of it.
+    for numbers in ["", " $page of $pages"]:
+      doAssert report("a", breakable(Address) & numbers, theme) ==
+        report("a", Address & numbers, theme)
 
-  # A heading, a paragraph, bold, a run of its own and a cell.
-  let parted = breakable(Address)
-  var r = initReport(PageA4, footer = "")
-  r.heading(parted)
-  r.paragraph(parted, " ", bold(parted), " ", textRun(parted, Plain, Size))
-  r.beginTable([column("Address", 100)])
-  r.row(parted)
-  r.row(bold(parted))
-  r.endTable()
-  r.finish()
-  let tool = popplerText()
-  if tool.len == 0:
-    echo "Skipping Poppler's pdftotext (absent)"
-  else:
-    let folder = createTempDir("breakable", "")
-    defer:
-      removeDir(folder)
-    let file = folder / "report.pdf"
-    writeFile(file, r.take())
-    let (output, code) = execCmdEx(quoteShellCommand([tool, file, "-"]))
-    doAssert code == 0, output
-    let flat = output.multiReplace(("\n", ""), ("\f", ""), (" ", ""))
-    doAssert flat.count(Address) == 6, output
-    doAssert "\u200B" notin output
+    # A heading, a paragraph, bold, a run of its own and a cell.
+    let parted = breakable(Address)
+    var r = initReport(PageA4, theme = theme, footer = "")
+    r.heading(parted)
+    let run = TextRun(text: parted, font: theme.bodyFont, size: Size)
+    r.paragraph(parted, " ", bold(parted), " ", run)
+    r.beginTable([column("Address", 100)])
+    r.row(parted)
+    r.row(bold(parted))
+    r.endTable()
+    r.finish()
+    let tool = popplerText()
+    if tool.len == 0:
+      echo "Skipping Poppler's pdftotext (absent)"
+    else:
+      let folder = createTempDir("breakable", "")
+      defer:
+        removeDir(folder)
+      let file = folder / "report.pdf"
+      writeFile(file, r.take())
+      let (output, code) = execCmdEx(quoteShellCommand([tool, file, "-"]))
+      doAssert code == 0, output
+      let flat = output.multiReplace(("\n", ""), ("\f", ""), (" ", ""))
+      doAssert flat.count(Address) == 6, output
+      doAssert "\u200B" notin output
 
 block copiedText:
   let tool = popplerText()

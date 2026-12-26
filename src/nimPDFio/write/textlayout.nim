@@ -485,8 +485,9 @@ func mayPart(address: string, i: int): bool =
   elif behind in {'?', '&', '=', '#', ';', ','}:
     result = true
   else:
-    # In front, so that no line ends in what reads as the end of a sentence.
-    result = ahead in {'.', '-', '_', '~', '%', '@'}
+    # Keep runs of sentence punctuation together, at the start of the next line.
+    result =
+      ahead in {'_', '~', '%', '@'} or (ahead in {'.', '-'} and behind notin {'.', '-'})
 
 func markedAt(address: string, i: int): bool =
   ## Whether a zero-width space of the text's own ends or starts at the byte `i`.
@@ -500,11 +501,13 @@ func breakable*(address: string): string =
   ## address, a file path, an e-mail address or other text without blanks. A report prints
   ## and a reader copies the address, without a sign more.
   ##
-  ## A line may end:
-  ## - behind a run of `/` or `\`, so `https://` stays whole;
-  ## - behind `?`, `&`, `=`, `#`, `;`, `,`, and behind a `:` that no `/` or `\` follows;
-  ## - in front of `.`, `-`, `_`, `~`, `%` and `@`, so that no line ends in a full stop or
-  ##   a hyphen that reads as the sentence's.
+  ## A line may end in these places.
+  ##
+  ## - Behind a run of `/` or ``\``, so `https://` stays whole.
+  ##
+  ## - Behind `?`, `&`, `=`, `#`, `;`, `,`, and behind a `:` that no `/` or ``\`` follows.
+  ##
+  ## - In front of a run of `.` and `-`, or in front of `_`, `~`, `%` and `@`.
   ##
   ## No mark is added at the start or the end, between `%` and two hex digits, or beside a
   ## zero-width space that the text holds, which stays. Nothing is checked and nothing
