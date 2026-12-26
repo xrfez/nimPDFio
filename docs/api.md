@@ -162,7 +162,7 @@ proc text(c: var Content; x, y: float64; font: StandardFont; size: float64;
           s: string)
 ```
 
-Draws one line of UTF-8 text in the fill colour with baseline at (x, y). A no-break space (U+00A0) in a font that supports it is copied as U+00A0. Raises `PdfEncodingError` for an unsupported character and `PdfValueError` for malformed UTF-8, a size outside 0.000001 to 1e12 points or a non-finite coordinate or magnitude above 1e12. On failure `c` stays unchanged.
+Draws one line of UTF-8 text in the fill colour with baseline at (x, y). Raises `PdfEncodingError` for an unsupported character and `PdfValueError` for malformed UTF-8, a size outside 0.000001 to 1e12 points or a non-finite coordinate or magnitude above 1e12. On failure `c` stays unchanged.
 
 Raises: PdfValueError.
 
@@ -2957,7 +2957,7 @@ A line may end in these places.
 
 - Behind `?`, `&`, `=`, `#`, `;`, `,`, and behind a `:` that no `/` or `\` follows.
 
-- In front of a run of `.` and `-`, or in front of `_`, `~`, `%` and `@`.
+- In front of a run of `.` and `-`, or in front of `_`, `~`, `%` and `@`, so that no line ends in a full stop or a hyphen that reads as the sentence's.
 
 No mark is added at the start or the end, between `%` and two hex digits, or beside a zero-width space that the text holds, which stays. Nothing is checked and nothing raises: bytes that are no UTF-8 stay, and are refused where the text is laid out.
 

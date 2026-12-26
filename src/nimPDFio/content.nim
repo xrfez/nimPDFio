@@ -8,7 +8,7 @@
 ## and `layer` around what a viewer can show and hide.
 
 import std/[math, parseutils, strutils, tables]
-import ./[objects, stdfonts, textstring]
+import ./[objects, stdfonts]
 import ./write/[fontface, image, layer]
 
 type
@@ -353,13 +353,11 @@ proc text*(
     c: var Content, x, y: float64, font: StandardFont, size: float64, s: string
 ) =
   ## Draws one line of UTF-8 text in the fill colour with baseline at (x, y).
-  ## A no-break space (U+00A0) in a font that supports it is copied as U+00A0.
   ## Raises `PdfEncodingError` for an unsupported character and `PdfValueError`
   ## for malformed UTF-8, a size outside 0.000001 to 1e12 points or a non-finite
   ## coordinate or magnitude above 1e12. On failure `c` stays unchanged.
   checkSize(size)
   appendTo c.stream:
-    let start = c.stream.len
     c.stream.add "BT /"
     c.stream.add $font
     c.stream.add ' '
@@ -372,12 +370,6 @@ proc text*(
         c.stream.add '\\'
       c.stream.add b
     c.stream.add ") Tj ET\n"
-    if "\u00A0" in s:
-      # WinAnsi calls both space codes "space", so readers can merge their meanings.
-      c.stream.insert(
-        "/Span << /ActualText <" & toHex(encodeTextString(s)) & "> >> BDC\n", start
-      )
-      c.stream.add "EMC\n"
   c.fonts.incl font
 
 proc addHexCode(dst: var string, glyph: int) =

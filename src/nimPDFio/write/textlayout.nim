@@ -507,7 +507,8 @@ func breakable*(address: string): string =
   ##
   ## - Behind `?`, `&`, `=`, `#`, `;`, `,`, and behind a `:` that no `/` or ``\`` follows.
   ##
-  ## - In front of a run of `.` and `-`, or in front of `_`, `~`, `%` and `@`.
+  ## - In front of a run of `.` and `-`, or in front of `_`, `~`, `%` and `@`, so that no
+  ##   line ends in a full stop or a hyphen that reads as the sentence's.
   ##
   ## No mark is added at the start or the end, between `%` and two hex digits, or beside a
   ## zero-width space that the text holds, which stays. Nothing is checked and nothing
@@ -535,8 +536,10 @@ proc wrapped*(runs: openArray[TextRun], width: float64): seq[TextLine] =
   ##   (U+200B); and at a soft hyphen (U+00AD), which shows a hyphen only there.
   ## - A letter may carry accents written behind it as characters of their own, as in file
   ##   names from macOS: U+0300 to U+036F, the four smaller blocks of such marks, and the
-  ##   voicing marks of Japanese (U+3099, U+309A). A zero-width space or soft hyphen
-  ##   beside a hyphen still gives a break of its own.
+  ##   voicing marks of Japanese (U+3099, U+309A). Any other character beside the hyphen,
+  ##   but for the two signs above that give a break (U+200B, U+00AD), keeps the word whole:
+  ##   a digit, an apostrophe, a quote, a bracket, a joiner (U+200C, U+200D), a variation
+  ##   selector, an accent on the hyphen itself.
   ## - So `19,-`, `10–12`, `2024-12-24`, `A4-size` and `km/h` stay whole, and a web address
   ##   breaks at no slash or dot. Put a zero-width space where such a word may break, as
   ##   `breakable` does for a web address: wider than the line and without one, it is

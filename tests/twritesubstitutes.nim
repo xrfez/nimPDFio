@@ -12,8 +12,7 @@
 ## two fonts of signs, or font files, otherFonts; quoting the text as given, invisible. From
 ## reportfooter.nim: what the font prints for the footer failed everyPlaceOfAReport, and so
 ## did the check of its bytes in `printed`.
-## Without the space substitution, noBreakSpacesInReports failed. Without ActualText,
-## copiedText returned ordinary spaces for the substituted spaces.
+## Without the space substitution, noBreakSpacesInReports failed.
 ## Without the check for adjacent dots and hyphens, punctuationRuns put marks inside them.
 
 import
@@ -560,11 +559,13 @@ block copiedText:
     r.paragraph(every)
     r.paragraph("10\u202F000 km «\u202Foui\u202F»")
     r.paragraph("12\u20073")
+    r.paragraph("10\u00A0000 km «\u00A0oui\u00A0»")
     r.finish()
     writeFile(file, r.take())
     let (output, code) = execCmdEx(quoteShellCommand([tool, file, "-"]))
     doAssert code == 0, output
     let lines = output.replace("\f", "").splitLines.filterIt(it.len > 0)
     doAssert lines ==
-      @["nobreak A4-size", letters, "10\u00A0000 km «\u00A0oui\u00A0»", "12\u00A03"],
-      output
+      @[
+        "nobreak A4-size", letters, "10 000 km « oui »", "12 3", "10 000 km « oui »"
+      ], output
