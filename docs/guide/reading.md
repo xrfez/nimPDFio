@@ -323,21 +323,25 @@ had: `dpDay` for `D:20240315`. Import `nimPDFio/textstring` for the types `PdfDa
 `DatePrecision`, and for `parsePdfDate` and `formatPdfDate`.
 
 Use `precision` when showing a date, so the display does not claim more than the file says.
-For example, `D:2024` has `dpYear` precision, while `D:20240315` includes its day:
+This example prints the year alone, the year and month, or the full date, even when
+the text also gives a time and zone.
 
 ```nim
 import std/strutils
 import nimPDFio/textstring
 
-for text in ["D:2024", "D:20240315"]:
+for text in ["D:2024", "D:202403", "D:20240315", "D:20240315123045+01'00'"]:
   let date = parsePdfDate(text)
-  if date.precision == dpYear:
-    echo date.year
-  elif date.precision == dpDay:
-    echo date.year, "-", align($date.month, 2, '0'), "-", align($date.day, 2, '0')
+  var shown = $date.year
+  if date.precision >= dpMonth:
+    shown.add "-" & align($date.month, 2, '0')
+  if date.precision >= dpDay:
+    shown.add "-" & align($date.day, 2, '0')
+  echo shown
 ```
 
-It prints `2024` and `2024-03-15`.
+It prints `2024`, `2024-03`, `2024-03-15` and `2024-03-15`, each on its own line.
+
 Shortened dates are read, and so are dates without `D:`, with blanks around them, with
 every usual spelling of the zone, in the ISO form `2024-03-15T12:30:45+01:00`, also without
 the zone or the time, and with the year 2000 written as `19100`. An impossible date, such
