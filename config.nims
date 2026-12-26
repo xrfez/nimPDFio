@@ -58,10 +58,20 @@ task fuzzAll, "Build and run every fuzz target in turn: [seconds]":
   selfExec "r --hints:off --warnings:off tools/fuzz.nim --all" & namesAfter("fuzzAll")
 
 proc testerHash(): string =
-  ## Of everything that the program of tests/tester.nim is made of.
-  var source = NimVersion & hostOS & hostCPU
+  ## Of everything that the program of tests/tester.nim is made of. It keeps the paths of its
+  ## checkout and of its compiler: in a copied checkout it would run the tests of the original.
+  ## Not in it: settings from outside the checkout (a config.nims or nim.cfg in a folder above, the
+  ## user's own). After a change there clear bin/.
+  let tests = getCurrentDir() / "tests"
+  var source = [NimVersion, hostOS, hostCPU, selfExe(), tests].join("\n")
   for file in [
-    "config.nims", "nim.cfg", "tests" / "tester.nim", "tests" / "tester.nims"
+    "config.nims",
+    "nim.cfg",
+    "tests" / "config.nims",
+    "tests" / "nim.cfg",
+    "tests" / "tester.nim",
+    "tests" / "tester.nim.cfg",
+    "tests" / "tester.nims",
   ]:
     if fileExists(file):
       source.add readFile(file)

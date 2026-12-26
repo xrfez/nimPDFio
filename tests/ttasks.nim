@@ -4,12 +4,16 @@
 ## link an unchanged tester again; the tester lies in the checkout's bin/, under a name no other
 ## build uses, and runs that start at once, or after a change of it, do not take it from each
 ## other; one that does not compile leaves nothing behind, and a checkout inside another one
-## builds in its own bin/; `nim testRelease` runs the named file as release and as danger, each
+## builds in its own bin/; a copy, a changed tests/config.nims, tests/nim.cfg or
+## tests/tester.nim.cfg and another compiler each get their own tester;
+## `nim testRelease` runs the named file as release and as danger, each
 ## from a program and a cache folder of its own, with the caller's --flags before the task's; so
 ## does `nim asan`; the log that a failed `nim test` names is there afterwards. The tester itself
 ## is guarded by ttester.nim.
 ##
-## Seen to fail: with one cache folder for all flags; with the --check-args question taken out of
+## Seen to fail: without the checkout, compiler, tests/config.nims, tests/nim.cfg or
+## tests/tester.nim.cfg in the hash; with one cache folder for all flags;
+## with the --check-args question taken out of
 ## config.nims, or its answer ignored; without a hash in the program's name, or with the build in
 ## a folder that two runs share; with `mkdir` and `ln` given paths that begin at the current
 ## folder; with the folder of a failed build left; with a second --flags replacing the first; with
@@ -132,6 +136,64 @@ proc checkBroken(checkout: string) =
   doAssert testerPrograms(inner).len == 1
   doAssert not dirExists(checkout / "bin"), "built in the outer checkout"
 
+proc checkHashed(checkout: string) =
+  ## A built tester is not used where another would be built: in a copy of the checkout that has
+  ## its bin/ too, after a change of tests/config.nims, and with a compiler in another place.
+  let original = checkout / "original"
+  let copy = checkout / "copy"
+  createDir(original / "tests")
+  copyFile(
+    currentSourcePath().parentDir.parentDir / "config.nims", original / "config.nims"
+  )
+  writeFile(
+    original / "tests" / "tester.nim",
+    """
+import std/os
+echo "source ", currentSourcePath()
+echo "compiler ", getCurrentCompilerExe()
+echo "marked ", defined(marked)
+echo "noted ", defined(noted)
+echo "local ", defined(localCfg)
+""",
+  )
+  proc lines(dir: string, nim = getCurrentCompilerExe()): seq[string] =
+    let (o, code) =
+      execCmdEx(quoteShell(nim) & " --skipParentCfg test", workingDir = dir)
+    doAssert code == 0, o
+    o.splitLines
+
+  # The path's end only: a temporary folder can have two names (macOS, Windows).
+  proc has(output: seq[string], what, path: string): bool =
+    output.anyIt(it.startsWith(what & " ") and it.endsWith(path))
+
+  doAssert lines(original).has("source", "original" / "tests" / "tester.nim")
+  copyDirWithPermissions(original, copy)
+  let copied = lines(copy)
+  doAssert copied.has("source", "copy" / "tests" / "tester.nim"),
+    "a copy runs the original's tester: " & $copied
+  doAssert "marked false" in copied, $copied
+  writeFile(copy / "tests" / "config.nims", "switch(\"define\", \"marked\")\n")
+  let marked = lines(copy)
+  doAssert "marked true" in marked, "tests/config.nims is not looked at: " & $marked
+  writeFile(copy / "tests" / "tester.nim.cfg", "define:noted\n")
+  let noted = lines(copy)
+  doAssert "noted true" in noted, "tests/tester.nim.cfg is not looked at: " & $noted
+  writeFile(copy / "tests" / "nim.cfg", "define:localCfg\n")
+  let local = lines(copy)
+  doAssert "local true" in local, "tests/nim.cfg is not looked at: " & $local
+  when not defined(windows): # links need a right of their own there
+    let prefix = getCurrentCompilerExe().parentDir.parentDir
+    let moved = checkout / "moved"
+    createDir(moved / "bin")
+    for kind, path in walkDir(prefix):
+      if path.lastPathPart != "bin":
+        createSymlink(path, moved / path.lastPathPart)
+    let nim = moved / "bin" / "nim"
+    copyFileWithPermissions(getCurrentCompilerExe(), nim)
+    let other = lines(copy, nim)
+    doAssert other.has("compiler", "moved" / "bin" / "nim"),
+      "the other compiler is not used: " & $other
+
 proc removeAtEnd(dir: string) =
   ## Removes `dir` in the `finally` of a check. What stays is named in one line: an error raised
   ## there would take the place of the one that says what failed.
@@ -227,6 +289,7 @@ doAssert defined(extra)
     checkAsanFlags(fx / "asan", task)
     checkAtOnce(fx / "at once")
     checkBroken(outer)
+    checkHashed(fx / "hashed")
     putEnv("NIM_DEV_MIN_GB", "many")
     let (wrong, wrongCode) = task("test tquoted")
     doAssert wrongCode == 2 and "NIM_DEV_MIN_GB needs a whole number" in wrong,
