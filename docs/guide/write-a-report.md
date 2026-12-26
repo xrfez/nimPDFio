@@ -62,9 +62,13 @@ let pdf = r.take()
 
 A heading never stands alone at the foot of a page: it moves on with what follows it.
 
-Text copied from Word, a web page or a Mac may hold characters that the standard fonts lack. A
-no-break hyphen (`\u2011`) prints as `-`, the invisible `\u2060` and `\uFEFF` print nothing, and
-no line breaks at any of them, unless a soft hyphen, `\u200B` or a blank stands beside it. A letter and its accent stored apart (`e\u0301`) print as one, `é`.
+In the standard fonts other than Symbol and ZapfDingbats, the narrow no-break space
+(`\u202F`) and the figure space (`\u2007`) print and copy as the ordinary no-break space
+(`\u00A0`), with its width. A no-break hyphen (`\u2011`) prints as `-`, and the invisible
+`\u2060` and `\uFEFF` print nothing. Lines may break next to these characters where a
+blank, a soft hyphen or `\u200B` permits it. A letter and its accent stored apart
+(`e\u0301`) print as one, `é`. A font file uses its own glyphs for these spaces and
+keeps them unbreakable.
 
 ## Tables, columns and the total
 

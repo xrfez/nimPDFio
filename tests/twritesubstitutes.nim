@@ -12,6 +12,8 @@
 ## two fonts of signs, or font files, otherFonts; quoting the text as given, invisible. From
 ## reportfooter.nim: what the font prints for the footer failed everyPlaceOfAReport, and so
 ## did the check of its bytes in `printed`.
+## Without the space substitution, noBreakSpacesInReports failed. Without ActualText,
+## copiedText returned ordinary spaces for the substituted spaces.
 
 import
   std/[assertions, options, os, osproc, random, sequtils, strutils, tempfiles, unicode]
@@ -272,7 +274,7 @@ block otherFonts:
   let given = "a\u0301 a\u2011b a\u2060b \uFEFF"
   doAssert wrapped([textRun(given, face, Size)], Wide).texts == @[given]
   let bare = triangleFont([(0x61, 1)])
-  for sign in ["\u0301", "\u2011", "\u2060", "\uFEFF"]:
+  for sign in ["\u0301", "\u2011", "\u2060", "\uFEFF", "\u202F", "\u2007"]:
     let code = toHex(int(sign.runeAt(0)), 4)
     doAssertRaises PdfEncodingError:
       discard wrapped([textRun("a" & sign, bare, Size)], Wide)
@@ -358,16 +360,44 @@ block randomParagraphs:
       inc several
   doAssert several > 900, $several
 
-proc report(text, footer: string): string =
+proc report(text, footer: string, theme = ReportTheme()): string =
   ## A report with the text wherever a report takes text.
-  var r = initReport(PageA4, footer = footer)
+  var r = initReport(PageA4, theme = theme, footer = footer)
   r.heading(text)
   r.paragraph(text, bold(text))
+  r.paragraph(TextRun(text: text, font: theme.bodyFont, size: Size))
   r.beginTable([column(text)])
   r.row(text)
   r.endTable(text)
   r.finish()
   r.take()
+
+block noBreakSpacesInReports:
+  const Given = "10\u202F000\u2007km"
+  const Shown = "10\u00A0000\u00A0km"
+  for font in LatinFonts:
+    let theme = ReportTheme(
+      bodyFont: toTextFont(font),
+      headingFont: toTextFont(font),
+      boldFont: toTextFont(font),
+      table: TableStyle(headFont: toTextFont(font)),
+    )
+    for numbers in ["", " $page of $pages"]:
+      doAssert report(Given, Given & numbers, theme) ==
+        report(Shown, Shown & numbers, theme), $font & numbers
+  let face = triangleFont(
+    (0x20 .. 0x7E).toSeq.mapIt((it, 1)) & @[(0xA0, 2), (0x2007, 3), (0x202F, 4)]
+  )
+  let font = toTextFont(face)
+  let theme = ReportTheme(
+    bodyFont: font, headingFont: font, boldFont: font, table: TableStyle(headFont: font)
+  )
+  for numbers in ["", " $page of $pages"]:
+    let pdf = report(Given, Given & numbers, theme)
+    doAssert pdf != report(Shown, Shown & numbers, theme)
+    doAssert report("10", Given & numbers, theme) != report(
+      "10", Shown & numbers, theme
+    )
 
 block everyPlaceOfAReport:
   # The footer does not wrap, and is a form of its own when it names the number of pages.
@@ -509,9 +539,13 @@ block copiedText:
     var r = initReport(PageA4, footer = "")
     r.paragraph("\uFEFFno\u2060break A4\u2011size")
     r.paragraph(every)
+    r.paragraph("10\u202F000 km «\u202Foui\u202F»")
+    r.paragraph("12\u20073")
     r.finish()
     writeFile(file, r.take())
     let (output, code) = execCmdEx(quoteShellCommand([tool, file, "-"]))
     doAssert code == 0, output
     let lines = output.replace("\f", "").splitLines.filterIt(it.len > 0)
-    doAssert lines == @["nobreak A4-size", letters], output
+    doAssert lines ==
+      @["nobreak A4-size", letters, "10\u00A0000 km «\u00A0oui\u00A0»", "12\u00A03"],
+      output

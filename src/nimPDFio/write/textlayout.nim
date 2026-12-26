@@ -259,10 +259,8 @@ func takeAccent(s: var Splitter, runs: openArray[TextRun], number: int): int =
 func noteSubstituted(s: var Splitter, r: Rune) =
   ## Notes that the ink since the last atom holds a substituted character.
   s.substitutes = true
-  if r.isNoBreakHyphen:
-    s.printed = Rune('-')
-  elif not r.isInvisible:
-    s.printed = r
+  if not r.isInvisible:
+    s.printed = r.visibleSubstitute
 
 func breaksBefore(s: Splitter, r: Rune, kind: AtomKind): bool {.inline.} =
   ## Whether a line may break before the character because a hyphen or dash stands before
@@ -534,17 +532,17 @@ proc wrapped*(runs: openArray[TextRun], width: float64): seq[TextLine] =
   ##   (U+200B); and at a soft hyphen (U+00AD), which shows a hyphen only there.
   ## - A letter may carry accents written behind it as characters of their own, as in file
   ##   names from macOS: U+0300 to U+036F, the four smaller blocks of such marks, and the
-  ##   voicing marks of Japanese (U+3099, U+309A). Any other character beside the hyphen
-  ##   keeps the word whole: a digit, an apostrophe, a quote, a bracket, a joiner (U+200C,
-  ##   U+200D), a variation selector, an accent on the hyphen itself.
+  ##   voicing marks of Japanese (U+3099, U+309A). A zero-width space or soft hyphen
+  ##   beside a hyphen still gives a break of its own.
   ## - So `19,-`, `10–12`, `2024-12-24`, `A4-size` and `km/h` stay whole, and a web address
   ##   breaks at no slash or dot. Put a zero-width space where such a word may break, as
   ##   `breakable` does for a web address: wider than the line and without one, it is
   ##   refused.
-  ## - A no-break space (U+00A0, U+202F, U+2007) is no blank, and a no-break hyphen (U+2011)
-  ##   no hyphen: no line breaks at them, in a font that has them.
-  ## - The standard fonts, all but `sfSymbol` and `sfZapfDingbats`, print a no-break hyphen as
-  ##   `-`, and nothing for a word joiner (U+2060) and for U+FEFF, which still keep what
+  ## - A no-break space (U+00A0, U+202F, U+2007) and a no-break hyphen (U+2011) keep what
+  ##   stands beside them together. Font files use their own glyphs for these characters.
+  ## - The standard fonts, all but `sfSymbol` and `sfZapfDingbats`, print U+202F and U+2007
+  ##   as U+00A0, with its width. They print a no-break hyphen as `-` and nothing for
+  ##   a word joiner (U+2060) and for U+FEFF, which still keep what
   ##   stands beside them together. They print a letter and an accent behind it as one letter
   ##   if they have it: `e` and U+0301 as é. The accent may start the next run, in the same
   ##   font: the letter then has the size and the colour of the first. The pieces of a line
