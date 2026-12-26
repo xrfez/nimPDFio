@@ -16,6 +16,7 @@
 ## - The root README links to the folder's README: the link taken out.
 ## - CI builds the image: the job's `docker build` line taken out of ci.yml.
 ## - Checking the raw line makes build_line miss a trailing comment and count a commented command.
+## - Searching whole text makes commented_pin and commented_download count names in comments.
 ## - ci.yml takes Nim from its `env:` block alone: `setup-nim-action` or `nim-version:` added to it.
 ## - ci.yml has one line `NIM_VERSION:`: a second one added.
 ## - Each get() of Nim, in ci.yml and in the Dockerfile, has one `sha256sum --check --strict -
@@ -92,6 +93,30 @@ block build_line:
     "expected a build with a trailing comment and no builds in comments, got " &
       $(found, comment, wholeComment)
 
+func activeLines(text: string): string =
+  for line in text.splitLines:
+    if not line.strip(leading = true, trailing = false).startsWith("#"):
+      result.add line & "\n"
+
+proc checkNimPin(text: string) =
+  let ci = text.activeLines
+  doAssert "setup-nim-action" notin ci and "nim-version:" notin ci,
+    "ci.yml pins Nim in setup-nim-action or nim-version:, not in its env: block"
+
+proc checkDownloads(source: string) =
+  let text = source.activeLines
+  const Check = "sha256sum --check --strict - && return 0"
+  let gets = text.count("get() {")
+  doAssert gets > 0 and text.count(Check) == gets,
+    "each get() of Nim needs one `" & Check & "`, got " & $text.count(Check) & " for " &
+      $gets & " get()"
+
+block commented_pin:
+  checkNimPin("  # setup-nim-action used to read nim-version:\n")
+
+block commented_download:
+  checkDownloads("  # get() {\nget() {\nsha256sum --check --strict - && return 0\n}\n")
+
 proc main() =
   let root = currentSourcePath().parentDir.parentDir
   let folder = root / "contrib" / "devcontainer"
@@ -108,17 +133,12 @@ proc main() =
 
   for text in [dockerfile, ci]:
     doAssert text.wrongSize.len == 0, "not a SHA-256: " & text.wrongSize.join(", ")
-  doAssert "setup-nim-action" notin ci and "nim-version:" notin ci,
-    "ci.yml pins Nim in setup-nim-action or nim-version:, not in its env: block"
+  checkNimPin(ci)
   doAssert ci.linesStarting("NIM_VERSION:") == 1,
     "ci.yml has " & $ci.linesStarting("NIM_VERSION:") &
       " lines NIM_VERSION:, expected one"
-  const Check = "sha256sum --check --strict - && return 0"
   for text in [dockerfile, ci]:
-    let gets = text.count("get() {")
-    doAssert gets > 0 and text.count(Check) == gets,
-      "each get() of Nim needs one `" & Check & "`, got " & $text.count(Check) & " for " &
-        $gets & " get()"
+    checkDownloads(text)
   for name in [
     "NIM_VERSION", "NIM_NIGHTLY", "NIM_SHA256_LINUX_X64", "NIM_SHA256_LINUX_ARM64",
     "NIM_SHA256_WINDOWS_X64",
