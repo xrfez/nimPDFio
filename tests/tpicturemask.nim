@@ -1,5 +1,6 @@
 ## Replacing the soft-mask implementation with the old unsupported operator leaves
 ## the mask pool empty and paints the first rectangle at full opacity.
+## Dropping mask links on marks in a mask form breaks the crossed alpha ramps.
 
 import std/[assertions, importutils, math, random, strformat, strutils]
 import nimPDFio/[geometry, reader]
@@ -92,26 +93,31 @@ block maskPath:
   doAssert d.list.items.len == 1 and d.list.items[0].kind == dkStroke
   doAssert d.list.text(PathId(d.list.items[0].data)) == "2 2 m 3 3 l 4 4 l"
 
-func pixel(bytes: openArray[byte], x, y: int): array[4, byte] =
-  let at = 4 * ((15 - y) * View.width + x)
+func pixel(bytes: openArray[byte], x, y: int, view: PictureView): array[4, byte] =
+  let at = 4 * ((view.height - 1 - y) * view.width + x)
   for i in 0 .. 3:
     result[i] = bytes[at + i]
 
 proc render(
-    ops, states: string, more: seq[string], resources = "", catalog = ""
+    ops, states: string, more: seq[string], resources = "", catalog = "", view = View
 ): tuple[rgba: seq[byte], drawing: PageDrawing] =
   var source = drawing(ops, states, more, resources, catalog)
   let
     l = source.d.list
     shown = l.shown([])
   var images: PageImages
-  images.load(source.r, l, shown, View)
-  result = (l.picture(images, shown, View, 256).rgba, move(source.d))
+  images.load(source.r, l, shown, view)
+  result =
+    (l.picture(images, shown, view, view.width * view.height).rgba, move(source.d))
 
 proc expect(
-    bytes: openArray[byte], x, y: int, colour: array[4, float64], label: string
+    bytes: openArray[byte],
+    x, y: int,
+    colour: array[4, float64],
+    label: string,
+    view = View,
 ) =
-  let sample = bytes.pixel(x, y)
+  let sample = bytes.pixel(x, y, view)
   for i in 0 .. 3:
     let expected = int(round(255 * colour[i]))
     doAssert abs(sample[i].int - expected) <= 1,
@@ -254,6 +260,36 @@ block innerBlend:
   )
   rgba.red(2, 0, "blend mode inside luminosity mask")
   rgba.red(12, 0.3, "uncovered mask color")
+
+block nestedAlphaRamps:
+  const
+    RampView = PictureView(toPixels: [2'f64, 0, 0, -2, 0, 200], width: 200, height: 200)
+    Box = "[0 0 100 100]"
+  var
+    states = MaskState & "/I<</SMask<</S/Alpha/G 9 0 R>>>>"
+    horizontal = "/I gs "
+    vertical = ""
+  for i in 0 .. 49:
+    let opacity = float64(49 - i) / 49
+    states.add &"/S{i}<</ca {opacity:.5f}>>"
+    horizontal.add &"/S{i} gs {2 * i} 0 2 100 re f "
+    vertical.add &"/S{i} gs 0 {2 * i} 100 2 re f "
+  let (rgba, _) = render(
+    "/M gs .12 .55 .59 rg 10 10 80 80 re f",
+    states,
+    @[form(horizontal, box = Box), form(vertical, box = Box)],
+    view = RampView,
+  )
+  for (x, y) in [(15, 15), (15, 85), (49, 49), (85, 15), (85, 85)]:
+    # ISO 32000 11.5: the inner group's alpha multiplies the outer mark's opacity.
+    let alpha = float64((49 - x div 2) * (49 - y div 2)) / (49 * 49)
+    rgba.expect(
+      2 * x,
+      2 * y,
+      [0.12 * alpha, 0.55 * alpha, 0.59 * alpha, alpha],
+      "nested alpha ramps",
+      RampView,
+    )
 
 block knockedOut:
   let knockout = "/Group<</S/Transparency/I true/K true/CS/DeviceRGB>>"
