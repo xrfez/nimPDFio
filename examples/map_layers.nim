@@ -70,7 +70,10 @@ let output =
     paramStr(1)
 if fileExists(output):
   quit(output & " is there already; give another name", 1)
-writeFile(output, doc.take())
+try:
+  writeFile(output, doc.take())
+except IOError:
+  quit("Cannot write " & output, 1)
 
 var reader = openPdf(readFile(output))
 for entry in reader.layers.list:

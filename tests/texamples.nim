@@ -1,7 +1,8 @@
 ## Runs the standalone examples from separate working directories and reads their PDFs back.
 ## Removing the invoice footer or changing its amounts, opening all map layers, dropping a
 ## chart series, skipping the inspection fields or allowing an existing output to be written
-## over makes the corresponding assertions fail.
+## over makes the corresponding assertions fail. Removing the IOError handler for a folder or
+## missing parent makes the write failure print a stack trace instead of one line.
 
 import std/[assertions, base64, os, osproc, streams, strutils, tempfiles]
 import nimPDFio
@@ -284,6 +285,22 @@ proc checkWriters(folder: string): tuple[paths: array[3, string], invoice: strin
       name & " copy.pdf is there already; give another name" and
       readFile(result.paths[i]) == originals[i],
       name & " must refuse a second run with the custom output name"
+  var invalid: seq[Command]
+  for i, name in Writers:
+    let directory = defaults[i].folder
+    invalid.add Command(
+      program: defaults[i].program, folder: directory, args: @[directory]
+    )
+    invalid.add Command(
+      program: defaults[i].program,
+      folder: directory,
+      args: @[directory / "missing parent" / (name & ".pdf")],
+    )
+  let failures = run(invalid)
+  for i, command in invalid:
+    let output = command.args[0]
+    doAssert failures[i].code == 1 and failures[i].text.strip == "Cannot write " & output,
+      "A failed write should give one line: " & failures[i].text
 
 let folder = createTempDir("pdf examples ", "")
 try:
