@@ -9,7 +9,7 @@
     "nimDeflate": {
       "dir": "$deps/nimdeflate",
       "url": "https://github.com/xrfez/nimDeflate",
-      "commit": "daaee6c61af6471bf9729651b1a88544eecaad44",
+      "commit": "d5151f5716588a3e3fcfe7c78496e37f7bf30dc4",
       "version": ""
     },
     "checksums": {
@@ -57,7 +57,7 @@
       "",
       "requires \"nim >= 2.4.2\"",
       "requires \"https://github.com/xrfez/nimJPEGio >= 0.4.0 & < 0.5.0\"",
-      "requires \"https://github.com/xrfez/nimDeflate >= 0.5.0 & < 0.6.0\"",
+      "requires \"https://github.com/xrfez/nimDeflate >= 0.7.0 & < 0.8.0\"",
       "requires \"https://github.com/nim-lang/checksums >= 0.2.2\"",
       "requires \"https://github.com/cheatfate/nimcrypto >= 0.7.3\"",
       "requires \"https://github.com/status-im/nim-bearssl >= 0.3.1\"",

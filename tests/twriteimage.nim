@@ -12,6 +12,8 @@
 ## (savedAndTransformed) and height (wrongOperands). Numbering handles for each document apart let a foreign
 ## handle draw another picture (unknownHandle). A packed string that grows failed
 ## peakIsTwoPictures, and a document that keeps the JPEG bytes failed picturesLeave.
+## Reserving only one stored block per 65,535 bytes with nimDeflate 0.7.0 also
+## failed peakIsTwoPictures: the packed string grew on a noisy picture.
 
 import std/[assertions, os, strutils]
 import checksums/md5
