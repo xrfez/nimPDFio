@@ -1,5 +1,6 @@
-## Guard test for the 800-line limit under src/. Removing the limit check makes the
-## in-memory 801-line file pass the guard.
+## Guard test for the 800-line limit on text files under src/. Removing the limit check
+## makes the in-memory 801-line file pass the guard. Counting bytes of the bundled TTFs as
+## text makes their binary newline bytes trip the limit.
 
 import std/[algorithm, assertions, os, strutils]
 
@@ -27,14 +28,15 @@ proc examples() =
       "src/blank-lines.nim: 801 lines (limit 800)"
 
 proc main*() =
-  ## Checks the size guard's fixtures, then checks every file under src.
+  ## Checks the size guard's fixtures and the text files under src.
   examples()
   let src = currentSourcePath().parentDir.parentDir / "src"
   var issues: seq[string]
   for path in walkDirRec(src, relative = true):
-    let issue = sizeIssue("src/" & path.replace(DirSep, '/'), readFile(src / path))
-    if issue.len > 0:
-      issues.add issue
+    if not path.endsWith(".ttf"):
+      let issue = sizeIssue("src/" & path.replace(DirSep, '/'), readFile(src / path))
+      if issue.len > 0:
+        issues.add issue
   issues.sort()
   doAssert issues.len == 0, "\n" & issues.join("\n")
 

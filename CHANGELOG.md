@@ -22,6 +22,8 @@
 
 ### Drawing a page
 
+- Import `nimPDFio/standins` and pass `liberationFonts()` to `drawList` to supply twelve
+  Liberation faces for missing fonts, or load just Sans, Serif or Mono.
 - The list of `drawList` has the transparency groups of a page: the parts of one stand
   between a `dkGroupBegin` and a `dkGroupEnd` item, which has the opacity. A program that
   paints the list by itself and passes over these two shows such parts too strongly. The
