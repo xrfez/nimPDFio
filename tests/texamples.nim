@@ -1,7 +1,7 @@
 ## Runs the standalone examples from separate working directories and reads their PDFs back.
 ## Removing the invoice footer or changing its amounts, opening all map layers, dropping a
-## chart series, skipping the inspection fields or replacing the hard links with moves makes
-## the corresponding assertions fail.
+## chart series, skipping the inspection fields or allowing an existing output to be written
+## over makes the corresponding assertions fail.
 
 import std/[assertions, base64, os, osproc, streams, strutils, tempfiles]
 import nimPDFio
@@ -277,9 +277,12 @@ proc checkWriters(folder: string): tuple[paths: array[3, string], invoice: strin
     let path = defaults[i].folder / (name & ".pdf")
     doAssert readFile(path) == "already here", name & " must preserve existing bytes"
     doAssert repeats[i].code == 1 and
-      repeats[i].text.startsWith("Cannot write " & name & ".pdf"),
+      repeats[i].text.strip == name & ".pdf is there already; give another name",
       name & " must refuse an existing output: " & repeats[i].text
-    doAssert namedRepeats[i].code == 1 and readFile(result.paths[i]) == originals[i],
+    doAssert namedRepeats[i].code == 1 and
+      namedRepeats[i].text.strip ==
+      name & " copy.pdf is there already; give another name" and
+      readFile(result.paths[i]) == originals[i],
       name & " must refuse a second run with the custom output name"
 
 let folder = createTempDir("pdf examples ", "")

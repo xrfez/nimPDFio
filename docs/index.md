@@ -30,7 +30,7 @@ Copy one program into your project and run it with `nim r`. From the repository 
 run `nim r examples/invoice.nim`. With this version of nimPDFio installed, run
 `nim r invoice.nim` from the folder containing the copy. Pass `output.pdf` to give
 the PDF a different name. The writers create files in the current folder by default
-and refuse existing paths. The destination filesystem must support hard links.
+and stop when the file is there already.
 
 | Program | What it does | Preview |
 |---|---|---|

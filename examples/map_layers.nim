@@ -1,7 +1,7 @@
 ## Writes a park map and reopens it to list the three layers and their initial states.
 ## Run with nim r examples/map_layers.nim [output.pdf]. The default is map_layers.pdf.
 
-import std/[os, tempfiles]
+import std/os
 import nimPDFio
 
 var doc = initPdfDocument("Willow Bend Park")
@@ -68,20 +68,9 @@ let output =
     "map_layers.pdf"
   else:
     paramStr(1)
-try:
-  # Link the completed file into place. A hard link cannot replace an existing path.
-  let (file, temporary) =
-    createTempFile(".map-", ".tmp", absolutePath(output).parentDir)
-  try:
-    try:
-      file.write(doc.take())
-    finally:
-      file.close()
-    createHardlink(temporary, output)
-  finally:
-    removeFile(temporary)
-except IOError, OSError:
-  quit("Cannot write " & output & ": " & getCurrentExceptionMsg(), 1)
+if fileExists(output):
+  quit(output & " is there already; give another name", 1)
+writeFile(output, doc.take())
 
 var reader = openPdf(readFile(output))
 for entry in reader.layers.list:

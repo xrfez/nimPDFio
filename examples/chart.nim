@@ -1,7 +1,7 @@
 ## Writes a one-page line chart comparing two gardens' weekly rainfall.
 ## Run with nim r examples/chart.nim [output.pdf]. The default is chart.pdf.
 
-import std/[os, tempfiles]
+import std/os
 import nimPDFio
 
 const
@@ -70,17 +70,6 @@ let output =
     "chart.pdf"
   else:
     paramStr(1)
-try:
-  # Link the completed file into place. A hard link cannot replace an existing path.
-  let (file, temporary) =
-    createTempFile(".chart-", ".tmp", absolutePath(output).parentDir)
-  try:
-    try:
-      file.write(doc.take())
-    finally:
-      file.close()
-    createHardlink(temporary, output)
-  finally:
-    removeFile(temporary)
-except IOError, OSError:
-  quit("Cannot write " & output & ": " & getCurrentExceptionMsg(), 1)
+if fileExists(output):
+  quit(output & " is there already; give another name", 1)
+writeFile(output, doc.take())

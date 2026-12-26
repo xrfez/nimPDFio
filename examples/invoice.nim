@@ -1,7 +1,7 @@
 ## Writes a two-page invoice with a repeated table heading, totals and numbered footers.
 ## Run with nim r examples/invoice.nim [output.pdf]. The default is invoice.pdf.
 
-import std/[os, strutils, tempfiles]
+import std/[os, strutils]
 import nimPDFio
 
 func money(cents: int): string =
@@ -53,17 +53,6 @@ let output =
     "invoice.pdf"
   else:
     paramStr(1)
-try:
-  # Link the completed file into place. A hard link cannot replace an existing path.
-  let (file, temporary) =
-    createTempFile(".invoice-", ".tmp", absolutePath(output).parentDir)
-  try:
-    try:
-      file.write(report.take())
-    finally:
-      file.close()
-    createHardlink(temporary, output)
-  finally:
-    removeFile(temporary)
-except IOError, OSError:
-  quit("Cannot write " & output & ": " & getCurrentExceptionMsg(), 1)
+if fileExists(output):
+  quit(output & " is there already; give another name", 1)
+writeFile(output, report.take())
