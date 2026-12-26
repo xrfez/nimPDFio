@@ -199,7 +199,8 @@ proc pageLabels*(r: var PdfReader, pages: PdfPages): PageLabels =
   ## A range that cannot be used is left out, and an unusable prefix, style or start counts
   ## as absent. A label longer than `maxPageLabelBytes` gives way to the plain number of the
   ## page, counted from 1. Each of these adds a note, and so does a second range for one
-  ## page. A null or missing `/PageLabels` adds none.
+  ## page. A negative or non-whole page index adds a note; an index at or past the page
+  ## count is passed over without one. A null or missing `/PageLabels` adds none.
   ## Raises `PdfLimitError` when the labels with all that was looked up for them exceed
   ## `maxTargetBytes`, `PdfSyntaxError` when the file has no catalog, and
   ## `PdfUnsupportedError` like `lookUp`.

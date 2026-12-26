@@ -319,7 +319,25 @@ neither. None of this is checked against the file.
 `created` and `modified` each have the `text` as written and a `date` when the text is one:
 its `year`, `month`, `day`, `hour`, `minute` and `second`, and in `offsetMinutes` the minutes
 east of UTC when the file tells them. Its `precision` is the last of these that the text
-had: `dpDay` for `D:20240315`. Import `nimPDFio/textstring` to name its type `PdfDate`.
+had: `dpDay` for `D:20240315`. Import `nimPDFio/textstring` for the types `PdfDate` and
+`DatePrecision`, and for `parsePdfDate` and `formatPdfDate`.
+
+Use `precision` when showing a date, so the display does not claim more than the file says.
+For example, `D:2024` has `dpYear` precision, while `D:20240315` includes its day:
+
+```nim
+import std/strutils
+import nimPDFio/textstring
+
+for text in ["D:2024", "D:20240315"]:
+  let date = parsePdfDate(text)
+  if date.precision == dpYear:
+    echo date.year
+  elif date.precision == dpDay:
+    echo date.year, "-", align($date.month, 2, '0'), "-", align($date.day, 2, '0')
+```
+
+It prints `2024` and `2024-03-15`.
 Shortened dates are read, and so are dates without `D:`, with blanks around them, with
 every usual spelling of the zone, in the ISO form `2024-03-15T12:30:45+01:00`, also without
 the zone or the time, and with the year 2000 written as `19100`. An impossible date, such
