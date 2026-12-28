@@ -35,6 +35,8 @@
 
 ### Drawing a page
 
+- `readImage` takes `extra`, halvings beyond what a picture of the given sides needs, and
+  `ReducedImage.maskRows` says how many rows a soft mask of another size had.
 - Set `maxHeldBytes` on `PageImages.load` to bound retained image and mask bytes.
   It evicts the least recently shown images outside the window and uses coarser copies
   for the whole window under pressure. Query those copies with `isCoarser`.

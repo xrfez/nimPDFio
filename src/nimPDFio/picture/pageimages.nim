@@ -160,7 +160,8 @@ func predictedBytes(loaded: Loaded, view: ImageView): uint64 =
             loaded.image.alpha.fullHeight == loaded.image.colour.fullHeight:
           loaded.image.rows
         else:
-          # fullHeight counts rows the stream never stored, and a later load stays coarser.
+          # Not fullHeight: it counts rows the stream never had, and a later load would
+          # stay coarser than a first one.
           loaded.image.maskRows
       result =
         loaded.image.colour.predictedBytes(asked, loaded.image.rows) +

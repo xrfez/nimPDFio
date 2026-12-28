@@ -491,8 +491,8 @@ proc drawList*(
   ## Every error is a `PdfError`, also one that `ask` of `fonts` raises, which is passed on
   ## as it is. No list is left then, and `r` can be used on.
   ## `stop`, when given, is called on this thread. If it returns true, raises
-  ## `PdfStoppedError`. A long text or dash array is asked every 256 codes or numbers.
-  ## Unpacking one stream or font runs to completion.
+  ## `PdfStoppedError`. Inside a long text or dash array it is asked every 256 codes or
+  ## numbers. Unpacking one stream or font runs to completion.
   stop.checkStop()
   let budget = ValueBudget()
   var p = Interpreter(
