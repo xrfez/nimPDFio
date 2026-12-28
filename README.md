@@ -19,7 +19,7 @@ and `nim js` are unsupported. Add this line to your `.nimble` file to read and w
 The API may still change.
 
 ```text
-requires "https://github.com/xrfez/nimPDFio#v0.2.0"
+requires "https://github.com/xrfez/nimPDFio#v0.3.0"
 ```
 
 Nimble and Atlas install nimDeflate, nimJPEGio, checksums and nimcrypto.
@@ -59,7 +59,7 @@ echo reopened.readPages().pageCount, " pages"  # 2 pages
 Without Nimble, get a checkout of the release:
 
 ```sh
-git clone -b v0.2.0 https://github.com/xrfez/nimPDFio && cd nimPDFio
+git clone -b v0.3.0 https://github.com/xrfez/nimPDFio && cd nimPDFio
 ```
 
 Save `squares.nim` in that folder, whose `nim.cfg` gives the import paths, and run:
@@ -72,7 +72,7 @@ nim depsSync && nim c -r squares.nim
 
 | Task | What you get | Guide |
 | --- | --- | --- |
-| Write a report (after 0.2.0) | Give text, tables and pictures. Pages break and number themselves. | [Reports](docs/guide/write-a-report.md), [Tables by hand](docs/guide/write-a-table.md) |
+| Write a report | Give text, tables and pictures. Pages break and number themselves. | [Reports](docs/guide/write-a-report.md), [Tables by hand](docs/guide/write-a-table.md) |
 | Draw a plot | Place vector lines, shapes and clips. | [Plots](docs/guide/write-shapes.md) |
 | Add images or fonts | Place PNG and JPEG images or embed a TrueType font. | [Images](docs/guide/write-images.md), [Fonts](docs/guide/write-text-in-a-font.md) |
 | Write layers | Give a layer to the document, then draw on it. Viewers can let users switch unlocked layers. | [Layers](docs/guide/write-layers.md) |
