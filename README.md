@@ -22,8 +22,7 @@ The API may still change.
 requires "https://github.com/xrfez/nimPDFio#v0.2.0"
 ```
 
-Nimble brings nimDeflate, nimJPEGio, checksums, nimcrypto and BearSSL, whose C sources are
-bundled.
+Nimble and Atlas install nimDeflate, nimJPEGio, checksums and nimcrypto.
 
 ## Write and reopen a PDF
 

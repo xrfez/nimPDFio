@@ -423,9 +423,9 @@ proc unusedFor(unused: seq[Unused], owner, req: string): int =
   -1
 
 proc requiresAgree(c: Ctx): bool =
-  ## The nimble file's `requires` and the lock agree: every requirement is locked (a locked
-  ## package's own too, with the features asked of it), an explicit commit pin is the locked
-  ## commit, and every lock entry is required. Prints every problem.
+  ## Check that the lock covers the project's unconditional requirements and follows its
+  ## feature requirements when present in the lock. Follow locked packages' unconditional
+  ## and requested feature requirements, check commit pins and report unrequired entries.
   var ok = true
   let own = c.ownNimble
   if own.len == 0:
@@ -486,7 +486,11 @@ proc requiresAgree(c: Ctx): bool =
         ok = false
       todo.add (key, @[""] & featuresOf(r.text))
 
-  need(own.lastPathPart, "", requirementsOf(own).filterIt(it.feature.len == 0))
+  need(
+    own.lastPathPart,
+    "",
+    requirementsOf(own).filterIt(it.feature.len == 0 or c.lockKeyOf(it.text).len > 0),
+  )
   var unread = false # a locked checkout is missing: its requirements are unknown
   while todo.len > 0:
     let (key, features) = todo.pop

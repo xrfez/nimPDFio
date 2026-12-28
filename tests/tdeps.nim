@@ -1,7 +1,8 @@
 ## Guard test for tools/deps.nim check: the nimble file's `requires` and atlas.lock must agree,
 ## on throwaway projects: direct and transitive requirements locked, every entry required, URLs
-## matched with their owner (forge aliases too), commit pins kept, features followed only when
-## selected, comments and blank lines inside lists handled, the recorded nimble file present;
+## matched with their owner (forge aliases too), commit pins kept, locked project feature
+## requirements followed, locked packages' features followed when selected, comments and blank
+## lines inside lists handled, the recorded nimble file present;
 ## and `deps add`'s report on a package's own requirements; deps.unused excusing a locked
 ## package's requirement, never the project's own, and failing when stale.
 ## The path regressions fail if a bare tilde ends a target, `~=` stays attached to a target,
@@ -10,6 +11,9 @@
 ## string in the locked transitive requirement case.
 ## Without `run`'s leak assertion, a leak on a path where the tool is expected to fail
 ## passed, its exit code taken for the refusal.
+## Skipping project features leaves their locked entries unrequired. Including absent project
+## features makes the omitted feature case fail. Skipping unlocked direct requirements makes
+## the missing direct requirement case pass.
 ##
 ## Submodules, on local repositories: fetched (nested ones too) in the clone `sync` or `add`
 ## has just made, never in a folder that was there, and `check` names one that is off.
@@ -276,6 +280,16 @@ proc main() =
       @[("winim", winim, "feature \"x\":\n  requires \"y\"\n")],
     )
     doAssert c == 0, "an unselected feature's requirement counted:\n" & o
+
+    let rootFeature = "feature \"extras\":\n  requires \"child\"\n"
+    let featureChild: Dep = (child.key, child.url, "requires \"winim\"\n")
+    (o, c) = check(rootFeature, @[featureChild, ("winim", winim, "")])
+    doAssert c == 0, "a project feature's locked requirement and its dependency:\n" & o
+
+    (o, c) = check(rootFeature, @[featureChild])
+    doAssert c == 1 and
+      "child (child.nimble) requires winim but the lock has no winim" in o,
+      "a project feature's locked requirement was skipped:\n" & o
 
     (o, c) =
       check("requires \"winim\" # previously \"oldpkg\"\n", @[("winim", winim, "")])

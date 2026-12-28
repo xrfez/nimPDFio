@@ -5,6 +5,8 @@
 ## withdrawn is not asked, so an answer without a doubt does not say that it was not.
 ##
 ## `import nimPDFio` leaves this module out. It compiles the C parts that `pubkey` needs.
+## nimPDFio does not install nim-bearssl: add
+## `requires "https://github.com/status-im/nim-bearssl >= 0.3.1"` to your `.nimble` file.
 
 import std/[algorithm, heapqueue, math, options, sequtils, sets, tables, times]
 import checksums/[sha1, sha2]

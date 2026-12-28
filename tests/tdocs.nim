@@ -6,6 +6,8 @@
 ## A path listed twice was accepted. Duplicating the lexer.nim line in
 ## docs/architecture.md failed as "Repeated in docs/architecture.md:
 ## src/nimPDFio/lexer.nim".
+## A page that shows `[signatures]` fails bearsslInstall: Nimble ignores that form for a
+## package named by its URL. So does a doc of pubkey or chain without the nim-bearssl line.
 ## docs/limits.md keeps what these four questions hold. Each failed as said here:
 ## - Every field of `PdfLimits` has a row in the table with the column "Field". Without the
 ##   row of maxForms: "Fields of PdfLimits without a row in docs/limits.md: maxForms". A name
@@ -169,3 +171,29 @@ block limitsPageMessages:
   let unasserted = quoted.filterIt(escape(it) notin sources)
   doAssert unasserted.len == 0,
     "Messages in docs/limits.md that no test asserts: " & unasserted.join(", ")
+
+proc moduleDoc(text: string): string =
+  for line in text.splitLines:
+    if line.startsWith("##") or (result.len > 0 and line.len == 0):
+      result.add line
+      result.add '\n'
+    elif result.len > 0:
+      break
+
+block bearsslInstall:
+  let root = currentSourcePath().parentDir.parentDir
+  const BearLine = "requires \"https://github.com/status-im/nim-bearssl >= 0.3.1\""
+  let pages =
+    [root / "README.md", root / "CHANGELOG.md", root / "docs" / "architecture.md"]
+  var shown: seq[string] = @[]
+  for page in pages:
+    if "[signatures]" in readFile(page):
+      shown.add page.extractFilename
+  for path in walkDirRec(root / "docs"):
+    if path.endsWith(".md") and "[signatures]" in readFile(path):
+      shown.add path.extractFilename
+  doAssert shown.len == 0, "public pages still show [signatures]: " & shown.join(", ")
+  for module in ["pubkey", "chain"]:
+    let doc =
+      moduleDoc(readFile(root / "src" / "nimPDFio" / "crypto" / (module & ".nim")))
+    doAssert BearLine in doc, module & ".nim does not say which package to require"
