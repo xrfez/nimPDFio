@@ -28,8 +28,9 @@ let pdf = doc.take()
 
 ## A page of your own size
 
-A page takes any size. `millimetres(width, height)` and `inches(width, height)` give a
-`PageSize`, and `mm` and `inch` turn one length into points for places on the page.
+A page takes from 0.000001 to 1e12 points per side. `millimetres(width, height)` and
+`inches(width, height)` give a `PageSize`, and `mm` and `inch` turn one length into
+points for places on the page.
 This wide plot strip is 2000 by 900 mm, with a frame 10 mm inside its edge:
 
 ```nim

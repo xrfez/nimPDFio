@@ -1,6 +1,7 @@
 ## What a standard font prints for characters that it lacks and that come along with text
 ## copied from Word, a web page or a Mac: nothing for the two invisible signs that forbid a
-## line break, a hyphen for the no-break hyphen, and one letter for a letter and its accent.
+## line break, a hyphen for the no-break hyphen, U+00A0 for U+2007 and U+202F, and one
+## letter for a letter and its accent.
 
 from std/unicode import Rune, `==`, add, fastRuneAt, runeAt, runeLenAt
 
@@ -28,10 +29,20 @@ func isNoBreakHyphen*(r: Rune): bool {.inline.} =
   ## Whether the character is U+2011, a hyphen at which no line ends.
   int(r) == 0x2011
 
+func visibleSubstitute*(r: Rune): Rune {.inline.} =
+  ## The single glyph for a no-break hyphen or space the standard fonts lack. Other
+  ## characters are returned as given.
+  if r.isNoBreakHyphen:
+    result = Rune('-')
+  elif int(r) in [0x2007, 0x202F]:
+    result = Rune(0x00A0)
+  else:
+    result = r
+
 func isSubstituted*(r: Rune): bool =
   ## Whether `substituted` may print something else for the character. An accent counts,
   ## whatever stands before it.
-  result = r.isInvisible or r.isNoBreakHyphen
+  result = r.isInvisible or r.visibleSubstitute != r
   for (accent, _, _) in Accented:
     if int(r) == accent:
       result = true
@@ -63,8 +74,6 @@ func substituted*(text: string): string =
     if letter != Rune(0):
       result.setLen(result.len - 1) # The letter before, which is ASCII.
       result.add letter
-    elif r.isNoBreakHyphen:
-      result.add '-'
     elif not r.isInvisible:
-      result.add r
+      result.add r.visibleSubstitute
     before = r

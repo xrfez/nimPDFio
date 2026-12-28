@@ -15,6 +15,7 @@
 ## colour, drawn. A scan of all that came before, at every 256th part, failed growth.
 ##
 ## Seen to fail, for how work grows, with a look at all earlier atoms at every 32nd one: growth.
+## Without the standard-font substitution for U+2007 and U+202F, noBreakSpaces failed.
 
 import std/[assertions, options, random, strutils, times, unicode]
 import nimPDFio
@@ -229,9 +230,43 @@ block noBreakSigns:
   for sign in ["\u00A0", "\u2007", "\u2011", "\u202F", "\u2060", "\uFEFF"]:
     for word in ["a-" & sign & "b", "a" & sign & "-b", "a" & sign & "b"]:
       let width = font.textWidth(Size, word)
-      doAssert wrapped([textRun(word, font, Size)], width).len == 1
+      let lines = wrapped([textRun(word, font, Size)], width)
+      doAssert lines.texts == @[word]
+      doAssert lines[0].width == width
       doAssertRaises PdfValueError:
         discard wrapped([textRun(word, font, Size)], width - 0.01)
+
+block noBreakSpaces:
+  for (given, shown) in [
+    ("10\u202F000 km", "10\u00A0000 km"),
+    ("«\u202Foui\u202F»", "«\u00A0oui\u00A0»"),
+    ("\u2007\u2007123", "\u00A0\u00A0123"),
+    ("12\u20073\u2007", "12\u00A03\u00A0"),
+  ]:
+    let lines = wrapped([plain(given)], measure(shown))
+    doAssert lines.texts == @[shown], given
+    doAssert lines[0].width == wrapped([plain(shown)], measure(shown))[0].width, given
+    let word = shown.split(' ')[0]
+    doAssert wrappedTexts(given, measure(word))[0] == word, given
+    doAssertRaises PdfValueError:
+      discard wrappedTexts(given, measure(word) - 0.01)
+
+block randomNoBreakSpaces:
+  var rng = initRand(103)
+  for i in 0 ..< 20_000:
+    let sign = ["\u202F", "\u2007"][i mod 2]
+    var given = ""
+    for _ in 0 ..< rng.rand(8):
+      given.add rng.sample(["a", "e\u0301", "-", " ", "\u200B", "\u00AD", sign])
+    given.add sign
+    for _ in 0 ..< rng.rand(8):
+      given.add rng.sample(["b", "é", "-", " ", "\u200B", "\u00AD", sign])
+    let shown = given.replace(sign, "\u00A0")
+    let width = 110.0 + float64(rng.rand(70))
+    # Keep every word short enough to fit while allowing breaks between them.
+    let actual = wrapped([plain([given, given, given].join(" "))], width)
+    let expected = wrapped([plain([shown, shown, shown].join(" "))], width)
+    doAssert actual == expected, given
 
 block accents:
   # A letter may be written as several characters: the accents behind it are part of it,
