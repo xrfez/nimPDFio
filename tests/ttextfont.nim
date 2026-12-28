@@ -1291,23 +1291,28 @@ block damagedCompositeProgram:
     doAssert font.embedded == (why != gsNotEmbedded)
 
 block cffPrograms:
-  # A CFF program, bare or in a file with tables: its glyph numbers are not told.
+  # A CFF program, bare or in a file with tables, whose second glyph has the CID 11.
   let cff = cffFont(cidFont())
   let file = fontFile(requiredTables() & (tag: "CFF ", bytes: cff & "\0"), "OTTO")
   let cut = file[0 .. file.rfind(cff) + cff.high]
   for (file, why) in {
-    streamOf(file, "/Subtype/OpenType"): gsUnsupported,
+    streamOf(file, "/Subtype/OpenType"): gsFound,
     streamOf(cut, "/Subtype/OpenType"): gsDamaged,
-    streamOf(cff, "/Subtype/CIDFontType0C"): gsUnsupported,
+    streamOf(cff, "/Subtype/CIDFontType0C"): gsFound,
   }:
     let font = loaded(
       composite("/W[1[500]]").replace("Type2", "Type0").replace("File2", "File3"),
       [file],
     )
     doAssert font.kind == ftCidType0 and font.embedded
-    font.lacks(pair(1), why)
+    if why == gsFound:
+      doAssert font.glyph(pair(11)) == CodeGlyph(number: 2, status: gsFound)
+      font.lacks(pair(1), gsNoGlyph)
+      font.lacksParts({})
+    else:
+      font.lacks(pair(11), why)
+      font.lacksParts({fpProgram})
     font.wide(pair(1), 0.5)
-    font.lacksParts({fpProgram})
 
 block damagedDescendant:
   let map = toUnicode(TwoBytes, "1 beginbfchar <0001> <0391> endbfchar")

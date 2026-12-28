@@ -32,7 +32,8 @@
 ## embeddedPrograms: a Type 1 or bare CFF letter left without an outline, counted as
 ##   missing, or painted apart from MuPDF
 ## damagedProgram: a damaged program that does not take the stand-in
-## compositeProgram: a Type 0 font with a CFF program drawn as if its glyphs were known
+## compositePrograms: the letters of a CFF program in a Type 0 font left out, a CID taken for
+##   the glyph number in a program by CID
 import std/[assertions, math, os, osproc, random, strutils]
 import nimPDFio/[geometry, limits, objects, reader]
 import nimPDFio/doc/pages
@@ -977,18 +978,36 @@ func type1Program(): string =
   parts.encoding = "/Encoding StandardEncoding def\n"
   programStream(type1Font(parts), "")
 
-func cffProgram(): string =
-  var cff = namedFont()
-  cff.top.add real("0.001") & number(0) & number(0) & real("0.001") & number(0) &
+const CffLetters = [
+  "endchar", "10 0 rmoveto 300 0 rlineto 0 500 rlineto -300 0 rlineto endchar",
+  "100 0 rmoveto 200 0 rlineto 0 400 rlineto endchar",
+]
+
+func namedCff(): CffParts =
+  result = namedFont()
+  result.top.add real("0.001") & number(0) & number(0) & real("0.001") & number(0) &
     number(0) & OpFontMatrix
-  cff.charstrings = @[
-    charstring("endchar"),
-    charstring("10 0 rmoveto 300 0 rlineto 0 500 rlineto -300 0 rlineto endchar"),
-    charstring("100 0 rmoveto 200 0 rlineto 0 400 rlineto endchar"),
-  ]
-  cff.charset = "\0" & ffontcff.be16(34, 35)
-  cff.encoding = "\0\2AB"
-  programStream(cffFont(cff), "/Subtype/Type1C")
+  result.charstrings = @[]
+  for letter in CffLetters:
+    result.charstrings.add charstring(letter)
+  result.charset = "\0" & ffontcff.be16(34, 35)
+  result.encoding = "\0\2AB"
+
+func cffProgram(): string =
+  programStream(cffFont(namedCff()), "/Subtype/Type1C")
+
+func cidProgram(): string =
+  ## A program by CID whose glyphs 1 and 2 have the CIDs 700 and 65535.
+  var cff = cidFont()
+  cff.top = number(391) & number(392) & number(0) & OpRos
+  cff.strings = @["Adobe", "Identity"]
+  cff.charstrings = @[]
+  for letter in CffLetters:
+    cff.charstrings.add charstring(letter)
+  cff.charset = "\0" & ffontcff.be16(700, 65535)
+  cff.fontDictSelect = "\0\0\0\0"
+  cff.fontDicts.setLen 1
+  cffFont(cff)
 
 const FontBody =
   "/BaseFont/My/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 66/Widths[600 600]" &
@@ -997,9 +1016,18 @@ const FontBody =
 func fontDict(fileKey: string): string =
   "<</Subtype/Type1" & FontBody & fileKey & " 8 0 R>>>>"
 
-proc openDrawing(program, font, content: string, fonts = StandIns()): PageDrawing =
-  var r =
-    openPdf(pageFile([content], "<</Font<</F 9 0 R>>>>", [program, font]), PdfLimits())
+func compositeDict(kind = "CIDFontType0", encoding = "Identity-H", more = ""): string =
+  "<</Type/Font/Subtype/Type0/BaseFont/My/Encoding/" & encoding & more &
+    "/DescendantFonts[<</Type/Font/Subtype/" & kind &
+    "/BaseFont/My/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>" &
+    "/DW 600/FontDescriptor<</Flags 4/FontFile3 8 0 R>>>>]>>"
+
+proc openDrawing(
+    program, font, content: string, fonts = StandIns(), map = ""
+): PageDrawing =
+  ## The font can name the program as 8 0 R and the stream `map` as 10 0 R.
+  let objects = [program, font, programStream(map, "")]
+  var r = openPdf(pageFile([content], "<</Font<</F 9 0 R>>>>", objects), PdfLimits())
   result = r.drawList(r.page(r.readPages, 0), fonts = fonts)
 
 type InkBox = tuple[ink: float64, box: array[4, int]]
@@ -1062,9 +1090,14 @@ proc mutoolInk(tool, pdf: string): InkBox =
   doAssert x1 >= 0, "mutool painted nothing"
   result.box = [x0, y0, x1, y1]
 
-proc held(program, font, content: string, places: openArray[float32], mutool: string) =
-  ## The page's letters are in the list and in the picture, and where `mutool` names
-  ## MuPDF's program, the picture has them where MuPDF paints them.
+proc held(
+    program, font, content: string,
+    places: openArray[float32],
+    mutool: string,
+    line = 30'f32,
+): InkBox {.discardable.} =
+  ## The page's letters are in the list and in the picture, whose ink is returned, and where
+  ## `mutool` names MuPDF's program, the picture has them where MuPDF paints them.
   let
     pdf = pageFile([content], "<</Font<</F 9 0 R>>>>", [program, font])
     drawing = openDrawing(program, font, content)
@@ -1074,7 +1107,7 @@ proc held(program, font, content: string, places: openArray[float32], mutool: st
   doAssert run.count == places.len
   for i, x in places:
     let glyph = drawing.list.glyphs[run.first + i]
-    doAssert glyph.x == x and glyph.y == 30, $glyph.x & " " & $glyph.y
+    doAssert glyph.x == x and glyph.y == line, $glyph.x & " " & $glyph.y
     let info = drawing.list.glyphInfo[glyph.info]
     doAssert info.outline >= 0 and not info.standIn
     doAssert drawing.list.points(PathId(info.outline)).len > 0
@@ -1085,6 +1118,7 @@ proc held(program, font, content: string, places: openArray[float32], mutool: st
     pic = picture(drawing.list, drawing.list.shown([]), view, PageSide * PageSide)
   doAssert pic.skipped[dkGlyphs] == 0
   let ours = covered(pic.rgba, PageSide)
+  result = ours
   if mutool.len > 0:
     let theirs = mutoolInk(mutool, pdf)
     # Other pictures here allow a pixel of one, and ink within 1 of a path.
@@ -1093,19 +1127,23 @@ proc held(program, font, content: string, places: openArray[float32], mutool: st
       doAssert abs(ours.box[i] - theirs.box[i]) <= 1, $ours.box & " " & $theirs.box
 
 block embeddedPrograms:
-  # A simple embedded Type 1 font, and a bare CFF font, are drawn. A code without a
-  # shape would be counted in dfText and skipped[dkGlyphs], and the picture would be blank.
+  # A simple embedded Type 1 or CFF font is drawn, the latter in an OpenType file too. A code
+  # without a shape would be counted in dfText and skipped[dkGlyphs], and the picture would
+  # be blank.
   let
     type1 = type1Program()
     cff = cffProgram()
     mutool = findMutool()
+    file = fontFile([(tag: "CFF ", bytes: cffFont(namedCff()))], "OTTO")
+    openType = programStream(file, "/Subtype/OpenType")
+  held(openType, fontDict("/FontFile3"), ShownAt & "(AB) Tj ET", [20'f32, 44], mutool)
   held(type1, fontDict("/FontFile"), ShownAt & "(AB) Tj ET", [20'f32, 44], mutool)
   held(type1, fontDict("/FontFile"), ShownAt & "1 Tr 2 w (A) Tj ET", [20'f32], mutool)
   held(cff, fontDict("/FontFile3"), ShownAt & "(AB) Tj ET", [20'f32, 44], mutool)
   held(cff, fontDict("/FontFile3"), ShownAt & "1 Tr 2 w (A) Tj ET", [20'f32], mutool)
 
 block damagedProgram:
-  # A program that cannot be read still takes the font handed over.
+  # A program that cannot be read still takes the font handed over, for all its letters.
   let handy = initStandIn(
     fontFile(
       @[
@@ -1120,34 +1158,67 @@ block damagedProgram:
         )
     )
   )
-  let drawing = openDrawing(
-    programStream("not a font", ""),
-    fontDict("/FontFile"),
-    ShownAt & "(A) Tj ET",
-    standIns(handy),
-  )
-  doAssert drawing.notes.len == 1 and $drawing.notes[0].feature == "stand-in fonts"
-  doAssert drawing.list.fonts[0].standIn == "Handy"
-  doAssert drawing.list.glyphInfo[0].standIn and drawing.list.glyphInfo[0].outline >= 0
   let
-    view = PictureView(
-      toPixels: [1.0, 0, 0, -1.0, 0, PageSide.float], width: PageSide, height: PageSide
+    composite = compositeDict(more = "/ToUnicode 10 0 R")
+    ofA =
+      "begincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange " &
+      "1 beginbfchar <02BC> <0041> endbfchar endcmap"
+    whole = cidProgram()
+    cut = whole[0 ..< whole.find(charstring(CffLetters[2])) + 3]
+  for (program, font, shown) in [
+    ("not a font", fontDict("/FontFile"), "(A)"),
+    ("not a font", composite, "<02BC>"),
+    ("", composite, "<02BC>"),
+    (cut, composite, "<02BC>"),
+  ]:
+    let drawing = openDrawing(
+      programStream(program, ""), font, ShownAt & shown & " Tj ET", standIns(handy), ofA
     )
-    pic = picture(drawing.list, drawing.list.shown([]), view, PageSide * PageSide)
-  doAssert pic.skipped[dkGlyphs] == 0 and pic.rgba.ink > 0
+    doAssert drawing.notes.len == 1 and $drawing.notes[0].feature == "stand-in fonts"
+    doAssert drawing.list.fonts[0].standIn == "Handy"
+    doAssert drawing.list.glyphInfo[0].standIn and drawing.list.glyphInfo[0].outline >= 0
+    let
+      view = PictureView(
+        toPixels: [1.0, 0, 0, -1.0, 0, PageSide.float],
+        width: PageSide,
+        height: PageSide,
+      )
+      pic = picture(drawing.list, drawing.list.shown([]), view, PageSide * PageSide)
+    doAssert pic.skipped[dkGlyphs] == 0 and pic.rgba.ink > 0
 
-block compositeProgram:
-  # A Type 0 font with a CFF program stays without glyphs. That is the next task.
-  let font =
-    "<</Subtype/Type0/BaseFont/Two/Encoding/Identity-H/DescendantFonts[<<" &
-    "/Subtype/CIDFontType0/DW 600/FontDescriptor<</Flags 4/FontFile3 8 0 R>>>>]>>"
-  let drawing = openDrawing(cffProgram(), font, "BT /F 40 Tf 20 30 Td <0041> Tj ET")
-  doAssert drawing.list.glyphInfo[0].outline == -1
-  doAssert $drawing.list.glyphInfo[0].facts.glyph.status == "gsUnsupported"
-  doAssert drawing.notes.len == 1 and $drawing.notes[0].feature == "text"
+block compositePrograms:
+  # A CFF program in a Type 0 font: by CID or by name, bare or in an OpenType file.
   let
-    view = PictureView(
-      toPixels: [1.0, 0, 0, -1.0, 0, PageSide.float], width: PageSide, height: PageSide
-    )
-    pic = picture(drawing.list, drawing.list.shown([]), view, PageSide * PageSide)
-  doAssert pic.skipped[dkGlyphs] == 1 and pic.rgba.ink == 0
+    mutool = findMutool()
+    cid = cidProgram()
+    named = cffFont(namedCff())
+  for (file, codes) in {cid: "<02BCFFFF>", named: "<00010002>"}:
+    for kind in ["CIDFontType0", "CIDFontType2"]:
+      for (program, subtype) in {
+        file: "CIDFontType0C",
+        fontFile([(tag: "CFF ", bytes: file)], "OTTO"): "OpenType",
+      }:
+        let stream = programStream(program, "/Subtype/" & subtype)
+        let shown = ShownAt & codes & " Tj ET"
+        let ours = held(stream, compositeDict(kind), shown, [20'f32, 44], mutool)
+        # A box of 12 by 20 and half of one of 8 by 16.
+        doAssert abs(ours.ink - 304) < 1 and ours.box == [20, 50, 55, 69], $ours
+  # In a column the letter hangs 0.88 em below its place and half its width to the left.
+  let column = compositeDict(encoding = "Identity-V")
+  let ours = held(
+    programStream(cid, "/Subtype/CIDFontType0C"),
+    column,
+    "BT /F 40 Tf 32 65.2 Td <02BC> Tj ET",
+    [32'f32],
+    mutool,
+    65.2,
+  )
+  doAssert abs(ours.ink - 240) < 1 and ours.box == [20, 50, 32, 69], $ours
+
+block cidOutsideTheProgram:
+  # Nothing is painted for a CID that the program lacks, which is told.
+  let program = programStream(cidProgram(), "/Subtype/CIDFontType0C")
+  let drawing = openDrawing(program, compositeDict(), ShownAt & "<0001> Tj ET")
+  doAssert drawing.list.glyphInfo[0].outline == -1
+  doAssert $drawing.list.glyphInfo[0].facts.glyph.status == "gsNoGlyph"
+  doAssert drawing.notes.len == 1 and $drawing.notes[0].feature == "text"

@@ -4,14 +4,16 @@
 ## Guards, each removed alone, under the block that failed first without it:
 ## notAByte: code of a simple font is one byte (font.nim, `outline`).
 ## pastTheEnd: number within the program (fontprogram.nim, `outline`).
-## noShapes: a composite font tells no glyphs of a Type 1 or CFF program
-##   (compositefont.nim, `loadGlyphs`).
+## noShapes: a program that cannot be read (compositefont.nim, `glyph`).
 ## mapToGlyphZero: CID covered by the map (compositefont.nim, `glyphNumber`).
+## cidOutsideTheCharset: a CID that the charset lacks is not glyph 0 (fontprogram.nim,
+##   `glyphOfCid`).
 ## heldBytes: of an OpenType file with CFF shapes only the CFF program is kept
 ##   (fontprogram.nim, `readSfnt`).
 ## Shown for another reason: codeWithoutAGlyph with none for glyph 0, emptyGlyph with none
-## for an empty path, codeWithAGlyph with a font that does not keep its program, and
-## damagedGlyph with none for an incomplete outline.
+## for an empty path, codeWithAGlyph with a font that does not keep its program,
+## damagedGlyph with none for an incomplete outline, and groupsOfGlyphs and cutSubroutines
+## while a composite font told no glyphs of a CFF program.
 
 import std/[assertions, options, os, strutils, syncio]
 from std/unicode import Rune
@@ -20,7 +22,8 @@ import nimPDFio/fonts/[charstring1, charstring2, cff, glyf, sfnt, type1]
 import nimPDFio/text/font
 from ./fuzz/fdocpages import fileOf
 import ./fuzz/ffontsfnt
-from ./fuzz/ffontcff import OpFontMatrix, cffFont, namedFont, number, real
+from ./fuzz/ffontcff import
+  FontDictParts, OpFontMatrix, PrivateParts, cffFont, cidFont, namedFont, number, real
 from ./fuzz/ffontcharstring import charstring
 from ./fuzz/ffontcharstring1 import charstring1, programFont
 from ./fuzz/ffonttype1 import smallFont, type1Font
@@ -252,6 +255,85 @@ block matrixSizesTheShape:
         doAssert abs(a - b) < 1e-5, $matrix & ": " & $got
       doAssert font.width(letter(65)) == 0.9
 
+# CFF in composite fonts
+
+func cidProgram(top: string, matrices: openArray[string]): string =
+  ## A program by CID whose glyphs 1 and 2, with the CIDs 10 and 11, are the box that the
+  ## subroutine 0 of their group draws. The one of the second group is twice as high. Glyph 4,
+  ## CID 500, calls none, and glyph 0 is higher than all.
+  func box(height: int): string =
+    "0 0 rmoveto 100 hlineto " & $height & " vlineto -100 hlineto "
+
+  func matrix(size: string): string =
+    if size.len > 0:
+      result =
+        real(size) & number(0) & number(0) & real(size) & number(0) & number(0) &
+        OpFontMatrix
+
+  const Call = "-107 callsubr endchar"
+  var parts = cidFont()
+  parts.top.add matrix(top)
+  parts.charstrings = @[
+    charstring(box(900) & "endchar"),
+    charstring(Call),
+    charstring(Call),
+    charstring("endchar"),
+    charstring(box(300) & "endchar"),
+  ]
+  parts.fontDictSelect = "\0\0\0\1\0\0"
+  parts.fontDicts.setLen 0
+  for i, size in matrices:
+    let subr = charstring(box(200 * (i + 1)) & "return")
+    parts.fontDicts.add FontDictParts(
+      dict: matrix(size), private: PrivateParts(subrs: @[subr])
+    )
+  cffFont(parts)
+
+const Cff = "/FontFile3 2 0 R"
+
+func height(font: PdfFont, cid: int): float32 =
+  font.outline(pair(cid)).get.path.points.box.y1
+
+block groupsOfGlyphs:
+  # The matrix of a group goes before that of the whole font. Poppler and MuPDF agree.
+  for (top, matrices, heights) in [
+    ("", ["", ""], [0.2, 0.4]),
+    ("", [".001", ".0005"], [0.2, 0.2]),
+    ("", ["", ".002"], [0.2, 0.8]),
+    (".001", ["1", ".5"], [0.2, 0.2]),
+    (".002", ["", ""], [0.4, 0.8]),
+    (".002", ["", ".5"], [0.4, 0.4]),
+    ("1", [".001", ".002"], [0.2, 0.8]),
+    (".001", [".001", ".001"], [0.0002, 0.0004]),
+  ]:
+    let font = loaded(composite(file = Cff), streamOf(cidProgram(top, matrices)))
+    for i, height in heights:
+      doAssert abs(font.height(10 + i) - height) < 1e-5, top & $matrices & $i
+    doAssert font.missing == {}
+
+block cidOutsideTheCharset:
+  let program = cidProgram("", ["", ""])
+  let openType = fontFile(requiredTables() & (tag: "CFF ", bytes: program), "OTTO")
+  for file in [program, openType]:
+    let font = loaded(composite(file = Cff), streamOf(file))
+    for cid in [1, 4, 13, 0xFFFF]:
+      font.showsNothing(pair(cid), gsNoGlyph)
+    # CID 0 itself is the sign for a missing letter, and CID 12 a space.
+    doAssert abs(font.height(0) - 0.9) < 1e-5
+    doAssert font.outline(pair(12)).get.path == Path()
+
+block cutSubroutines:
+  # The letters without a call are left, marked, as their groups are cut off too. MuPDF and
+  # Poppler drop such a program.
+  let whole = cidProgram("", ["", ""])
+  let cut = whole[0 ..< whole.find(charstring("200 vlineto -100 hlineto return"))]
+  let font = loaded(composite(file = Cff), streamOf(cut))
+  doAssert font.missing == {fpProgram} and abs(font.height(500) - 0.3) < 1e-5
+  for cid in [10, 11]:
+    let shape = font.outline(pair(cid)).get
+    doAssert font.glyph(pair(cid)).status == gsFound
+    doAssert shape.incomplete and shape.path == Path()
+
 const PadSize = 1_000_000
 
 let
@@ -264,21 +346,20 @@ let
 block noShapes:
   let others = [
     streamOf("bad"),
-    streamOf(bareCff),
-    streamOf(openType, "/Subtype/OpenType"),
-    streamOf(type1Font(smallFont())),
+    streamOf(bareCff[0 .. 80]),
+    streamOf(fontFile([(tag: "CFF2", bytes: "\2\0\5")], "OTTO"), "/Subtype/OpenType"),
+    streamOf(""),
   ]
   for (file, why) in {
     "": gsNotEmbedded,
     "/FontFile2 2 0 R": gsDamaged,
     "/FontFile2 7": gsDamaged,
-    "/FontFile3 3 0 R": gsUnsupported, # CFF
-    "/FontFile3 4 0 R": gsUnsupported, # CFF in an OpenType file
-    "/FontFile 5 0 R": gsUnsupported, # Type 1
+    "/FontFile3 3 0 R": gsDamaged, # CFF cut before its glyphs
+    "/FontFile3 4 0 R": gsUnsupported, # CFF2 in an OpenType file
+    "/FontFile3 5 0 R": gsDamaged,
   }:
     for code in [65, 66, 0]:
-      if why != gsUnsupported:
-        loaded(simple(file = file), others).showsNothing(letter(code), why)
+      loaded(simple(file = file), others).showsNothing(letter(code), why)
       loaded(composite(file = file), others).showsNothing(pair(code), why)
   let drawings = loaded("<</Subtype/Type3/CharProcs<<>>/Encoding<<>>>>")
   drawings.showsNothing(letter(65), gsUnsupported)

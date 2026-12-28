@@ -239,21 +239,24 @@ func verticalMetrics*(font: PdfFont, code: CmapCode): VerticalMetrics =
     result = font.parts.verticalMetrics(code)
 
 func glyph*(font: PdfFont, code: CmapCode): CodeGlyph =
-  ## The glyph of a code in the embedded program, or why there is none: TrueType in any font,
-  ## Type 1 and CFF in a simple one.
+  ## The glyph of a code in the embedded program, or why there is none.
   ##
-  ## In a Type 1 or CFF program the name that the font's encoding has for the code leads to
-  ## the glyph. A name that the program lacks leads to a glyph whose name means the same
-  ## character, as `increment` for `Delta`. Last comes the glyph that the program's own
-  ## encoding has for the code.
+  ## In a composite font the code leads to a CID. A CFF program that is keyed by CID says
+  ## which glyph that is, and lacks the others. In any other program the CID is the number of
+  ## the glyph, unless /CIDToGIDMap gives another one for a TrueType program.
+  ##
+  ## In a Type 1 or CFF program of a simple font the name that the font's encoding has for
+  ## the code leads to the glyph. A name that the program lacks leads to a glyph whose name
+  ## means the same character, as `increment` for `Delta`. Last comes the glyph that the
+  ## program's own encoding has for the code.
   if font.composite:
     result = font.parts.glyph(code)
   elif code.isByte:
     result = font.codes[byte(code.value)].glyph
 
 func outline*(font: PdfFont, code: CmapCode): Option[GlyphOutline] =
-  ## The shape that a viewer draws for a code, in em, from the embedded program, for the same
-  ## kinds as `glyph`. It is worked out anew by each call: keep what is drawn more than once.
+  ## The shape that a viewer draws for a code, in em, from the embedded program. It is worked
+  ## out anew by each call: keep what is drawn more than once.
   ##
   ## Its `advance` is that of the program, also where `width`, by which text is set, differs.
   ##
@@ -262,8 +265,8 @@ func outline*(font: PdfFont, code: CmapCode): Option[GlyphOutline] =
   ## path. A damaged glyph gives what could be read, marked `incomplete`.
   ##
   ## None when the file holds no program, or one that is damaged or of a kind not read here:
-  ## the status of `glyph` says which. None too when a composite font asks for a glyph past
-  ## the end of its program, and for a code that is no single byte in a simple font.
+  ## the status of `glyph` says which. None too when a composite font asks for a glyph that
+  ## its program does not have, and for a code that is no single byte in a simple font.
   if font.composite:
     result = font.parts.outline(code)
   elif code.isByte:
