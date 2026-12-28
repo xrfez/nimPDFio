@@ -105,3 +105,24 @@ func findStreamEnd*(data: string, start, bound: int): int =
   when defined(pdfCountScans):
     {.cast(noSideEffect).}:
       scannedBytes += max(0, bound - max(result, start))
+
+func findObjectEnd*(data: string, start, bound: int): int =
+  ## Finds the last complete endobj before `bound`.
+  result = -1
+  var pos = start
+  while pos < bound:
+    let mark = data.find(ObjectEnd, pos, bound - 1)
+    if mark < 0:
+      break
+    pos = mark + ObjectEnd.len
+    if (mark == start or data[mark - 1] in TokenBoundary) and
+        keywordAt(data, ObjectEnd, mark, bound):
+      result = mark
+
+func beforeLineEnd*(data: string, start, stop: int): int =
+  ## Leaves out one line end at the end of `data[start ..< stop]`.
+  result = stop
+  if result > start and data[result - 1] == '\n':
+    dec result
+  if result > start and data[result - 1] == '\r':
+    dec result

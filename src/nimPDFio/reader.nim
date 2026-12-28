@@ -304,27 +304,6 @@ proc streamLength(r: var PdfReader, dict: PdfDict): Option[int64] =
   else:
     result = none(int64)
 
-func findObjectEnd(data: string, start, bound: int): int =
-  ## Finds the last complete endobj before `bound`.
-  result = -1
-  var pos = start
-  while pos < bound:
-    let mark = data.find(ObjectEnd, pos, bound - 1)
-    if mark < 0:
-      break
-    pos = mark + ObjectEnd.len
-    if (mark == start or data[mark - 1] in TokenBoundary) and
-        keywordAt(data, ObjectEnd, mark, bound):
-      result = mark
-
-func beforeLineEnd(data: string, start, stop: int): int =
-  ## Leaves out one line end at the end of `data[start ..< stop]`.
-  result = stop
-  if result > start and data[result - 1] == '\n':
-    dec result
-  if result > start and data[result - 1] == '\r':
-    dec result
-
 proc nextPlace(r: var PdfReader, start: int): int =
   ## The first position from `start` on where an object or a table really starts.
   if r.places.len == 0:
