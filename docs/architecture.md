@@ -133,6 +133,8 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5, SHA-1 and SHA-2 from
 - `src/nimPDFio/doc/layers.nim` lists the layers of a file and tells which content shows.
 - `src/nimPDFio/doc/bookmarks.nim` lists the bookmarks of a file.
 - `src/nimPDFio/doc/targets.nim` tells where a link or a bookmark leads.
+- `src/nimPDFio/doc/annotations.nim`: the annotations of a page as a list, with their areas and targets.
+- `src/nimPDFio/doc/annotwalk.nim`: the rules for the entries, box, flags and look of an annotation.
 - `src/nimPDFio/doc/pagelabels.nim` tells what a viewer shows as the number of each page.
 - `src/nimPDFio/doc/nametree.nim` reads the trees in which a file keeps values by name or by number.
 - `src/nimPDFio/draw/interpret.nim` reads what a page and its forms draw into a drawing list.

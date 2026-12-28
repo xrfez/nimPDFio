@@ -119,22 +119,6 @@ proc readColor(walk: var Walk, r: var PdfReader, item: Part): Option[Rgb] =
   if result.isNone and color.value.kind != pkNull:
     r.addNote(nkBookmarkEntry, noted)
 
-func textBytes(target: Target): int =
-  ## What the texts of a target take. They can come from a small packed object.
-  case target.kind
-  of tgNone:
-    target.name.len
-  of tgFile:
-    target.other.file.len + target.other.name.len
-  of tgWeb:
-    target.address.len
-  of tgNamed:
-    target.command.len
-  of tgLaunch:
-    target.program.len
-  of tgPage, tgScript:
-    0
-
 proc read(walk: var Walk, r: var PdfReader, pages: PdfPages, item: Part, level: int) =
   ## Adds a bookmark to the list.
   const

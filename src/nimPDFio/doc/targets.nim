@@ -83,7 +83,8 @@ type
     ## The named places of one file and the base of its web addresses. Starts empty, and
     ## `target` reads each of them once, when it first needs it. Use one for all targets
     ## of a file.
-    seen: Lookups
+    seen: Lookups ## All that the targets looked up, with what `lists` counts.
+    lists: Lookups ## What reading the lists themselves took, once for the file.
     isOpen: bool ## The next five are set.
     holder, treeHolder: int32
       ## For notes: the numbers of the catalog and of the object that has the tree.
@@ -160,6 +161,27 @@ func joined(base, reference: Address): string =
       full.path = withoutDots(folder & reference.path)
   result = full.scheme & full.authority & full.path & full.query & full.fragment
 
+func textBytes*(target: Target): int =
+  ## What the texts of a target take. They can come from a small packed object.
+  case target.kind
+  of tgNone:
+    target.name.len
+  of tgFile:
+    target.other.file.len + target.other.name.len
+  of tgWeb:
+    target.address.len
+  of tgNamed:
+    target.command.len
+  of tgLaunch:
+    target.program.len
+  of tgPage, tgScript:
+    0
+
+proc startPage*(names: var PdfNames) =
+  ## Forgets what the targets so far looked up, so that a viewer can ask for page after
+  ## page without end. What was read once for the whole file stays counted.
+  names.seen = names.lists
+
 proc noteWrong(r: var PdfReader, found: PdfFound, holder: int32) =
   ## Notes a list of names under its own number, or that of the object that has it.
   r.addNote(nkNamesWrong, if found.id.num != 0: found.id.num else: holder)
@@ -171,33 +193,37 @@ proc open(names: var PdfNames, r: var PdfReader) =
     names.holder = catalog.id.num
     names.oldPlaces = catalog.dict.getOrDefault("Dests")
     names.treeHolder = names.holder
-    let trees = names.seen.peek(r, catalog.dict.getOrDefault("Names"))
+    let before = names.lists.bytes
+    let trees = names.lists.peek(r, catalog.dict.getOrDefault("Names"))
     if trees.value.kind == pkDict:
       names.treeRoot = trees.value.dictVal.getOrDefault("Dests")
       if trees.id.num != 0:
         names.treeHolder = trees.id.num
     elif trees.value.kind != pkNull:
       r.noteWrong(trees, names.holder)
-    let web = names.seen.peek(r, catalog.dict.getOrDefault("URI")).value
+    let web = names.lists.peek(r, catalog.dict.getOrDefault("URI")).value
     if web.kind == pkDict:
-      let base = names.seen.peek(r, web.dictVal.getOrDefault("Base")).value
+      let base = names.lists.peek(r, web.dictVal.getOrDefault("Base")).value
       if base.kind == pkString:
         names.base = base.strVal
     names.isOpen = true
+    names.seen.count(r, names.lists.bytes - before)
 
 proc read(names: var PdfNames, r: var PdfReader) =
   ## Reads all named places, unless that was done before.
   if not names.isRead:
     names.open(r)
+    let before = names.lists.bytes
     if names.treeRoot.kind != pkNull:
-      names.tree = r.readNameTree(names.seen, names.treeRoot, names.treeHolder)
-    let places = names.seen.peek(r, names.oldPlaces)
+      names.tree = r.readNameTree(names.lists, names.treeRoot, names.treeHolder)
+    let places = names.lists.peek(r, names.oldPlaces)
     if places.value.kind == pkDict:
       for name, value in places.value.dictVal.pairs:
         names.old[name] = value
     elif places.value.kind != pkNull:
       r.noteWrong(places, names.holder)
     names.isRead = true
+    names.seen.count(r, names.lists.bytes - before)
 
 func nameIn(value: PdfObject): string =
   ## The bytes of a name or string, or an empty string for any other value.
@@ -463,7 +489,8 @@ proc target*(
   ## Of an action only what stands in it is told: its `/Next` is not followed.
   ## An object beyond a limit counts as null, with a note. Raises `PdfLimitError` when all
   ## that was looked up for `names` exceeds `maxTargetBytes`, `PdfSyntaxError` when the
-  ## file has no catalog, and `PdfUnsupportedError` like `lookUp`.
+  ## file has no catalog, and `PdfUnsupportedError` like `lookUp`. `annotations` starts
+  ## that count anew, except for the lists of named places.
   result = Target(kind: tgNone)
   let place = names.seen.peek(r, dict.getOrDefault("Dest")).value
   if place.kind != pkNull:

@@ -101,6 +101,10 @@ proc readsTarget(r: var PdfReader, pages: PdfPages, dict: PdfDict) {.anyThread.}
   var names = PdfNames()
   discard r.target(pages, names, dict)
 
+proc readsAnnotations(r: var PdfReader, pages: PdfPages, page: PdfPage) {.anyThread.} =
+  var names = PdfNames()
+  discard r.annotations(pages, names, page)
+
 proc readsLayers(r: var PdfReader, pages: PdfPages) {.anyThread.} =
   let known = r.layers
   discard r.layers(pages, [0])

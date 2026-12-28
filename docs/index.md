@@ -6,6 +6,7 @@ For people and for coding agents. Start here, read the one page your task needs.
 |---|---|
 | list the layers of a file | [guide/list-the-layers.md](guide/list-the-layers.md) |
 | list the bookmarks of a file and tell where they lead | [guide/bookmarks.md](guide/bookmarks.md) |
+| list the links, form fields, stamps and notes of a page, with their boxes | [guide/annotations.md](guide/annotations.md) |
 | read a map’s position | [guide/map-position.md](guide/map-position.md) |
 | count the pages, read their size and what stands on them | [guide/pages.md](guide/pages.md) |
 | tell the number that a viewer shows for each page, such as iv or A-3 | [guide/pages.md](guide/pages.md#the-labels-of-the-pages) |

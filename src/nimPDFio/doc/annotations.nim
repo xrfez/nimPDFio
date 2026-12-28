@@ -1,0 +1,128 @@
+## Lists what stands on a page beside its content: links, form fields, stamps and notes.
+
+import std/[fenv, options]
+import ../[geometry, objects, reader]
+import ./[annotwalk, nametree, pages, targets]
+
+type
+  Quad* = array[4, Point]
+    ## A four-sided area in the page's units. The corners stand in order around the edge,
+    ## whichever order the file has.
+
+  Annotation* = object ## One thing that stands on a page. Construct with `annotations`.
+    id*: PdfRef ## Its number is 0 when it is written in the list itself.
+    dict*: PdfDict ## Its entries as written, also those that have no field here.
+    kind*: AnnotationKind
+    subtype*: string
+      ## The name that the file gives the kind, also when that is `akOther`. Empty when
+      ## it gives none (`anKindMissing`).
+    box*: Option[PdfBox]
+      ## In the page's units, like `cropBox`. None when the file gives no usable one
+      ## (`anBoxWrong`), and without that fault when the box has no area, as an invisible
+      ## signature has.
+    areas*: seq[Quad]
+      ## Where in the box a link reacts, or which text is marked. Empty means all of it.
+    flags*: set[AnnotationFlag]
+      ## Empty when the file's `/F` is no whole number, which is no fault.
+    target*: Target ## Where a click leads. `tgNone` without faults is nowhere.
+    appearance*: AppearanceState
+      ## Tells of the look alone: `box` and `flags` can still keep it from showing.
+    faults*: set[AnnotationFault]
+      ## What was wrong with it. Empty for a sound one. What is wrong with `target` is in
+      ## the faults of that.
+
+func inOrder(corners: Quad): Quad =
+  ## Puts the corners in order around the edge, from the first one on. The standard asks for
+  ## that order, but most programs write the upper two and then the lower two.
+  func area(q: Quad): float64 =
+    # Twice the area. It is largest for the order whose sides do not cross.
+    result = 0
+    for i, a in q:
+      let b = q[(i + 1) mod q.len]
+      result += float64(a.x) * float64(b.y) - float64(b.x) * float64(a.y)
+    result = abs(result)
+
+  result = corners
+  for order in [[0, 1, 3, 2], [0, 2, 1, 3]]:
+    let other =
+      [corners[order[0]], corners[order[1]], corners[order[2]], corners[order[3]]]
+    if other.area > result.area:
+      result = other
+
+func holds(box: PdfBox, numbers: openArray[float64]): bool =
+  ## Whether all points, given as x and y in turn, are in the box or on its edge.
+  result = true
+  for i in countup(0, numbers.len - 2, 2):
+    if numbers[i] notin box.left .. box.right or
+        numbers[i + 1] notin box.bottom .. box.top:
+      result = false
+
+proc readAreas(r: var PdfReader, seen: var Lookups, item: var Annotation) =
+  ## Reads `/QuadPoints`, once the kind and the box of `item` are known.
+  const
+    PerQuad = 8
+    Most = float64(maximumPositiveValue(float32)) ## What a `Point` can hold.
+  let points = r.entry(seen, item.dict, "QuadPoints")
+  if points.kind == pkArray:
+    let numbers = r.readNumbers(seen, points.arrayVal)
+    var isInside = true
+    if numbers.len mod PerQuad != 0:
+      item.faults.incl anAreasWrong
+    for start in countup(0, numbers.len - PerQuad, PerQuad):
+      var quad: Quad
+      var isUsable = true
+      for i, corner in quad.mpairs:
+        let (x, y) = (numbers[start + 2 * i], numbers[start + 2 * i + 1])
+        # Not true for NaN, which stands for what is no number.
+        if abs(x) <= Most and abs(y) <= Most:
+          corner = Point(x: float32(x), y: float32(y))
+        else:
+          isUsable = false
+      if not isUsable:
+        item.faults.incl anAreasWrong
+      else:
+        item.areas.add quad.inOrder
+        if item.box.isSome:
+          isInside =
+            isInside and
+            item.box.get.holds(numbers.toOpenArray(start, start + PerQuad - 1))
+    if item.kind == akLink and not isInside:
+      # The format then has the whole box react.
+      item.areas = @[]
+      item.faults.incl anAreasWrong
+  elif points.kind != pkNull:
+    item.faults.incl anAreasWrong
+
+proc annotations*(
+    r: var PdfReader, pages: PdfPages, names: var PdfNames, page: PdfPage
+): seq[Annotation] =
+  ## Lists the annotations of a page in the order in which they are painted, hidden ones
+  ## too. `pages`, `names` and `page` must belong to the same reader. Use one `names` for
+  ## all pages of a file, so that its named places are read once.
+  ## What is wrong with an annotation is told by its `faults`, and the usable rest is there
+  ## all the same. An entry of `/Annots` that is no dictionary, or cannot be read, is left
+  ## out with the note `nkAnnotationList`, and so is an `/Annots` that is no array. One that
+  ## is listed twice is there twice.
+  ## Raises `PdfLimitError` when the list with all that was looked up for it exceeds
+  ## `maxTargetBytes`, or when that is so for its targets together with the named places of
+  ## the file. An annotation in the page counts like one behind a reference. A referenced
+  ## list is not counted again, and one listed twice is counted twice. Each call starts
+  ## that count anew. Raises `PdfSyntaxError` when a target needs the catalog and the file
+  ## has none, and `PdfUnsupportedError` like `lookUp`.
+  result = @[]
+  var seen = Lookups()
+  names.startPage()
+  var entries = r.readEntries(seen, page)
+  for entry in entries.mitems:
+    var item = Annotation(id: entry.id, dict: move(entry.dict))
+    item.subtype = r.readSubtype(seen, item.dict, item.faults)
+    item.kind = kindOf(item.subtype)
+    item.box = r.readBox(seen, item.dict, item.faults)
+    r.readAreas(seen, item)
+    item.flags = r.readFlags(seen, item.dict)
+    item.appearance =
+      r.readAppearance(seen, item.dict, item.kind, item.box, item.faults)
+    item.target = r.target(pages, names, item.dict)
+    # The areas take less than the numbers that they were read from.
+    seen.count(r, sizeof(Annotation) + item.subtype.len + item.target.textBytes)
+    result.add move(item)

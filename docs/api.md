@@ -412,6 +412,108 @@ Sets both opacities inside `saved`. Values outside the range from 0 to 1 inclusi
 
 Raises: PdfValueError.
 
+## nimPDFio/doc/annotations
+
+### `Quad`
+
+```text
+Quad = array[4, Point]
+```
+
+A four-sided area in the page's units. The corners stand in order around the edge, whichever order the file has.
+
+### `Annotation`
+
+```text
+Annotation = object
+  id*: PdfRef                ## Its number is 0 when it is written in the list itself.
+  dict*: PdfDict             ## Its entries as written, also those that have no field here.
+  kind*: AnnotationKind
+  subtype*: string ## The name that the file gives the kind, also when that is `akOther`. Empty when
+                   ## it gives none (`anKindMissing`).
+  box*: Option[PdfBox] ## In the page's units, like `cropBox`. None when the file gives no usable one
+                       ## (`anBoxWrong`), and without that fault when the box has no area, as an invisible
+                       ## signature has.
+  areas*: seq[Quad]          ## Where in the box a link reacts, or which text is marked. Empty means all of it.
+  flags*: set[AnnotationFlag] ## Empty when the file's `/F` is no whole number, which is no fault.
+  target*: Target            ## Where a click leads. `tgNone` without faults is nowhere.
+  appearance*: AppearanceState ## Tells of the look alone: `box` and `flags` can still keep it from showing.
+  faults*: set[AnnotationFault] ## What was wrong with it. Empty for a sound one. What is wrong with `target` is in
+                                ## the faults of that.
+```
+
+One thing that stands on a page. Construct with `annotations`.
+
+### `annotations`
+
+```text
+proc annotations(r: var PdfReader; pages: PdfPages; names: var PdfNames;
+                 page: PdfPage): seq[Annotation]
+```
+
+Lists the annotations of a page in the order in which they are painted, hidden ones too. `pages`, `names` and `page` must belong to the same reader. Use one `names` for all pages of a file, so that its named places are read once. What is wrong with an annotation is told by its `faults`, and the usable rest is there all the same. An entry of `/Annots` that is no dictionary, or cannot be read, is left out with the note `nkAnnotationList`, and so is an `/Annots` that is no array. One that is listed twice is there twice. Raises `PdfLimitError` when the list with all that was looked up for it exceeds `maxTargetBytes`, or when that is so for its targets together with the named places of the file. An annotation in the page counts like one behind a reference. A referenced list is not counted again, and one listed twice is counted twice. Each call starts that count anew. Raises `PdfSyntaxError` when a target needs the catalog and the file has none, and `PdfUnsupportedError` like `lookUp`.
+
+Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError.
+
+## nimPDFio/doc/annotwalk
+
+### `AnnotationFault`
+
+```text
+AnnotationFault = enum
+  anBoxWrong = "its place on the page is missing or is not four numbers",
+  anKindMissing = "the file does not say of what kind it is",
+  anAreasWrong = "the areas in its box are not wholly usable",
+  anStateWrong = "the file gives no usable picture of how it looks"
+```
+
+What was wrong with an annotation. The text says it to a user.
+
+### `AnnotationFlag`
+
+```text
+AnnotationFlag = enum
+  afInvisible,              ## Hides an annotation of a kind that the viewer does not know.
+  afHidden,                 ## Neither shown nor printed.
+  afPrint,                  ## Printed. Without it an annotation shows on the screen only.
+  afNoZoom,                 ## Keeps its size at any zoom.
+  afNoRotate,               ## Stays upright on a turned page.
+  afNoView,                 ## Not shown on the screen, but it can be printed.
+  afReadOnly,               ## Does not react to the user.
+  afLocked,                 ## Cannot be moved, changed or deleted.
+  afToggleNoView,           ## `afNoView` is reversed while the mouse is over it.
+  afLockedContents           ## Its text cannot be changed.
+```
+
+What `/F` says, in the order of its bits.
+
+### `AnnotationKind`
+
+```text
+AnnotationKind = enum
+  akOther = "",             ## A kind without a value here, or none given.
+  akText = "Text", akLink = "Link", akFreeText = "FreeText", akLine = "Line",
+  akSquare = "Square", akCircle = "Circle", akPolygon = "Polygon",
+  akPolyLine = "PolyLine", akHighlight = "Highlight", akUnderline = "Underline",
+  akSquiggly = "Squiggly", akStrikeOut = "StrikeOut", akCaret = "Caret",
+  akStamp = "Stamp", akInk = "Ink", akPopup = "Popup",
+  akFileAttachment = "FileAttachment", akWidget = "Widget", akRedact = "Redact",
+  akWatermark = "Watermark"
+```
+
+`$` gives the `/Subtype`.
+
+### `AppearanceState`
+
+```text
+AppearanceState = enum
+  asNone,                   ## No usable one, or a popup, which never has one.
+  asOff,                    ## The state `/Off` without a picture, as of a box that is not ticked.
+  asPainted                  ## A picture.
+```
+
+Which look the file gives an annotation.
+
 ## nimPDFio/doc/bookmarks
 
 ### `Bookmark`
@@ -987,7 +1089,7 @@ proc target(r: var PdfReader; pages: PdfPages; names: var PdfNames;
             dict: PdfDict): Target
 ```
 
-Tells where a bookmark or a link leads, from its dictionary. `/Dest` counts before `/A`. `pages` and `names` must belong to the same reader. What is wrong is told by `faults`, and the usable rest is there all the same: a page without a usable view is shown as it is, and one that is gone never becomes another page. A fault in the lists of named places is noted once, in the reader's `notes`. Of an action only what stands in it is told: its `/Next` is not followed. An object beyond a limit counts as null, with a note. Raises `PdfLimitError` when all that was looked up for `names` exceeds `maxTargetBytes`, `PdfSyntaxError` when the file has no catalog, and `PdfUnsupportedError` like `lookUp`.
+Tells where a bookmark or a link leads, from its dictionary. `/Dest` counts before `/A`. `pages` and `names` must belong to the same reader. What is wrong is told by `faults`, and the usable rest is there all the same: a page without a usable view is shown as it is, and one that is gone never becomes another page. A fault in the lists of named places is noted once, in the reader's `notes`. Of an action only what stands in it is told: its `/Next` is not followed. An object beyond a limit counts as null, with a note. Raises `PdfLimitError` when all that was looked up for `names` exceeds `maxTargetBytes`, `PdfSyntaxError` when the file has no catalog, and `PdfUnsupportedError` like `lookUp`. `annotations` starts that count anew, except for the lists of named places.
 
 Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError.
 
@@ -1561,9 +1663,10 @@ PdfLimits = object
                                   ## there with the note `nkLayerSearchCut` and raises no error.
   maxTargetBytes*: int = 536870912 ## Approximate memory of the objects looked up for the named places of a file and
                                    ## for all targets read with them. An object counts each time it is looked up.
+                                   ## `annotations` counts the targets of each page anew, but not the places.
                                    ## Counted apart, it also bounds the list of bookmarks together with the titles,
-                                   ## colours and other entries looked up for it, and the labels of all pages together
-                                   ## with what is looked up for them.
+                                   ## colours and other entries looked up for it, the labels of all pages together
+                                   ## with what is looked up for them, and the annotations of one page in the same way.
   maxPageLabelBytes*: int = 1024 ## UTF-8 bytes in the label of one page. A longer label raises no error: the page
                                  ## has its plain number instead, with the note `nkPageLabelLong`.
   maxGlyphs*: int = 65535    ## Glyphs in one font program.
@@ -3048,7 +3151,7 @@ PdfNoteKind = enum
   nkAuthorDiffers = "/Info and the XMP packet give different authors",
   nkSubjectDiffers = "/Info and the XMP packet give different subjects",
   nkKeywordsDiffers = "/Info and the XMP packet give different keywords", nkCreatorDiffers = "/Info and the XMP packet name different programs that made the document", nkProducerDiffers = "/Info and the XMP packet name different programs that made the PDF", nkCreatedDiffers = "/Info and the XMP packet give different dates of creation", nkModifiedDiffers = "/Info and the XMP packet give different dates of change", nkClaimDiffers = "/Info and the XMP packet claim different versions of one standard", nkLangWrong = "the catalog\'s /Lang is no text string, or is partly unreadable",
-  nkVersionWrong = "the header or the catalog\'s /Version gives no version", nkBookmarkList = "the list of bookmarks ends early at something that is no dictionary", nkBookmarkEntry = "the title, colour, style or open state of the bookmark is not wholly usable", nkBookmarkRepeated = "the list of bookmarks leads back to an object already used, and ends there", nkBookmarkDepth = "what stands below the bookmark is nested too deep and is left out", nkPageLabelList = "the list of page labels holds something that cannot be used", nkPageLabelRepeated = "the list of page labels holds an object or a page more than once", nkPageLabelEntry = "the prefix, style or start of a range of page labels is not wholly usable", nkPageLabelLong = "a page label is longer than allowed, so the page has its plain number"
+  nkVersionWrong = "the header or the catalog\'s /Version gives no version", nkBookmarkList = "the list of bookmarks ends early at something that is no dictionary", nkBookmarkEntry = "the title, colour, style or open state of the bookmark is not wholly usable", nkBookmarkRepeated = "the list of bookmarks leads back to an object already used, and ends there", nkBookmarkDepth = "what stands below the bookmark is nested too deep and is left out", nkPageLabelList = "the list of page labels holds something that cannot be used", nkPageLabelRepeated = "the list of page labels holds an object or a page more than once", nkPageLabelEntry = "the prefix, style or start of a range of page labels is not wholly usable", nkPageLabelLong = "a page label is longer than allowed, so the page has its plain number", nkAnnotationList = "the page\'s list of annotations holds something that cannot be used"
 ```
 
 The faults a reader works around instead of refusing the file. The text of each says to a user what is wrong. At most one `nkRebuilt` note is given for a file.
