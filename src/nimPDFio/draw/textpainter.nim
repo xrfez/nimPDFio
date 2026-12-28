@@ -3,10 +3,12 @@
 
 import std/[fenv, math, options, tables]
 import ../[geometry, limits, reader]
+from ../objects import PdfError
 import ../text/[font, fontwish, standin]
 import ./[build, list, painter, resources, scan, textstate]
 
 const
+  MaxAskDepth = 8
   Unset = -1'i32
   NoFace = -2'i32 ## Nothing stands in for the font, as was found out.
   LowestCell = -0.25'f32
@@ -150,11 +152,18 @@ func lacksShape(font: PdfFont, status: GlyphStatus, shape: Option[GlyphOutline])
     result =
       font.kind != ftType3 and status in {gsNotEmbedded, gsUnsupported, gsDamaged}
 
+var askDepth {.threadvar.}: int
+
 proc chooseFace(given: var seq[StandIn], standIns: StandIns, font: PdfFont): int32 =
   ## Asks for a stand-in, else takes the nearest of the set. The index counts those of the
   ## set first and goes on in `given`. `NoFace` when there is none.
   var answer = none(StandIn)
   if standIns.ask != nil:
+    if askDepth >= MaxAskDepth:
+      raise newException(PdfError, "Stand-in font ask nesting exceeds " & $MaxAskDepth)
+    inc askDepth
+    defer:
+      dec askDepth
     answer = standIns.ask(font.wish)
   if answer.isSome:
     # A file can lack a thousand fonts, and a program may have the same answer for each.

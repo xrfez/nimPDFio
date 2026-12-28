@@ -303,8 +303,8 @@ for item in page.items:
 ### Fonts that the file lacks
 
 For a PDF that names an unembedded font such as Arial, Times New Roman or Courier New,
-pass `liberationFonts()` to `drawList`. It supplies Liberation Sans, Serif and Mono in
-regular, bold, italic and bold italic. This page uses the same stand-ins for Helvetica:
+pass `liberationFonts()` from `nimPDFio/standins` (since 0.3.0) to `drawList`. It supplies
+Liberation Sans, Serif and Mono in regular, bold, italic and bold italic. Here they serve Helvetica.
 
 ```nim
 import nimPDFio
@@ -357,27 +357,35 @@ let styled = standIns(
 Read the fonts once and pass them for every page. One `StandIns` may be shared by threads that
 each draw from a reader of their own.
 
-To look for each font by its name instead, set `ask`: a proc that gets a `FontWish` and gives a
-font or none. This program looks in the folder `fonts`, which it makes beside itself. Put a
-`Helvetica.ttf` there and run it again:
+Set `ask` to look up fonts by name without regard to case. This program indexes `fonts`
+once. It makes a `fonts` folder in its current working directory, even if it is started from
+another folder. Put a font there and run the program again. For example, `arial.ttf` serves
+Arial and its aliases, including `ArialMT` and `Arial,Bold`.
 
 ```nim fragment
-import std/[options, os]
+import std/[options, os, strutils, tables]
 import nimPDFio
 import nimPDFio/draw/[interpret, list]
 
-proc fontsIn(folder: string): StandIns =
-  result = StandIns()
+proc asking(paths: Table[string, string]): StandIns =
   result.ask = proc(wish: FontWish): Option[StandIn] =
-    result = none(StandIn)
+    var path = paths.getOrDefault(wish.name.toLowerAscii)
+    if path.len == 0 and wish.standard.isSome:
+      let font = wish.standard.get
+      # A PDF that names Arial means Helvetica; its file is called arial.ttf.
+      let name = if font in {Helvetica..HelveticaBoldOblique}: "arial" else: ($font).toLowerAscii
+      path = paths.getOrDefault(name)
     try:
-      for path in walkFiles(folder / "*.ttf"):
-        if path.splitFile.name == wish.name:
-          result = some(initStandIn(readFile(path), wish.styles))
-    except IOError, OSError, PdfError:
+      if path.len > 0:
+        result = some(initStandIn(readFile(path), wish.styles))
+    except IOError, PdfError:
       echo "no font for ", wish.name, ": ", getCurrentExceptionMsg()
 
 createDir("fonts")
+var paths: Table[string, string]
+for _, path in walkDir("fonts"):
+  if cmpIgnoreCase(path.splitFile.ext, ".ttf") == 0:
+    paths[path.splitFile.name.toLowerAscii] = path
 var c: Content
 c.text(10, 50, sfHelvetica, 20, "Map")
 var doc = initPdfDocument()
@@ -385,7 +393,7 @@ doc.addPage(PageSize(width: 100, height: 100), c)
 doc.finish()
 
 var r = openPdf(doc.take())
-let drawing = r.drawList(r.page(r.readPages, 0), fonts = fontsIn("fonts"))
+let drawing = r.drawList(r.page(r.readPages, 0), fonts = asking(paths))
 for font in drawing.list.fonts:
   if font.standIn.len > 0:
     echo font.name, " is drawn with ", font.standIn
@@ -394,12 +402,13 @@ for font in drawing.list.fonts:
 ```
 
 - `ask` is called once for each missing font of a page, also when the forms of the page use it,
-  and not for one that no text shows. Two fonts of one name are two questions. The next page
-  asks again, so keep what you have read when there are many pages.
+  and not for one that no text shows. Two fonts of one name are two questions. The next page asks
+  again, so keep what you have read when there are many pages.
 - `name` of the wish is what the file says, without the mark of a subset, and may be empty. It
   can hold `../`: compare it with the names of the files you have, as above, and build no path
   from it. `standard` is the standard font that the name stands for, `Helvetica` for
-  `ArialMT`, and `styles` are those that a font of the set would be picked by.
+  `ArialMT`. The example uses it as a fallback. `styles` are those that a font of the set would be
+  picked by.
 - What it gives is taken, whatever its style, and letters that it lacks are counted in
   `unshaped`. With none, the font gets the nearest of the set, for `ask` can be set on what
   `standIns` returns. Without a set it stays without letters.
@@ -409,8 +418,8 @@ for font in drawing.list.fonts:
   `PdfError` instead.
 - The compiler also wants it safe for threads, so it can use no global `string`, `seq` or `ref`.
   Make it in a proc, as above, and it can use what the proc was given.
-- It may read from the reader of the page, and draw another page with it, but with other fonts:
-  with the same `StandIns` it would be asked again, without an end.
+- It may use the same reader to draw another page with other fonts. A ninth nested call
+  to `ask` on the same thread ends `drawList` with a `PdfError`.
 - Threads that share one `StandIns` run its `ask` at the same time, so what it uses must not
   change. Do not copy such a `StandIns` to another thread. The simple way is to make one on each.
 

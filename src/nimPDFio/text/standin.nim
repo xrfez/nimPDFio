@@ -49,8 +49,9 @@ type
       ## What it raises ends `drawList`, and the reader can be used on. Turn any other error
       ## into a `PdfError`, or into none.
       ##
-      ## It may use the reader that the page is drawn from, and draw a page itself, but not
-      ## with this `ask`: each question would then lead to the next, without an end.
+      ## It may use the same reader to draw a page with other fonts. A thread can have
+      ## up to eight active calls to `ask`. Another raises `PdfError` before the callback
+      ## runs.
       ##
       ## It runs on the thread that draws. Threads that share it can be in it at once, so
       ## what it uses must not change, nor hold a `ref`. A copy of it counts its owners

@@ -13,6 +13,10 @@
 ## `gcsafe` in doc/layers.nim, `readOrder`: `layers`; `addExpression`: `layerRule`
 ## `gcsafe` in draw/interpret.nim, `run`: `drawList`
 ## `gcsafe` in text/standin.nim, `ask`: `drawList`
+## Making the ask depth global made `oneAskForAll` refuse the last thread's nested ask.
+## A zero wait made `oneAskForAll` report a missed deadline. Without recording it,
+## `oneAskEndsEarly` failed to see the timeout.
+## `oneAskEndsEarly`: an ask worker that ends before entering must release the waiters.
 ## `gcsafe` in draw/spaces.nim, `build`: `readSpace`
 ## `gcsafe` in paint/calculator.nim, `parseProcedure`: `parseFunction`
 ## `gcsafe` in paint/functions.nim, `parsePart`: `parseFunction`; `eval`: `eval`
@@ -40,7 +44,7 @@
 ## nim c -r --cc:clang -d:useMalloc -d:noSignalHandler --threads:on -d:release
 ## --debugger:native --passC:-fsanitize=thread --passL:-fsanitize=thread tests/tthreads.nim
 
-import std/[assertions, options, os, sequtils, strutils, times]
+import std/[assertions, atomics, monotimes, options, os, sequtils, strutils, times]
 import nimPDFio
 import nimPDFio/[geometry, lexer, parser, textstring]
 import nimPDFio/crypto/[chain, cms, x509]
@@ -49,6 +53,7 @@ import nimPDFio/edit/[edit, update]
 import nimPDFio/images/[ccitt, dct, jbig2, png, raw]
 import nimPDFio/paint/[color, functions, images]
 import nimPDFio/picture/picture
+import nimPDFio/standins
 import nimPDFio/text/font
 import nimPDFio/write/report
 import ./fuzz/[fdrawpage, ffontsfnt]
@@ -126,6 +131,12 @@ proc listsPageWithFont(r: var PdfReader, page: PdfPage, file: string) {.anyThrea
   fonts.ask = proc(wish: FontWish): Option[StandIn] =
     some(initStandIn(file, wish.styles))
   discard r.drawList(page, fonts = fonts)
+
+proc loadsBundledFonts() {.anyThread.} =
+  discard liberationSans()
+  discard liberationSerif()
+  discard liberationMono()
+  discard liberationFonts()
 
 proc readsList(list: DrawList, id: PathId) {.anyThread.} =
   discard
@@ -546,22 +557,44 @@ BT /Shapes 20 Tf 10 60 Td (AB) Tj ET /Mark Do"""
       doAssert job.list.pathCount == 2, "the face gave no shapes"
     doAssert jobs[0].list == jobs[1].list, "the threads made unequal lists"
 
-  proc asksFor(face: StandIn): StandIns =
-    result = StandIns()
+  const AskingThreads = 8
+
+  type AskGroup = object
+    timeout: Duration
+    entered: Atomic[int]
+    finished, timedOut: Atomic[bool]
+
+  proc asksFor(face: StandIn, file: string, group: ptr AskGroup): StandIns =
     result.ask = proc(wish: FontWish): Option[StandIn] =
-      if wish.name == "Courier":
-        result = some(face)
+      let entered = group.entered.fetchAdd(1) + 1
+      if entered == AskingThreads:
+        defer:
+          group.finished.store(true)
+        # All other threads are still inside their callbacks.
+        let nested = StandIns(
+          ask: proc(wish: FontWish): Option[StandIn] =
+            some(face)
+        )
+        var r = openPdf(file)
+        let drawing = r.drawList(r.page(r.readPages, 0), fonts = nested)
+        doAssert drawing.list.pathCount == 2
       else:
-        result = none(StandIn)
+        let deadline = getMonoTime() + group.timeout
+        while not group.finished.load() and getMonoTime() < deadline:
+          sleep(1)
+        if not group.finished.exchange(true):
+          group.timedOut.store(true)
+      result = some(face)
 
   block oneAskForAll:
-    # Every page asks, so the threads are in `ask` at once.
+    var group = AskGroup(timeout: initDuration(seconds = 20))
     let
       file = pageFile(["BT /T5 20 Tf 10 60 Td (AB) Tj ET"])
-      fonts = asksFor(initStandIn(fontFile(triangleTables([(65, 3), (66, 5)]))))
+      face = initStandIn(fontFile(triangleTables([(65, 3), (66, 5)])))
+      fonts = asksFor(face, file, addr group)
     var
-      jobs: array[Threads, Drawer]
-      threads: array[Threads, Thread[ptr Drawer]]
+      jobs: array[AskingThreads, Drawer]
+      threads: array[AskingThreads, Thread[ptr Drawer]]
     for i, job in jobs.mpairs:
       job = Drawer(bytes: file, fonts: addr fonts)
       createThread(threads[i], drawWith, addr job)
@@ -569,6 +602,27 @@ BT /Shapes 20 Tf 10 60 Td (AB) Tj ET /Mark Do"""
     for job in jobs:
       doAssert job.error == "", job.error
       doAssert job.list.pathCount == 2 and job.list == jobs[0].list
+    doAssert not group.timedOut.load(),
+      "deadline passed before all threads finished the nested ask"
+
+  block oneAskEndsEarly:
+    var group = AskGroup(timeout: initDuration(seconds = 2))
+    let
+      file = pageFile(["BT /T5 20 Tf 10 60 Td (AB) Tj ET"])
+      face = initStandIn(fontFile(triangleTables([(65, 3), (66, 5)])))
+      fonts = asksFor(face, file, addr group)
+    var
+      jobs: array[AskingThreads, Drawer]
+      threads: array[AskingThreads, Thread[ptr Drawer]]
+    for i, job in jobs.mpairs:
+      job = Drawer(bytes: (if i == 0: "not a PDF" else: file), fonts: addr fonts)
+      createThread(threads[i], drawWith, addr job)
+    joinThreads(threads)
+    doAssert jobs[0].error.len > 0, "the early worker error was hidden"
+    doAssert group.timedOut.load(), "the waiters did not record the deadline"
+    for job in jobs[1 ..^ 1]:
+      doAssert job.error == "", job.error
+      doAssert job.list.pathCount == 2
 
   block oneListForAll:
     for job in run("", addr here.drawing.list):

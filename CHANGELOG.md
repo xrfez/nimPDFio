@@ -8,6 +8,11 @@
   support it.
 - Adjacent dots and hyphens stay together in `breakable`.
 
+### Reading
+
+- A stand-in font callback that recurses past eight calls raises `PdfError`. The reader
+  can still draw pages after the error.
+
 ## 0.3.0
 
 ### Changed

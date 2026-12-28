@@ -16,12 +16,21 @@
 ## whatIsAsked: that the mark of a subset is taken off the name, and that the names of
 ##   `Std14Font` come with draw/interpret.nim (without them this file did not compile)
 ## askedOnce: that the answer is kept for the other codes of a font
+## sameReader: a callback draws the same page with a face or with default fonts.
 ## answers: that none leads to the set, that a page without a set goes on without a font,
 ##   that this is kept too, and that the fonts given are told from those of the set
 ## thousandFonts: that equal answers are kept once
 ## whatItRaises: that `drawList` turns the `ValueError` of its builder into a `PdfError`,
 ##   and that `ask` can raise nothing else (without either this file did not compile)
-import std/[assertions, options, os, sequtils, strformat, strutils, tempfiles]
+## nestedAsks: lowering the depth limit to two refused the third callback.
+## nestedError: removing the decrement left the depth full after several errors.
+## recursiveAsk: removing the depth check exhausted the stack in debug and release.
+## folder: case-sensitive names missed Verdana; removing standard lookup missed ArialMT.
+##   Looking up the standard name first picked the wrong face for Arial-Bold.
+##   Rescanning would find Late.ttf after the lookup was built.
+##   Checking for pcFile missed a symbolic link.
+##   Skipping Arial.TTF missed the same name with an upper-case extension.
+import std/[assertions, options, os, sequtils, strformat, strutils, tables, tempfiles]
 import nimPDFio/[limits, objects, reader]
 import nimPDFio/doc/pages
 import nimPDFio/draw/[interpret, list]
@@ -283,6 +292,70 @@ func names(questions: Questions): seq[string] =
 proc draw(r: var PdfReader, fonts: StandIns): PageDrawing =
   r.drawList(r.page(r.readPages, 0), fonts = fonts)
 
+proc missingFontPage(): PdfReader =
+  openPdf(
+    pageFile(["BT /F 9 Tf (AB) Tj ET"], "<</Font<</F " & simple("Arial") & ">>>>")
+  )
+
+proc drawsWith(next: StandIns, face: StandIn): StandIns =
+  result.ask = proc(wish: FontWish): Option[StandIn] =
+    var r = missingFontPage()
+    let drawing = r.draw(next)
+    doAssert drawing.list.fonts[0].standIn == "Mine"
+    result = some(face)
+
+block nestedError:
+  proc refusing(): StandIns =
+    result.ask = proc(wish: FontWish): Option[StandIn] =
+      raise newException(NoFontError, "nested ask refused")
+
+  var r = missingFontPage()
+  let face = styled("Mine")
+  let fonts = drawsWith(refusing(), face)
+  for page in 1 .. 20:
+    var raised = ""
+    try:
+      discard r.draw(fonts)
+    except PdfError as error:
+      raised = error.msg
+    doAssert raised == "nested ask refused", "page " & $page & ": " & raised
+  doAssert r.draw(drawsWith(standIns(face), face)) == r.draw(standIns(face))
+
+block nestedAsks:
+  proc third(face: StandIn): StandIns =
+    result.ask = proc(wish: FontWish): Option[StandIn] =
+      some(face)
+
+  var r = missingFontPage()
+  let face = styled("Mine")
+  let fonts = drawsWith(drawsWith(third(face), face), face)
+  doAssert r.draw(fonts) == r.draw(standIns(face))
+
+proc checkRecursiveAsk() =
+  var
+    r = missingFontPage()
+    fonts = StandIns()
+    questions = 0
+  fonts.ask = proc(wish: FontWish): Option[StandIn] =
+    inc questions
+    discard r.draw(fonts)
+    result = none(StandIn)
+  defer:
+    fonts.ask = nil
+
+  var raised = ""
+  try:
+    discard r.draw(fonts)
+  except PdfError as error:
+    raised = error.msg
+  doAssert raised == "Stand-in font ask nesting exceeds 8", raised
+  doAssert questions == 8, $questions
+  let recovered = r.draw(standIns(styled("Mine")))
+  doAssert recovered.list.fonts[0].standIn == "Mine"
+
+block recursiveAsk:
+  checkRecursiveAsk()
+
 block whatIsAsked:
   let questions = Questions()
   discard questions.asking.given(
@@ -446,6 +519,8 @@ proc drawsWhileAsked(): tuple[outer, inner: PageDrawing, questions: int] =
   var fonts = faces
   fonts.ask = proc(wish: FontWish): Option[StandIn] =
     inc seen.questions
+    let bare = seen.r.drawList(seen.r.page(seen.r.readPages, 0))
+    doAssert bare.list.fonts.allIt(it.standIn.len == 0)
     seen.inner = seen.r.draw(faces)
     result = none(StandIn)
   result.outer = seen.r.draw(fonts)
@@ -458,17 +533,31 @@ block sameReader:
   doAssert drawn.outer.list.glyphs.len == 4 and drawn.outer.notes.len == 1
   doAssert drawn.outer == drawn.inner
 
-proc fontsIn(folder: string): StandIns =
-  ## As in docs/guide/draw-a-page.md.
-  result = StandIns()
+# As in the guide.
+proc asking(paths: Table[string, string]): StandIns =
   result.ask = proc(wish: FontWish): Option[StandIn] =
-    result = none(StandIn)
+    var path = paths.getOrDefault(wish.name.toLowerAscii)
+    if path.len == 0 and wish.standard.isSome:
+      let font = wish.standard.get
+      # A PDF that names Arial means Helvetica; its file is called arial.ttf.
+      let name =
+        if font in {Helvetica .. HelveticaBoldOblique}:
+          "arial"
+        else:
+          ($font).toLowerAscii
+      path = paths.getOrDefault(name)
     try:
-      for path in walkFiles(folder / "*.ttf"):
-        if path.splitFile.name == wish.name:
-          result = some(initStandIn(readFile(path), wish.styles))
-    except IOError, OSError, PdfError:
+      if path.len > 0:
+        result = some(initStandIn(readFile(path), wish.styles))
+    except IOError, PdfError:
       echo "no font for ", wish.name, ": ", getCurrentExceptionMsg()
+
+proc fontsIn(folder: string): StandIns =
+  var paths: Table[string, string]
+  for _, path in walkDir(folder):
+    if cmpIgnoreCase(path.splitFile.ext, ".ttf") == 0:
+      paths[path.splitFile.name.toLowerAscii] = path
+  result = asking(paths)
 
 block folder:
   let dir = createTempDir("ttextwish-", "")
@@ -479,11 +568,36 @@ block folder:
     @[(tag: "cmap", bytes: charTable(letters([0x41])))] &
       glyphFontTables(["", simpleGlyph(@[(0, 0, true), (9, 0, true), (0, 9, true)])])
   )
-  writeFile(dir / "fonts" / "Verdana.ttf", file)
+  writeFile(dir / "fonts" / "verdana.ttf", file)
+  writeFile(dir / "fonts" / "Arial.TTF", file)
+  writeFile(dir / "fonts" / "courier.ttf", file)
+  let bold = fontFile(
+    @[(tag: "name", bytes: nameTable([(3, 1, 0x409, 6, "\0B\0o\0l\0d")]))] &
+      @[(tag: "cmap", bytes: charTable(letters([0x41])))] &
+      glyphFontTables(["", simpleGlyph(@[(0, 0, true), (9, 0, true), (0, 9, true)])])
+  )
+  writeFile(dir / "fonts" / "arial-bold.ttf", bold)
   writeFile(dir / "fonts" / "Broken.ttf", "no font")
   writeFile(dir / "Outside.ttf", file)
+  when not defined(windows):
+    createSymlink("verdana.ttf", dir / "fonts" / "Linked.ttf")
+  let fonts = fontsIn(dir / "fonts")
+  when not defined(windows):
+    let linked = fonts.given([simple("Linked")])
+    doAssert linked == @["unnamed font"], "linked font: " & $linked
+  let named = fonts.given([simple("Verdana")])
+  doAssert named == @["unnamed font"], "case-insensitive name: " & $named
+  let upperCaseExtension = fonts.given([simple("Arial")])
+  doAssert upperCaseExtension == @["unnamed font"],
+    "upper-case extension: " & $upperCaseExtension
+  let aliases = fonts.given(
+    [simple("Arial"), simple("ArialMT"), simple("Arial,Bold"), simple("CourierNew")]
+  )
+  doAssert aliases == @["unnamed font", "unnamed font", "unnamed font", "unnamed font"],
+    "standard font fallback: " & $aliases
+  let exact = fonts.given([simple("Arial-Bold")])
+  doAssert exact == @["Bold"], "exact name before standard font: " & $exact
+  writeFile(dir / "fonts" / "Late.ttf", file)
   # A name out of the file never leads out of the folder. #2F is the slash.
-  let got = fontsIn(dir / "fonts").given(
-      [simple("Verdana"), simple("Broken"), simple("Arial"), simple("..#2FOutside")]
-    )
-  doAssert got == @["unnamed font", "", "", ""], $got
+  let missing = fonts.given([simple("Late"), simple("Broken"), simple("..#2FOutside")])
+  doAssert missing == @["", "", ""], "missing from the index: " & $missing
