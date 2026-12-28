@@ -39,6 +39,7 @@ type
     count: ImageCount ## One for the page, however often a view changes.
     heldBytes: int64
     visit: uint64
+    looked: int ## Copies looked at to make room: the cost that tests bound.
 
   ShownImages = OrderedTable[int32, PictureSides]
 
@@ -48,6 +49,7 @@ type
       ## Includes dictionary dimensions of sources that have never been read.
     confirmed: int ## Uses the layouts revealed by reads.
     listed: bool
+    isSpent: bool ## Making room again would free nothing.
     outside: seq[tuple[visit: uint64, index: int]]
 
 func contains*(images: PageImages, index: int): bool =
@@ -281,6 +283,7 @@ proc read(
 
 proc shrinkShown(images: var PageImages, wanted: ShownImages, extra: int) =
   for index, sides in wanted:
+    inc images.looked
     images.sources.withValue(index.int, loaded):
       if loaded.isRead:
         let view = ImageView(sides: sides, extra: extra)
@@ -328,6 +331,9 @@ proc makeRoom(
     )
     budget.estimated = max(budget.estimated, budget.confirmed)
     images.shrinkShown(wanted, budget.confirmed)
+  # Still over: nothing is left outside the window, every copy shown is at its most
+  # halvings, and each later read asks for one as small.
+  budget.isSpent = images.heldBytes > budget.limit
 
 proc needed(
     list: DrawList, shown: openArray[bool], view: PictureView, stop: PdfStop
@@ -403,7 +409,7 @@ proc load*(
         r, sides, budget.estimated, budget.confirmed, images.count, images.heldBytes,
         images.visit,
       )
-      if images.heldBytes > limit:
+      if images.heldBytes > limit and not budget.isSpent:
         budget.makeRoom(images, list, wanted)
 
   loadShown()
