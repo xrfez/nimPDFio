@@ -24,6 +24,14 @@
 ## the scan of a file whose lock is known (`isLockKnown`): `dictionaryNotAtItsPlace`; the scan
 ## for an /Encrypt that the table calls free or lacks: `shiftedTable`.
 ##
+## A dictionary without its `<<` opened as unprotected, and `lockWithoutItsStart` failed.
+## Removed alone: the search in the object, its two signs (a `>>` too many, an entry with a
+## value), reading on after what is no token, and the entries that are in the trailer:
+## `lockWithoutItsStart`; the depth, the value behind the entry, the end at `endobj` and at
+## the next object, passing over a stream, and /Filter and /Length of a table that
+## is a stream: `strayValueIsNoLock`. /EncryptMetadata false after an own /Crypt filter
+## that is not usable, and before one that is: `clearMetadataAndOwnFilter`.
+##
 ## /Encrypt under another generation was refused, and these blocks failed:
 ## `dictionaryOfAnotherGeneration`, `chainOfAnotherGeneration`,
 ## `strayValueOfAnotherGeneration`, `wrongEntryOfAnotherGeneration`, `randomChanges`. Removed
@@ -144,6 +152,9 @@ proc closed(
 proc protected(name: string, bodies: openArray[Body]): string =
   ## These objects, and object 9 for the /Encrypt dictionary.
   closed(@bodies & @[(DictNum, sample(name).encrypt)], "/Encrypt 9 0 R" & Id)
+
+proc titled(l: Lock, num: int, title: string): Body =
+  (num, "<</Title" & l.text(num, title) & ">>")
 
 proc inOneSection(pdf: string, count: int, start: string): string =
   ## Lists the objects 1 to `count` of a file by `closed` in one section, which begins with
@@ -867,6 +878,127 @@ block wrongEntryOfAnotherGeneration:
     doAssert unread.load(at(3)) == toPdf("three")
     doAssert note(nkRebuiltMisplaced) in unread.notes
 
+proc lockWithoutStart(lock: string, upTo = "/"): string =
+  ## The dictionary with blanks for everything before the first `upTo`.
+  let first = lock.find(upTo)
+  doAssert first > 0, upTo
+  repeat(' ', first) & lock[first .. ^1]
+
+block lockWithoutItsStart:
+  # What the parser finds there is a name, a number or a string. That is no word of the file
+  # that it has no lock, and its texts would come out as they are stored.
+  const Lost = "the /Encrypt dictionary has lost its start"
+  for name in ["rc128", "aes128", "aes256", "aes256empty"]:
+    let
+      l = lockOf(name)
+      lock = sample(name).encrypt
+      values =
+        lock.replace("/O <", "<").lockWithoutStart("<" & lock[lock.find("/O <") + 4])
+    for (rest, about) in {
+      lock.lockWithoutStart: "`<<`",
+      "%<" & lock[2 .. ^1]: "`<<` in a comment",
+      lock.lockWithoutStart("/Standard"): "/Filter",
+      lock.lockWithoutStart("/U "): "all before /U",
+      values: "the name of the first entry left",
+      repeat('0', 20) & " " & lock.lockWithoutStart: "zeros",
+      "5 0 R" & lock.lockWithoutStart: "a reference left",
+      lock[lock.rfind(' ', last = lock.high - 3) .. ^1]: "all but the last value",
+      lock.lockWithoutStart[0 .. ^3]: "both ends",
+      "7 \x81) /P -4 " & lock.lockWithoutStart("/U ")[0 .. ^3]: "a string cut",
+    }:
+      let whole = @[l.titled(2, Title), (DictNum, rest)]
+      for pdf in [
+        closed(whole, "/Encrypt 9 0 R" & Id),
+        closed(@[(DictNum, rest)] & whole[0 .. 0], "/Encrypt 9 0 R" & Id),
+        closed(whole & @[(8, "9 0 R"), (7, "8 0 R")], "/Encrypt 7 0 R" & Id),
+      ]:
+        for password in ["user", "wrong", ""]:
+          try:
+            discard openPdf(pdf, password = password)
+            doAssert false, name & ": opened without " & about
+          except PdfSyntaxError as error:
+            doAssert Lost in error.msg, about & ": " & error.msg
+    # What is left of one in the trailer itself is now a part of the trailer.
+    for first in ["/Standard", "-"]:
+      raises(PdfSyntaxError, Lost):
+        openPdf(
+          closed([l.titled(2, Title)], Id & "/Encrypt " & lock.lockWithoutStart(first)),
+          password = "user",
+        )
+
+block strayValueIsNoLock:
+  # An unprotected file. Words of a lock in a string, a comment, an array, a stream or the
+  # next object tell of none.
+  proc checkUnlocked(pdf: string) =
+    var r = openPdf(pdf)
+    doAssert not r.isProtected, pdf
+    doAssert r.load(at(2)) == toPdf("two"), pdf
+    doAssert note(nkCryptAbsent, 5) in r.notes, $r.notes
+
+  const Next = "<</Filter/Standard/V 4/R 4>>"
+  for value in [
+    "5", "/Name", "/V", "/Standard", "(/Filter /Standard /V 4 >>)", "[ ]", "[/V 4]",
+    "[<</V 4>>]", "null", "5 %/V 4 >>",
+  ]:
+    let pdf = closed({2: "(two)", 5: value, 6: Next}, "/Encrypt 5 0 R")
+    pdf.checkUnlocked()
+    # Without its `endobj`, and with damage that hides where the next object starts.
+    pdf.replacedOnce(value & "\nendobj", value & "\nendxxx").checkUnlocked()
+    pdf
+      .replacedOnce(value & "\nendobj\n6 0 obj\n<<", value & "\n" & repeat(' ', 17))
+      .checkUnlocked()
+  # Behind its `endobj`, an object that no table lists.
+  closed({2: "(two)", 5: "5\nendobj\n6 0 obj\n" & stream("/V 4 >>")}, "/Encrypt 5 0 R")
+    .checkUnlocked()
+  closed({2: "(two)", 5: stream("/V 4 >>", "/V 4")}, "/Encrypt 5 0 R").checkUnlocked()
+  # The trailer of a table that is a stream has a /Length, and can have a /Filter.
+  var streamed = openPdf(withStreamTable([(2, "(two)")], [], "/Filter[]/Encrypt 5"))
+  doAssert streamed.load(at(2)) == toPdf("two")
+
+block clearMetadataAndOwnFilter:
+  # /EncryptMetadata false: that stream is clear, unless its own filter is one that /CF has.
+  # The usual method stands in for a filter that /CF lacks on any other stream, and on
+  # metadata in a file that encrypts it.
+  const Unknown = "/Filter/Crypt/DecodeParms<</Name/Other>>"
+  # The key does not depend on /CFM, so RC4 needs no sample of its own.
+  for (name, encrypt, cipher) in [
+    ("aes128clear", "aes128clear".encryptOf(("/AESV2", "/V2")), cmRc4),
+    ("aes128clear", "aes128clear".encryptOf, cmAesV2),
+    ("aes256clear", "aes256clear".encryptOf, cmAesV3),
+  ]:
+    let usual = lockOf(name)
+    let l = Lock(key: usual.key, cipher: cipher)
+    var r = openPdf(
+      closed(
+        {
+          4: stream(Metadata, "/Type/Metadata" & Unknown),
+          5: usual.stream(5, Hello, Unknown),
+          6: l.stream(
+            6, Metadata, "/Type/Metadata/Filter/Crypt/DecodeParms<</Name/StdCF>>"
+          ),
+          7: stream(Metadata, "/Type/Metadata/Filter/Crypt"),
+          8: stream(
+            Metadata, "/Type/Metadata/Filter/Crypt/DecodeParms<</Name/Identity>>"
+          ),
+          DictNum: encrypt,
+        },
+        "/Encrypt 9 0 R" & Id,
+      ),
+      password = "user",
+    )
+    for num in [4, 6, 7, 8]:
+      doAssert r.bytesOf(num) == Metadata, $num
+    doAssert r.notes.len == 0, $r.notes
+    doAssert r.load(at(5)).streamData == Hello
+    doAssert r.notes == @[note(nkCryptEntry, 5)], $r.notes
+  for name in ["aes128", "aes256"]:
+    var r = openPdf(
+      name.protected({4: lockOf(name).stream(4, Metadata, "/Type/Metadata" & Unknown)}),
+      password = "user",
+    )
+    doAssert r.load(at(4)).streamData == Metadata
+    doAssert r.notes == @[note(nkCryptEntry, 4)], $r.notes
+
 proc saysNoLock(pdf: string): bool =
   ## Whether the file itself says that it has no /Encrypt dictionary: its trailer names none
   ## or another object, or its table does not list the object as in use.
@@ -965,9 +1097,6 @@ const
 
 func passwordOf(name: string): string =
   if "empty" in name: "" else: "user"
-
-proc titled(l: Lock, num: int, title: string): Body =
-  (num, "<</Title" & l.text(num, title) & ">>")
 
 proc document(l: Lock): seq[Body] =
   ## A catalog, a title, and a text whose length stands behind it in another object.

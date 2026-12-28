@@ -16,9 +16,10 @@
 ## before a password is tried: `refusedMethods`; /StmF and /StrF
 ## missing: `clearHalves`; entries that are no strings, damage told from a wrong password, the
 ## notes on short ones: `passwordEntries`; the range, the note and the need of /P:
-## `permissionNumbers`; the note on /Perms: `perms`; /EncryptMetadata below /V 4, its kind, and
-## asking it: `metadata`; /Crypt in an array, its parameters by position, under /DP, too few or
-## of a wrong kind, cross-reference streams: `ownFilter`; /CF below /V 4: `filtersBelowVersion4`;
+## `permissionNumbers`; the note on /Perms: `perms`; /EncryptMetadata below /V 4, its kind,
+## asking it, and before an own filter that is not usable: `metadata`; /Crypt in an array, its
+## parameters by position, under /DP, too few or of a wrong kind, cross-reference streams:
+## `ownFilter`; /CF below /V 4: `filtersBelowVersion4`;
 ## /Identity before /CF, /EFF and its /V: `filtersOfTheirOwn`; both notes on data:
 ## `cutAndDamaged`; the empty password after the given one: `samplesOpen`.
 
@@ -305,6 +306,13 @@ block metadata:
     # The stream's own filter comes first.
     let own = dict"<</Type/Metadata/Filter/Crypt/DecodeParms<</Name/StdCF>>>>"
     doAssert c.decryptStream(PageId, own, sample(name).page).data == Page
+    # One that is not usable does not count.
+    for parms in ["<</Name/Other>>", "<</Name(StdCF)>>", "/StdCF"]:
+      let unusable = dict("<</Type/Metadata/Filter/Crypt/DecodeParms" & parms & ">>")
+      doAssert c.decryptStream(PageId, unusable, Metadata) == ClearData(data: Metadata),
+        parms
+    doAssert name.withCfm("").open.decryptStream(PageId, own, Metadata) ==
+      ClearData(data: Metadata)
   for name in ["aes128", "aes256r5"]:
     let c = changed(name).open
     doAssert c.encryptMetadata
