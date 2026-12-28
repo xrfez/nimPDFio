@@ -14,6 +14,8 @@
 ## `gcsafe` in draw/interpret.nim, `run`: `drawList`
 ## `gcsafe` in text/standin.nim, `ask`: `drawList`
 ## Making the ask depth global made `oneAskForAll` refuse the last thread's nested ask.
+## A zero wait made `oneAskForAll` report a missed deadline. Without recording it,
+## `oneAskEndsEarly` failed to see the timeout.
 ## `oneAskEndsEarly`: an ask worker that ends before entering must release the waiters.
 ## `gcsafe` in draw/spaces.nim, `build`: `readSpace`
 ## `gcsafe` in paint/calculator.nim, `parseProcedure`: `parseFunction`
@@ -558,8 +560,9 @@ BT /Shapes 20 Tf 10 60 Td (AB) Tj ET /Mark Do"""
   const AskingThreads = 8
 
   type AskGroup = object
+    timeout: Duration
     entered: Atomic[int]
-    finished: Atomic[bool]
+    finished, timedOut: Atomic[bool]
 
   proc asksFor(face: StandIn, file: string, group: ptr AskGroup): StandIns =
     result.ask = proc(wish: FontWish): Option[StandIn] =
@@ -576,15 +579,15 @@ BT /Shapes 20 Tf 10 60 Td (AB) Tj ET /Mark Do"""
         let drawing = r.drawList(r.page(r.readPages, 0), fonts = nested)
         doAssert drawing.list.pathCount == 2
       else:
-        let deadline = getMonoTime() + initDuration(seconds = 2)
+        let deadline = getMonoTime() + group.timeout
         while not group.finished.load() and getMonoTime() < deadline:
           sleep(1)
-        if getMonoTime() >= deadline:
-          group.finished.store(true)
+        if not group.finished.exchange(true):
+          group.timedOut.store(true)
       result = some(face)
 
   block oneAskForAll:
-    var group: AskGroup
+    var group = AskGroup(timeout: initDuration(seconds = 20))
     let
       file = pageFile(["BT /T5 20 Tf 10 60 Td (AB) Tj ET"])
       face = initStandIn(fontFile(triangleTables([(65, 3), (66, 5)])))
@@ -599,9 +602,11 @@ BT /Shapes 20 Tf 10 60 Td (AB) Tj ET /Mark Do"""
     for job in jobs:
       doAssert job.error == "", job.error
       doAssert job.list.pathCount == 2 and job.list == jobs[0].list
+    doAssert not group.timedOut.load(),
+      "deadline passed before all threads finished the nested ask"
 
   block oneAskEndsEarly:
-    var group: AskGroup
+    var group = AskGroup(timeout: initDuration(seconds = 2))
     let
       file = pageFile(["BT /T5 20 Tf 10 60 Td (AB) Tj ET"])
       face = initStandIn(fontFile(triangleTables([(65, 3), (66, 5)])))
@@ -614,6 +619,7 @@ BT /Shapes 20 Tf 10 60 Td (AB) Tj ET /Mark Do"""
       createThread(threads[i], drawWith, addr job)
     joinThreads(threads)
     doAssert jobs[0].error.len > 0, "the early worker error was hidden"
+    doAssert group.timedOut.load(), "the waiters did not record the deadline"
     for job in jobs[1 ..^ 1]:
       doAssert job.error == "", job.error
       doAssert job.list.pathCount == 2

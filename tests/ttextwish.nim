@@ -28,6 +28,7 @@
 ## folder: case-sensitive names missed Verdana; removing standard lookup missed ArialMT.
 ##   Looking up the standard name first picked the wrong face for Arial-Bold.
 ##   Rescanning would find Late.ttf after the lookup was built.
+##   Checking for pcFile missed a symbolic link.
 ##   Skipping Arial.TTF missed the same name with an upper-case extension.
 import std/[assertions, options, os, sequtils, strformat, strutils, tables, tempfiles]
 import nimPDFio/[limits, objects, reader]
@@ -553,8 +554,8 @@ proc asking(paths: Table[string, string]): StandIns =
 
 proc fontsIn(folder: string): StandIns =
   var paths: Table[string, string]
-  for kind, path in walkDir(folder):
-    if kind == pcFile and cmpIgnoreCase(path.splitFile.ext, ".ttf") == 0:
+  for _, path in walkDir(folder):
+    if cmpIgnoreCase(path.splitFile.ext, ".ttf") == 0:
       paths[path.splitFile.name.toLowerAscii] = path
   result = asking(paths)
 
@@ -578,7 +579,12 @@ block folder:
   writeFile(dir / "fonts" / "arial-bold.ttf", bold)
   writeFile(dir / "fonts" / "Broken.ttf", "no font")
   writeFile(dir / "Outside.ttf", file)
+  when not defined(windows):
+    createSymlink("verdana.ttf", dir / "fonts" / "Linked.ttf")
   let fonts = fontsIn(dir / "fonts")
+  when not defined(windows):
+    let linked = fonts.given([simple("Linked")])
+    doAssert linked == @["unnamed font"], "linked font: " & $linked
   let named = fonts.given([simple("Verdana")])
   doAssert named == @["unnamed font"], "case-insensitive name: " & $named
   let upperCaseExtension = fonts.given([simple("Arial")])

@@ -303,7 +303,7 @@ for item in page.items:
 ### Fonts that the file lacks
 
 For a PDF that names an unembedded font such as Arial, Times New Roman or Courier New,
-pass `liberationFonts()` from `nimPDFio/standins` (after 0.2.0) to `drawList`. It supplies
+pass `liberationFonts()` from `nimPDFio/standins` (since 0.3.0) to `drawList`. It supplies
 Liberation Sans, Serif and Mono in regular, bold, italic and bold italic. Here they serve Helvetica.
 
 ```nim
@@ -354,13 +354,13 @@ let styled = standIns(
 )
 ```
 
-The program makes a `fonts` folder in its current working directory, even if it is started from
-another folder. Put a font there and run the program again.
 Read the fonts once and pass them for every page. One `StandIns` may be shared by threads that
 each draw from a reader of their own.
 
 Set `ask` to look up fonts by name without regard to case. This program indexes `fonts`
-once. Put `arial.ttf` there to serve Arial and its aliases, including `ArialMT` and `Arial,Bold`.
+once. It makes a `fonts` folder in its current working directory, even if it is started from
+another folder. Put a font there and run the program again. For example, `arial.ttf` serves
+Arial and its aliases, including `ArialMT` and `Arial,Bold`.
 
 ```nim fragment
 import std/[options, os, strutils, tables]
@@ -383,8 +383,8 @@ proc asking(paths: Table[string, string]): StandIns =
 
 createDir("fonts")
 var paths: Table[string, string]
-for kind, path in walkDir("fonts"):
-  if kind == pcFile and cmpIgnoreCase(path.splitFile.ext, ".ttf") == 0:
+for _, path in walkDir("fonts"):
+  if cmpIgnoreCase(path.splitFile.ext, ".ttf") == 0:
     paths[path.splitFile.name.toLowerAscii] = path
 var c: Content
 c.text(10, 50, sfHelvetica, 20, "Map")
