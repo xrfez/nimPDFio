@@ -27,6 +27,9 @@ proc scanHeaders(src: openArray[byte]): JpegInfo =
   ## stream after an accepted frame still returns them: the peek is sound there,
   ## and it does not check a table that follows the frame.
   let res = peekJpeg(src, JpegOptions(output: joStored, maxSamples: high(int)))
+  # The decoder reads two components as stored, but nothing says which colours they are.
+  if res.info.components == 2 or res.status == jsComponents:
+    raise newException(PdfError, "JPEG: only 1, 3 or 4 components are supported")
   if res.mcusTotal == 0:
     raise newException(PdfError, "JPEG: " & describe(res.status))
   result = res.info
@@ -61,8 +64,8 @@ proc jpegInfo*(src: openArray[byte]): DctInfo =
   ##
   ## Raises `PdfError` when no frame was accepted: the bytes are not a JPEG stream,
   ## a marker or table before the frame is not valid, the data ends too soon, the
-  ## frame header is not valid, the frame is a kind that is not supported, or it is
-  ## larger than the decoder allows.
+  ## frame header is not valid, the frame is a kind that is not supported, such as one
+  ## of two components, or it is larger than the decoder allows.
   let info = scanHeaders(src)
   DctInfo(
     width: info.width,
@@ -87,9 +90,9 @@ proc checkData(info: JpegInfo, dataLen: int) =
         " bytes of data",
     )
 
-func rowsOfCut(res: JpegResult): int =
-  ## The rows of a cut picture down to the last row of MCUs that has a decoded one: a
-  ## cut leaves the first MCUs in reading order, in a progressive picture too.
+func rowsOfFirst(res: JpegResult): int =
+  ## The rows down to the last row of MCUs that has a good one, in a picture whose good
+  ## MCUs are the first in reading order.
   var hMax, vMax = 1
   for i in 0 ..< res.info.components:
     hMax = max(hMax, res.info.hSamp[i])
@@ -99,11 +102,12 @@ func rowsOfCut(res: JpegResult): int =
 
 proc rowsOfDamaged(src: openArray[byte], info: JpegInfo): int =
   ## The rows of a damaged picture down to the last row of MCUs that has a decoded one, 0
-  ## when none has. The good MCUs can lie anywhere, and only the alpha of `joRgba` tells
-  ## them from filled ones: 255 against 0.
+  ## when none has. For a picture whose good MCUs can lie anywhere: only the alpha of
+  ## `joRgba` tells the decoded ones from filled ones, 255 against 0. The guesses behind a
+  ## bad code of a sequential scan, up to the next restart marker, have 255 too.
   ##
   ## This costs a second decode of `src`, without the full transform: at an eighth of the
-  ## size a block is one pixel of 4 bytes, and an MCU is good or not as at full size. A
+  ## size a block is one pixel of 4 bytes, and an MCU is filled or not as at full size. A
   ## progressive stream takes its memory for coefficients again.
   let opts = JpegOptions(
     output: joRgba,
@@ -113,7 +117,7 @@ proc rowsOfDamaged(src: openArray[byte], info: JpegInfo): int =
   )
   var pixels = newSeq[byte](outputSize(info, opts))
   discard decodeJpeg(src, pixels, opts)
-  var last = pixels.high # the alpha of the last good pixel, below 0 without one
+  var last = pixels.high # the alpha of the last decoded pixel, below 0 without one
   while last >= 0 and pixels[last] != 255:
     dec last, 4
   let rowBytes = 4 * outputWidth(info, jscEighth)
@@ -126,10 +130,16 @@ proc jpegDecode*(
   ## components. A stream that is cut or damaged gives the picture as far as it
   ## goes, with zero samples where nothing was decoded; see `RawImage.status`.
   ## A file cut before anything was decoded is `dsCut` with no decoded rows.
-  ## Decoding goes on after damage at the next restart marker, so in a `dsDamaged`
-  ## picture zero samples can also lie above `decodedRows`, which ends with the last
-  ## rows that were decoded. Without restart markers the rest of the scan is lost.
-  ## Finding those rows decodes a damaged stream a second time, at an eighth of the size.
+  ##
+  ## In a sequential picture what follows a bad code, up to the next restart marker or
+  ## the end of the scan, is a guess: samples that look like any others, often in wrong
+  ## colours or out of place. Without restart markers the rest of the scan is lost, and
+  ## `decodedRows` ends with the last rows that have sound data: below it stand guesses
+  ## or zero samples. With them decoding goes on at the next one, so in a `dsDamaged`
+  ## picture guesses and zero samples can also lie above `decodedRows`, which then ends
+  ## with the last rows that were decoded and can count rows of guesses.
+  ## Finding those rows decodes a damaged stream a second time, at an eighth of the
+  ## size, if it is progressive or has restart markers.
   ##
   ## A stream without Huffman tables, as webcams write it, is read with the standard
   ## ones, unless it is progressive.
@@ -150,8 +160,8 @@ proc jpegDecode*(
   ##
   ## Raises `PdfLimitError` when the picture has more than `maxPixels` pixels (before
   ## its memory is taken). Raises `PdfError` when no scan was started, so nothing can
-  ## be decoded, and when the header declares more than 512 pixels for each byte of
-  ## `src`, also before memory is taken.
+  ## be decoded, when the picture has two components, and when the header declares more
+  ## than 512 pixels for each byte of `src`, also before memory is taken.
   let head = scanHeaders(src)
   checkSize(head, maxPixels)
   checkData(head, src.len)
@@ -186,6 +196,11 @@ proc jpegDecode*(
     of dsWhole:
       head.height
     of dsCut:
-      rowsOfCut(res)
+      rowsOfFirst(res) # in a progressive picture too
     of dsDamaged:
-      rowsOfDamaged(src, head)
+      if res.info.progressive or res.info.restartInterval > 0:
+        rowsOfDamaged(src, head)
+      else:
+        # Nothing is good again behind the damage, and the alpha would count the guesses.
+        # The interval is that of the first scan: one set only for a later scan is not seen.
+        rowsOfFirst(res)

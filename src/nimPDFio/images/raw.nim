@@ -14,8 +14,9 @@ type RawImage* = object
     ## whole byte; always `height` rows, whatever `status` says
   status*: DecodeStatus
   decodedRows*: int
-    ## rows from the top that hold picture data; nothing was decoded from this
-    ## row on. `height` when every row has some, which a picture that is not
-    ## `dsWhole` can also have (a progressive one is then only coarser). Rows
-    ## above it can hold zero samples that were not decoded in a `dsDamaged` JPEG
-    ## picture, whose decoding goes on below the damage where it can.
+    ## rows from the top that hold picture data; what stands from this row on is not
+    ## to be shown: zero samples, or guesses in a `dsDamaged` JPEG picture. `height`
+    ## when every row has some, which a picture that is not `dsWhole` can also have (a
+    ## progressive one is then only coarser). Rows above it can hold zero samples or
+    ## guesses in a `dsDamaged` JPEG picture, whose decoding goes on below the damage
+    ## where it can.

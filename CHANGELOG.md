@@ -7,7 +7,8 @@
 - nim-bearssl is no longer installed by default. A program that imports
   `nimPDFio/crypto/pubkey` or `nimPDFio/crypto/chain` adds
   `requires "https://github.com/status-im/nim-bearssl >= 0.3.1"`.
-- Update any pin on nimDeflate to `>= 0.7.0 & < 0.8.0`.
+- Update any pin on nimDeflate to `>= 0.7.0 & < 0.8.0`, and any on nimJPEGio to
+  `>= 0.6.0 & < 0.7.0`.
 - If you draw from `drawList` yourself, handle `dkGroupBegin` and `dkGroupEnd`, which
   `drawList` of 0.2.0 never gave. What stands between them is painted as one thing and
   laid down with `alpha`, `blend` and `clip` of the `dkGroupBegin`. A program that passes

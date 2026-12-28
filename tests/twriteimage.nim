@@ -13,7 +13,8 @@
 ## handle draw another picture (unknownHandle). A packed string that grows failed
 ## peakIsTwoPictures, and a document that keeps the JPEG bytes failed picturesLeave.
 ## Reserving only one stored block per 65,535 bytes with nimDeflate 0.7.0 also
-## failed peakIsTwoPictures: the packed string grew on a noisy picture.
+## failed peakIsTwoPictures: the packed string grew on a noisy picture. Without the refusal
+## of two components in images/dct.nim wrongData fails: `addJpeg` takes the file.
 
 import std/[assertions, os, strutils]
 import checksums/md5
@@ -215,10 +216,17 @@ block wrongData:
   noRows[frame + 6] = '\0'
   var doc = initPdfDocument()
   discard doc.take()
-  for bytes in ["", "not a picture", jpeg[0 ..< 30], noRows]:
+  var twoComponents = noRows
+  twoComponents[frame + 6] = '\x30'
+  twoComponents[frame + 3] = '\x0E' # the length of a frame header of two
+  twoComponents[frame + 9] = '\x02'
+  twoComponents.insert("\x02\x11\x00", frame + 13)
+  for bytes in ["", "not a picture", jpeg[0 ..< 30], noRows, twoComponents]:
     let message = refusal:
       discard doc.addJpeg(bytes)
     doAssert message.startsWith("PDF image from JPEG bytes: JPEG: "), message
+    if bytes == twoComponents:
+      doAssert message.endsWith("only 1, 3 or 4 components are supported"), message
   for (width, height, channels, pixels, alpha, expected) in [
     (0, 2, 1, 0, 0, "PDF image has no pixels: 0 x 2"),
     (2, 0, 1, 0, 0, "PDF image has no pixels: 2 x 0"),

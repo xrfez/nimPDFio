@@ -24,6 +24,12 @@
 ## ("samples differ"). With a decoder that ends a scan at damage "the rows
 ## below the damage differ"; with one that has no standard Huffman tables "a
 ## table used by the image was never defined".
+## The rows of a damaged picture without restart markers counted by the alpha: "grey_64x48_q75
+## with a bad code: decodedRows 48, not 24". Those of one with restart markers counted by the
+## good MCUs: "decodedRows 40" (the damaged case). Those of a progressive one counted so:
+## "decodedRows 40" (restart_markers_from_the_second_scan_on). Without the refusal of two
+## components "2 components were accepted", and without that of any other number the message
+## "JPEG: only 1 to 4 components are supported".
 ##
 ## JPEG pictures as PDF image samples (`nimPDFio/images/dct`): every stream of
 ## tests/data/jpeg against its stored samples, /ColorTransform against the Adobe
@@ -177,6 +183,27 @@ proc broken(data: seq[byte], part: float): seq[byte] =
   let at = first + int(float(stop - first) * part)
   result[at] = 0xFF
   result[at + 1] = 0xD0
+
+proc miscoded(data: seq[byte], part: float): seq[byte] =
+  ## The stream with 32 bits of ones at `part` of the way through its scan data, each 0xFF
+  ## stuffed. No Huffman table has a code of ones alone, and there is no marker in it.
+  result = data
+  let first = data.markerAt(0xDA) + 2
+  var at = first + int(float(data.len - first) * part)
+  while data[at - 1] == 0xFF:
+    inc at
+  for i in 0 ..< 4:
+    result[at + 2 * i] = 0xFF
+    result[at + 2 * i + 1] = 0
+
+proc firstScan(data: seq[byte], component: byte): seq[byte] =
+  ## The first scan of a grey stream with its Huffman tables, and with the restart interval
+  ## behind them, as the scan of another component.
+  let
+    tables = data.markerAt(0xC4)
+    scan = data.markerAt(0xDA, tables)
+  result = data[tables ..< data.markerAt(0xC4, scan)]
+  result[scan - tables + 5] = component
 
 proc rowsByAlpha(data: seq[byte], width, height: int): int =
   ## The rows down to the last good pixel: the decoder leaves alpha 0 where it decoded
@@ -507,6 +534,41 @@ block damage_without_restart_markers_ends_the_rows:
       doAssert painted.pixels[paintedStop ..^ 1].allIt(it == 255),
         what & ": the rows below are painted"
 
+block a_bad_code_without_restart_markers_ends_the_rows:
+  for (name, part, rows) in [
+    ("grey_64x48_q75", 0.5, 24),
+    ("ycc420_64x48_q75", 0.5, 32),
+    ("cmyk_32x24_q90", 0.5, 16),
+    ("enc_420_nonint_35x19", 0.3, 16), # one scan for each component
+  ]:
+    let
+      data = fixture(name).miscoded(part)
+      image = decode(data)
+      what = name & " with a bad code"
+    doAssert image.status == dsDamaged, what & ": " & $image.status
+    doAssert image.decodedRows == rows,
+      what & ": decodedRows " & $image.decodedRows & ", not " & $rows
+    # guesses stand below, which the alpha does not tell from good pixels
+    doAssert rowsByAlpha(data, image.width, image.height) > rows, what
+
+block restart_markers_from_the_second_scan_on:
+  # A progressive picture whose first scan has no restart interval, so the headers name none.
+  # The second scan loses 12 blocks in the middle, and the last row is good.
+  let
+    grey = fixture("progressive_grey_64x48")
+    restarts = fixture("progressive_grey_64x48_rst3")
+    frame = grey.markerAt(0xC2)
+  var data = grey[0 ..< frame]
+  data.add bytes("\xFF\xC2\x00\x11\x08\x00\x30\x00\x40\x03")
+  data.add bytes("\x01\x11\x00\x02\x11\x00\x03\x11\x00")
+  data.add grey.firstScan(1)
+  data.add restarts.withoutIntervals(4 .. 7).firstScan(2)
+  data.add restarts.firstScan(3)
+  data.add bytes("\xFF\xD9")
+  let image = decode(data)
+  doAssert image.status == dsDamaged, $image.status
+  doAssert image.decodedRows == 48, "decodedRows " & $image.decodedRows
+
 block damage_in_two_places:
   # Intervals 1 and 2 of two MCUs are lost, and all from 4 on: only 4 MCUs are good, and the
   # last of them ends the second of three rows of MCUs.
@@ -586,6 +648,32 @@ block nothing_to_show:
   doAssert jpegInfo(data[0 ..< p]).width == 64
   doAssertRaises PdfError:
     discard decode(data[0 ..< p])
+
+block two_or_five_components:
+  # 8 x 8 pixels, a block of each component, with tables of one code each
+  let
+    tables =
+      "\xFF\xDB\x00\x43\x00" & repeat('\x01', 64) & "\xFF\xC4\x00\x14\x00\x01" &
+      repeat('\0', 16) & "\xFF\xC4\x00\x14\x10\x01" & repeat('\0', 16)
+    data = bytes(
+      "\xFF\xD8" & tables &
+        "\xFF\xC0\x00\x0E\x08\x00\x08\x00\x08\x02\x01\x11\x00\x02\x11\x00" &
+        "\xFF\xDA\x00\x0A\x02\x01\x00\x02\x00\x00\x3F\x00\x0F\xFF\xD9"
+    )
+  for count in [2'u8, 5]: # what the decoder says of five names two as supported
+    var counted = data
+    counted[data.markerAt(0xC0) + 9] = count
+    for read in [
+      proc() =
+        discard jpegInfo(counted),
+      proc() =
+        discard decode(counted),
+    ]:
+      try:
+        read()
+        doAssert false, $count & " components were accepted"
+      except PdfError as e:
+        doAssert e.msg == "JPEG: only 1, 3 or 4 components are supported", e.msg
 
 block arithmetic_coding:
   var data = fixture("grey_64x48_q75")
