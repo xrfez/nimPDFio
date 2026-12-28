@@ -22,8 +22,13 @@ The API may still change.
 requires "https://github.com/xrfez/nimPDFio#v0.2.0"
 ```
 
-Nimble brings nimDeflate, nimJPEGio, checksums, nimcrypto and BearSSL, whose C sources are
-bundled.
+Starting with version 0.3.0, Nimble and Atlas install nimDeflate, nimJPEGio, checksums and
+nimcrypto by default. Request the `signatures` feature to use the optional signature
+verification module. It installs nim-bearssl and its bundled BearSSL C sources.
+
+```text
+requires "https://github.com/xrfez/nimPDFio >= 0.3.0 [signatures]"
+```
 
 ## Write and reopen a PDF
 
