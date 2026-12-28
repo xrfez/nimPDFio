@@ -248,7 +248,8 @@ block glyphByName:
   programs(["A", "B"], {65: "B", 66: "A"}).finds("/A/B", [1, 2])
 
 block glyphByOwnEncoding:
-  # MuPDF draws the glyph that the program has at the code, Poppler .notdef.
+  # /.notdef, and a name that is not there, are glyph 0. codeGlyphs does not stop: MuPDF
+  # draws the glyph the program's own encoding has for the code, Poppler .notdef.
   let own = programs(["A", "B", "odd"], {65: "B", 66: "A", 67: "odd", 1: "B"})
   own.finds("/nosuch/eacute/.notdef", [2, 1, 3])
   for program in own:

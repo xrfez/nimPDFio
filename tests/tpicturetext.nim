@@ -29,12 +29,21 @@
 ## outlinesMissing: a pattern, a pen that the list lacks or an invalid pen not looked for,
 ##   the letters counted of a run that paints nothing
 ## outlineWork: letters outlined that the pen cannot bring into the tile
-import std/[assertions, math, random, strutils]
+## embeddedPrograms: a Type 1 or bare CFF letter left without an outline, counted as
+##   missing, or painted apart from MuPDF
+## damagedProgram: a damaged program that does not take the stand-in
+## compositeProgram: a Type 0 font with a CFF program drawn as if its glyphs were known
+import std/[assertions, math, os, osproc, random, strutils]
 import nimPDFio/[geometry, limits, objects, reader]
 import nimPDFio/doc/pages
 import nimPDFio/draw/[build, interpret, list]
 import nimPDFio/picture/[blending, clipmask, coverage, letters, picture]
-import ./fuzz/[fdocpages, fdrawpage, ffontsfnt]
+import nimPDFio/text/standin
+import
+  ./fuzz/[
+    fdocpages, fdrawpage, ffontcff, ffontcharstring, ffontcharstring1, ffontsfnt,
+    ffonttype1,
+  ]
 
 const
   Size = 150
@@ -946,3 +955,190 @@ block farCurves:
   doAssert c.looks < 2 * Curves, "a curve of a letter beside the tile costs one look"
   doAssert rgba.ink > 0 and rgba[3] == 255 and rgba[^1] == 255,
     "the tile lies in the letter"
+
+# Embedded Type 1 and bare CFF
+
+const
+  PageSide = 100
+  LetterPath = "10 0 rmoveto 300 hlineto 500 vlineto -300 hlineto closepath"
+  ShownAt = "BT /F 40 Tf 20 30 Td "
+
+func programStream(data, entries: string): string =
+  "<<" & entries & "/Length " & $data.len & ">>stream\n" & data & "\nendstream"
+
+func type1Program(): string =
+  var parts = programFont(
+    {
+      ".notdef": charstring1("0 250 hsbw endchar"),
+      "A": charstring1("0 600 hsbw " & LetterPath & " endchar"),
+      "B": charstring1("0 600 hsbw 100 0 rmoveto 200 hlineto 400 vlineto endchar"),
+    }
+  )
+  parts.encoding = "/Encoding StandardEncoding def\n"
+  programStream(type1Font(parts), "")
+
+func cffProgram(): string =
+  var cff = namedFont()
+  cff.top.add real("0.001") & number(0) & number(0) & real("0.001") & number(0) &
+    number(0) & OpFontMatrix
+  cff.charstrings = @[
+    charstring("endchar"),
+    charstring("10 0 rmoveto 300 0 rlineto 0 500 rlineto -300 0 rlineto endchar"),
+    charstring("100 0 rmoveto 200 0 rlineto 0 400 rlineto endchar"),
+  ]
+  cff.charset = "\0" & ffontcff.be16(34, 35)
+  cff.encoding = "\0\2AB"
+  programStream(cffFont(cff), "/Subtype/Type1C")
+
+const FontBody =
+  "/BaseFont/My/Encoding/WinAnsiEncoding/FirstChar 65/LastChar 66/Widths[600 600]" &
+  "/FontDescriptor<</Flags 32"
+
+func fontDict(fileKey: string): string =
+  "<</Subtype/Type1" & FontBody & fileKey & " 8 0 R>>>>"
+
+proc openDrawing(program, font, content: string, fonts = StandIns()): PageDrawing =
+  var r =
+    openPdf(pageFile([content], "<</Font<</F 9 0 R>>>>", [program, font]), PdfLimits())
+  result = r.drawList(r.page(r.readPages, 0), fonts = fonts)
+
+type InkBox = tuple[ink: float64, box: array[4, int]]
+
+func covered(rgba: openArray[byte], width: int): InkBox =
+  ## The ink and the box of pixels that are not white, in the picture's own order.
+  var x0, y0 = high(int)
+  var x1, y1 = -1
+  for i in countup(3, rgba.high, 4):
+    if rgba[i] > 0:
+      let pixel = i div 4
+      let x = pixel mod width
+      let y = pixel div width
+      result.ink += rgba[i].float64 / 255
+      x0 = min(x0, x)
+      y0 = min(y0, y)
+      x1 = max(x1, x)
+      y1 = max(y1, y)
+  doAssert x1 >= 0, "no ink"
+  result.box = [x0, y0, x1, y1]
+
+proc mutoolInk(pdf: string): InkBox =
+  ## What MuPDF paints of the page, at one pixel a point.
+  let
+    pdfPath = getTempDir() / "nimPDFio-t5-3.pdf"
+    ppmPath = getTempDir() / "nimPDFio-t5-3.ppm"
+    tool = findExe("mutool")
+  doAssert tool.len > 0, "mutool is absent"
+  writeFile(pdfPath, pdf)
+  let ran = execCmdEx(
+    quoteShellCommand([tool, "draw", "-q", "-r", "72", "-o", ppmPath, pdfPath])
+  )
+  doAssert ran.exitCode == 0, ran.output
+  let data = readFile(ppmPath)
+  removeFile(pdfPath)
+  removeFile(ppmPath)
+  let mark = data.find("\n255\n")
+  doAssert data.startsWith("P6\n") and mark > 0, "mutool wrote no picture"
+  let size = data[3 ..< mark].splitWhitespace
+  doAssert size[0] == $PageSide and size[1] == $PageSide, data[0 ..< mark]
+  let raw = data[mark + 5 .. ^1]
+  var x0, y0 = high(int)
+  var x1, y1 = -1
+  for pixel in 0 ..< PageSide * PageSide:
+    let dark = 255 - raw[pixel * 3].int
+    if dark > 0:
+      let x = pixel mod PageSide
+      let y = pixel div PageSide
+      result.ink += dark.float64 / 255
+      x0 = min(x0, x)
+      y0 = min(y0, y)
+      x1 = max(x1, x)
+      y1 = max(y1, y)
+  doAssert x1 >= 0, "mutool painted nothing"
+  result.box = [x0, y0, x1, y1]
+
+proc held(program, font, content: string, places: openArray[float32]) =
+  ## The page's letters are in the list and in the picture, where MuPDF paints them.
+  let
+    pdf = pageFile([content], "<</Font<</F 9 0 R>>>>", [program, font])
+    drawing = openDrawing(program, font, content)
+  doAssert drawing.notes.len == 0, $drawing.notes
+  doAssert drawing.list.items.len == 1 and drawing.list.items[0].kind == dkGlyphs
+  let run = drawing.list.runs[drawing.list.items[0].data]
+  doAssert run.count == places.len
+  for i, x in places:
+    let glyph = drawing.list.glyphs[run.first + i]
+    doAssert glyph.x == x and glyph.y == 30, $glyph.x & " " & $glyph.y
+    let info = drawing.list.glyphInfo[glyph.info]
+    doAssert info.outline >= 0 and not info.standIn
+    doAssert drawing.list.points(PathId(info.outline)).len > 0
+  let
+    view = PictureView(
+      toPixels: [1.0, 0, 0, -1.0, 0, PageSide.float], width: PageSide, height: PageSide
+    )
+    pic = picture(drawing.list, drawing.list.shown([]), view, PageSide * PageSide)
+  doAssert pic.skipped[dkGlyphs] == 0
+  let ours = covered(pic.rgba, PageSide)
+  let theirs = mutoolInk(pdf)
+  # Other pictures here allow a pixel of one, and ink within 1 of a path.
+  doAssert abs(ours.ink - theirs.ink) < 1, $ours.ink & " " & $theirs.ink
+  for i in 0 .. 3:
+    doAssert abs(ours.box[i] - theirs.box[i]) <= 1, $ours.box & " " & $theirs.box
+
+block embeddedPrograms:
+  # A simple embedded Type 1 font, and a bare CFF font, are drawn. A code without a
+  # shape would be counted in dfText and skipped[dkGlyphs], and the picture would be blank.
+  let
+    type1 = type1Program()
+    cff = cffProgram()
+  held(type1, fontDict("/FontFile"), ShownAt & "(AB) Tj ET", [20'f32, 44])
+  held(type1, fontDict("/FontFile"), ShownAt & "1 Tr 2 w (A) Tj ET", [20'f32])
+  held(cff, fontDict("/FontFile3"), ShownAt & "(AB) Tj ET", [20'f32, 44])
+  held(cff, fontDict("/FontFile3"), ShownAt & "1 Tr 2 w (A) Tj ET", [20'f32])
+
+block damagedProgram:
+  # A program that cannot be read still takes the font handed over.
+  let handy = initStandIn(
+    fontFile(
+      @[
+        (tag: "name", bytes: nameTable([(3, 1, 0x409, 6, "\0H\0a\0n\0d\0y")])),
+        (tag: "cmap", bytes: charTable({0x41: 1})),
+      ] &
+        glyphFontTables(
+          [
+            simpleGlyph(@[(0, 0, true), (100, 0, true), (0, 100, true)]),
+            simpleGlyph(@[(0, 0, true), (400, 0, true), (0, 400, true)]),
+          ]
+        )
+    )
+  )
+  let drawing = openDrawing(
+    programStream("not a font", ""),
+    fontDict("/FontFile"),
+    ShownAt & "(A) Tj ET",
+    standIns(handy),
+  )
+  doAssert drawing.notes.len == 1 and $drawing.notes[0].feature == "stand-in fonts"
+  doAssert drawing.list.fonts[0].standIn == "Handy"
+  doAssert drawing.list.glyphInfo[0].standIn and drawing.list.glyphInfo[0].outline >= 0
+  let
+    view = PictureView(
+      toPixels: [1.0, 0, 0, -1.0, 0, PageSide.float], width: PageSide, height: PageSide
+    )
+    pic = picture(drawing.list, drawing.list.shown([]), view, PageSide * PageSide)
+  doAssert pic.skipped[dkGlyphs] == 0 and pic.rgba.ink > 0
+
+block compositeProgram:
+  # A Type 0 font with a CFF program stays without glyphs. That is the next task.
+  let font =
+    "<</Subtype/Type0/BaseFont/Two/Encoding/Identity-H/DescendantFonts[<<" &
+    "/Subtype/CIDFontType0/DW 600/FontDescriptor<</Flags 4/FontFile3 8 0 R>>>>]>>"
+  let drawing = openDrawing(cffProgram(), font, "BT /F 40 Tf 20 30 Td <0041> Tj ET")
+  doAssert drawing.list.glyphInfo[0].outline == -1
+  doAssert $drawing.list.glyphInfo[0].facts.glyph.status == "gsUnsupported"
+  doAssert drawing.notes.len == 1 and $drawing.notes[0].feature == "text"
+  let
+    view = PictureView(
+      toPixels: [1.0, 0, 0, -1.0, 0, PageSide.float], width: PageSide, height: PageSide
+    )
+    pic = picture(drawing.list, drawing.list.shown([]), view, PageSide * PageSide)
+  doAssert pic.skipped[dkGlyphs] == 1 and pic.rgba.ink == 0

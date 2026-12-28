@@ -214,6 +214,10 @@ func codeGlyphs*(program: FontProgram, names: CodeNames, zapf: bool): array[byte
   ## Finds the glyph of every code in a Type 1 or CFF program, 0 where it has none: by the
   ## code's name, else by what the name means, else by the program's own encoding. Of several
   ## glyphs the first counts. `zapf` tells that the names are those of ZapfDingbats.
+  ##
+  ## `.notdef`, and a name the program does not have, are glyph 0. That is not a find, so
+  ## the search goes on to the program's own encoding, as MuPDF draws it. Stopping at 0
+  ## would show the sign for a missing letter instead.
   var byName, byMeaning = initTable[string, int]()
   for glyph in 0 ..< program.glyphCount:
     let name = program.programName(glyph)
@@ -222,6 +226,7 @@ func codeGlyphs*(program: FontProgram, names: CodeNames, zapf: bool): array[byte
     discard byMeaning.hasKeyOrPut(meaning(name, zapf), glyph)
   byName.del "" # what a glyph without a name was put under
   for code, name in names:
+    # 0 is .notdef or a missing name. MuPDF then uses the program's own encoding.
     var glyph = byName.getOrDefault(name)
     if glyph == 0:
       glyph = byMeaning.getOrDefault(meaning(name, zapf))
