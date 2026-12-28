@@ -1,6 +1,6 @@
 ## Reads the images that a view of a page shows, and holds them for the pictures of it.
 import std/[math, options, tables]
-import ../[geometry, reader]
+import ../[geometry, limits, reader]
 import ../draw/[list, readimage]
 from ../objects import PdfError
 from ./curves import Vec, linear
@@ -150,13 +150,13 @@ proc read(
       loaded.refusal = error.msg
   images.sources[index.int] = move(loaded)
 
-func needed(
-    list: DrawList, shown: openArray[bool], view: PictureView
+proc needed(
+    list: DrawList, shown: openArray[bool], view: PictureView, stop: PdfStop
 ): OrderedTable[int32, PictureSides] =
   ## The sources that a view shows, in the order of the page, and the longest sides that any
   ## of its places gives each.
   result = initOrderedTable[int32, PictureSides]()
-  for item in list.pick(shown, view.pageUnder(list, shown)):
+  for item in list.pick(shown, view.pageUnder(list, shown), stop):
     if item.kind == dkImage and list.hasColours(item):
       let
         place = list.images[item.data]
@@ -172,6 +172,7 @@ proc load*(
     list: DrawList,
     shown: openArray[bool],
     view: PictureView,
+    stop: PdfStop = nil,
 ) =
   ## Sizes the images of a page for a view. Call it before `picture`, with the reader that
   ## the list came from, and give it the whole window, not a tile of it. Use one `PageImages`
@@ -197,7 +198,12 @@ proc load*(
   ##
   ## A view without pixels reads nothing. Raises `ValueError` for a transform without an
   ## inverse, and when rule values are missing.
+  ## Asks `stop` on this thread. When it returns true, raises `PdfStoppedError`.
+  ## One image runs to completion. Images already loaded can be used or loaded again.
+  stop.checkStop()
   images.forgetStrangers(list)
   if view.width > 0 and view.height > 0:
-    for index, sides in list.needed(shown, view):
+    for index, sides in list.needed(shown, view, stop):
+      stop.checkStop()
       images.read(r, list, index, sides)
+    stop.checkStop()

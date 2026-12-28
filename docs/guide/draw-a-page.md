@@ -163,6 +163,9 @@ var images: PageImages
 images.load(r, page, shown, view)
 let drawn = page.picture(images, shown, view, maxPixels = 1_000_000)
 echo drawn.rgba.len, " bytes, ", drawn.skipped[dkImage], " images missing"
+let obsolete = proc(): bool {.gcsafe, raises: [].} = true
+try: discard page.picture(images, shown, view, 1_000_000, stop = obsolete)
+except PdfStoppedError: discard
 for i in 0 ..< page.sources.len:
   if images.refusal(i) != "":
     echo "left out: ", images.refusal(i)
@@ -170,6 +173,8 @@ for i in 0 ..< page.sources.len:
     for fault in images[i].faults:
       echo "not exact: ", fault
 ```
+
+Pass `stop` to drop a tile. One stream, font, image or pixel sweep runs to completion.
 
 - `load` halves an image until 2 to 4 of its cells lie under a pixel. Call it again for
   another view, with the whole window: it reads what is new or has to be finer. What is
@@ -558,7 +563,8 @@ for states in [known.states, @[true, false], @[false, true]]:
 ## What it takes
 
 `drawList` unpacks all of the page's own content first, and each form when it is first
-drawn. A page that passes one of these fields of `PdfLimits` raises `PdfLimitError`:
+drawn. Pass `stop` to end it with `PdfStoppedError` and draw again with the same reader.
+A page that passes one of these fields of `PdfLimits` raises `PdfLimitError`:
 `maxContentBytes`, `maxForms`, `maxFormDepth`, `maxStateDepth`, `maxPoolLen`,
 `maxDecodedStreamBytes`, `maxStringBytes`, `maxResourceValues`, `maxColourBytes` or
 `maxLayerDepth`. [Its fields](../api.md#pdflimits) say what each bounds, and

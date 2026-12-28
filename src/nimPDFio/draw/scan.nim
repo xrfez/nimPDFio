@@ -394,19 +394,26 @@ func readName*(s: ContentScanner, fromEnd: int, name: var string): bool =
       name.add c
       inc i
 
-func readNumbers*(s: ContentScanner, fromEnd: int, numbers: var seq[float32]): bool =
+proc readNumbers*(
+    s: ContentScanner, fromEnd: int, numbers: var seq[float32], stop: PdfStop = nil
+): bool =
   ## Replaces `numbers` by the elements of an array operand, counted back from the
   ## operator. Returns false when it is no array of numbers. Reuses the memory of `numbers`.
+  ## Asks `stop` every 256 numbers.
   let found = s.operand(fromEnd)
   result = found.kind == okArray
   numbers.setLen(0)
   if result:
-    var i = found.place.a + 1
+    var
+      i = found.place.a + 1
+      n = 0
     s.data.skipBlanks(i)
     while result and i < found.place.b:
+      stop.checkStop(n)
       var number = 0.0
       result = s.data.at(i) in NumberParts and s.data.readNumber(i, number)
       numbers.add float32(number)
+      inc n
       s.data.skipBlanks(i)
 
 func readNumber*(s: ContentScanner, fromEnd: int, number: var float64): bool =

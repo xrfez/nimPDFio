@@ -1,7 +1,7 @@
 ## Fills and outlines the letters of a drawing list's glyph runs, each by itself at its
 ## exact place.
 import std/options
-import ../geometry, ../draw/list
+import ../[geometry, limits], ../draw/list
 import ./[blending, clipmask, coverage, stroke]
 
 type
@@ -120,7 +120,7 @@ proc paint*(
   if ipStroke in ink:
     let style = list.styles[item.style]
     try:
-      s.stroker.begin(list, style, s.toPixels, c.pixels.width, c.pixels.height)
+      s.stroker.begin(list, style, s.toPixels, c.pixels.width, c.pixels.height, c.stop)
       outset = strokeOutset(style)
     except ValueError:
       ink = ink - {ipStroke} + {ipMissing}
@@ -130,6 +130,7 @@ proc paint*(
     s.bounds.setLen(list.glyphInfo.len)
     s.looked += run.count.int
     for i in run.first ..< run.first + run.count:
+      c.stop.checkStop(i)
       let
         glyph = list.glyphs[i]
         outline = list.glyphInfo[glyph.info].outline

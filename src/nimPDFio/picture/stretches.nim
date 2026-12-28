@@ -2,6 +2,7 @@
 ## as the frame of an item and a clip at an angle see it. One look at its control points
 ## answers for all its steps, and the coverage stays that of the curve laid step by step.
 ## Also how far such a clip can move the ink of a dash, for whoever leaves dashes out.
+import ../limits
 import ./curves
 
 type
@@ -187,30 +188,37 @@ func kept*(s: Shift, a, b: Vec, reach: float64): tuple[first, last: float64] =
     elif lo > 0 or hi < 0:
       result.last = -1
 
-func extent(points: openArray[Vec], normal: Vec): tuple[lo, hi: float64] {.inline.} =
+proc extent(
+    points: openArray[Vec], normal: Vec, stop: PdfStop
+): tuple[lo, hi: float64] {.inline.} =
   result.lo = points[0].dot(normal)
   result.hi = result.lo
   for k in 1 ..< points.len:
+    stop.checkStop(k)
     let at = points[k].dot(normal)
     if at < result.lo:
       result.lo = at
     elif at > result.hi:
       result.hi = at
 
-func loses*(s: Shift, points: openArray[Vec], reach: float64): bool =
+proc loses*(
+    s: Shift, points: openArray[Vec], reach: float64, stop: PdfStop = nil
+): bool =
   ## Whether all ink within `reach` pixels of `points` and the lines between them is
-  ## beyond one side, as `kept` has it for one line.
+  ## beyond one side, as `kept` has it for one line. Checks `stop` during the scan.
   result = false
   for i, side in s.sides:
-    let (lo, hi) = points.extent(side.normal)
+    let (lo, hi) = points.extent(side.normal, stop)
     result = result or hi + reach < side.least or lo - reach > s.most[i]
 
-func moved*(s: Shift, points: openArray[Vec], reach: float64): Vec =
+proc moved*(
+    s: Shift, points: openArray[Vec], reach: float64, stop: PdfStop = nil
+): Vec =
   ## The most pixels on each axis by which the clip moves ink that lies within `reach`
-  ## pixels of `points` and the lines between them.
+  ## pixels of `points` and the lines between them. Checks `stop` during the scan.
   var outside {.noinit.}: array[2, float64]
   for i, side in s.sides:
-    let (lo, hi) = points.extent(side.normal)
+    let (lo, hi) = points.extent(side.normal, stop)
     outside[i] = max(side.least - lo, hi - s.most[i]) + reach
   if outside[0] > 0 or outside[1] > 0:
     result = s.farthest(outside[0], outside[1])
