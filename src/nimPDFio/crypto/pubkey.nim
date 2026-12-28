@@ -8,6 +8,8 @@
 ##
 ## `import nimPDFio` leaves this module out. A program that imports it also compiles the RSA,
 ## elliptic curve and hash parts of BearSSL, which are C.
+## Require nim-bearssl with `requires "https://github.com/status-im/nim-bearssl >= 0.3.1"`,
+## which nimPDFio does not install.
 
 import std/bitops
 import bearssl/[ec, hash, rsa]

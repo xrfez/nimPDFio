@@ -4,7 +4,9 @@
 
 ### Dependencies
 
-- nim-bearssl is installed with the `signatures` feature for `nimPDFio/crypto/pubkey`.
+- nim-bearssl is no longer installed by default. A program that imports
+  `nimPDFio/crypto/pubkey` or `nimPDFio/crypto/chain` adds
+  `requires "https://github.com/status-im/nim-bearssl >= 0.3.1"`.
 - nimDeflate now requires `>= 0.7.0 & < 0.8.0`. Compressed stream bytes can differ
   from earlier releases for the same content.
 
