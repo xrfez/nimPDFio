@@ -459,7 +459,7 @@ block packedOtherwise:
     ("/JPXDecode", "JPXDecode"),
     ("/CCITTFaxDecode", "CCITTFaxDecode"),
     ("/JBIG2Decode", "JBIG2Decode"),
-    ("/LZWDecode", "LZWDecode"),
+    ("/FooDecode", "FooDecode"),
   ]:
     var name = ""
     try:

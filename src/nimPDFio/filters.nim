@@ -52,10 +52,10 @@ proc decodedForImage*(r: var PdfReader, at: PdfRef, sizeHint: Natural = 0): Stre
   ## Any other name raises `PdfUnsupportedError`, whose `feature` is that name. In a
   ## protected file every such filter is passed over, as `load` has decrypted the data.
   ##
-  ## Raises `PdfUnsupportedError`, whose `feature` names it, for `LZWDecode`, an unknown
-  ## filter or predictor, an image filter before another filter, and `/F`, data in another
-  ## file. Raises `PdfLimitError` when there are more than `maxFilters` filters, when any
-  ## one of them gives more than `maxDecodedStreamBytes`, and when a predictor's row takes
+  ## Raises `PdfUnsupportedError`, whose `feature` names it, for an unknown filter or
+  ## predictor, an image filter before another filter, and `/F`, data in another file.
+  ## Raises `PdfLimitError` when there are more than `maxFilters` filters, when any one of
+  ## them gives more than `maxDecodedStreamBytes`, and when a predictor's row takes
   ## more than `maxPredictorRowBytes`. Raises `PdfValueError` when `at` is no stream, and
   ## like `load` when the object cannot be read.
   r.unpack(at, keepImage = true, sizeHint)

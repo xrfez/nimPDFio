@@ -803,11 +803,10 @@ block eachCallItsOwnError:
         "limit maxObjectStreamObjects",
     ),
     (
-      packed.replace("/Type/ObjStm", "/Filter/LZW "),
+      packed.replace("/Type/ObjStm", "/Filter/Foo "),
       PdfLimits(),
       5'i32,
-      "PdfUnsupportedError: unsupported PDF feature: LZWDecode as a filter, " &
-        "feature LZWDecode",
+      "PdfUnsupportedError: unsupported PDF feature: Foo as a filter, feature Foo",
     ),
   ]:
     var r = openPdf(pdf, limits)

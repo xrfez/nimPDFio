@@ -14,6 +14,8 @@
 
 - A stand-in font callback that recurses past eight calls raises `PdfError`. The reader
   can still draw pages after the error.
+- Streams packed with LZW are read, with and without a predictor. See
+  [the data of a stream](docs/guide/reading.md#the-data-of-a-stream).
 
 ### Examples
 

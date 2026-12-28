@@ -323,7 +323,7 @@ block drawsItself:
   page("/F0 Do", [form(Line & " /F1 Do"), "8 0 R"]).check([Drawn], "1 forms")
 
 block unreadableForm:
-  page("/F0 Do /F0 Do " & Line, [form("x", Whole & "/Filter/LZWDecode")]).check(
+  page("/F0 Do /F0 Do " & Line, [form("x", Whole & "/Filter/FooDecode")]).check(
     [Drawn], "2 unreadable content streams"
   )
   page("/F0 Do /F1 Do /F9 Do", [form(""), "<</Subtype/Form>>"]).check(

@@ -41,6 +41,9 @@ proc filterSeeds*(): seq[string] =
     "/Filter[/AHx/RL/DCT]/DecodeParms[null null<</K 1>>]\n" &
       hexEncoded(runLengthEncoded(rows)),
     "/Filter/FlateDecode\n" & packed.substr(2),
+    "/Filter/LZW/DecodeParms 2 0 R\n" & lzwEncoded(rows),
+    "/Filter[/A85/LZW]/DP[null<</EarlyChange 0>>]\n" &
+      ascii85Encoded(lzwEncoded('a'.repeat(300))),
     "/Filter[/AHx/Fl]\n>",
   ]
 

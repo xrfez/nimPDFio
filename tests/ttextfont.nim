@@ -563,7 +563,7 @@ block damagedToUnicode:
   cut.lacksParts({fpToUnicode})
   let packed = loaded(
     trueType(Letters & Widths & "/ToUnicode 3 0 R"),
-    [file, streamOf("begincmap", "/Filter/LZWDecode")],
+    [file, streamOf("begincmap", "/Filter/FooDecode")],
   )
   packed.says(65, "A", tsEncoding)
   packed.lacksParts({fpToUnicode})
@@ -639,7 +639,7 @@ block damagedProgram:
     streamOf(""): gsDamaged,
     streamOf(program([])[0 .. 60]): gsDamaged,
     streamOf("wOFF" & program([])): gsUnsupported,
-    streamOf(program([]), "/Filter/LZWDecode"): gsDamaged,
+    streamOf(program([]), "/Filter/FooDecode"): gsDamaged,
     "(no stream)": gsDamaged,
     "null": gsNotEmbedded,
   }:
@@ -1172,7 +1172,7 @@ block cellsOfGlyphMaps:
     streamOf("\0\0\0\2"),
     streamOf("\0\0\0\2\0"),
     streamOf(""),
-    streamOf("\0\0\0\2\0\1", "/Filter/LZWDecode"),
+    streamOf("\0\0\0\2\0\1", "/Filter/FooDecode"),
   ]
   for (value, glyphs, damaged) in Maps:
     let entries =

@@ -552,7 +552,7 @@ proc xmpPacket(r: var PdfReader): string
 
 Returns the bytes of the file's XMP packet as they stand, with the filters of its stream undone and decrypted: XML in the encoding that the file chose. Empty when the catalog has no `/Metadata`. `parseXmp` of `nimPDFio/doc/xmp` reads its fields and tells its faults one by one. The packets of single pages and images are not looked for.
 
-Unpacks the stream at each call. One that cannot be read, such as one beyond `maxDecodedStreamBytes` or packed with LZW, gives nothing and is noted. One whose packed data is damaged gives the bytes before the damage, with `nkDataDamaged`. A file without a catalog is noted like by `documentInfo`, which tells when `PdfUnsupportedError` is raised.
+Unpacks the stream at each call. One that cannot be read, such as one beyond `maxDecodedStreamBytes` or with an unknown filter, gives nothing and is noted. One whose packed data is damaged gives the bytes before the damage, with `nkDataDamaged`. A file without a catalog is noted like by `documentInfo`, which tells when `PdfUnsupportedError` is raised.
 
 Raises: PdfError, PdfUnsupportedError.
 
@@ -1447,7 +1447,7 @@ Of data that is cut or damaged, each filter gives what could be read, and `notes
 
 A `Crypt` filter named `Identity`, or with no name, changes nothing and is passed over. Any other name raises `PdfUnsupportedError`, whose `feature` is that name. In a protected file every such filter is passed over, as `load` has decrypted the data.
 
-Raises `PdfUnsupportedError`, whose `feature` names it, for `LZWDecode`, an unknown filter or predictor, an image filter before another filter, and `/F`, data in another file. Raises `PdfLimitError` when there are more than `maxFilters` filters, when any one of them gives more than `maxDecodedStreamBytes`, and when a predictor's row takes more than `maxPredictorRowBytes`. Raises `PdfValueError` when `at` is no stream, and like `load` when the object cannot be read.
+Raises `PdfUnsupportedError`, whose `feature` names it, for an unknown filter or predictor, an image filter before another filter, and `/F`, data in another file. Raises `PdfLimitError` when there are more than `maxFilters` filters, when any one of them gives more than `maxDecodedStreamBytes`, and when a predictor's row takes more than `maxPredictorRowBytes`. Raises `PdfValueError` when `at` is no stream, and like `load` when the object cannot be read.
 
 Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 

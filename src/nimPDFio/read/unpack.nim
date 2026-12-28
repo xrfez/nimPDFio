@@ -7,7 +7,7 @@
 import std/[math, options]
 import nimDeflate/inflate
 import ../[limits, objects, xref]
-import ../codecs/[ascii, decoded, predictor, runlength]
+import ../codecs/[ascii, decoded, lzw, predictor, runlength]
 
 type
   FilterKind* = enum ## The filters of the PDF standard. `$` gives the full name.
@@ -148,9 +148,7 @@ proc chainOf[R](r: var R, dict: PdfDict, faults: var Faults): seq[FilterStep] =
   let parms = r.parmsOf(dict, kinds.len, faults)
   result = newSeqOfCap[FilterStep](kinds.len)
   for i, kind in kinds:
-    if kind == fkLzw:
-      refuse($kind, "as a filter")
-    elif kind == fkCrypt:
+    if kind == fkCrypt:
       if not r.isProtected:
         let name = r.refusedCrypt(parms[i])
         if name.len > 0:
@@ -258,6 +256,15 @@ proc take(target: var seq[byte], output: Decoded, faults: var Faults) =
   of dsDamaged:
     faults.incl nkDataDamaged
 
+proc undoPrediction(
+    target: var seq[byte], predictor: Predictor, maxOut: int, faults: var Faults
+) =
+  ## Replaces the rows in `target` by what they were before `predictor` was applied.
+  if predictor.predictor == 0:
+    faults.incl nkPredictorZero
+  elif predictor.predictor != 1:
+    target.take(unpredict(target, predictor, maxOut), faults)
+
 proc undo[R](
     r: var R, src: openArray[byte], step: FilterStep, sizeHint: int, faults: var Faults
 ): seq[byte] =
@@ -270,10 +277,13 @@ proc undo[R](
   of fkFlate:
     let predictor = r.predictorOf(step.parms)
     result = undoFlate(src, maxOut, predictor.predictedLen(sizeHint), faults)
-    if predictor.predictor == 0:
-      faults.incl nkPredictorZero
-    elif predictor.predictor != 1:
-      result.take(unpredict(result, predictor, maxOut), faults)
+    result.undoPrediction(predictor, maxOut, faults)
+  of fkLzw:
+    let predictor = r.predictorOf(step.parms)
+    # Only 0 turns it off: a value that is no number counts as absent.
+    let earlyChange = r.number(step.parms, "EarlyChange", 1) != 0
+    result.take(lzwDecode(src, earlyChange, maxOut), faults)
+    result.undoPrediction(predictor, maxOut, faults)
   of fkAsciiHex:
     result.take(asciiHexDecode(src, maxOut), faults)
   of fkAscii85:
