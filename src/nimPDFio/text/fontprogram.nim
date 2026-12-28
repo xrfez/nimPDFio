@@ -226,7 +226,6 @@ func codeGlyphs*(program: FontProgram, names: CodeNames, zapf: bool): array[byte
     discard byMeaning.hasKeyOrPut(meaning(name, zapf), glyph)
   byName.del "" # what a glyph without a name was put under
   for code, name in names:
-    # 0 is .notdef or a missing name. MuPDF then uses the program's own encoding.
     var glyph = byName.getOrDefault(name)
     if glyph == 0:
       glyph = byMeaning.getOrDefault(meaning(name, zapf))

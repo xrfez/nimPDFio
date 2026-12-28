@@ -429,9 +429,11 @@ Whichever way the fonts come:
 
 - The font stands in where the file has no program for a font, or one that cannot be read
   here: damaged, or a Type 1 or CFF program in a composite font. A simple embedded Type 1
-  or bare CFF program is drawn. Of a program that is cut off, the letters that it still has
-  are drawn, and the font gives the others. It never replaces the drawings of a Type 3 font,
-  nor a letter that a sound program just does not have.
+  or bare CFF program is drawn. Of a TrueType program that is cut off, the letters that it
+  still has are drawn, and the font gives the others. A Type 1 or CFF program that ends
+  before the last of its glyphs counts as damaged, so the font gives all its letters. It
+  never replaces the drawings of a Type 3 font, nor a letter that a sound program just
+  does not have.
 - The letter is found by the text of the code. A code without a text, with one of several
   characters, or with a character that the font lacks stays without a shape. `unshaped` of
   the font counts such codes, with or without a font handed over.

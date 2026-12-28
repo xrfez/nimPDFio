@@ -1021,13 +1021,19 @@ func covered(rgba: openArray[byte], width: int): InkBox =
   doAssert x1 >= 0, "no ink"
   result.box = [x0, y0, x1, y1]
 
-proc mutoolInk(pdf: string): InkBox =
-  ## What MuPDF paints of the page, at one pixel a point.
+proc findMutool(): string =
+  ## Where MuPDF's mutool is, "" without it. Linux CI installs it, so there it must be found.
+  result = findExe("mutool")
+  if result.len == 0:
+    when defined(linux):
+      doAssert not existsEnv("CI"), "mutool is absent on Linux CI"
+    echo "Skipping MuPDF's mutool (absent)"
+
+proc mutoolInk(tool, pdf: string): InkBox =
+  ## What MuPDF's mutool, the program at `tool`, paints of the page, at one pixel a point.
   let
-    pdfPath = getTempDir() / "nimPDFio-t5-3.pdf"
-    ppmPath = getTempDir() / "nimPDFio-t5-3.ppm"
-    tool = findExe("mutool")
-  doAssert tool.len > 0, "mutool is absent"
+    pdfPath = getTempDir() / "tpicturetext.pdf"
+    ppmPath = getTempDir() / "tpicturetext.ppm"
   writeFile(pdfPath, pdf)
   let ran = execCmdEx(
     quoteShellCommand([tool, "draw", "-q", "-r", "72", "-o", ppmPath, pdfPath])
@@ -1056,8 +1062,9 @@ proc mutoolInk(pdf: string): InkBox =
   doAssert x1 >= 0, "mutool painted nothing"
   result.box = [x0, y0, x1, y1]
 
-proc held(program, font, content: string, places: openArray[float32]) =
-  ## The page's letters are in the list and in the picture, where MuPDF paints them.
+proc held(program, font, content: string, places: openArray[float32], mutool: string) =
+  ## The page's letters are in the list and in the picture, and where `mutool` names
+  ## MuPDF's program, the picture has them where MuPDF paints them.
   let
     pdf = pageFile([content], "<</Font<</F 9 0 R>>>>", [program, font])
     drawing = openDrawing(program, font, content)
@@ -1078,11 +1085,12 @@ proc held(program, font, content: string, places: openArray[float32]) =
     pic = picture(drawing.list, drawing.list.shown([]), view, PageSide * PageSide)
   doAssert pic.skipped[dkGlyphs] == 0
   let ours = covered(pic.rgba, PageSide)
-  let theirs = mutoolInk(pdf)
-  # Other pictures here allow a pixel of one, and ink within 1 of a path.
-  doAssert abs(ours.ink - theirs.ink) < 1, $ours.ink & " " & $theirs.ink
-  for i in 0 .. 3:
-    doAssert abs(ours.box[i] - theirs.box[i]) <= 1, $ours.box & " " & $theirs.box
+  if mutool.len > 0:
+    let theirs = mutoolInk(mutool, pdf)
+    # Other pictures here allow a pixel of one, and ink within 1 of a path.
+    doAssert abs(ours.ink - theirs.ink) < 1, $ours.ink & " " & $theirs.ink
+    for i in 0 .. 3:
+      doAssert abs(ours.box[i] - theirs.box[i]) <= 1, $ours.box & " " & $theirs.box
 
 block embeddedPrograms:
   # A simple embedded Type 1 font, and a bare CFF font, are drawn. A code without a
@@ -1090,10 +1098,11 @@ block embeddedPrograms:
   let
     type1 = type1Program()
     cff = cffProgram()
-  held(type1, fontDict("/FontFile"), ShownAt & "(AB) Tj ET", [20'f32, 44])
-  held(type1, fontDict("/FontFile"), ShownAt & "1 Tr 2 w (A) Tj ET", [20'f32])
-  held(cff, fontDict("/FontFile3"), ShownAt & "(AB) Tj ET", [20'f32, 44])
-  held(cff, fontDict("/FontFile3"), ShownAt & "1 Tr 2 w (A) Tj ET", [20'f32])
+    mutool = findMutool()
+  held(type1, fontDict("/FontFile"), ShownAt & "(AB) Tj ET", [20'f32, 44], mutool)
+  held(type1, fontDict("/FontFile"), ShownAt & "1 Tr 2 w (A) Tj ET", [20'f32], mutool)
+  held(cff, fontDict("/FontFile3"), ShownAt & "(AB) Tj ET", [20'f32, 44], mutool)
+  held(cff, fontDict("/FontFile3"), ShownAt & "1 Tr 2 w (A) Tj ET", [20'f32], mutool)
 
 block damagedProgram:
   # A program that cannot be read still takes the font handed over.
