@@ -174,6 +174,11 @@ for i in 0 ..< page.sources.len:
       echo "not exact: ", fault
 ```
 
+That view fits a page whose crop box starts at 0 0 and that is neither turned nor has a
+`userUnit`. For every other page,
+[Where an annotation is on the screen](annotations.md#where-an-annotation-is-on-the-screen)
+has the matrix.
+
 Pass `stop` to drop a tile. Drawing the list, finding the images and painting the tile
 all check it while visiting soft-mask contents. One stream, font, image or pixel sweep
 runs to completion.

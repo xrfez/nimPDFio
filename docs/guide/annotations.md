@@ -108,7 +108,7 @@ no box: https://example.org/
 | Field | Meaning |
 |---|---|
 | `kind`, `subtype` | What it is. A kind without a value of its own is `akOther`, and `subtype` has its name. |
-| `box` | Its place on the page, from the lower left corner of `cropBox`, in units of `userUnit`, before `rotation`. [The pages](pages.md#the-pages) says how that becomes pixels. |
+| `box` | Its place on the page in the page's own units, the same coordinates as the numbers of `cropBox`: not counted from the corner of the crop box, and before `rotation` and `userUnit`. [Where an annotation is on the screen](#where-an-annotation-is-on-the-screen) makes pixels of it. |
 | `areas` | The parts of the box where a link reacts, or the text that a highlight marks. A link over two lines has two. Empty means the whole box. |
 | `flags` | What the file asks for, such as `afHidden`. Hidden ones are in the list too. |
 | `target` | Where a click leads, told as for [a bookmark](bookmarks.md#where-a-bookmark-leads). |
@@ -121,6 +121,109 @@ no box: https://example.org/
 To find the link under a point, go through the list from the end, as the last one lies on
 top. Pass over those with `afHidden` or `afNoView`, and look in `areas` when there are any,
 else in `box`.
+
+## Where an annotation is on the screen
+
+A viewer shows the part of the page inside `cropBox`, turned clockwise by `rotation`, with
+units that are `userUnit` points long. `box` and `areas` know nothing of that: they are in
+the coordinates of the page, like the drawing list. One matrix takes both to the screen.
+Give it to `PictureView` as `toPixels` and to the corners of a box, and the link lies where
+[the picture](draw-a-page.md#the-page-as-a-picture) shows it. The picture is as wide and as
+high as the crop box, times `userUnit` and the scale, with the two swapped for a turn by 90
+or 270 degrees, as in [The pages](pages.md#the-pages).
+
+The example makes one page four times, turned by 0, 90, 180 and 270 degrees. Its crop box
+is 50 30 to 250 180, its unit is two points long, and its link has the box 70 50 to 130 70.
+At one pixel a point the link is 20 units, so 40 pixels, from the left and from the lower
+edge of the crop box, 120 pixels wide and 40 high. Turning the page moves that corner:
+
+```nim
+import std/options
+import nimPDFio
+import nimPDFio/geometry
+
+func toPixels(page: PdfPage, scale: float64): Matrix =
+  ## From the page's coordinates to pixels, `scale` pixels a point. The origin is the top
+  ## left corner of the page as a viewer shows it, and y increases downwards.
+  let
+    k = scale * page.userUnit
+    crop = page.cropBox
+  case page.rotation
+  of 90: [0.0, k, k, 0, -k * crop.bottom, -k * crop.left]
+  of 180: [-k, 0, 0, k, k * crop.right, -k * crop.bottom]
+  of 270: [0.0, -k, -k, 0, k * crop.top, k * crop.right]
+  else: [k, 0, 0, -k, -k * crop.left, k * crop.top]
+
+func dict(entries: varargs[(string, PdfObject)]): PdfObject =
+  toPdf(initPdfDict(@entries))
+
+func name(text: string): PdfObject =
+  toPdf(PdfName(text))
+
+func numbers(values: varargs[int]): PdfObject =
+  var items: seq[PdfObject]
+  for value in values:
+    items.add toPdf(value)
+  toPdf(items)
+
+proc turned(by: int): string =
+  ## A file with one page, turned by so many degrees, and one link on it.
+  var w = initPdfWriter()
+  let tree = w.reserve()
+  let page = w.add(
+    dict(
+      {
+        "Type": name("Page"),
+        "Parent": toPdf(tree),
+        "MediaBox": numbers(0, 0, 300, 200),
+        "CropBox": numbers(50, 30, 250, 180),
+        "Rotate": toPdf(by),
+        "UserUnit": toPdf(2),
+        "Annots": toPdf(@[dict({"Subtype": name("Link"), "Rect": numbers(70, 50, 130, 70)})]),
+      }
+    )
+  )
+  w.put(
+    tree,
+    dict({"Type": name("Pages"), "Kids": toPdf(@[toPdf(page)]), "Count": toPdf(1)}),
+  )
+  w.finish(w.add(dict({"Type": name("Catalog"), "Pages": toPdf(tree)})))
+  w.take()
+
+# The left, top, right and bottom edge of the link in pixels, worked out by hand.
+const Places = {
+  0: "40.0 220.0 to 160.0 260.0",
+  90: "40.0 40.0 to 80.0 160.0",
+  180: "240.0 40.0 to 360.0 80.0",
+  270: "220.0 240.0 to 260.0 360.0",
+}
+for (turn, place) in Places:
+  var r = openPdf(turned(turn))
+  let pages = r.readPages
+  let page = r.page(pages, 0)
+  var names = PdfNames()
+  let
+    onScreen = page.toPixels(1.0)
+    box = r.annotations(pages, names, page)[0].box.get
+    a = onScreen.apply(box.left, box.bottom)
+    b = onScreen.apply(box.right, box.top)
+    found =
+      $min(a.x, b.x) & " " & $min(a.y, b.y) & " to " & $max(a.x, b.x) & " " & $max(a.y, b.y)
+  echo "turned by ", turn, ": ", found
+  doAssert found == place
+```
+
+It prints:
+
+```text
+turned by 0: 40.0 220.0 to 160.0 260.0
+turned by 90: 40.0 40.0 to 80.0 160.0
+turned by 180: 240.0 40.0 to 360.0 80.0
+turned by 270: 220.0 240.0 to 260.0 360.0
+```
+
+The four corners of an area go through the same matrix one by one. For the link under a
+click, take the pixel through `onScreen.inverse` and compare it with the boxes as they are.
 
 ## What can go wrong
 

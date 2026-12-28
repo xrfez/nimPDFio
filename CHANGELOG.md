@@ -7,6 +7,10 @@
 - When painting a `drawList` yourself, handle `ckMask` links and read the mask content
   from `partItems`. To drop a mask, use the parent of the innermost `ckMask` link.
   The `DrawBuilder.removeMask` procedure is gone. See [Forms](docs/guide/draw-a-page.md#forms).
+- A `case` that names every `PdfNoteKind` needs the new `nkAnnotationList` or an `else`.
+- When the lists of named places alone pass `maxTargetBytes`, a later `target` that
+  needs no name still works. Before, every later lookup raised. See
+  [where a bookmark leads](docs/guide/bookmarks.md#where-a-bookmark-leads).
 
 ### Writing
 
@@ -28,6 +32,8 @@
 - Metadata that `/EncryptMetadata false` says is clear is given as it stands when its own
   `Crypt` filter is not usable, as with a name that `/CF` lacks. 0.3.0 decrypted it into
   wrong bytes. See [files with a password](docs/guide/reading.md#files-with-a-password).
+- `annotations` lists the links, form fields, stamps and notes of a page, each with its
+  box, flags and target. See [annotations](docs/guide/annotations.md).
 
 ### Examples
 
