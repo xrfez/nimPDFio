@@ -56,6 +56,8 @@ type
       ## It runs on the thread that draws. Threads that share it can be in it at once, so
       ## what it uses must not change, nor hold a `ref`. A copy of it counts its owners
       ## without regard to other threads: make one on each thread, or share the address.
+      ## A closure made in it that uses what it captured counts that in the same way: make
+      ## it in a proc that is given the values.
 
 const
   NoName = "unnamed font"
