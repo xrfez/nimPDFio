@@ -295,7 +295,7 @@ proc perform(
     result = p.painter.setMiterLimit(n(0))
   of op"d":
     result =
-      s.numbers >= 1 and s.readNumbers(2, p.painter.lengths) and
+      s.numbers >= 1 and s.readNumbers(2, p.painter.lengths, p.stop) and
       p.painter.setDash(s.number(1), r.limits)
   of op"gs":
     result =
@@ -362,7 +362,8 @@ proc perform(
   of op"Tf":
     result = p.text.selectFont(p.painter, r, res, s)
   of op"Tj", op"TJ", op"'", op("\""):
-    result = p.text.showText(p.painter, p.section.place, fonts, s, operator, r.limits)
+    result =
+      p.text.showText(p.painter, p.section.place, fonts, s, operator, r.limits, p.stop)
   of op"d0", op"d1":
     discard
   # Marked content and compatibility
@@ -490,7 +491,8 @@ proc drawList*(
   ## Every error is a `PdfError`, also one that `ask` of `fonts` raises, which is passed on
   ## as it is. No list is left then, and `r` can be used on.
   ## `stop`, when given, is called on this thread. If it returns true, raises
-  ## `PdfStoppedError`. Unpacking one stream or font runs to completion.
+  ## `PdfStoppedError`. A long text or dash array is asked every 256 codes or numbers.
+  ## Unpacking one stream or font runs to completion.
   stop.checkStop()
   let budget = ValueBudget()
   var p = Interpreter(

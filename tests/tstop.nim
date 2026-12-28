@@ -3,6 +3,10 @@
 ## With polls removed from image loading, picking, painting, clip masks or halving,
 ## those operations went past the requested stop. Removing polls from the curve, stroke
 ## or letter loops reduced the number of checks made during the same work.
+## With the code poll in placeString removed, one Tj of 200,000 letters returned a list
+## instead of raising PdfStoppedError. With the poll in placeMembers removed, that TJ still
+## stopped, and the poll count was 784, short of both loops. With the number poll in
+## readNumbers removed, one dash array of 200,000 numbers returned a list.
 
 import std/[assertions, sequtils, strutils]
 import nimPDFio
@@ -66,6 +70,33 @@ block drawCompletion:
   checkDraw(
     pageFile(["0 0 4 4 re f"]), 3, "drawList did not check before returning a list"
   )
+
+block drawOneString:
+  let content = "BT /T5 12 Tf (" & "A".repeat(200_000) & ") Tj ET"
+  checkDraw(pageFile([content]), 4, "drawList did not stop inside one Tj")
+  checkDraw(pageFile([content]), 8, "drawList did not keep checking inside one Tj")
+
+block drawOneTextArray:
+  let content = "BT /T5 12 Tf [" & "(A)".repeat(200_000) & "] TJ ET"
+  checkDraw(pageFile([content]), 4, "drawList did not stop inside one TJ")
+  checkDraw(pageFile([content]), 8, "drawList did not keep checking inside one TJ")
+
+block drawOneDash:
+  let content = "[" & "1 ".repeat(200_000) & "] 0 d"
+  checkDraw(pageFile([content]), 4, "drawList did not stop inside one dash array")
+  checkDraw(
+    pageFile([content]), 8, "drawList did not keep checking inside one dash array"
+  )
+
+block drawTextPolls:
+  let content = "BT /T5 12 Tf [" & "(A)".repeat(200_000) & "] TJ ET"
+  var calls = 0
+  let counter = proc(): bool {.gcsafe, raises: [].} =
+    inc calls
+    false
+  var r = openPdf(pageFile([content]))
+  discard r.drawList(r.page(r.readPages, 0), stop = counter)
+  doAssert calls > 1_000, "one text loop did not ask: " & $calls
 
 const
   PageBox = Box(x1: 100, y1: 100)

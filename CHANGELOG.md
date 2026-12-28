@@ -23,8 +23,9 @@
 
 ### Reading
 
-- Pass `stop` to `drawList` to stop between streams or during page and form operators.
-  It raises `PdfStoppedError`, and the reader can draw again.
+- Pass `stop` to `drawList` to stop between streams, during page and form operators, or
+  inside one long text or dash array. It raises `PdfStoppedError`, and the reader can draw
+  again.
 - Pass `stop` to `load` or `picture` to stop loading or painting a view. The list and
   images already loaded can be used again after `PdfStoppedError`.
 - `r.pageLabels(pages)` returns the number that a viewer shows for each page, such as "iv" or

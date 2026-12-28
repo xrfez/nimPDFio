@@ -300,13 +300,17 @@ proc placeString(
     place: var TextPlace,
     standIns: StandIns,
     showing: var Showing,
+    stop: PdfStop,
+    codes: var int,
 ): bool =
   ## Places the codes of `t.bytes`. False when some bytes are no code of the font, such as
-  ## half a code at the end.
+  ## half a code at the end. Asks `stop` every 256 codes, on `codes`, which a `TJ` shares.
   let vertical = showing.font.vertical
   var at = 0
   result = true
   while at < t.bytes.len:
+    stop.checkStop(codes)
+    inc codes
     let
       code = showing.font.nextCode(t.bytes, at)
       known = t.known[t.knownCode(p.builder, p.state.font, standIns, code)]
@@ -335,16 +339,20 @@ proc placeMembers(
     s: ContentScanner,
     limits: PdfLimits,
     showing: var Showing,
+    stop: PdfStop,
+    codes: var int,
 ): bool =
   ## Places the strings of the array before `TJ`, and moves by its numbers. False when it
-  ## has something else, which is passed over alone.
+  ## has something else, which is passed over alone. Asks `stop` every 256 codes, on the
+  ## same `codes` as each string, across the whole array.
   var walk = ArrayWalk()
   result = s.readArray(1, walk)
   var kind = s.nextMember(walk, t.bytes, limits)
   while kind != mkEnd:
+    stop.checkStop(codes)
     case kind
     of mkString:
-      result = t.placeString(p, place, standIns, showing) and result
+      result = t.placeString(p, place, standIns, showing, stop, codes) and result
     of mkNumber:
       place.adjust(p.state.text, walk.number, showing.font.vertical)
     else:
@@ -424,11 +432,12 @@ proc showText*(
     s: ContentScanner,
     operator: OperatorCode,
     limits: PdfLimits,
+    stop: PdfStop = nil,
 ): bool =
   ## Carries out `Tj`, `TJ`, `'` and `"`. Without a font nothing is shown, which is told.
   ## A font that is refused is named in the list all the same when there is a stand-in.
   ## False when the operator is left out, stands outside `BT` and `ET`, or when a part of
-  ## what it shows is unusable.
+  ## what it shows is unusable. `stop` is asked every 256 codes of one string or array.
   result = t.readShown(p, place, s, operator, limits)
   if result:
     let font = p.state.font
@@ -441,13 +450,15 @@ proc showText*(
         discard t.fontInList(p.builder, font)
       p.tell(dfText)
     else:
-      var showing =
-        Showing(font: t.fonts[font], shape: place.shape(p.state.text, p.state.matrix))
+      var
+        showing =
+          Showing(font: t.fonts[font], shape: place.shape(p.state.text, p.state.matrix))
+        codes = 0
       result =
         if operator == op"TJ":
-          t.placeMembers(p, place, standIns, s, limits, showing)
+          t.placeMembers(p, place, standIns, s, limits, showing, stop, codes)
         else:
-          t.placeString(p, place, standIns, showing)
+          t.placeString(p, place, standIns, showing, stop, codes)
       result = t.addRun(p, showing) and place.isOpen and result
 
 proc finish*(t: TextPainter, p: var Painter) =
