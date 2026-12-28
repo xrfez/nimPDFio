@@ -180,8 +180,9 @@ Pass `stop` to drop a tile. One stream, font, image or pixel sweep runs to compl
   `load` halves an image until 2 to 4 of its cells lie under a pixel.
   Set `maxHeldBytes` to limit the held colour and mask planes (default 256 MiB).
   Images outside the window go in order of least recent use. If the window alone needs more
-  room, all visible images use the same fewest halvings extra to that which fit, or the smallest copies
-  the decoder can make. `images.isCoarser(i)` reports the extra halvings for a source.
+  room, all visible images are halved further, each by the same number of steps, the fewest
+  that fit. If even the smallest copies exceed the limit, those copies are held.
+  `images.isCoarser(i)` tells whether a source is held with extra halvings due to the limit.
   A finer or evicted copy is read again. Halving a copy already held needs no file read.
 - An image is asked for by the index of its source in `page.sources`. The index means
   nothing in another list: given one, `load` lets go of what does not agree with it, and
