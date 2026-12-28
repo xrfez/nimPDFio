@@ -104,9 +104,9 @@ proc openPdf*(data: sink string, limits = PdfLimits(), password = ""): PdfReader
   ##
   ## For a protected file, raises `PdfPasswordError` when neither password fits,
   ## `PdfUnsupportedError` for a protection that is not known, whose `feature` names it, and
-  ## for an `/Encrypt` that only an older trailer has, `PdfSyntaxError` for one that is too
-  ## damaged to try a password or that leads to an object which cannot be read, and
-  ## `PdfLimitError` for more than `maxFilters` crypt filters.
+  ## for an `/Encrypt` that only an older trailer has, `PdfSyntaxError` for one that has lost
+  ## its `<<`, is too damaged to try a password or leads to an object which cannot be read,
+  ## and `PdfLimitError` for more than `maxFilters` crypt filters.
   result = PdfReader(limits: limits, spaces: initSpaceCache())
   # The scan comes after the `except` branches: Nim 2.4.2 never frees the error that a
   # branch handles when a routine called there raises.
@@ -681,8 +681,8 @@ proc readAnyGeneration(
   ## Reads what /Encrypt refers to by its number, and sets `isOther` when the reference, the
   ## entry and the header differ in their generation. The object counts as free or absent, and
   ## so as null, only when it still is after the table was corrected. Raises
-  ## `PdfSyntaxError` for one that cannot be read, and for one in an object stream, which
-  ## takes the key to read.
+  ## `PdfSyntaxError` for one that cannot be read, or is a dictionary without its start, and
+  ## for one in an object stream, which takes the key to read.
   if r.table.entryOf(at.num).holder > 0:
     raise newException(
       PdfSyntaxError, "damaged PDF encryption: /Encrypt lies in an object stream"
@@ -696,7 +696,10 @@ proc readAnyGeneration(
   if entry.inUse:
     # Without a header of that number, `readHeader` raises for the reference as written.
     let id = if there.num > 0: there else: at
-    result = r.parseWhole(id, r.readHeader(id, entry)).value
+    let body = r.readHeader(id, entry)
+    result = r.parseWhole(id, body).value
+    if result.kind notin {pkDict, pkStream}:
+      checkNoLock(r.data, body, r.table, r.limits)
     if id != at or entry.gen != int64(at.gen):
       isOther = true
   else:

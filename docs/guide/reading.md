@@ -77,8 +77,10 @@ and `feature` names what is not known. So does loading one stream whose own cryp
 an unknown method. An `/Encrypt` that leads to a value which is no dictionary, or to no
 object, is read as none, and `notes` has `nkCryptAbsent`. The object is found by its number:
 when it has another generation than the reference says, it is read all the same, and `notes`
-has `nkCryptEntry` if it is the dictionary. One too damaged to try a password, or one that
-leads to an object which cannot be read, raises `PdfSyntaxError`. A file that lists more than
+has `nkCryptEntry` if it is the dictionary. `notes` has `nkCryptEntry` as well when an entry of
+the dictionary is mended, and when a stream names a crypt filter that is not usable. A
+dictionary that has lost its `<<`, one too damaged to try a password, and an `/Encrypt` that
+leads to an object which cannot be read raise `PdfSyntaxError`. A file that lists more than
 `maxFilters` crypt filters raises `PdfLimitError`.
 
 These come as they stand in the file, as they are never encrypted: the `/Encrypt`
@@ -243,7 +245,7 @@ The six before these belong to protected files.
 | `nkCryptCut` | Decrypts the whole blocks of a string or of a stream's data, which does not end with one. The number is that of the object. |
 | `nkCryptDamaged` | Gives all that was decrypted of a string or of a stream's data, as it does not end with padding. |
 | `nkCryptAdded` | Opens with the newest trailer's protection. A table without `/Encrypt` stands before the table whose `/Prev` names it, so an update added the lock. The number is 0. A linearized file, whose first table stands before the one its `/Prev` names, has no such note. |
-| `nkCryptAbsent` | Reads the file as unprotected. `/Encrypt` leads to a value that is no dictionary, or to no object. The number is that of the object, or 0 when the value stands in the trailer. |
+| `nkCryptAbsent` | Reads the file as unprotected. `/Encrypt` leads to a value that is no dictionary, nor the rest of one, or to no object. The number is that of the object, or 0 when the value stands in the trailer. |
 | `nkDataCut`, `nkDataDamaged` | Unpacks what comes before the cut or the damage, and runs the filters that follow on it. |
 | `nkFlateFrame` | Uses Flate data whole, although its zlib header or checksum is missing or wrong. For a table, only the checksum may be. |
 | `nkPredictorZero` | Reads `/Predictor 0` as no prediction. |

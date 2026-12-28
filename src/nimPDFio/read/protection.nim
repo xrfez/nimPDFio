@@ -6,7 +6,7 @@
 ## `readAnyGeneration`, `limits` and `addNote`.
 
 import std/[options, sequtils, sets]
-import ../[limits, objects, xref]
+import ../[lexer, limits, objects, streamdata, xref]
 import ./decrypt
 
 type
@@ -78,13 +78,74 @@ proc firstId[R](r: var R, clear: var HashSet[int32], id: PdfObject): string =
       if i == 0 and half.kind == pkString:
         result = half.strVal
 
+func lostStart(): ref PdfSyntaxError =
+  newException(
+    PdfSyntaxError, "damaged PDF encryption: the /Encrypt dictionary has lost its start"
+  )
+
+func isRestOfLock(data: openArray[byte], body: int, limits: PdfLimits): bool =
+  ## Whether the object from `body` on is what is left of an /Encrypt dictionary without its
+  ## `<<`: it has a `>>` too many, or an entry of such a dictionary with a value behind it.
+  ## Read by tokens, so that words in a string or a comment do not count.
+  const Values = {tkInteger, tkReal, tkName, tkString, tkArrayStart, tkDictStart}
+  result = false
+  var
+    pos = body
+    depth = 0
+    isBehindEntry = false
+    isOpen = true
+  while isOpen and not result:
+    var token = PdfToken(kind: tkKeyword)
+    try:
+      token = nextToken(data, pos, limits)
+    except PdfSyntaxError as error:
+      # The end of a string that has lost its start too, for example.
+      pos = min(max(pos, error.offset) + 1, data.len)
+    except PdfLimitError:
+      isOpen = false
+    result =
+      depth == 0 and
+      (token.kind == tkDictEnd or (isBehindEntry and token.kind in Values))
+    isBehindEntry = token.kind == tkName and token.text in CipherEntries
+    case token.kind
+    of tkArrayStart, tkDictStart:
+      inc depth
+    of tkArrayEnd, tkDictEnd:
+      depth = max(0, depth - 1)
+    of tkEof:
+      isOpen = false
+    of tkKeyword:
+      isOpen = isOpen and not token.isKeyword(ObjectEnd)
+    of tkInteger, tkReal, tkName, tkString:
+      discard
+
+func checkNoLock*(data: string, body: int, table: XrefTable, limits: PdfLimits) =
+  ## Raises `PdfSyntaxError` when the object from `body` on, which /Encrypt leads to and which
+  ## was read as no dictionary, is one that has lost its start.
+  # Damage can reach into the next object, which has names of its own, and hide its header.
+  # So it ends where the table places the next one, whatever stands there.
+  var stop = data.len
+  for entry in table.entries:
+    if entry.isPlaced and entry.offset > body - table.base and
+        entry.offset < stop - table.base:
+      stop = table.base + int(entry.offset)
+  if isRestOfLock(data.toOpenArrayByte(0, stop - 1), body, limits):
+    raise lostStart()
+
+func hasLockEntries(trailer: PdfDict): bool =
+  ## Whether the entries of a dictionary that stood in the trailer itself and has lost its
+  ## `<<` are now among those of the trailer.
+  # A cross-reference stream has a /Filter and a /Length of its own.
+  CipherEntries.anyIt(it notin ["Filter", "Length"] and it in trailer)
+
 proc findLock[R](r: var R, encrypt: PdfObject): FoundLock =
   ## Follows the trailer's /Encrypt to a value that is no reference. Unlike `lookUp`, it
   ## takes nothing for null that the file does not say is null: a protected file whose
   ## /Encrypt was not found would be read as unprotected, its texts as they are stored.
   ## Raises like `readAnyGeneration`, and `PdfSyntaxError` after `maxReferenceHops`
-  ## references, which also ends a circle of them.
-  mixin limits, readAnyGeneration
+  ## references, which also ends a circle of them, and for a dictionary in the trailer that
+  ## has lost its start.
+  mixin limits, readAnyGeneration, trailer
   result = FoundLock(value: encrypt)
   var hops = 0
   while result.value.kind == pkRef:
@@ -96,6 +157,8 @@ proc findLock[R](r: var R, encrypt: PdfObject): FoundLock =
       )
     inc hops
     result.value = r.readAnyGeneration(result.id, result.isOtherGeneration)
+  if result.value.kind != pkDict and r.trailer.hasLockEntries:
+    raise lostStart()
 
 proc openProtection*[R](
     r: var R, encrypt, id: PdfObject, password: string
