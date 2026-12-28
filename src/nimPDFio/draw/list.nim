@@ -377,25 +377,29 @@ iterator pick*(l: DrawList, shown: openArray[bool], rect: Box): lent DrawItem =
   while i < l.items.len:
     pickNext(l, l.items, shown, rect, i)
 
+template pickBatches(l, items, shown, rect, first, beyond, stop: untyped) =
+  var i = first
+  while i < beyond:
+    let last = i + min(256, beyond - i)
+    while i < last:
+      pickNext(l, items, shown, rect, i)
+    if i < beyond:
+      stop.checkStop()
+
 iterator pick*(
     l: DrawList, shown: openArray[bool], rect: Box, stop: PdfStop
 ): lent DrawItem =
   ## Yield the same items as `pick`. Checks `stop` between batches of items, even when
   ## none are visible.
-  var i = 0
-  while i < l.items.len:
-    let last = i + min(256, l.items.len - i)
-    while i < last:
-      pickNext(l, l.items, shown, rect, i)
-    if i < l.items.len:
-      stop.checkStop()
+  pickBatches(l, l.items, shown, rect, 0, l.items.len, stop)
 
 iterator pick*(
-    l: DrawList, part: Part, shown: openArray[bool], rect: Box
+    l: DrawList, part: Part, shown: openArray[bool], rect: Box, stop: PdfStop = nil
 ): lent DrawItem =
   ## Yield visible items in a part, by the same rule as for the page.
+  ## Checks `stop` before a valid part and between batches of items.
   if l.contains(part):
-    var i = part.first.int
-    let last = i + part.count.int
-    while i < last:
-      pickNext(l, l.partItems, shown, rect, i)
+    stop.checkStop()
+    let first = part.first.int
+    let beyond = first + part.count.int
+    pickBatches(l, l.partItems, shown, rect, first, beyond, stop)

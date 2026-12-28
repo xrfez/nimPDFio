@@ -1,5 +1,6 @@
 ## Replacing the soft-mask implementation with the old unsupported operator leaves
 ## the mask pool empty and paints the first rectangle at full opacity.
+## Ignoring maxHeldBytes leaves the image used by a mask at its original size.
 ## Dropping mask links on marks in a mask form breaks the crossed alpha ramps.
 
 import std/[assertions, importutils, math, random, strformat, strutils]
@@ -344,6 +345,29 @@ block maskImages:
   doAssert l.maskIndex(l.items[1]) == -1
   doAssert l.images[l.items[0].data].image == l.images[l.items[1].data].image,
     "both placements share an image source"
+
+block heldMaskImage:
+  let
+    bytes = "\xFF\x00\x00".repeat(64)
+    source =
+      "<</Subtype/Image/Width 8/Height 8/BitsPerComponent 8/ColorSpace/DeviceRGB" &
+      "/Length " & $bytes.len & ">>stream\n" & bytes & "\nendstream"
+  var (r, d) = drawing(
+    "/M gs " & Fill,
+    MaskState,
+    @[form("8 0 0 8 0 0 cm /I Do"), source],
+    "/XObject<</I 9 0 R>>",
+  )
+  let
+    l = d.list
+    shown = l.shown([])
+  var images: PageImages
+  images.load(r, l, shown, View, maxHeldBytes = 3)
+  doAssert 0 in images and images.isCoarser(0) and images[0].colour.bytes.len == 3,
+    "the image used by the mask shares the held-image budget"
+  images.load(r, l, shown, View)
+  doAssert not images.isCoarser(0) and images[0].colour.bytes.len == bytes.len,
+    "a larger budget restores the image used by the mask"
 
 block maskedShape:
   const

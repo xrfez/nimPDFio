@@ -366,7 +366,7 @@ proc needed(
   while i < pending.len:
     let part = pending[i]
     inc i
-    for item in list.pick(part, shown, rect):
+    for item in list.pick(part, shown, rect, stop):
       record(item)
   result = move(needed)
 
@@ -404,7 +404,8 @@ proc load*(
   ##
   ## An empty view reads nothing. Raises `ValueError` for a view without an inverse or
   ## missing visibility rules. Asks `stop` on this thread and raises `PdfStoppedError` if it
-  ## returns true. One image read runs to completion. Completed images remain usable.
+  ## returns true. The scan of visible soft-mask contents also checks `stop`.
+  ## One image read runs to completion. Completed images remain usable.
   stop.checkStop()
   images.forgetStrangers(list)
   inc images.visit

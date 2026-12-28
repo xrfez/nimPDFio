@@ -9,6 +9,9 @@
 ## times, not about 780. With the number poll in readNumbers removed, one dash array of
 ## 200,000 numbers returned a list.
 
+## Omitting the operator polls in mask forms or either stop-aware pass over their
+## items makes the soft-mask regression return before the requested poll.
+
 import std/[assertions, sequtils, strutils]
 import nimPDFio
 import nimPDFio/geometry
@@ -342,4 +345,37 @@ block imageLoadAndPaint:
     discard list.picture(images, shown, View, Pixels, stopAfter(3))
   let expected = list.picture(fresh, shown, View, Pixels)
   doAssert list.picture(images, shown, View, Pixels) == expected
+  doAssert list.picture(images, shown, View, Pixels, stopAfter(int.high)) == expected
+
+block softMaskContent:
+  let
+    marks = "0 0 4 4 re f ".repeat(257)
+    mask =
+      "<</Subtype/Form/BBox[0 0 4 4]/Group<</S/Transparency/CS/DeviceRGB>>/Length " &
+      $marks.len & ">>stream\n" & marks & "\nendstream"
+    bytes = pageFile(
+      ["/M gs 1 0 0 rg 0 0 4 4 re f"],
+      "<</ExtGState<</M<</SMask<</S/Alpha/G 8 0 R>>>>>>>>",
+      [mask],
+    )
+  var r = openPdf(bytes)
+  let page = r.page(r.readPages, 0)
+  # Entry and the page stream account for the first two polls. The next two
+  # are between operators of the mask, before the completion poll.
+  expectStop("drawList did not keep checking operators in the soft mask"):
+    discard r.drawList(page, stop = stopAfter(4))
+  let
+    list = r.drawList(page).list
+    shown = list.shown([])
+  doAssert list.items.len == 1 and list.partItems.len == 257
+
+  # One poll at entry, two in each pass over the mask part, one at completion.
+  checkPicture(list, 6, "picture did not check both passes over the soft mask")
+  var images: PageImages
+  # One poll at entry, two over the mask part and one at completion.
+  expectStop("load did not check the contents of the soft mask"):
+    images.load(r, list, shown, View, stop = stopAfter(4))
+  images.load(r, list, shown, View)
+  let expected = list.picture(shown, View, Pixels)
+  doAssert expected.rgba[0 .. 3] == @[255'u8, 0, 0, 255]
   doAssert list.picture(images, shown, View, Pixels, stopAfter(int.high)) == expected

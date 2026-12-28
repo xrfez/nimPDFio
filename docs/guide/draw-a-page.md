@@ -174,7 +174,9 @@ for i in 0 ..< page.sources.len:
       echo "not exact: ", fault
 ```
 
-Pass `stop` to drop a tile. One stream, font, image or pixel sweep runs to completion.
+Pass `stop` to drop a tile. Drawing the list, finding the images and painting the tile
+all check it while visiting soft-mask contents. One stream, font, image or pixel sweep
+runs to completion.
 
 - Call `load` for the whole window whenever its view changes. Keep one `PageImages` per page.
   `load` halves an image until 2 to 4 of its cells lie under a pixel.

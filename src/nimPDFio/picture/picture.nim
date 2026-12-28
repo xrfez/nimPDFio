@@ -150,11 +150,11 @@ proc select(
           let tile = canvas.masks.tile
           canvas.masks.begin(index)
           var bounds = EmptyBox
-          for item in list.pick(mask.content, shown, canvas.query):
+          for item in list.pick(mask.content, shown, canvas.query, canvas.coverage.stop):
             bounds = bounds.union(item.box)
           let area = canvas.coverage.under(bounds, Around).intersection(tile)
           canvas.layers.open(canvas.coverage, area, independent = true)
-          for item in list.pick(mask.content, shown, canvas.query):
+          for item in list.pick(mask.content, shown, canvas.query, canvas.coverage.stop):
             canvas.paint(list, images, shown, item)
           let plane =
             softmask.coverage(mask, area, canvas.layers.pixels(canvas.coverage))
@@ -445,7 +445,8 @@ proc picture*(
   ## dimensions, an oversized picture, missing rule values or a non-invertible
   ## transform on a nonempty view.
   ## Asks `stop` on this thread. When it returns true, raises `PdfStoppedError`.
-  ## One sweep of pixels may finish. The list and images can be used again.
+  ## Scanning and painting soft-mask items also check `stop`. One sweep of pixels may
+  ## finish. The list and images can be used again.
   stop.checkStop()
   let
     w = view.width
