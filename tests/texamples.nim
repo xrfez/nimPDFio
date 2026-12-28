@@ -3,10 +3,13 @@
 ## chart series, skipping the inspection fields or allowing an existing output to be written
 ## over makes the corresponding assertions fail. Removing the IOError handler for a folder or
 ## missing parent makes the write failure print a stack trace instead of one line.
+## Without the page handler, LZW stops inspection before the next page. Without stand-ins,
+## the invoice reports text drawing notes. Printing the stand-in note does the same.
 
 import std/[assertions, base64, os, osproc, streams, strutils, tempfiles]
 import nimPDFio
 import nimPDFio/draw/[interpret, list]
+from ./fuzz/fdocpages import fileOf
 
 const
   Root = currentSourcePath().parentDir.parentDir
@@ -152,6 +155,81 @@ OTU+PDMxNDE1OTI2NTM1ODk3OTMyMzg0NjI2NDMzODMyNzk1Pl0gL0VuY3J5cHQgOSAwIFIgPj4K
 c3RhcnR4cmVmCjE3NjIKJSVFT0YK
 """
 
+proc lzwStream(): string =
+  # Clear and end codes of an empty LZW stream. The page opens; drawing it is refused.
+  "<</Length 3/Filter/LZWDecode>>\nstream\n\x80\x40\x40\nendstream"
+
+proc checkRefusedPage(exe, folder: string) =
+  const
+    One = "packed page.pdf"
+    None = "undrawable.pdf"
+  writeFile(
+    folder / One,
+    fileOf(
+      [
+        "<</Type/Catalog/Pages 2 0 R>>",
+        "<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 72 72]/Resources<<>>>>",
+        "<</Type/Page/Parent 2 0 R/Contents 5 0 R>>",
+        "<</Type/Page/Parent 2 0 R>>",
+        lzwStream(),
+      ],
+      "<</Root 1 0 R/Size 6>>",
+    ),
+  )
+  writeFile(
+    folder / None,
+    fileOf(
+      [
+        "<</Type/Catalog/Pages 2 0 R>>",
+        "<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 72 72]>>",
+        "<</Type/Page/Parent 2 0 R/Contents 4 0 R>>",
+        lzwStream(),
+      ],
+      "<</Root 1 0 R/Size 5>>",
+    ),
+  )
+  let outputs = run(
+    [
+      Command(program: exe, folder: folder, args: @[One]),
+      Command(program: exe, folder: folder, args: @[None]),
+    ]
+  )
+  outputs[0].reports(
+    [
+      "Page 1: 25.40 x 25.40 mm (rotation 0 degrees)",
+      "  Not drawn: unsupported PDF feature: LZWDecode as a filter",
+      "Page 2: 25.40 x 25.40 mm (rotation 0 degrees)", "Layers: 0", "Bookmarks: 0",
+      "Reader notes: 0",
+    ]
+  )
+  doAssert outputs[0].text.count("  Not drawn:") == 1, outputs[0].text
+  outputs[1].reports(
+    [
+      "Pages: 1", "Page 1: 25.40 x 25.40 mm (rotation 0 degrees)",
+      "  Not drawn: unsupported PDF feature: LZWDecode as a filter", "Layers: 0",
+      "Bookmarks: 0", "Reader notes: 0",
+    ]
+  )
+  doAssert "Page 2:" notin outputs[1].text, outputs[1].text
+
+proc checkEmbedded(exe, folder: string) =
+  let face =
+    newFontFace(readFile(Root / "src/nimPDFio/standins/LiberationSans-Regular.ttf"))
+  var page: Content
+  page.text(36, 48, face, 12, "Embedded")
+  var doc = initPdfDocument("Embedded letters")
+  doc.addPage(PageA4, page)
+  doc.finish()
+  let name = "embedded letters.pdf"
+  writeFile(folder / name, doc.take())
+  let output = run([Command(program: exe, folder: folder, args: @[name])])[0]
+  output.reports(
+    ["Title: \"Embedded letters\"", "Pages: 1", "Layers: 0", "Reader notes: 0"]
+  )
+  doAssert "Not drawn:" notin output.text, output.text
+  doAssert "Missing or unreadable font program" notin output.text, output.text
+  doAssert "Drawing note:" notin output.text, output.text
+
 proc checkInspection(exe, folder: string, paths: array[3, string], invoice: string) =
   let
     protected = "field notes.pdf"
@@ -175,6 +253,7 @@ proc checkInspection(exe, folder: string, paths: array[3, string], invoice: stri
       "Page 1: 210.00 x 297.00 mm (rotation 0 degrees)", "Layers: 0", "Bookmarks: 0",
     ]
   )
+  doAssert "Drawing note:" notin outputs[0].text, outputs[0].text
   outputs[1].reports(
     [
       "Title: \"Weekly rainfall\"", "Pages: 1",
@@ -194,10 +273,11 @@ proc checkInspection(exe, folder: string, paths: array[3, string], invoice: stri
       "Title: \"Field notes\"", "Author: \"Alder Survey\"", "Created: \"D:20260312\"",
       "Modified: \"D:20260313\"", "Page 1: 152.40 x 101.60 mm (rotation 90 degrees)",
       "  EPSG: 4326", "  Coordinate system: \"WGS 84\"",
-      "  Missing or unreadable font program: \"ExampleMissing\"",
-      "  Drawing note: text (1)", "Bookmarks: 1", "  \"Survey sheet\" -> page 1",
+      "  Missing or unreadable font program: \"ExampleMissing\"", "Bookmarks: 1",
+      "  \"Survey sheet\" -> page 1",
     ]
   )
+  doAssert "Drawing note:" notin outputs[3].text, outputs[3].text
   doAssert "latitude, longitude 40.0, -105.0" in outputs[3].text,
     "Map tie point is missing"
   doAssert outputs[3].text.count("  EPSG: ") == 1, "Do not print an absent EPSG code"
@@ -308,6 +388,8 @@ try:
   let (paths, invoice) = checkWriters(folder)
   let work = folder / "inspect output"
   createDir(work)
+  checkRefusedPage(inspect, work)
+  checkEmbedded(inspect, work)
   checkInspection(inspect, work, paths, invoice)
 finally:
   removeDir(folder)

@@ -1,8 +1,8 @@
-## Prints the contents, metadata and damage notes of a PDF.
+## Prints the contents, metadata and damage notes of a PDF, and says when a page cannot be drawn.
 ## Run with nim r examples/inspect.nim FILE [password].
 
 import std/[json, options, os, strutils]
-import nimPDFio
+import nimPDFio, nimPDFio/standins
 import nimPDFio/draw/[interpret, list]
 
 const StandardFontNames = block:
@@ -27,6 +27,7 @@ try:
     info = reader.documentInfo
     pages = reader.readPages
     layers = reader.layers
+    fonts = liberationFonts() # letters for standard fonts; their note is not damage
   echo "PDF ", info.version
   echo "Title: ", %info.title
   echo "Author: ", %info.author
@@ -41,15 +42,11 @@ try:
       height = (page.cropBox.top - page.cropBox.bottom) * page.userUnit / mm(1)
     if page.rotation in [90, 270]:
       swap(width, height)
+    let
+      wide = formatFloat(width, ffDecimal, 2)
+      high = formatFloat(height, ffDecimal, 2)
     echo "Page ",
-      i + 1,
-      ": ",
-      formatFloat(width, ffDecimal, 2),
-      " x ",
-      formatFloat(height, ffDecimal, 2),
-      " mm (rotation ",
-      page.rotation,
-      " degrees)"
+      i + 1, ": ", wide, " x ", high, " mm (rotation ", page.rotation, " degrees)"
     for position in reader.mapPositions(page):
       echo "  Map: ", position.form, " ", position.kind
       if position.epsg != 0:
@@ -59,12 +56,16 @@ try:
       let axes = if position.form == mfIso: "latitude, longitude" else: "east, north"
       for j, world in position.worldPoints:
         echo "  ", position.pagePoints[j], " -> ", axes, " ", world.a, ", ", world.b
-    let drawing = reader.drawList(page, layers)
-    for font in drawing.list.fonts:
-      if fpProgram in font.missing and font.name notin StandardFontNames:
-        echo "  Missing or unreadable font program: ", %font.name
-    for note in drawing.notes:
-      echo "  Drawing note: ", note.feature, " (", note.count, ")"
+    try:
+      let drawing = reader.drawList(page, layers, fonts)
+      for font in drawing.list.fonts:
+        if fpProgram in font.missing and font.name notin StandardFontNames:
+          echo "  Missing or unreadable font program: ", %font.name
+      for note in drawing.notes:
+        if note.feature != dfStandIn:
+          echo "  Drawing note: ", note.feature, " (", note.count, ")"
+    except PdfError as e:
+      echo "  Not drawn: ", e.msg.splitLines.join(" ")
   echo "Layers: ", layers.list.len
   for entry in layers.list:
     echo (if entry.on: "  on  " else: "  off "), %entry.name
