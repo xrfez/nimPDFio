@@ -17,6 +17,8 @@
 ## A zero wait made `oneAskForAll` report a missed deadline. Without recording it,
 ## `oneAskEndsEarly` failed to see the timeout.
 ## `oneAskEndsEarly`: an ask worker that ends before entering must release the waiters.
+## With the closure of `gives` made in the `ask` of `asksFor`, ThreadSanitizer reported a race
+## in `nimIncRefCyclic`, and 5 of 200 runs on a busy computer ended with SIGSEGV.
 ## `gcsafe` in draw/spaces.nim, `build`: `readSpace`
 ## `gcsafe` in paint/calculator.nim, `parseProcedure`: `parseFunction`
 ## `gcsafe` in paint/functions.nim, `parsePart`: `parseFunction`; `eval`: `eval`
@@ -35,7 +37,8 @@
 ## - A finished `DrawList` may be read by any number of threads.
 ## - A `StandIns` may be shared by threads that each draw from a reader of their own. Its
 ##   `ask` then runs on several at once, so what it uses must not change, and a copy of a
-##   `StandIns` with `ask` stays on its thread.
+##   `StandIns` with `ask` stays on its thread. A closure made in `ask` that uses what `ask`
+##   captured counts that as a copy does.
 ## - A `FontFace` made on one thread may be used on others, each with its own copy: its
 ##   owners are counted atomically (tfontface.nim and tdocument.nim run that).
 ## - A `PdfFont` and a `Space` are counted without that, so they stay with their reader.
@@ -564,6 +567,12 @@ BT /Shapes 20 Tf 10 60 Td (AB) Tj ET /Mark Do"""
     entered: Atomic[int]
     finished, timedOut: Atomic[bool]
 
+  proc gives(face: StandIn): StandIns =
+    # Made in the `ask` of `asksFor`, this closure would count the environment that all
+    # threads share, each time that one of them enters.
+    result.ask = proc(wish: FontWish): Option[StandIn] =
+      some(face)
+
   proc asksFor(face: StandIn, file: string, group: ptr AskGroup): StandIns =
     result.ask = proc(wish: FontWish): Option[StandIn] =
       let entered = group.entered.fetchAdd(1) + 1
@@ -571,12 +580,8 @@ BT /Shapes 20 Tf 10 60 Td (AB) Tj ET /Mark Do"""
         defer:
           group.finished.store(true)
         # All other threads are still inside their callbacks.
-        let nested = StandIns(
-          ask: proc(wish: FontWish): Option[StandIn] =
-            some(face)
-        )
         var r = openPdf(file)
-        let drawing = r.drawList(r.page(r.readPages, 0), fonts = nested)
+        let drawing = r.drawList(r.page(r.readPages, 0), fonts = gives(face))
         doAssert drawing.list.pathCount == 2
       else:
         let deadline = getMonoTime() + group.timeout

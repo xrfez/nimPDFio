@@ -423,7 +423,9 @@ for font in drawing.list.fonts:
 - It may use the same reader to draw another page with other fonts. A ninth nested call
   to `ask` on the same thread ends `drawList` with a `PdfError`.
 - Threads that share one `StandIns` run its `ask` at the same time, so what it uses must not
-  change. Do not copy such a `StandIns` to another thread. The simple way is to make one on each.
+  change. Do not copy such a `StandIns` to another thread. A closure made in `ask` that uses what
+  `ask` captured is counted without regard to other threads, as a copy is: make it in a proc that
+  is given the values. The simple way is to make one `StandIns` on each thread.
 
 Whichever way the fonts come:
 
