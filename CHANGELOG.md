@@ -8,34 +8,39 @@
   `nimPDFio/crypto/pubkey` or `nimPDFio/crypto/chain` adds
   `requires "https://github.com/status-im/nim-bearssl >= 0.3.1"`.
 - Update any pin on nimDeflate to `>= 0.7.0 & < 0.8.0`.
+- If you draw from `drawList` yourself, handle `dkGroupBegin` and `dkGroupEnd`:
+  the opacity, clip, layer and blend mode of a transparency group stand on its
+  begin, no longer on its items. See [drawing a page](docs/guide/draw-a-page.md#forms).
+- Filling and stroking with opacity or a blend mode gives a group too, with
+  `knockout`. Its parts keep their own clip, opacity and blend mode.
+- Read `blend` of each item: known blend modes and sound transparency groups are
+  no longer counted in `notes`. Knockout requested for the whole page still is.
+  `picture` now paints text and images, and `skipped[dkGlyphs]` can count single
+  letters.
+- `documentInfo` can fill fields that 0.2.0 left empty, and adds notes. `origins`
+  tells which came from XMP.
+- A `case` that names every `DrawFeature` or `PdfNoteKind` needs the new values
+  or an `else`.
 - If you store `drawList`, `picture` or `decodedForImage` as a proc value, update its type
   or wrap the call with the old signature. They take optional `fonts` and `stop`, `stop`,
   and `sizeHint`, respectively. Calls with the old arguments still work.
-- Import `strokeOutset` from `nimPDFio/draw/list` if you used it from `nimPDFio/draw/build`.
-  Proc types for `beginGroup` and `readNumbers` need the new `alphaIsShape` and `stop`
-  parameters, respectively, or a wrapper with the old signature. Move calls to
-  `readNumbers` out of a `func` into a `proc`.
-- When calling the drawing helpers directly, pass a `StandIns` value to `showText`.
-  Read `Form.group.isGroup` in place of `Form.grouped` and use `StateChange.blend` to
-  read the blend mode in place of the `blends` flag.
-- When calling the picture helpers directly, drop the scratch points from clip
-  `select` and path `fill` calls. Pass a `Mixer` to clip and coverage `paint`.
+- Procs and types of the modules under `nimPDFio/draw` and `nimPDFio/picture` that
+  the guide does not name have changed; `strokeOutset` is now in `nimPDFio/draw/list`.
 
 ### Reading
 
 - Read the bookmark tree with `bookmarks`. Each entry gives its depth, title, style,
-  colour, initial open state and destination.
+  colour, initial open state and destination. See [bookmarks](docs/guide/bookmarks.md).
 - Use `pageLabels` for the labels a viewer shows, such as “iv” and “A-3”. Without labels
   from the file, `fromFile` is false and the labels are “1”, “2”, and so on.
   A label past `maxPageLabelBytes` (1,024 by default) gets its plain number and a note.
   `maxTargetBytes` also bounds the work of reading bookmarks and page labels.
+  See [page labels](docs/guide/pages.md#the-labels-of-the-pages).
 - `documentInfo` uses XMP for fields that are missing or blank in `/Info`. `origins`
   tells where each value came from, and notes name fields that disagree. `claims` lists
   PDF/A, PDF/UA and PDF/X claims and their sources without checking conformance.
   Use `xmpPacket` for the packet bytes. A `PdfDate` gives the last field present in its
   text through `precision`.
-- Within the reader cache, repeated requests for a damaged object reuse the saved
-  failure and raise a fresh error each time.
 
 #### Drawing a page
 
@@ -43,20 +48,22 @@
   `standIns`, or use its `ask` callback to choose by name and style. The outlines
   come from the stand-in and the text, widths and positions come from the file.
   Import `nimPDFio/standins` for `liberationFonts()` or just Sans, Serif or Mono.
-- `picture` paints text outlines and images. It handles mirrored images and quarter
-  turns. Skewed images, other angles and stencil images count as skipped.
-  Load the sources for the view with `PageImages.load` and look them up by source index.
-  `readImage` can read a source directly, with `extra` halvings past the picture size.
-  `maxImageBytes` bounds the unpacked image data for a page.
+- `picture` in `nimPDFio/picture/picture` paints filled and outlined text, and images.
+  It handles mirrored images and quarter turns. Skewed images, other angles and stencil
+  images count as skipped. Load the sources for the view with `PageImages.load` and look
+  them up by source index. `readImage` can read a source directly, with `extra` halvings
+  past the picture size. `maxImageBytes` bounds the unpacked image data for a page.
+  See [drawing a page](docs/guide/draw-a-page.md#the-page-as-a-picture).
 - Images show through gray soft masks (`/SMask`) and colour keys (arrays under
-  `/Mask`). `ReducedImage.maskRows` gives the number of rows read from a separate soft
-  mask. Missing mask rows are opaque. An image with a stencil mask or an unusable
-  mask is painted whole and reports the fault.
-- Set `maxHeldBytes` on `PageImages.load` to limit retained colour and mask planes.
-  It evicts the least recently used images outside the view. If the view alone
-  exceeds the limit, every visible image gets the same fewest extra halvings that fit.
-  If even the smallest copies exceed the limit, it holds those. `isCoarser` tells
-  whether the source is held with extra halvings due to the limit.
+  `/Mask`). `ReducedImage.maskRows` gives the number of rows of a soft mask of another size
+  than its image. Missing mask rows are opaque. An image with a stencil
+  mask or an unusable mask is painted whole and reports the fault.
+- Set `maxHeldBytes` on `PageImages.load` to limit retained colour and mask planes
+  (default 256 MiB). It evicts the least recently used images outside the view. If the
+  view alone exceeds the limit, all visible images are halved further, each by the same
+  number of steps, the fewest that fit. If even the smallest copies exceed the limit,
+  it holds those. `isCoarser` tells whether the source is held with extra halvings due
+  to the limit.
 - `drawList` gives transparency groups between `dkGroupBegin` and `dkGroupEnd` and
   records each item's blend mode. `dfBlendMode` counts unknown modes. `dfGroup`
   counts damaged group entries and knockout requested for the whole page.
@@ -69,9 +76,6 @@
   `PdfStoppedError` and the reader, drawing list and held images can be used again.
   The drawing list checks during page and form operators and inside long text and
   dash arrays. Unpacking one stream or font runs to completion.
-- Painting curves under a clip, including in a turned view, skips the parts well
-  outside the visible area. Group painting splits a view when its layers would
-  take too much memory.
 
 ### Writing
 
