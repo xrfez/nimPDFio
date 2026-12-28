@@ -3,30 +3,30 @@
 ##
 ## removed number of the list (annotwalk.nim:90): listUnusable
 ## removed entry is a dictionary (annotwalk.nim:94): listInCircles
-## removed number of a wrong entry (annotwalk.nim:97): oddEntries
-## removed note on a wrong entry (annotwalk.nim:97): listInCircles
+## removed number of a wrong entry (annotwalk.nim:100): oddEntries
+## removed note on a wrong entry (annotwalk.nim:100): listInCircles
 ## removed list is an array (annotwalk.nim:91): noList
-## removed no list is no fault (annotwalk.nim:98): noList
-## removed subtype is a name (annotwalk.nim:107): kindMissing
-## removed kind given (annotwalk.nim:111): entryIsThePage
-## removed box of four (annotwalk.nim:128): boxesUnusable
-## removed box of numbers (annotwalk.nim:130): boxesUnusable
-## removed box with an area (annotwalk.nim:139): boxWithoutArea
-## removed /BS is a dictionary (annotwalk.nim:156): oddEntries
-## removed /BS before /Border (annotwalk.nim:158): linkWithoutALook
-## removed /Border has a width (annotwalk.nim:160): linkWithoutALook
-## removed border of 1 by default (annotwalk.nim:163): linkWithoutALook
-## removed popup has no look (annotwalk.nim:196): popup
-## removed /AP is a dictionary (annotwalk.nim:198): listInCircles
-## removed /N is a dictionary (annotwalk.nim:174): looks
-## removed /AS is a name (annotwalk.nim:176): looks
-## removed state is a stream (annotwalk.nim:178): looks
-## removed only /Off may be absent (annotwalk.nim:180): looks
-## removed /Off that is there (annotwalk.nim:180): looks
-## removed flat box lacks no look (annotwalk.nim:204): boxWithoutArea
-## removed plain link lacks no look (annotwalk.nim:204): boxes
-## removed only a link (annotwalk.nim:203): looks
-## removed link without /AP (annotwalk.nim:203): linkWithoutALook
+## removed no list is no fault (annotwalk.nim:101): noList
+## removed subtype is a name (annotwalk.nim:110): kindMissing
+## removed kind given (annotwalk.nim:114): entryIsThePage
+## removed box of four (annotwalk.nim:131): boxesUnusable
+## removed box of numbers (annotwalk.nim:133): boxesUnusable
+## removed box with an area (annotwalk.nim:142): boxWithoutArea
+## removed /BS is a dictionary (annotwalk.nim:159): oddEntries
+## removed /BS before /Border (annotwalk.nim:161): linkWithoutALook
+## removed /Border has a width (annotwalk.nim:163): linkWithoutALook
+## removed border of 1 by default (annotwalk.nim:166): linkWithoutALook
+## removed popup has no look (annotwalk.nim:199): popup
+## removed /AP is a dictionary (annotwalk.nim:201): listInCircles
+## removed /N is a dictionary (annotwalk.nim:177): looks
+## removed /AS is a name (annotwalk.nim:179): looks
+## removed state is a stream (annotwalk.nim:181): looks
+## removed only /Off may be absent (annotwalk.nim:183): looks
+## removed /Off that is there (annotwalk.nim:183): looks
+## removed flat box lacks no look (annotwalk.nim:207): boxWithoutArea
+## removed plain link lacks no look (annotwalk.nim:207): boxes
+## removed only a link (annotwalk.nim:206): looks
+## removed link without /AP (annotwalk.nim:206): linkWithoutALook
 ## removed areas are an array (annotations.nim:66): listInCircles
 ## removed areas in eights (annotations.nim:69): areasWrong
 ## removed number of an area (annotations.nim:77): areasWrong
@@ -35,9 +35,12 @@
 ## removed only of a link (annotations.nim:89): areasOutside
 ## removed box to compare with (annotations.nim:85): areasWithoutABox
 ## removed areas of another kind (annotations.nim:93): areasWrong
-## removed count of the list (annotations.nim:125): listCounted
-## removed count anew for each page (annotations.nim:112): countedAnewForEachPage
+## removed count of the list (annotations.nim:127): listCounted
+## removed count anew for each page (annotations.nim:114): countedAnewForEachPage
 ## removed lists stay counted (targets.nim:183): namedPlacesStayCounted
+## removed inline dictionary (annotwalk.nim:97): inlineCounts
+## removed list already counted (annotwalk.nim:96): arrayCountsOnce
+## removed only an entry with no number (annotwalk.nim:96): countedTwice
 
 import std/[assertions, options, strutils]
 import nimPDFio/[geometry, limits, objects, reader]
@@ -459,6 +462,37 @@ block namedPlacesStayCounted:
   let least = leastBytes(pdf)
   doAssert limitOnSecond(least, isFirstAsked = false) == ""
   doAssert limitOnSecond(least, isFirstAsked = true) == "maxTargetBytes"
+
+block inlineCounts:
+  # 4000 numbers written in the page count like that array behind a reference.
+  let points = "[" & "0 ".repeat(4000) & "]"
+  let inline = fileWith("/Annots[<<" & Link & "/QuadPoints" & points & ">>]")
+  let byRef = fileWith("/Annots[<<" & Link & "/QuadPoints 5 0 R>>]", points)
+  doAssert limitAfter(inline, 2000, 1) == "maxTargetBytes",
+    "the numbers in the page were not counted"
+  doAssert limitAfter(byRef, 2000, 1) == "maxTargetBytes"
+
+block arrayCountsOnce:
+  # A referenced /Annots of one inline dictionary counts that dictionary once, inside
+  # the array, not again as the entry. One reference of it counts the dictionary once.
+  let fat = "<</Subtype/Stamp/Contents(" & "x".repeat(80_000) & ")>>"
+  let inArray = fileWith("/Annots 5 0 R", "[" & fat & "]")
+  let once = fileWith("/Annots[5 0 R]", fat)
+  let arrayLeast = leastBytes(inArray)
+  let onceLeast = leastBytes(once)
+  doAssert arrayLeast < onceLeast + 40_000,
+    "the inline dictionary was counted again: " & $arrayLeast & " against " & $onceLeast
+
+block countedTwice:
+  # The same dictionary named twice counts twice, once each time it is looked up.
+  let fat = "<</Subtype/Stamp/Contents(" & "x".repeat(80_000) & ")>>"
+  let once = fileWith("/Annots[5 0 R]", fat)
+  let twice = fileWith("/Annots[5 0 R 5 0 R]", fat)
+  let onceLeast = leastBytes(once)
+  let twiceLeast = leastBytes(twice)
+  let again = twiceLeast - onceLeast
+  doAssert again > 60_000, "a second reference was not counted: " & $again
+  doAssert again < 120_000, "a reference was counted again: " & $again
 
 block listCounted:
   # A small page can name one large object without end.

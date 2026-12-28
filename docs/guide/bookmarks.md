@@ -137,6 +137,9 @@ Lost sheet: nowhere (the file has no place of this name)
 Nothing is opened, started or run. File names and addresses are the file's own words, so
 check them before you follow one.
 
+When the lists of named places alone have passed `maxTargetBytes`, a target that needs no
+name still works. One that looks a name up raises.
+
 `tgNone` without `faults` is a bookmark without a target, often a heading. With `faults`
 the file means to lead somewhere, and `faults` says why it does not get there. A target of
 another kind can have faults too, and then the rest of it is still usable: a page whose view

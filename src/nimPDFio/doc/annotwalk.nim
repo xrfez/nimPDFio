@@ -92,6 +92,9 @@ proc readEntries*(
     for value in list.value.arrayVal.mitems:
       var found = seen.peek(r, move(value))
       if found.value.kind == pkDict:
+        # Peek counted a reference. A referenced list already holds an inline entry.
+        if found.id.num == 0 and list.id.num == 0:
+          seen.count(r, found.value.memoryBytes)
         result.add (found.id, move(found.value.dictVal))
       else:
         r.addNote(nkAnnotationList, if found.id.num != 0: found.id.num else: holder)

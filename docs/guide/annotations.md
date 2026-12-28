@@ -108,7 +108,7 @@ no box: https://example.org/
 | Field | Meaning |
 |---|---|
 | `kind`, `subtype` | What it is. A kind without a value of its own is `akOther`, and `subtype` has its name. |
-| `box` | Its place, in the units of the page: from the lower left corner upwards, like `cropBox`, and before the page is turned by `rotation`. |
+| `box` | Its place on the page, from the lower left corner of `cropBox`, in units of `userUnit`, before `rotation`. [The pages](pages.md#the-pages) says how that becomes pixels. |
 | `areas` | The parts of the box where a link reacts, or the text that a highlight marks. A link over two lines has two. Empty means the whole box. |
 | `flags` | What the file asks for, such as `afHidden`. Hidden ones are in the list too. |
 | `target` | Where a click leads, told as for [a bookmark](bookmarks.md#where-a-bookmark-leads). |
@@ -137,5 +137,6 @@ its `faults` say what is wrong, and the rest of it is usable.
 What stands in the list and is no annotation at all is left out. The reader's `notes` then
 have `nkAnnotationList`, with the number of the object, or else of the list or the page.
 
-`annotations` raises `PdfLimitError` when one page takes more than `maxTargetBytes`. By
-default there is room for hundreds of thousands of annotations.
+`annotations` raises `PdfLimitError` when one page takes more than `maxTargetBytes`. An
+annotation written in the page counts like one behind a reference. By default there is
+room for hundreds of thousands of annotations.

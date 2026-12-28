@@ -105,8 +105,10 @@ proc annotations*(
   ## is listed twice is there twice.
   ## Raises `PdfLimitError` when the list with all that was looked up for it exceeds
   ## `maxTargetBytes`, or when that is so for its targets together with the named places of
-  ## the file. Each call starts that count anew. Raises `PdfSyntaxError` when a target needs
-  ## the catalog and the file has none, and `PdfUnsupportedError` like `lookUp`.
+  ## the file. An annotation in the page counts like one behind a reference. A referenced
+  ## list is not counted again, and one listed twice is counted twice. Each call starts
+  ## that count anew. Raises `PdfSyntaxError` when a target needs the catalog and the file
+  ## has none, and `PdfUnsupportedError` like `lookUp`.
   result = @[]
   var seen = Lookups()
   names.startPage()
