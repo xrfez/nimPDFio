@@ -31,6 +31,8 @@
 ## an edge: `noDarkRim`; rows of the mask taken for alike because those of the image are:
 ## `fineMaskOverOnePixel`; a mask that is not as fine as the view needs, or is not halved
 ## with it: `maskSizedForTheWindow`.
+## The rows that a mask lacks, one cell for all of them: weighed one by one under a pixel, or
+## a pixel below the data put at a cell of its own: `rowsThatAMaskLacks`.
 ##
 ## With a colour key. Colours not averaged by what it leaves of them, an alpha that is not
 ## halved with them: `randomKeys`; hidden ground in an edge: `noRimOfAKey`.
@@ -928,6 +930,59 @@ block fineMaskOverOnePixel:
     list = sample.one([8.0, 0, 0, 8, 0, -8])
     drawn = list.draw(list.read(sample.masked(mask), view(8, 8)), view(8, 8))
   doAssert drawn.column(8, 3) == @[0, 32, 64, 96, 128, 160, 192, 255]
+
+block rowsThatAMaskLacks:
+  # A mask with data for 3 rows is, to the byte, the one whose other rows are written out as
+  # opaque. What its dictionary claims takes no memory: one of 40 million rows, which took
+  # 547 MB, raises the peak by next to nothing.
+  const
+    Side = 16
+    Claimed = 40_000_000
+    Ways: array[8, Matrix] = [
+      [16.0, 0, 0, 16, 0, -16], # Upright.
+      [16.0, 0, 0, -16, 0, 0], # Mirrored.
+      [0.0, 16, -16, 0, 16, -16], # Turned by a quarter, either way.
+      [0.0, -16, 16, 0, 0, 0],
+      [16.0, 0, 0, 9000, 0, -9000], # Enlarged: the picture shows its upper end.
+      [0.0, 16, -9000, 0, 9000, -16],
+      [0.6, 0, 0, 0.6, 5.2, -5.8], # Within one pixel.
+      [21.0, 0, 0, 23, -7.3, -19.6], # Cut by the edges.
+    ]
+  var random = initRand(52)
+  let
+    sample = random.noise(Side, Side, 3)
+    data = random.noise(Side, 3, 1).data
+    view = view(Side, Side)
+
+  proc drawn(m: Matrix, height: int, data: string, inKnockout: bool): Picture =
+    var b = initDrawBuilder(Page)
+    if inKnockout:
+      discard b.beginGroup(knockout = true)
+      b.flood([byte 200, 30, 90])
+    b.place(sample.source, m)
+    if inKnockout:
+      b.endGroup()
+    let
+      list = b.finish()
+      mask = Sample(width: Side, height: height, channels: 1, data: data)
+    result = list.draw(list.read(sample.masked(mask), view), view)
+    doAssert result.skipped[dkImage] == 0
+
+  for i, m in Ways:
+    for inKnockout in [false, true]:
+      for height in [4, 40, 4000]:
+        let written = data & repeat('\xFF', Side * (height - 3))
+        doAssert m.drawn(height, data, inKnockout) ==
+          m.drawn(height, written, inKnockout), $i & ": " & $height
+      when declared(getMaxMem): # Missing with -d:useMalloc, as under AddressSanitizer.
+        let before = getMaxMem()
+        discard m.drawn(Claimed, data, inKnockout)
+        let grown = getMaxMem() - before
+        doAssert grown < 1 shl 22, $i & ": took " & $grown & " bytes"
+  # The data lies under a millionth of the first row of pixels.
+  let list = sample.one(Ways[0])
+  doAssert Ways[0].drawn(Claimed, data, false) ==
+    list.draw(list.read(file([sample]), view), view)
 
 block maskSizedForTheWindow:
   # The mask is as fine as the view needs by its own size. A nearer view reads it finer
