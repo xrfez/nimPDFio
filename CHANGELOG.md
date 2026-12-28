@@ -8,15 +8,24 @@
   `nimPDFio/crypto/pubkey` or `nimPDFio/crypto/chain` adds
   `requires "https://github.com/status-im/nim-bearssl >= 0.3.1"`.
 - Update any pin on nimDeflate to `>= 0.7.0 & < 0.8.0`.
-- If you draw from `drawList` yourself, handle `dkGroupBegin` and `dkGroupEnd`:
-  the opacity, clip, layer and blend mode of a transparency group stand on its
-  begin, no longer on its items. See [drawing a page](docs/guide/draw-a-page.md#forms).
-- Filling and stroking with opacity or a blend mode gives a group too, with
-  `knockout`. Its parts keep their own clip, opacity and blend mode.
-- Read `blend` of each item: known blend modes and sound transparency groups are
-  no longer counted in `notes`. Knockout requested for the whole page still is.
-  `picture` now paints text and images, and `skipped[dkGlyphs]` can count single
-  letters.
+- If you draw from `drawList` yourself, handle `dkGroupBegin` and `dkGroupEnd`, which
+  `drawList` of 0.2.0 never gave. What stands between them is painted as one thing and
+  laid down with `alpha`, `blend` and `clip` of the `dkGroupBegin`. A program that passes
+  over the markers paints a half-opaque transparency group solid: the opacity it is drawn
+  with stood on each of its items in 0.2.0 and now stands on the `dkGroupBegin` alone.
+  [Forms](docs/guide/draw-a-page.md#forms) tells when a group is given, what its markers
+  and items carry, and how to pass over one that a layer hides.
+- Filling and stroking a path with one operator, such as `B`, with opacity or a blend
+  mode gives a group too, with `knockout`. Its `dkGroupBegin` carries none of them: the
+  two items keep their own clip, opacity and blend mode.
+- If you read `notes`: `dfGroup` no longer counts sound transparency groups, nor
+  `dfBlendMode` known blend modes. Read `blend` of each item, which 0.2.0 left at
+  `bmNormal`. New in `notes`: `dfBlendMode` counts unknown modes, and `dfGroup` a damaged
+  `/Group` and a page that asks for knockout (`/K true`).
+- `picture` now paints text and groups, so its pixels differ where a page has them, and
+  `skipped[dkGlyphs]` can count single letters. Called as in 0.2.0 it still paints no
+  images and counts them in `skipped[dkImage]`: load them with `PageImages.load` and pass
+  them ([the page as a picture](docs/guide/draw-a-page.md#the-page-as-a-picture)).
 - `documentInfo` can fill fields that 0.2.0 left empty, and adds notes. `origins`
   tells which came from XMP.
 - A `case` that names every `DrawFeature` or `PdfNoteKind` needs the new values
@@ -55,9 +64,10 @@
   past the picture size. `maxImageBytes` bounds the unpacked image data for a page.
   See [drawing a page](docs/guide/draw-a-page.md#the-page-as-a-picture).
 - Images show through gray soft masks (`/SMask`) and colour keys (arrays under
-  `/Mask`). `ReducedImage.maskRows` gives the number of rows of a soft mask of another size
-  than its image. Missing mask rows are opaque. An image with a stencil
-  mask or an unusable mask is painted whole and reports the fault.
+  `/Mask`). `ReducedImage.maskRows` gives how many rows, from the top, a soft mask of
+  another size than its image has data for, and is 0 for every other image. Missing mask
+  rows are opaque. An image with a stencil mask or an unusable mask is painted whole and
+  reports the fault.
 - Set `maxHeldBytes` on `PageImages.load` to limit retained colour and mask planes
   (default 256 MiB). It evicts the least recently used images outside the view. If the
   view alone exceeds the limit, all visible images are halved further, each by the same
