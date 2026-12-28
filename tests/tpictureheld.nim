@@ -10,11 +10,15 @@
 ## Planning a short mask by alpha.fullHeight instead of the rows its stream had leaves
 ## shortMask coarser after a move than a fresh PageImages: 3 halvings and 16 bytes,
 ## not 2 and 56.
+## Making room after every read although nothing can be freed makes limitNothingFits look
+## at 5,000 copies in its first load, not at most 100. Giving up making room after one try,
+## also when it left the held copies within the limit, fails heldOutsideTheWindow.
 
-import std/[assertions, strutils]
+import std/[assertions, importutils, strutils]
 import nimPDFio/[geometry, limits, objects, reader]
 import nimPDFio/draw/[build, list]
 import nimPDFio/picture/picture
+import nimPDFio/picture/pageimages {.all.}
 from ./fuzz/fdocpages import fileOf
 from ./fuzz/freadimage import streamObject
 
@@ -218,6 +222,43 @@ block smallestCopies:
     for i in 0 .. 1:
       doAssert images.isCoarser(i) and images[i].colour.halvings == MaxHalvings
       doAssert images.refusal(i) == ""
+
+block limitNothingFits:
+  const Count = 50
+  let (drawing, pdf) = setup(Count, 16)
+  let shown = drawing.shown([])
+  var
+    r = openPdf(pdf)
+    images: PageImages
+  privateAccess(PageImages)
+  for _ in 1 .. 2:
+    let before = images.looked
+    images.load(r, drawing, shown, window(16, 0, Count), maxHeldBytes = 0)
+    doAssert images.looked - before <= 2 * Count,
+      "made room after every read: " & $(images.looked - before) & " copies looked at"
+    doAssert images.held(Count) == 3 * Count
+    for i in 0 ..< Count:
+      doAssert images.isCoarser(i) and images[i].colour.halvings == 4
+
+block heldOutsideTheWindow:
+  # The two copies of the window are planned before they are read again, and what is held
+  # outside still has room after the first pass: it goes as the window's copies come back.
+  let (drawing, pdf) = setup(4, 16)
+  let shown = drawing.shown([])
+  var
+    r = openPdf(pdf)
+    images: PageImages
+    polls = 0
+  images.load(r, drawing, shown, window(16, 0, 2), maxHeldBytes = 0)
+  images.load(r, drawing, shown, window(16, 2, 2), maxHeldBytes = 0)
+  proc stop(): bool {.gcsafe, raises: [].} =
+    inc polls
+    polls == 3
+
+  doAssertRaises PdfStoppedError:
+    images.load(r, drawing, shown, window(16, 0, 2), maxHeldBytes = 3, stop = stop)
+  doAssert 0 in images and 1 notin images, "stopped between the two reads"
+  doAssert 2 notin images and 3 notin images, "an outside copy stayed over the limit"
 
 block packedSamples:
   let
