@@ -3,7 +3,7 @@
 ## chart series, skipping the inspection fields or allowing an existing output to be written
 ## over makes the corresponding assertions fail. Removing the IOError handler for a folder or
 ## missing parent makes the write failure print a stack trace instead of one line.
-## Without the page handler, LZW stops inspection before the next page. Without stand-ins,
+## Without the page handler, FooDecode stops inspection before the next page. Without stand-ins,
 ## the invoice reports text drawing notes. Printing the stand-in note does the same.
 
 import std/[assertions, base64, os, osproc, streams, strutils, tempfiles]
@@ -155,9 +155,10 @@ OTU+PDMxNDE1OTI2NTM1ODk3OTMyMzg0NjI2NDMzODMyNzk1Pl0gL0VuY3J5cHQgOSAwIFIgPj4K
 c3RhcnR4cmVmCjE3NjIKJSVFT0YK
 """
 
-proc lzwStream(): string =
-  # Clear and end codes of an empty LZW stream. The page opens; drawing it is refused.
-  "<</Length 3/Filter/LZWDecode>>\nstream\n\x80\x40\x40\nendstream"
+proc fooStream(): string =
+  # FooDecode is a filter nobody knows, so these three bytes are never decoded.
+  # The page opens; drawing it is refused.
+  "<</Length 3/Filter/FooDecode>>\nstream\nabc\nendstream"
 
 proc checkRefusedPage(exe, folder: string) =
   const
@@ -171,7 +172,7 @@ proc checkRefusedPage(exe, folder: string) =
         "<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 72 72]/Resources<<>>>>",
         "<</Type/Page/Parent 2 0 R/Contents 5 0 R>>",
         "<</Type/Page/Parent 2 0 R>>",
-        lzwStream(),
+        fooStream(),
       ],
       "<</Root 1 0 R/Size 6>>",
     ),
@@ -183,7 +184,7 @@ proc checkRefusedPage(exe, folder: string) =
         "<</Type/Catalog/Pages 2 0 R>>",
         "<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 72 72]>>",
         "<</Type/Page/Parent 2 0 R/Contents 4 0 R>>",
-        lzwStream(),
+        fooStream(),
       ],
       "<</Root 1 0 R/Size 5>>",
     ),
@@ -197,7 +198,7 @@ proc checkRefusedPage(exe, folder: string) =
   outputs[0].reports(
     [
       "Page 1: 25.40 x 25.40 mm (rotation 0 degrees)",
-      "  Not drawn: unsupported PDF feature: LZWDecode as a filter",
+      "  Not drawn: unsupported PDF feature: FooDecode as a filter",
       "Page 2: 25.40 x 25.40 mm (rotation 0 degrees)", "Layers: 0", "Bookmarks: 0",
       "Reader notes: 0",
     ]
@@ -206,7 +207,7 @@ proc checkRefusedPage(exe, folder: string) =
   outputs[1].reports(
     [
       "Pages: 1", "Page 1: 25.40 x 25.40 mm (rotation 0 degrees)",
-      "  Not drawn: unsupported PDF feature: LZWDecode as a filter", "Layers: 0",
+      "  Not drawn: unsupported PDF feature: FooDecode as a filter", "Layers: 0",
       "Bookmarks: 0", "Reader notes: 0",
     ]
   )
