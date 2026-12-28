@@ -304,14 +304,12 @@ func chooseOwn(c: FileCipher, stream: PdfDict): Option[Choice] =
 
 func chooseFor(c: FileCipher, stream: PdfDict): Choice =
   let kind = stream.getOrDefault("Type")
-  if kind.isName("XRef"):
+  if kind.isName("XRef") or (kind.isName("Metadata") and not c.encryptMetadata):
     result = Unencrypted
   else:
     let own = c.chooseOwn(stream)
     if own.isSome:
       result = own.get
-    elif kind.isName("Metadata") and not c.encryptMetadata:
-      result = Unencrypted
     elif kind.isName("EmbeddedFile"):
       result = c.choose(c.attachments, (c.streams, {}))
     else:
@@ -456,10 +454,10 @@ proc decryptStream*(
     c: FileCipher, id: PdfRef, dict: PdfDict, data: sink string
 ): ClearData =
   ## The clear bytes of the data of stream `id`, whose dictionary is `dict`. These come as they
-  ## are: a cross-reference stream, a stream whose own /Crypt filter names Identity or nothing,
-  ## and one of /Type /Metadata when `encryptMetadata` is false. The stream's own /Crypt filter
-  ## counts wherever it stands in /Filter, and before all but the first of these. Data that is
-  ## not encrypted is moved, not copied.
+  ## are: a cross-reference stream, one of /Type /Metadata when `encryptMetadata` is false,
+  ## whatever its own /Crypt filter says, and a stream whose own /Crypt filter names Identity or
+  ## nothing. That filter counts wherever it stands in /Filter. Data that is not encrypted is
+  ## moved, not copied.
   ##
   ## Raises `PdfUnsupportedError` when the crypt filter that `dict` or /EFF names has an unknown
   ## method, or when the key of the file is too short for the method.

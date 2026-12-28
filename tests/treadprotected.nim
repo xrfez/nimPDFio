@@ -29,7 +29,8 @@
 ## value), reading on after what is no token, and the entries that are in the trailer:
 ## `lockWithoutItsStart`; the depth, the value behind the entry, the end at `endobj` and at
 ## the next object, passing over a stream, and /Filter and /Length of a table that
-## is a stream: `strayValueIsNoLock`.
+## is a stream: `strayValueIsNoLock`. /EncryptMetadata false after the stream's own /Crypt
+## filter: `clearMetadataAndOwnFilter`.
 ##
 ## /Encrypt under another generation was refused, and these blocks failed:
 ## `dictionaryOfAnotherGeneration`, `chainOfAnotherGeneration`,
@@ -953,6 +954,39 @@ block strayValueIsNoLock:
   # The trailer of a table that is a stream has a /Length, and can have a /Filter.
   var streamed = openPdf(withStreamTable([(2, "(two)")], [], "/Filter[]/Encrypt 5"))
   doAssert streamed.load(at(2)) == toPdf("two")
+
+block clearMetadataAndOwnFilter:
+  # /EncryptMetadata false: that stream is clear, whatever its own filter says. Any other
+  # stream goes by its filter, and so does metadata in a file that encrypts it.
+  const Unknown = "/Filter/Crypt/DecodeParms<</Name/Other>>"
+  for name in ["aes128clear", "aes256clear"]:
+    let l = lockOf(name)
+    var r = openPdf(
+      name.protected(
+        {
+          4: stream(Metadata, "/Type/Metadata" & Unknown),
+          5: l.stream(5, Hello, Unknown),
+          6: stream(Metadata, "/Type/Metadata/Filter/Crypt/DecodeParms<</Name/StdCF>>"),
+          7: stream(Metadata, "/Type/Metadata/Filter/Crypt"),
+          8: stream(
+            Metadata, "/Type/Metadata/Filter/Crypt/DecodeParms<</Name/Identity>>"
+          ),
+        }
+      ),
+      password = "user",
+    )
+    for num in [4, 6, 7, 8]:
+      doAssert r.bytesOf(num) == Metadata, $num
+    doAssert r.notes.len == 0, $r.notes
+    doAssert r.load(at(5)).streamData == Hello
+    doAssert r.notes == @[note(nkCryptEntry, 5)], $r.notes
+  for name in ["aes128", "aes256"]:
+    var r = openPdf(
+      name.protected({4: lockOf(name).stream(4, Metadata, "/Type/Metadata" & Unknown)}),
+      password = "user",
+    )
+    doAssert r.load(at(4)).streamData == Metadata
+    doAssert r.notes == @[note(nkCryptEntry, 4)], $r.notes
 
 proc saysNoLock(pdf: string): bool =
   ## Whether the file itself says that it has no /Encrypt dictionary: its trailer names none

@@ -25,6 +25,8 @@
 - A protected file whose `/Encrypt` dictionary has lost its `<<` raises `PdfSyntaxError`.
   0.3.0 opened it as unprotected and gave its texts as they are stored. See
   [files with a password](docs/guide/reading.md#files-with-a-password).
+- Metadata that `/EncryptMetadata false` says is clear is given as it stands, whatever its
+  own `Crypt` filter says. See [files with a password](docs/guide/reading.md#files-with-a-password).
 
 ### Examples
 
