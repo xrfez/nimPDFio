@@ -18,7 +18,7 @@
 ##   /Info (correctedOnTheWay); each part of the version (versions) and of /ID (identity).
 ##   The rest of the trailer: what it reaches (trailerEntries), a hole and a signature
 ##   there (trailerHoles), /Encrypt null (encryptEntries), /ID repairing the table
-##   (identityRepairs).
+##   (identityRepairs). An object stream's members, read together (objectStreamOnce).
 ##   Chunks: their size, large ones alone, each freed before the next (largeStreamIsLent),
 ##   the last one (manyObjects).
 
@@ -511,6 +511,55 @@ block identityRepairs:
   let saved = e.save
   doAssert "(alive)" in saved
   doAssert e.notes == @[PdfNote(what: nkRebuiltMisplaced)]
+
+block objectStreamOnce:
+  # Members of one stream are unpacked once, though the walk meets the other stream
+  # between them and the cache cannot hold either.
+  func row(kind, place, index: int): string =
+    result = $char(kind)
+    for value in [place, index]:
+      for shift in countdown(24, 0, 8):
+        result.add char(value shr shift and 0xFF)
+  func objStm(members: openArray[(int, string)]): tuple[text: string, data: int] =
+    var pairs, values = ""
+    for (num, text) in members:
+      pairs.add $num & " " & $values.len & " "
+      values.add text & " "
+    result.data = pairs.len + values.len
+    result.text = streamOf(
+      "/Type/ObjStm/N " & $members.len & "/First " & $pairs.len & "/Length " &
+        $result.data,
+      pairs & values,
+    )
+  let (a, aLen) = objStm(@[(11, "(a1)"), (12, "(a2)"), (13, "(a3)")])
+  let (b, bLen) = objStm(@[(21, "(b1)"), (22, "(b2)"), (23, "(b3)")])
+  let catalog =
+    "<</Type/Catalog/Pages 2 0 R/All[11 0 R 21 0 R 12 0 R 22 0 R 13 0 R 23 0 R]>>"
+  var pdf = "%PDF-1.5\n"
+  var rows = newSeqWith(33, row(0, 0, 0))
+  proc put(num: int, text: string) =
+    rows[num] = row(1, pdf.len, 0)
+    pdf.add $num & " 0 obj\n" & text & "\nendobj\n"
+
+  put(1, catalog)
+  put(2, "<</Type/Pages/Kids[]/Count 0>>")
+  put(30, a)
+  put(31, b)
+  for i, num in [11, 12, 13]:
+    rows[num] = row(2, 30, i)
+  for i, num in [21, 22, 23]:
+    rows[num] = row(2, 31, i)
+  let start = pdf.len
+  rows[32] = row(1, start, 0)
+  let table = rows.join
+  pdf.add "32 0 obj\n" &
+    streamOf("/Type/XRef/W[1 4 4]/Size 33/Root 1 0 R/Length " & $table.len, table) &
+    "\nendobj\nstartxref\n" & $start & "\n%%EOF\n"
+  var e = editPdf(pdf, PdfLimits(maxCachedBytes: 1))
+  let before = e.reader.unpackedBytes
+  discard e.save
+  doAssert e.reader.unpackedBytes - before == aLen + bLen,
+    $(e.reader.unpackedBytes - before) & " unpacked, once would be " & $(aLen + bLen)
 
 block unreadable:
   let damaged = Base.with((1, "<</Type/Catalog/Pages 2 0 R/Bad 9 0 R>>"), (9, "<</A"))

@@ -37,8 +37,10 @@ type
     kept: Table[int32, ParsedObject]
     keptBytes, keptSlots: int
     containers: Table[int32, Container]
-    containerBytes: int
-      ## Counts against `maxCachedBytes` together with `keptBytes` and `spaces`.
+    containerBytes, unpackedBytes: int
+      ## Cached streams count against `maxCachedBytes`. `unpackedBytes` is every unpack.
+    held: Container ## Last object stream unpacked, also when the cache dropped it.
+    heldNum: int32
     isOpening: bool
       ## An object stream, or the protection of the file, is being opened. See `entryOf`.
     protection: Option[Protection] ## None in a file without /Encrypt.
@@ -148,6 +150,10 @@ func isProtected*(r: PdfReader): bool =
   ## Whether the file is encrypted, so that `load` decrypts what it returns.
   r.protection.isSome
 
+func holderOf*(r: PdfReader, num: int32): int32 =
+  ## The object stream that holds object `num`, or 0 when it stands in the file.
+  r.table.entryOf(num).holder
+
 proc addNote*(r: var PdfReader, what: PdfNoteKind, num = 0'i32) =
   ## Adds a fault worked around by a module that builds on the reader. A note that is
   ## already in the list is not added again.
@@ -210,6 +216,8 @@ proc forgetKept(r: var PdfReader) =
 proc forgetContainers(r: var PdfReader) =
   r.containers = default(Table[int32, Container])
   r.containerBytes = 0
+  r.held = nil
+  r.heldNum = 0
 
 proc correctTable(r: var PdfReader) =
   ## Corrects the table by a scan of the file, unless that was done before.
@@ -621,36 +629,21 @@ proc withData(r: var PdfReader, at: PdfRef, parsed: sink ParsedObject): PdfObjec
 
 proc load*(r: var PdfReader, at: PdfRef): PdfObject =
   ## Returns the object that `at` refers to, or null when the object is free or absent
-  ## or has another generation. An empty object returns null and adds a note.
-  ## An object that is itself a reference comes back as one, which `resolve` follows.
-  ## A stream comes back with its data as stored, still encoded, and without its
-  ## `/Length`: the length of `streamData` says it, even where the file's was wrong.
-  ## In a protected file, strings and data are decrypted, and a note names an object where
-  ## they are cut or damaged. The `/Encrypt` dictionary, `/ID`, cross-reference streams and
-  ## the `/Contents` of a dictionary with a `/ByteRange`, a signature, come as they stand.
-  ## A `/Length` that leads to `endstream` is believed. Otherwise the end of the data is
-  ## searched for up to the next object or cross-reference table. Notes record any
-  ## repaired length, start or missing closing marker.
-  ## Parsed objects and their cache slots are kept up to about `maxCachedBytes`, which
-  ## they share with unpacked object streams and the colour spaces of `keepSpace`.
-  ## A cached stream holds the position of its data.
+  ## or has another generation. An empty object returns null and adds a note. An object
+  ## that is itself a reference comes back as one, which `resolve` follows. A stream
+  ## comes back with its data as stored, still encoded, and without its `/Length`.
+  ## In a protected file, strings and data are decrypted. What it never encrypts comes
+  ## as it stands. Notes record a repaired length, start or missing closing marker.
+  ## Parsed objects and unpacked object streams are kept up to about `maxCachedBytes`.
   ## The first entry that leads to no object, or to another one, has the whole file
-  ## scanned for its objects, once. The entries that are wrong then lead to the last
-  ## object of their number, and `notes` says so. An object that was null because its
-  ## table starts at a wrong number can be loaded from then on.
-  ## Raises `PdfSyntaxError` when the scan does not find the object either, or would
-  ## refuse the file, or when the object is damaged, and `PdfLimitError` when it exceeds
-  ## a limit. Such an object is read once: the kind, the words and the `offset`, `limit`
-  ## or `feature` of its error are kept like a parsed object, and every call raises an
-  ## error of its own with them, which the caller may hold or change.
-  ## An object that lies in an object stream is null instead, and noted, when it cannot be
-  ## read there. The object stream is unpacked at the first call for one of its objects and
-  ## kept up to `maxCachedBytes`, ahead of the parsed objects and of colour spaces kept by
-  ## reference. Raises `PdfLimitError`
-  ## when it takes more than `maxDecodedStreamBytes` or lists more than
-  ## `maxObjectStreamObjects` objects, and `PdfUnsupportedError`, whose `feature` names it,
-  ## for a filter that `decoded` refuses. Raises that also when the crypt filter of a stream
-  ## has an unknown method.
+  ## scanned once. Wrong entries then lead to the last object of their number.
+  ## Raises `PdfSyntaxError` when the scan does not find the object either, or when it
+  ## is damaged, and `PdfLimitError` when it exceeds a limit. A damaged object is read
+  ## once: every later call raises an error of its own with the same kind and offset.
+  ## An object in an object stream is null, and noted, when it cannot be read there.
+  ## The stream is unpacked at the first call for one of its objects. Raises
+  ## `PdfLimitError` above `maxDecodedStreamBytes` or `maxObjectStreamObjects`, and
+  ## `PdfUnsupportedError` for a filter that `decoded` refuses.
   r.withData(at, r.fetch(at))
 
 proc streamPlace*(r: var PdfReader, at: PdfRef): Slice[int] =
@@ -736,6 +729,7 @@ proc fill(r: var PdfReader, container: Container, num: int32) =
       if stream.kind == pkStream:
         var faults: Faults = {}
         var data = r.unpackStream(stream, keepImage = false, faults).data
+        r.unpackedBytes += data.len
         for what in faults:
           r.addNote(what, num)
         let first = wholeNumber(r.lookUp(stream.streamDict.getOrDefault("First")).value)
@@ -769,6 +763,10 @@ proc keep(r: var PdfReader, num: int32, container: Container) =
 
 proc containerOf(r: var PdfReader, num: int32): Container =
   ## Returns the object stream `num`, opened at the first call for all of its objects.
+  if r.heldNum == num and not r.held.isNil:
+    if not r.held.error.isNil:
+      raiseRefusal(r.held.error[])
+    return r.held
   result = r.containers.getOrDefault(num)
   if result.isNil:
     result = Container()
@@ -782,6 +780,8 @@ proc containerOf(r: var PdfReader, num: int32): Container =
     finally:
       r.isOpening = false
     r.keep(num, result)
+  r.held = result
+  r.heldNum = num
   if not result.error.isNil:
     raiseRefusal(result.error[])
 
