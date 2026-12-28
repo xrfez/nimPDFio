@@ -180,8 +180,9 @@ Pass `stop` to drop a tile. One stream, font, image or pixel sweep runs to compl
   `load` halves an image until 2 to 4 of its cells lie under a pixel.
   Set `maxHeldBytes` to limit the held colour and mask planes (default 256 MiB).
   Images outside the window go in order of least recent use. If the window alone needs more
-  room, all visible images use the same fewest halvings extra to that which fit, or the smallest copies
-  the decoder can make. `images.isCoarser(i)` reports the extra halvings for a source.
+  room, all visible images are halved further, each by the same number of steps, the fewest
+  that fit. If even the smallest copies exceed the limit, those copies are held.
+  `images.isCoarser(i)` tells whether a source is held with extra halvings due to the limit.
   A finer or evicted copy is read again. Halving a copy already held needs no file read.
 - An image is asked for by the index of its source in `page.sources`. The index means
   nothing in another list: given one, `load` lets go of what does not agree with it, and
@@ -462,7 +463,9 @@ leaves open ends with it, and a `Q` in it cannot undo a `q` of the page.
   together first, and the result is laid over the page with one opacity. Its parts stand
   between a `dkGroupBegin` and a `dkGroupEnd`. `alpha`, `clip` and `vis` of the first are
   those of the finished group, and `groups[item.data]` tells how many items lie between and
-  whether the group is isolated and whether its parts knock each other out (`knockout`). The
+  whether the group is isolated and whether its parts knock each other out (`knockout`).
+  The `dkGroupEnd` always has the rule `Always`: when the `dkGroupBegin` does not show,
+  pass over the `inside` items after it and the `dkGroupEnd` too, as `pick` does. The
   clips of its parts start at `WholePage` again. The opacity and the blend mode in force at
   the `Do` are those of the group, and its content starts opaque and in the normal mode.
 - A group that is opaque, in the normal mode, not isolated and without `knockout` looks like
@@ -470,8 +473,9 @@ leaves open ends with it, and a `Q` in it cannot undo a `q` of the page.
   force. Right inside a group with `knockout` it is listed all the same, as one thing.
 - An area and its outline that one operator paints, such as `B`, stand in a group with
   `knockout` when one of them can be seen through or they blend, so that the line hides the
-  area under it. A line without any opacity is left out there. Text that is filled and
-  outlined stays one item.
+  area under it. The `dkGroupBegin` of such a group has no opacity, clip or blend mode of
+  its own: the two items keep theirs. A line without any opacity is left out there. Text
+  that is filled and outlined stays one item.
 - `alphaIsShape` of an item is the `/AIS` of the page. Only in a group with `knockout` does
   it change anything.
 - `blend` of an item is the mode that its colours are mixed in with what lies behind it, as

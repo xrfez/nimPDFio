@@ -492,7 +492,8 @@ proc drawList*(
   ## as it is. No list is left then, and `r` can be used on.
   ## `stop`, when given, is called on this thread. If it returns true, raises
   ## `PdfStoppedError`. Inside a long text or dash array it is asked every 256 codes or
-  ## numbers. Unpacking one stream or font runs to completion.
+  ## numbers. In a `TJ` array each member counts as well as each code.
+  ## Unpacking one stream or font runs to completion.
   stop.checkStop()
   let budget = ValueBudget()
   var p = Interpreter(
