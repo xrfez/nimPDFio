@@ -28,6 +28,7 @@
 ## folder: case-sensitive names missed Verdana; removing standard lookup missed ArialMT.
 ##   Looking up the standard name first picked the wrong face for Arial-Bold.
 ##   Rescanning would find Late.ttf after the lookup was built.
+##   Skipping Arial.TTF missed the same name with an upper-case extension.
 import std/[assertions, options, os, sequtils, strformat, strutils, tables, tempfiles]
 import nimPDFio/[limits, objects, reader]
 import nimPDFio/doc/pages
@@ -552,8 +553,9 @@ proc asking(paths: Table[string, string]): StandIns =
 
 proc fontsIn(folder: string): StandIns =
   var paths: Table[string, string]
-  for path in walkFiles(folder / "*.ttf"):
-    paths[path.splitFile.name.toLowerAscii] = path
+  for kind, path in walkDir(folder):
+    if kind == pcFile and cmpIgnoreCase(path.splitFile.ext, ".ttf") == 0:
+      paths[path.splitFile.name.toLowerAscii] = path
   result = asking(paths)
 
 block folder:
@@ -566,7 +568,7 @@ block folder:
       glyphFontTables(["", simpleGlyph(@[(0, 0, true), (9, 0, true), (0, 9, true)])])
   )
   writeFile(dir / "fonts" / "verdana.ttf", file)
-  writeFile(dir / "fonts" / "arial.ttf", file)
+  writeFile(dir / "fonts" / "Arial.TTF", file)
   writeFile(dir / "fonts" / "courier.ttf", file)
   let bold = fontFile(
     @[(tag: "name", bytes: nameTable([(3, 1, 0x409, 6, "\0B\0o\0l\0d")]))] &
@@ -579,6 +581,9 @@ block folder:
   let fonts = fontsIn(dir / "fonts")
   let named = fonts.given([simple("Verdana")])
   doAssert named == @["unnamed font"], "case-insensitive name: " & $named
+  let upperCaseExtension = fonts.given([simple("Arial")])
+  doAssert upperCaseExtension == @["unnamed font"],
+    "upper-case extension: " & $upperCaseExtension
   let aliases = fonts.given(
     [simple("Arial"), simple("ArialMT"), simple("Arial,Bold"), simple("CourierNew")]
   )

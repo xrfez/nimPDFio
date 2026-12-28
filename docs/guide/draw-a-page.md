@@ -354,7 +354,8 @@ let styled = standIns(
 )
 ```
 
-The program makes a `fonts` folder beside itself. Put a font there and run the program again.
+The program makes a `fonts` folder in its current working directory, even if it is started from
+another folder. Put a font there and run the program again.
 Read the fonts once and pass them for every page. One `StandIns` may be shared by threads that
 each draw from a reader of their own.
 
@@ -382,8 +383,9 @@ proc asking(paths: Table[string, string]): StandIns =
 
 createDir("fonts")
 var paths: Table[string, string]
-for path in walkFiles("fonts" / "*.ttf"):
-  paths[path.splitFile.name.toLowerAscii] = path
+for kind, path in walkDir("fonts"):
+  if kind == pcFile and cmpIgnoreCase(path.splitFile.ext, ".ttf") == 0:
+    paths[path.splitFile.name.toLowerAscii] = path
 var c: Content
 c.text(10, 50, sfHelvetica, 20, "Map")
 var doc = initPdfDocument()

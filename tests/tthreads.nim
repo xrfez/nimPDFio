@@ -14,6 +14,7 @@
 ## `gcsafe` in draw/interpret.nim, `run`: `drawList`
 ## `gcsafe` in text/standin.nim, `ask`: `drawList`
 ## Making the ask depth global made `oneAskForAll` refuse the last thread's nested ask.
+## `oneAskEndsEarly`: an ask worker that ends before entering must release the waiters.
 ## `gcsafe` in draw/spaces.nim, `build`: `readSpace`
 ## `gcsafe` in paint/calculator.nim, `parseProcedure`: `parseFunction`
 ## `gcsafe` in paint/functions.nim, `parsePart`: `parseFunction`; `eval`: `eval`
@@ -41,7 +42,7 @@
 ## nim c -r --cc:clang -d:useMalloc -d:noSignalHandler --threads:on -d:release
 ## --debugger:native --passC:-fsanitize=thread --passL:-fsanitize=thread tests/tthreads.nim
 
-import std/[assertions, atomics, options, os, sequtils, strutils, times]
+import std/[assertions, atomics, monotimes, options, os, sequtils, strutils, times]
 import nimPDFio
 import nimPDFio/[geometry, lexer, parser, textstring]
 import nimPDFio/crypto/[chain, cms, x509]
@@ -575,8 +576,11 @@ BT /Shapes 20 Tf 10 60 Td (AB) Tj ET /Mark Do"""
         let drawing = r.drawList(r.page(r.readPages, 0), fonts = nested)
         doAssert drawing.list.pathCount == 2
       else:
-        while not group.finished.load():
+        let deadline = getMonoTime() + initDuration(seconds = 2)
+        while not group.finished.load() and getMonoTime() < deadline:
           sleep(1)
+        if getMonoTime() >= deadline:
+          group.finished.store(true)
       result = some(face)
 
   block oneAskForAll:
@@ -591,12 +595,28 @@ BT /Shapes 20 Tf 10 60 Td (AB) Tj ET /Mark Do"""
     for i, job in jobs.mpairs:
       job = Drawer(bytes: file, fonts: addr fonts)
       createThread(threads[i], drawWith, addr job)
-      while group.entered.load() <= i:
-        sleep(1)
     joinThreads(threads)
     for job in jobs:
       doAssert job.error == "", job.error
       doAssert job.list.pathCount == 2 and job.list == jobs[0].list
+
+  block oneAskEndsEarly:
+    var group: AskGroup
+    let
+      file = pageFile(["BT /T5 20 Tf 10 60 Td (AB) Tj ET"])
+      face = initStandIn(fontFile(triangleTables([(65, 3), (66, 5)])))
+      fonts = asksFor(face, file, addr group)
+    var
+      jobs: array[AskingThreads, Drawer]
+      threads: array[AskingThreads, Thread[ptr Drawer]]
+    for i, job in jobs.mpairs:
+      job = Drawer(bytes: (if i == 0: "not a PDF" else: file), fonts: addr fonts)
+      createThread(threads[i], drawWith, addr job)
+    joinThreads(threads)
+    doAssert jobs[0].error.len > 0, "the early worker error was hidden"
+    for job in jobs[1 ..^ 1]:
+      doAssert job.error == "", job.error
+      doAssert job.list.pathCount == 2
 
   block oneListForAll:
     for job in run("", addr here.drawing.list):
