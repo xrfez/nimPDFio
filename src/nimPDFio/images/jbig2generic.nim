@@ -1,5 +1,6 @@
 ## The generic regions of JBIG2 pictures in arithmetic coding: pixels that are each coded with
-## the ones above and before them as context.
+## the ones above and before them as context. Also the bitmaps of all kinds of regions, and how
+## one is put on another.
 
 import ./jbig2arith
 
@@ -10,6 +11,13 @@ type
     bits*: seq[byte]
       ## The top row first, each padded with zeros to a whole byte. The first pixel of a byte
       ## is its highest bit.
+
+  Operator* = enum ## How pixels are put on those that are there already.
+    opOr
+    opAnd
+    opXor
+    opXnor
+    opReplace
 
   GenericTemplate* = range[0 .. 3]
     ## The shape of a context: 16, 13, 10 and 10 pixels on 3, 3, 3 and 2 rows.
@@ -115,6 +123,52 @@ func byteAt*(bitmap: Bitmap, y, i: int): int {.inline.} =
     result = int(bitmap.bits[y * bitmap.rowBytes + i])
   else:
     result = 0
+
+func combined(below, above: int, operator: Operator): int {.inline.} =
+  case operator
+  of opOr:
+    below or above
+  of opAnd:
+    below and above
+  of opXor:
+    below xor above
+  of opXnor:
+    not (below xor above)
+  of opReplace:
+    above
+
+func putRow*(
+    target: var Bitmap,
+    row: int,
+    source: Bitmap,
+    sourceRow: int,
+    x: int64,
+    operator: Operator,
+) =
+  ## Puts one row of `source` on a row that `target` has, its first pixel at column `x`. What
+  ## is off the target is cut.
+  let first = max(x, 0)
+  let stop = min(x + source.width, target.width)
+  let firstByte = int(first shr 3)
+  let lastByte = int((stop - 1) shr 3)
+  let targetStart = row * target.rowBytes
+  # Each byte of the target gets 8 pixels that lie across two bytes of the source.
+  let shift = int(-x and 7)
+  var at = int((firstByte * 8 - x) shr 3)
+    # Rounds down: -1 for a column before the source.
+  var pair = source.byteAt(sourceRow, at)
+  # A row that is wholly off the target has no bytes here, or one with an empty mask.
+  for i in firstByte .. lastByte:
+    inc at
+    pair = (pair and 0xFF) shl 8 or source.byteAt(sourceRow, at)
+    var mask = 0xFF
+    if i == firstByte:
+      mask = mask shr (first and 7)
+    if i == lastByte:
+      mask = mask and (0xFF shl (7 - ((stop - 1) and 7)))
+    let below = int(target.bits[targetStart + i])
+    let drawn = combined(below, pair shr (8 - shift), operator)
+    target.bits[targetStart + i] = byte((below and not mask) or (drawn and mask))
 
 func pixelAt(bitmap: Bitmap, x, y: int): int {.inline.} =
   ## White outside the picture.
