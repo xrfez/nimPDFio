@@ -199,7 +199,8 @@ proc damage(x: Packet, message: string): ref PdfSyntaxError =
   syntaxError(x.pos, message)
 
 proc addNumber(x: var Packet, text: var string, digits: string) =
-  ## Adds the character that `#228` or `#x1F600` stands for.
+  ## Adds the character that `#228` or `#x1F600` stands for. U+001B becomes U+FFFD
+  ## and is told as `xfBytes`, like the same character as a byte.
   var code = 0
   let isHex = digits.startsWith("#x")
   let first = if isHex: 2 else: 1
@@ -219,7 +220,12 @@ proc addNumber(x: var Packet, text: var string, digits: string) =
       isNumber = false
   # Without a digit it is 0, which is no character either.
   if isNumber and code in 1 .. 0x10ffff and code notin 0xd800 .. 0xdfff:
-    text.add Rune(code)
+    if code == ord('\e'):
+      # No character of XML. A byte is already replaced; the number must be too.
+      x.faults.incl xfBytes
+      text.add Replacement
+    else:
+      text.add Rune(code)
   else:
     x.faults.incl xfNumber
     text.add Replacement
@@ -625,7 +631,8 @@ proc parseXmp*(packet: string, limits = PdfLimits()): XmpFields =
   ##
   ## A date is read as `parsePdfDate` does. One that is none is given as its text alone.
   ## The entities that a packet defines are never used. Bytes and numbers that stand for
-  ## no character become U+FFFD.
+  ## no character become U+FFFD. So does U+001B, as a byte or by its number: it is no
+  ## character of XML, and that is told as `xfBytes`.
   ##
   ## Raises `PdfLimitError` for elements nested deeper than `maxDepth` and for a text
   ## longer than `maxStringBytes`.

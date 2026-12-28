@@ -4,6 +4,7 @@
 ## block named beside it failed.
 ##
 ## - UTF-32 is refused; UTF-16 without a mark; U+001B and U+0000: encodings, badCharacters
+## - U+001B by its number, in each field and form: escapeByNumber
 ## - zeros behind a packet are padding: padding
 ## - numbers of no character, long numbers, a bare &: references
 ## - entities of the packet are left out, and its document type is passed over: entities
@@ -25,6 +26,7 @@
 ## - prefixes are found in a table, and an element copies no language: large
 ##
 ## Seen to fail, for how work grows, with a count through the whole packet at every 1024th element: large.
+## Seen to fail with U+001B kept and no fault, before the number was replaced: escapeByNumber.
 
 import std/[assertions, options, strutils, times, unicode]
 import nimPDFio/[limits, objects, textstring]
@@ -180,6 +182,88 @@ block badCharacters:
     halves.replace("\0~", "\xd8\x3d"), XmpFields(title: "A\u{FFFD}B", faults: {xfBytes})
   )
   check(halves & "\n", XmpFields(title: "A~B", faults: {xfBytes, xfDamaged}))
+
+proc escapedFields(tag: string): XmpFields =
+  ## What one field holds when its text is U+001B written as a number.
+  const Gone = "\u{FFFD}"
+  result = XmpFields(faults: {xfBytes})
+  case tag
+  of "dc:title":
+    result.title = Gone
+  of "dc:creator":
+    result.authors = @[Gone]
+  of "dc:description":
+    result.subject = Gone
+  of "pdf:Keywords":
+    result.keywords = Gone
+  of "xmp:CreatorTool":
+    result.creatorTool = Gone
+  of "pdf:Producer":
+    result.producer = Gone
+  of "xmp:CreateDate":
+    result.created = XmpDate(text: Gone)
+    result.faults.incl xfDate
+  of "xmp:ModifyDate":
+    result.modified = XmpDate(text: Gone)
+    result.faults.incl xfDate
+  of "pdfaid:part":
+    result.pdfaPart = Gone
+  of "pdfaid:conformance":
+    result.pdfaLevel = Gone
+  of "pdfuaid:part":
+    result.pdfuaPart = Gone
+  of "pdfxid:GTS_PDFXVersion", "pdfx:GTS_PDFXVersion":
+    result.pdfxVersion = Gone
+  else:
+    doAssert false, tag
+
+proc escapePacket(tag, form, number: string): string =
+  if form == "attr":
+    result = attributes(tag & "='" & number & "'")
+  elif form == "elem":
+    result = elements("<" & tag & ">" & number & "</" & tag & ">")
+  else:
+    result = elements(
+      "<" & tag & "><rdf:" & form & "><rdf:li>" & number & "</rdf:li></rdf:" & form &
+        "></" & tag & ">"
+    )
+
+block escapeByNumber:
+  # U+001B by its number becomes U+FFFD and is told as xfBytes, like the byte in
+  # badCharacters. Seen to fail with the number kept as "\e" and no fault.
+  for number in ["&#27;", "&#x1B;", "&#x1b;", "&#0027;"]:
+    check(
+      elements("<dc:title>A" & number & "B</dc:title>"),
+      XmpFields(title: "A\u{FFFD}B", faults: {xfBytes}),
+    )
+  let creator = elements("<xmp:CreatorTool>&#27;</xmp:CreatorTool>")
+  let fromNumber = XmpFields(creatorTool: "\u{FFFD}", faults: {xfBytes})
+  check("\xef\xbb\xbf" & creator, fromNumber)
+  for little in [false, true]:
+    check(creator.utf16(little), fromNumber)
+  for tag in [
+    "dc:title", "dc:creator", "dc:description", "pdf:Keywords", "xmp:CreatorTool",
+    "pdf:Producer", "xmp:CreateDate", "xmp:ModifyDate", "pdfaid:part",
+    "pdfaid:conformance", "pdfuaid:part", "pdfxid:GTS_PDFXVersion",
+    "pdfx:GTS_PDFXVersion",
+  ]:
+    for form in ["attr", "elem", "Seq", "Alt", "Bag"]:
+      for number in ["&#27;", "&#x1B;", "&#x1b;", "&#0027;"]:
+        check(escapePacket(tag, form, number), escapedFields(tag))
+  check(
+    elements("<dc:title><rdf:value>&#27;</rdf:value></dc:title>"),
+    XmpFields(title: "\u{FFFD}", faults: {xfBytes}),
+  )
+  check(
+    elements("<pdf:Producer rdf:value='&#x1B;'/>"),
+    XmpFields(producer: "\u{FFFD}", faults: {xfBytes}),
+  )
+  # Other numbers XML forbids stay as they were. U+0001 and U+FFFF are kept;
+  # zero and a surrogate become U+FFFD and are told as xfNumber.
+  doAssert titleOf("&#1;") == "\u{1}"
+  doAssert titleOf("&#xFFFF;") == "\u{FFFF}"
+  doAssert titleOf("&#0;", {xfNumber}) == "\u{FFFD}"
+  doAssert titleOf("&#xD800;", {xfNumber}) == "\u{FFFD}"
 
 block propertyForms:
   # As an attribute, with a value of its own, and with other prefixes.

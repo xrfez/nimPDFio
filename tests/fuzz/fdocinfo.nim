@@ -36,6 +36,12 @@ const
       "/Producer( )/Creator<FEFF0041>/Keywords(k)",
       " pdf:Producer='p' xmp:CreatorTool='&#66;' pdf:Keywords=''><dc:title>&",
     ],
+    # U+001B by its number must not reach a field. /Info is empty, so the packet does.
+    [
+      "",
+      " pdf:Keywords='&#27;' xmp:CreatorTool='&#27;' dc:title='&#x1B;' " &
+        "dc:description='&#x1b;' pdf:Producer='&#0027;'>",
+    ],
   ]
 
 proc tryInfo(
