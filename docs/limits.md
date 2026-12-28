@@ -22,14 +22,14 @@ message starts with `unsupported PDF encryption: ` instead.
 | `encryption` | A protected file whose tables are lost and whose last trailer does not lead to its `/Encrypt` dictionary, or an older lock that an update dropped | For a lost trailer, an older copy of the file: `qpdf` and Poppler do not open one either. After a dropped lock the older texts stay unreadable in the output of `qpdf --decrypt` as well. |
 | `/Filter /Adobe.PubSec`, for example | Protection by certificates, or another kind that is not known | A program that holds the certificate can remove it. `qpdf --decrypt` refuses such a file. |
 | `cross-reference stream` or `object stream` | Compressed objects, and a damaged table that says where they are | Another program may mend it, such as `mutool clean in.pdf out.pdf`. |
-| `LZWDecode` | Data packed with LZW | Leave the stream out if possible, or repack it. |
-| such as `FooDecode` or `predictor 7` | A filter or predictor that this library does not know | The same. |
+| `LZWDecode` | A cross-reference stream packed with LZW. Every other stream packed so is read. | Another program may repack it, such as `qpdf in.pdf out.pdf`. |
+| such as `FooDecode` or `predictor 7` | A filter or predictor that this library does not know | Leave the stream out if possible, or repack it. |
 | `/F` | Data in another file | That file is never opened. |
 | `DCTDecode`, for example | A filter for pictures | If it is the last filter, `decodedForImage` leaves the data packed. See the [filter table](guide/reading.md#the-data-of-a-stream). |
 
-Not every such part ends the call. A page with one content stream packed with LZW beside one
+Not every such part ends the call. A page with one content stream with an unknown filter beside one
 that can be read is drawn from the other, and the `notes` of the drawing count the first.
-`documentInfo` leaves out an XMP packet that is packed with LZW, with the note `nkPacketUnread`.
+`documentInfo` leaves out an XMP packet with an unknown filter, with the note `nkPacketUnread`.
 
 A font file that you hand to `initStandIn`, to [stand in for a font](guide/draw-a-page.md#fonts-that-the-file-lacks)
 that the PDF lacks, can be refused too. These messages start with `unsupported font feature: `:

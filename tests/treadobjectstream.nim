@@ -467,14 +467,14 @@ block waysToAnObject:
   doAssert r.notes.len == 0, $r.notes
 
 block unsupportedFilter:
-  var r = openPdf(pdfWith(holding(kind = "/Type/ObjStm/Filter/LZWDecode")))
+  var r = openPdf(pdfWith(holding(kind = "/Type/ObjStm/Filter/FooDecode")))
   for pass in 1 .. 2:
-    refused("LZWDecode", r.load(Four))
-    refused("LZWDecode", r.lookUp(toPdf(Five)))
+    refused("FooDecode", r.load(Four))
+    refused("FooDecode", r.lookUp(toPdf(Five)))
   doAssert r.load(PdfRef(num: 1)).kind == pkDict
   # Met once for all objects of the stream, as a limit is.
   r.data = ""
-  refused("LZWDecode", r.load(Four))
+  refused("FooDecode", r.load(Four))
   refused("DCTDecode", loadFour(pdfWith(holding(kind = "/Filter/DCT"))))
   refused("/F", loadFour(pdfWith(holding(kind = "/F(other)"))))
 

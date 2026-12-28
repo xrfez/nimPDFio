@@ -701,7 +701,7 @@ block packetUnread:
   )
   # A reference to a reference leads to the packet, and the note names the packet.
   doAssert withMetadata("5 0 R", "", stream(good), "4 0 R").read.title == "x"
-  for filter in ["LZWDecode", "FooDecode", "DCTDecode"]:
+  for filter in ["JPXDecode", "FooDecode", "DCTDecode"]:
     withMetadata("5 0 R", "/Author(a)", stream(good, "/Filter/" & filter), "4 0 R").rest(
       [note(nkPacketUnread, 4)]
     )
@@ -718,7 +718,7 @@ block packetUnread:
   )
 
 block packetBehindAnUnreadableStream:
-  # /Metadata leads to object 6 in the object stream 5, which is packed with LZW.
+  # /Metadata leads to object 6 in the object stream 5, whose filter is not known.
   func row(kind, place, index: int): string =
     char(kind) & char(place shr 8) & char(place and 255) & char(index)
 
@@ -727,7 +727,7 @@ block packetBehindAnUnreadableStream:
     NoPages,
     "<</Title(t)>>",
     "null",
-    stream("6 0 4 0 R", "/Type/ObjStm/N 1/First 4/Filter/LZWDecode"),
+    stream("6 0 4 0 R", "/Type/ObjStm/N 1/First 4/Filter/FooDecode"),
   ]
   var pdf = "%PDF-1.5\n"
   var rows = row(0, 0, 0)

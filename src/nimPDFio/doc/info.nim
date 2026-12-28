@@ -261,9 +261,9 @@ proc xmpPacket*(r: var PdfReader): string =
   ## for.
   ##
   ## Unpacks the stream at each call. One that cannot be read, such as one beyond
-  ## `maxDecodedStreamBytes` or packed with LZW, gives nothing and is noted. One whose
-  ## packed data is damaged gives the bytes before the damage, with `nkDataDamaged`. A file
-  ## without a catalog is noted like by `documentInfo`, which tells when
+  ## `maxDecodedStreamBytes` or with an unknown filter, gives nothing and is noted. One
+  ## whose packed data is damaged gives the bytes before the damage, with `nkDataDamaged`.
+  ## A file without a catalog is noted like by `documentInfo`, which tells when
   ## `PdfUnsupportedError` is raised.
   let catalog = r.findCatalog
   result = r.readPacket(catalog).data

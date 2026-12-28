@@ -214,8 +214,8 @@ block damagedObjects:
   for obj in ["null", "/Identity", "[2 0 R]", "9 0 R"]:
     refused("neither a dictionary nor a stream"):
       discard read(obj, Linear)
-  unsupported("LZWDecode"):
-    discard read(streamOf(Table & "/Filter/LZWDecode", Samples))
+  unsupported("FooDecode"):
+    discard read(streamOf(Table & "/Filter/FooDecode", Samples))
   unsupported("DCTDecode"):
     discard read(streamOf(Table & "/Filter/DCTDecode", Samples))
 

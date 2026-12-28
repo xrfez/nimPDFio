@@ -236,7 +236,7 @@ block unreadPrograms:
     # As without a program, a standard font has an encoding that is no guess.
     loaded(program, name = "Helvetica").isDamaged("ABCD")
     loaded(program, name = "Symbol").isDamaged("\u0391\u0392\u03A7\u2206")
-  loaded(type1Turned, more = "/Filter/LZWDecode").isDamaged("A?B?C?D?", {fpEncoding})
+  loaded(type1Turned, more = "/Filter/FooDecode").isDamaged("A?B?C?D?", {fpEncoding})
 
 block newerCff:
   for program in ["\2\0\5", openType("\2\0\5")]:

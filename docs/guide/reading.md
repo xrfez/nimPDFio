@@ -411,7 +411,7 @@ What is absent or null adds no note. These are added to the reader's `notes`:
 | `nkInfoWrong` | `/Info` is a number, an array, a reference to nothing or the like, so it gives nothing. |
 | `nkInfoText` | An entry of `/Info` that is no string is left out. Unreadable bytes of a text became U+FFFD. |
 | `nkInfoDate` | A date has its text only. |
-| `nkPacketUnread` | The packet gives nothing. `/Metadata` leads to no stream, or to one that is packed with LZW or beyond a limit. A stream whose packed data is damaged is told by `nkDataDamaged` instead: the packet is what comes before the damage, which may be nothing. |
+| `nkPacketUnread` | The packet gives nothing. `/Metadata` leads to no stream, or to one with an unknown filter or beyond a limit. A stream whose packed data is damaged is told by `nkDataDamaged` instead: the packet is what comes before the damage, which may be nothing. |
 | `nkPacketFault` | The packet is damaged, or a part of it cannot be read. The fields before the damage count, and so does what else could be read. |
 | `nkTitleDiffers`, `nkAuthorDiffers`, `nkSubjectDiffers`, `nkKeywordsDiffers`, `nkCreatorDiffers`, `nkProducerDiffers`, `nkCreatedDiffers`, `nkModifiedDiffers` | The field is that of `/Info`. The number is that of the object with the entry of `/Info`. |
 | `nkClaimDiffers` | Both claims are listed. The number is that of the object with the claim in `/Info`. |
@@ -451,9 +451,9 @@ and the literals of a program are strings: to compare them, view the string with
 | Filter | Short name | |
 |---|---|---|
 | `FlateDecode` | `Fl` | With PNG and TIFF predictors. |
+| `LZWDecode` | `LZW` | With the same predictors. `/EarlyChange` counts as 1, its default, unless it is 0. |
 | `ASCII85Decode`, `ASCIIHexDecode`, `RunLengthDecode` | `A85`, `AHx`, `RL` | |
 | `DCTDecode`, `JPXDecode`, `CCITTFaxDecode`, `JBIG2Decode` | `DCT`, `CCF` | Left to an image decoder. |
-| `LZWDecode` | `LZW` | Raises `PdfUnsupportedError`. |
 | `Crypt` | | Named `Identity`, or with no name, changes nothing and is passed over. Any other name raises `PdfUnsupportedError`, and `feature` is that name. In a protected file it is passed over whatever its name, as `load` has decrypted the data. |
 
 `/Filter` can be a name or an array, and `/DecodeParms`, or `/DP` in its place, a

@@ -8,9 +8,16 @@
 ## taken from the reference, a fault is noted for another object. Without the empty-stream
 ## check, an empty Flate stream is noted. Without passing over a Crypt filter named Identity,
 ## or one with no name, that filter is refused.
+##
+## The blocks named `lzw...` and the row `/LZW` of `outputSize` failed while LZW was refused.
+## Then with one thing at a time changed for LZW: /EarlyChange not read, a value other than 1
+## or no number taken for 0, the prediction not undone, no cap, and the faults not noted.
 
-import std/[assertions, options, strutils]
+import std/[assertions, bitops, options, random, sequtils, strutils, tables]
 import nimPDFio/[filters, limits, objects, reader]
+import nimPDFio/doc/[info, pages]
+import nimPDFio/draw/[interpret, list]
+import nimPDFio/picture/picture
 from nimPDFio/read/unpack import imageFilterOf
 from nimDeflate/deflate as zlib import nil
 import ./fuzz/[fcodec, ffilters]
@@ -30,6 +37,43 @@ func deflate(data: openArray[byte], level: range[0 .. 9] = 6): string =
 
 func packed(text: string): string =
   deflate(bytes(text))
+
+func lzwCodes(data: string, clearAt = 4094): seq[int] =
+  ## The codes of `data`, one byte at least, from the clear code to the end code. The table
+  ## is cleared at `clearAt` entries, and never when that is above 4096.
+  var bytes: Table[string, int]
+  for c in '\0' .. '\255':
+    bytes[$c] = ord(c)
+  var (words, word) = (bytes, "")
+  result = @[256]
+  for c in data:
+    if word & c in words:
+      word.add c
+    else:
+      result.add words[word]
+      if words.len + 2 < 4096: # 256 and 257 are no words.
+        words[word & c] = words.len + 2
+      if words.len + 2 >= clearAt:
+        result.add 256
+        words = bytes
+      word = $c
+  result.add [words[word], 257]
+
+func lzwBytes(codes: openArray[int], early = 1): string =
+  ## Writes each code in as many bits as a reader with this /EarlyChange takes for it.
+  var (bits, next) = ("", 257) # The first code after a clear makes no entry.
+  for code in codes:
+    bits.add code.toBin(clamp(fastLog2(next + early) + 1, 9, 12))
+    inc next
+    if code == 256:
+      next = 257
+  bits.add '0'.repeat(-bits.len and 7)
+  result = ""
+  for i in countup(0, bits.high, 8):
+    result.add char(fromBin[int](bits[i ..< i + 8]))
+
+func lzw(data: string, early = 1): string =
+  lzwBytes(lzwCodes(data), early)
 
 func streamOf(entries, data: string): string =
   "<<" & entries & "/Length " & $data.len & ">>\nstream\n" & data & "\nendstream"
@@ -109,6 +153,8 @@ block oneFilter:
     doAssert unpack("/Filter " & entry, ascii85Encoded(Text)) == Text, entry
   for entry in ["/RunLengthDecode", "/RL"]:
     doAssert unpack("/Filter " & entry, runLengthEncoded(Text)) == Text, entry
+  for entry in ["/LZWDecode", "/LZW", "[/LZWDecode]", "[/LZW]"]:
+    doAssert unpack("/Filter " & entry, lzw(Text)) == Text, entry
   doAssert unpack("/Filter /Fl", packed("")) == ""
 
 block severalFilters:
@@ -205,8 +251,7 @@ block imageLast:
   doAssert image.imageFilter.isNone and image.imageParms.len == 0
 
 block unsupported:
-  doAssert refused("/Filter /LZWDecode") == "LZWDecode"
-  doAssert refused("/Filter [/A85 /LZW]") == "LZWDecode"
+  doAssert refused("/Filter [/A85 /FooDecode]") == "FooDecode"
   doAssert refused("/Filter [/DCTDecode /FlateDecode]") == "DCTDecode"
   doAssert refused("/Filter [/DCT /JPXDecode]") == "DCTDecode"
   doAssert refused("/Filter /FooDecode") == "FooDecode"
@@ -264,6 +309,7 @@ block outputSize:
     "/A85": ascii85Encoded(zeros),
     "/RL": runLengthEncoded(zeros),
     "/Fl": packed(zeros),
+    "/LZW": lzw(zeros),
   }
   for (name, data) in steps:
     doAssert unpack("/Filter " & name, data, limits = limits) == zeros
@@ -275,6 +321,7 @@ block outputSize:
       "/A85": ascii85Encoded(digits),
       "/RL": runLengthEncoded(digits),
       "/Fl": packed(digits),
+      "/LZW": lzw(digits),
     }
     for (first, middle) in inner:
       if first == name:
@@ -457,6 +504,190 @@ block numbers:
   doAssert image.data.len > 0 and image.imageFilter.isNone
   doAssert r.notes.len == 3
 
+block lzwRoundTrips:
+  # Texts of few and of many different bytes, some past a full table, and rows that
+  # resemble the one before, as those of a picture do.
+  var rng = initRand(10)
+  for i in 0 ..< 300:
+    var data = newString(rng.rand(1 .. [40, 900, 12000][i mod 3]))
+    for j in 0 ..< data.len:
+      data[j] =
+        if i mod 2 == 0:
+          char(rng.rand([1, 20, 255][i div 3 mod 3]))
+        elif j < 30:
+          '\x80'
+        else:
+          char((ord(data[j - 30]) + rng.rand(1)) and 0xff)
+    for early in [0, 1]:
+      let entries = "/Filter /LZW/DecodeParms <</EarlyChange " & $early & ">>"
+      doAssert unpack(entries, lzw(data, early)) == data, $i & " with " & $early
+
+proc differing(count: int): string =
+  ## Bytes that take nearly one code each.
+  var rng = initRand(7)
+  result = newString(count)
+  for c in result.mitems:
+    c = char(rng.rand(255))
+
+block lzwEarlyChange:
+  # The two ways differ from the first code of 10 bits on.
+  let data = differing(900)
+  let (late, early) = (lzw(data, 0), lzw(data, 1))
+  const Entry = "/Filter /LZW/DecodeParms <</EarlyChange $1>>"
+  for value in ["0", "0.0", "3 0 R"]:
+    notes(Entry % value, late, data, [], ["0"])
+  for value in ["1", "2", "-1", "null", "/None", "(0)", "false", "[0]", "0.5", "9 0 R"]:
+    notes(Entry % value, early, data, [])
+  notes("/Filter /LZW", early, data, [])
+  # Each filter has its own.
+  let chain = "/Filter [/A85 /LZW]/DecodeParms "
+  notes(chain & "[null<</EarlyChange 0>>]", ascii85Encoded(late), data, [])
+  notes(chain & "[<</EarlyChange 0>>null]", ascii85Encoded(early), data, [])
+  # The wrong way: what comes before the first code of 10 bits is right.
+  for (value, packed) in {"0": early, "1": late}:
+    var r = openPdf(pdfOf([streamOf(Entry % value, packed)]))
+    let got = r.decoded(First).toText
+    doAssert got.startsWith(data[0 ..< 250]) and got != data, value
+    doAssert r.notes == @[PdfNote(what: nkDataDamaged, num: 1)], value & $r.notes
+
+block lzwOddData:
+  let codes = lzwCodes(Text)
+  notes("/Filter /LZW", lzwBytes(codes[1 .. ^1]), Text, []) # no clear code at first
+  notes("/Filter /LZW", lzwBytes(codes[0 .. ^2]), Text, [nkDataCut]) # no end code
+  notes("/Filter /LZW", lzw(Text) & "\r\ngarbage", Text, [])
+  notes("/Filter /LZW", lzwBytes([256, 257]), "", [])
+  notes("/Filter /LZW", "x", "", [nkDataCut])
+  notes("/Filter /LZW", lzwBytes([256, 97, 98, 300, 99, 257]), "ab", [nkDataDamaged])
+  let long = differing(9000)
+  let full = lzwCodes(long, clearAt = 5000)
+  doAssert full.len > 4096 and full.count(256) == 1
+  for early in [0, 1]:
+    notes(
+      "/Filter /LZW/DecodeParms <</EarlyChange " & $early & ">>",
+      lzwBytes(full, early),
+      long,
+      [],
+    )
+  let bomb = lzw('\0'.repeat(300_000))
+  doAssert bomb.len < 1000
+  doAssert limitHit("/Filter /LZW", bomb, PdfLimits(maxDecodedStreamBytes: 299_999)) ==
+    "maxDecodedStreamBytes"
+
+block lzwPredictors:
+  let rows = lzw(pngUp("abcdefgh", 4))
+  const Parms = "/Filter /LZW/DecodeParms <</Predictor $1/Columns 4$2>>"
+  for predictor in ["12", "15"]:
+    notes(Parms % [predictor, ""], rows, "abcdefgh", [])
+  notes(Parms % ["2", ""], lzw("a\1\1\1e\1\1\1"), "abcdefgh", [])
+  notes(Parms % ["2", "/Colors 2"], lzw("ab\1\1\1\1\1\1"), "abbccdde", [])
+  notes(Parms % ["1", ""], rows, pngUp("abcdefgh", 4), [])
+  notes(Parms % ["0", ""], lzw(Text), Text, [nkPredictorZero])
+  # The rows of cut data, and the limit of a row.
+  let cut = lzwBytes(lzwCodes(pngUp("abcdefgh", 4))[0 .. ^3])
+  notes(Parms % ["12", ""], cut, "abcdefg", [nkDataCut])
+  let limits = PdfLimits(maxPredictorRowBytes: 3)
+  doAssert limitHit(Parms % ["12", ""], rows, limits) == "maxPredictorRowBytes"
+
+block lzwInChains:
+  notes("/Filter [/ASCII85Decode /LZWDecode]", ascii85Encoded(lzw(Text)), Text, [])
+  notes("/Filter [/LZW /LZW]", lzw(lzw(Text)), Text, [])
+  notes("/Filter [/LZW /AHx]", lzw(hexEncoded(Text)), Text, [])
+  notes("/Filter [/AHx /LZW /Fl]", hexEncoded(lzw(packed(Text))), Text, [])
+  var r = openPdf(pdfOf([streamOf("/Filter [/LZW /DCT]", lzw("jpeg"))]))
+  let image = r.decodedForImage(First)
+  doAssert image.data.toText == "jpeg" and image.imageFilter == some(fkDct)
+
+proc wholeFile(pack: proc(data: string): string, filter: string): string =
+  ## A page that lies in an object stream and draws a form, text in a font of the file, an
+  ## image whose colours a function gives, in a file with an XMP packet.
+  const Font = staticRead("../src/nimPDFio/standins/LiberationSans-Regular.ttf")
+  proc stream(entries, data: string): string =
+    streamOf(entries & filter, pack(data))
+
+  func row(kind, place, detail: int): string =
+    char(kind) & char(place shr 16 and 0xff) & char(place shr 8 and 0xff) &
+      char(place and 0xff) & char(detail)
+
+  let page =
+    "<</Type/Page/Parent 2 0 R/Contents 5 0 R/Resources<</XObject<</F 6 0 R/I 7 0 R>>" &
+    "/Font<</T 9 0 R>>>>>>"
+  let bodies = [
+    "<</Type/Catalog/Pages 2 0 R/Metadata 12 0 R>>",
+    "<</Type/Pages/Kids[4 0 R]/Count 1/MediaBox[0 0 100 100]>>",
+    stream("/Type/ObjStm/N 1/First 4", "4 0 " & page),
+    "", # packed
+    stream(
+      "",
+      "/F Do q 30 0 0 30 0 60 cm /I Do Q " &
+        "BT /T 20 Tf 40 60 Td (Ab) Tj ET BI /W 1/H 1/F/LZW ID \x80\1 EI",
+    ),
+    stream("/Subtype/Form/BBox[0 0 50 50]", "0 1 0 rg 5 5 30 30 re f"),
+    stream(
+      "/Subtype/Image/Width 2/Height 2/BitsPerComponent 8" &
+        "/ColorSpace[/Separation/Ink/DeviceRGB 8 0 R]",
+      "\x10\x60\xA0\xF0",
+    ),
+    stream(
+      "/FunctionType 0/Domain[0 1]/Range[0 1 0 1 0 1]/Size[2]/BitsPerSample 8",
+      "\xFF\0\x40\0\0\xC0",
+    ),
+    "<</Type/Font/Subtype/TrueType/BaseFont/Own/FirstChar 65/LastChar 65/Widths[700]" &
+      "/Encoding/WinAnsiEncoding/FontDescriptor 10 0 R>>",
+    "<</Type/FontDescriptor/FontName/Own/Flags 32/FontFile2 11 0 R>>",
+    stream("", Font),
+    stream(
+      "/Type/Metadata/Subtype/XML",
+      "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">" &
+        "<rdf:Description xmlns:pdf=\"http://ns.adobe.com/pdf/1.3/\">" &
+        "<pdf:Producer>Press</pdf:Producer></rdf:Description></rdf:RDF>",
+    ),
+  ]
+  result = "%PDF-1.5\n"
+  var rows = row(0, 0, 0)
+  for i, body in bodies:
+    if body.len > 0:
+      rows.add row(1, result.len, 0)
+      result.add $(i + 1) & " 0 obj\n" & body & "\nendobj\n"
+    else:
+      rows.add row(2, 3, 0)
+  let start = result.len
+  rows.add row(1, start, 0)
+  result.add "13 0 obj\n" & streamOf("/Type/XRef/W[1 3 1]/Size 14/Root 1 0 R", rows) &
+    "\nendobj\nstartxref\n" & $start & "\n%%EOF\n"
+
+block lzwInEveryPart:
+  ## The same file with and without LZW gives the same page, pixels and producer.
+  proc shownBy(pdf: string): (DrawList, seq[byte]) =
+    var r = openPdf(pdf)
+    doAssert r.documentInfo.producer == "Press"
+    let drawing = r.drawList(r.page(r.readPages, 0))
+    let list = drawing.list
+    var images: PageImages
+    let view = PictureView(toPixels: [1.0, 0, 0, -1, 0, 100], width: 100, height: 100)
+    let shown = list.shown([])
+    images.load(r, list, shown, view)
+    let painted = list.picture(images, shown, view, 10_000)
+    var kinds: seq[DrawKind] = @[]
+    for item in list.items:
+      kinds.add item.kind
+      doAssert painted.skipped[item.kind] == 0
+    doAssert kinds == @[dkFill, dkImage, dkGlyphs], $kinds
+    doAssert drawing.notes == @[DrawNote(feature: dfImage, count: 1)], $drawing.notes
+    doAssert r.notes.len == 0, $r.notes
+    result = (list, painted.rgba)
+
+  let plain = wholeFile(
+    proc(data: string): string =
+      data,
+    "",
+  ).shownBy
+  let packed = wholeFile(
+    proc(data: string): string =
+      lzw(data),
+    "/Filter/LZWDecode",
+  )
+  doAssert packed.shownBy == plain
+
 block fuzzTwin:
   for seed in filterSeeds():
     checkFilters(seed)
@@ -508,6 +739,7 @@ block imageFilterBeforeUnpacking:
         streamOf("/Filter [/Fl /DCT]", "x"),
         streamOf("/Filter /Fl", "x"),
         streamOf("", "x"),
+        streamOf("/Filter /FooDecode", "x"),
         streamOf("/Filter /LZWDecode", "x"),
       ]
     )
@@ -515,7 +747,8 @@ block imageFilterBeforeUnpacking:
   proc named(num: int): Option[FilterKind] =
     r.imageFilterOf(r.load(PdfRef(num: int32(num))).streamDict)
 
-  doAssert named(1) == some(fkDct) and named(2).isNone and named(3).isNone
+  doAssert named(1) == some(fkDct) and named(2).isNone and named(3).isNone and
+    named(5).isNone
   doAssert r.notes.len == 0, "noted without unpacking: " & $r.notes
   doAssertRaises(PdfUnsupportedError):
     discard named(4)

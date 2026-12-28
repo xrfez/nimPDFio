@@ -319,7 +319,7 @@ block refusedName:
   let bodies = [
     "<</Type/Catalog/Pages 2 0 R>>",
     "<</Type/Pages/Kids[5 0 R]/Count 1/MediaBox[0 0 100 100]>>",
-    stream("4 0 /Kana", "/Type/ObjStm/Filter/LZWDecode/N 1/First 4"),
+    stream("4 0 /Kana", "/Type/ObjStm/Filter/FooDecode/N 1/First 4"),
     "", # packed
     "<</Type/Page/Parent 2 0 R/Resources<</Font<</F 6 0 R>>>>/Contents 7 0 R>>",
     Refused.replace("/Kana", " 4 0 R"),

@@ -485,7 +485,7 @@ block joinedStreams:
     @["stroke 0,0,0: 1 0 m 2 1 l", "stroke 0,0,0: 2 0 m 3 1 l"]
 
 block unreadableStreams:
-  const Packed = "<</Filter/LZWDecode>>\nx"
+  const Packed = "<</Filter/FooDecode>>\nx"
   let d = drawn([Packed, "1 2 m 3 4 l S"])
   doAssert d.text.len == 1
   doAssert d.notes == @[DrawNote(feature: dfContent, count: 1)], $d.notes
