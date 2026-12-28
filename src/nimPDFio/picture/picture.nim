@@ -47,6 +47,8 @@ type
     toPixels: Matrix
     query: Box ## The part of the page that shows.
     skipped: array[DrawKind, int]
+    depth: int ## Layer bound shared by all parts of a picture with masks.
+    parts: int ## Parts of the picture painted, each with a walk through all items.
 
 const MaxLayerBytes = 256 * 1024 * 1024
   ## For groups. A picture that needs more is halved.
@@ -138,7 +140,7 @@ proc select(
 ): bool =
   if list.masks.len == 0 or list.clips[id.int].kind != ckMask:
     result = canvas.clips.select(canvas.coverage, list, id)
-  elif canvas.clips.selects(id):
+  elif canvas.clips.selectMade(list, id):
     result = true
   else:
     let index = list.clips[id.int].data
@@ -303,6 +305,50 @@ proc layerBytes(
         knockoutDepth = int.high
   result = sum(largest) + sum(behind) + sum(shaped)
 
+proc layerDepth(list: DrawList, stop: PdfStop): int =
+  # A hand-built list can link masks in a cycle or beyond the limit in canPaint.
+  # Keep the full bound for such a link, since a later mark can enter the chain elsewhere.
+  let
+    limit = max(64, list.groupDepth)
+    bound = list.groups.len + min(limit, list.masks.len)
+  var
+    depths = newSeq[int](list.masks.len)
+    visited = 0
+
+  # Pass the list explicitly so that the closure does not copy its pools.
+  proc walk(l: DrawList, items: openArray[DrawItem], level: int): int =
+    result = 0
+    var groups = 0
+    for item in items:
+      stop.checkStop(visited)
+      inc visited
+      if item.kind == dkGroupEnd:
+        dec groups
+      else:
+        # A group's mask can be painted at its end, while its layer is still open.
+        groups += ord(item.kind == dkGroupBegin)
+        var layers = groups
+        let link = l.clips[item.clip.int]
+        if link.kind == ckMask and link.data in 0 ..< depths.len.int32:
+          let index = link.data
+          if depths[index] == 0:
+            let content = l.masks[index].content
+            if l.contains(content):
+              depths[index] = bound
+              if level < limit:
+                let first = content.first.int
+                depths[index] =
+                  1 +
+                  walk(
+                    l,
+                    l.partItems.toOpenArray(first, first + content.count.int - 1),
+                    level + 1,
+                  )
+          layers += depths[index]
+        result = max(result, layers)
+
+  result = min(bound, walk(list, list.items, 0))
+
 func halves(part: PixelBox): array[2, PixelBox] =
   # Cut the longer side, so that a picture of one row can be halved too.
   result = [part, part]
@@ -330,8 +376,7 @@ proc paint(
       list.groups.len > maxLayerBytes div (9 * pixels) and
         canvas.layerBytes(list, shown, part) > maxLayerBytes
     else:
-      # A reused mask can open a layer wherever it is referenced, at any group depth.
-      list.groups.len + list.masks.len > maxLayerBytes div (9 * pixels)
+      canvas.depth > maxLayerBytes div (9 * pixels)
   if pixels > 1 and halvesNeeded:
     for half in part.halves:
       canvas.coverage.stop.checkStop()
@@ -342,6 +387,7 @@ proc paint(
       canvas.masks = initSoftMasks(part)
       canvas.clips = initClips(canvas.coverage)
     reset(canvas.skipped) # Every part goes through all items and counts the same ones.
+    inc canvas.parts
     for item in list.pick(shown, canvas.query, canvas.coverage.stop):
       canvas.paint(list, images, shown, item)
 
@@ -355,6 +401,11 @@ proc paintCanvas(
 ): Canvas =
   result = initCanvas(list, shown, view)
   result.coverage.stop = stop
+  if list.masks.len > 0:
+    # A mask can be needed at any group depth. Count each layer as large as the part.
+    let pixels = view.width * view.height
+    if list.groups.len + list.masks.len > maxLayerBytes div (9 * pixels):
+      result.depth = list.layerDepth(stop)
   result.paint(list, images, shown, result.coverage.pixels, maxLayerBytes)
 
 proc picture*(
@@ -428,8 +479,9 @@ proc picture*(
   ## Each group that is not opaque, that blends or knocks out, or whose clip cuts pixels,
   ## takes four bytes for every pixel of its part of the picture while it is painted, and
   ## eight when something in it blends with what is behind it. A group within one that knocks
-  ## out takes one more. A picture whose groups would take more than 256 MB is painted in
-  ## halves, or smaller parts, with the same outcome.
+  ## out takes one more. For a list with soft masks the bound counts nine bytes per pixel
+  ## at each depth of groups and masks. A picture whose layers could take more than
+  ## 256 MB is painted in halves, or smaller parts, with the same outcome.
   ## The work space takes about eight bytes for every pixel of the largest item's
   ## or clip's visible box, and 20 bytes for each entry of the list's `glyphInfo` once
   ## text is painted. A fill, that of a letter too, or a clip keeps nothing of its path, and

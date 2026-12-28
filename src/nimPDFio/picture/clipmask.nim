@@ -28,12 +28,13 @@ type
     area: PixelBox ## For rcArea.
     box: Box ## For rcBox.
     current: int ## Index of the mask for rcMask.
-    soft: Mask ## The selected soft mask times its hard clip.
+    soft: Mask ## Last soft mask times its hard clip, kept across other clip selections.
     shape: seq[byte] ## Its hard clip alone, empty when it cuts to whole pixels.
     outlineSoft: seq[byte] ## Soft opacity alone when the hard clip cuts the outline.
     kept: seq[Mask]
     room, taken: int ## The most bytes to keep, and those kept now.
     clock: int
+    products: int ## Soft mask products made for this part of the picture.
 
 const
   Around* = 2.0 ## Pixels to leave around an item's bounds, for hairlines and rounding.
@@ -44,7 +45,11 @@ const
 
 func initClips*(c: Coverage): Clips =
   ## Prepare for the picture that `c` works on.
-  Clips(selected: ClipId(-1), room: BytesPerPixel * c.pixels.width * c.pixels.height)
+  Clips(
+    selected: ClipId(-1),
+    soft: Mask(id: ClipId(-1)),
+    room: BytesPerPixel * c.pixels.width * c.pixels.height,
+  )
 
 func find(s: Clips, id: ClipId): int =
   result = -1
@@ -247,9 +252,17 @@ proc maskAt(s: var Clips, c: var Coverage, list: DrawList): int =
     result = s.kept.high
     s.kept[result].used = s.clock
 
-proc selects*(s: Clips, id: ClipId): bool {.inline.} =
-  ## Whether this soft mask and its clip are already selected.
-  s.reach == rcSoft and s.selected == id
+proc selectMade*(s: var Clips, list: DrawList, id: ClipId): bool =
+  ## Select the last soft mask product if the mask, parent clip and box match.
+  ## A new link after `Q` can describe the same product. Use the same list as in `selectSoft`.
+  result = false
+  if s.soft.id.int >= 0:
+    let link = list.clips[id.int]
+    result = list.clips[s.soft.id.int] == link
+    if result:
+      s.box = list.clips[link.parent.int].box # A clip selected in between can change it.
+      s.reach = rcSoft
+      s.selected = id
 
 proc selectSoft*(
     s: var Clips,
@@ -259,10 +272,12 @@ proc selectSoft*(
     plane: SoftPlane,
     tile: PixelBox,
 ): bool =
-  ## Select the product of a soft mask and the preceding hard clip.
+  ## Select the product of a soft mask and the preceding hard clip, and keep it for
+  ## `selectMade`.
   let link = list.clips[id.int]
   result = s.select(c, list, link.parent)
   if result:
+    inc s.products
     let hard =
       if s.reach == rcArea:
         -1
@@ -274,6 +289,9 @@ proc selectSoft*(
       else:
         s.kept[hard].area
     let area = tile.intersection(clip).intersection(c.areaOf(link))
+    # Even a small mark can need the product over a whole tile.
+    if area.width * area.height >= 256:
+      c.stop.checkStop()
     s.soft.area = area
     s.soft.bytes.setLen(area.width * area.height)
     s.shape.setLen(if hard < 0: 0 else: s.soft.bytes.len)
@@ -302,6 +320,7 @@ proc selectSoft*(
             byte((clip.uint32 * s.soft.bytes[first + x] + 127) div 255)
     s.reach = rcSoft
     s.selected = id
+    s.soft.id = id
 
 proc lay*(
     s: var Clips, c: var Coverage, list: DrawList, layers: var Layers, opacity: float64

@@ -2,16 +2,27 @@
 ## the mask pool empty and paints the first rectangle at full opacity.
 ## Ignoring maxHeldBytes leaves the image used by a mask at its original size.
 ## Dropping mask links on marks in a mask form breaks the crossed alpha ramps.
+## Multiplying mask and clip again for every link gives 40 products where one is due.
+## Without the stop check before each large product, small marks rarely ask to stop.
+## Leaving the intervening clip's box selected cuts the repeated mark in a turned view.
+## Counting every group and mask as a layer paints thirty groups in turn in halves.
+## Repeating the depth walk for each link gives extra polls. Omitting its check loses one.
+## Without the index and part checks the depth walk reads outside a hand-built list.
+## Following a hand-built chain past the painter's limit visits a 65th mask.
+## Ignoring layers in a mask paints six nested masks in one part despite room for four.
 
 import std/[assertions, importutils, math, random, strformat, strutils]
+from std/sequtils import repeat
 import nimPDFio/[geometry, reader]
 import nimPDFio/doc/[layers, pages]
 import nimPDFio/draw/[build, interpret, list]
+from nimPDFio/picture/clipmask import Clips
 import nimPDFio/picture/picture {.all.}
 import ./fuzz/fdrawpage
 import ./makegrouppage
 
 privateAccess(Canvas)
+privateAccess(Clips)
 
 const
   View = PictureView(toPixels: [1'f64, 0, 0, -1, 0, 16], width: 16, height: 16)
@@ -422,6 +433,100 @@ block reuseOnTile:
   let canvas = paintCanvas(d.list, default(PageImages), d.list.shown([]), View)
   doAssert canvas.layers.opened == 1, "two hard clips reuse the same painted mask"
 
+block sameMaskInTurn:
+  # Each `q /M gs ... Q` makes a link of its own for the same mask under the same clip.
+  const
+    Other = "/M2<</SMask<</S/Alpha/G 9 0 R>>>>"
+    Tilted = PictureView(toPixels: [0.8, 0.6, 0.6, -0.8, -3, 10], width: 16, height: 16)
+    Between = "q 2 2 10 10 re W n 0 0 1 rg 0 0 16 16 re f Q "
+  var ops = ""
+  for i in 0 ..< 40:
+    ops.add "q /M gs " & Fill & "Q 0 1 0 rg 0 0 2 2 re f "
+  let (_, d) = drawing(ops, MaskState, @[form(Green)])
+  doAssert d.list.masks.len == 1 and d.list.clips.len > 40
+  let canvas = paintCanvas(d.list, default(PageImages), d.list.shown([]), View)
+  doAssert canvas.clips.products == 1,
+    "40 items in turn under one mask multiply it with their clip once"
+  for view in [View, Tilted]:
+    # A clip selected in between leaves the product as it was made.
+    let
+      (again, _) = render(
+        "q /M gs " & Fill & "Q " & Between & "q /M gs " & Fill & "Q",
+        MaskState & Other,
+        @[form(Green), form(Green)],
+        view = view,
+      )
+      anew = render(
+        "q /M gs " & Fill & "Q " & Between & "q /M2 gs " & Fill & "Q",
+        MaskState & Other,
+        @[form(Green), form(Green)],
+        view = view,
+      )
+    doAssert anew.drawing.list.masks.len == 2
+    doAssert again == anew.rgba, "a product used again is the one made anew"
+
+block stopAtLargeClips:
+  # Each small mark has a new hard clip. The mask itself is painted just once.
+  for (side, count) in [(16, 32), (64, 128)]:
+    let
+      ops = "/M gs " & (&"q 0 0 {side} {side} re W n 0 0 1 1 re f Q ").repeat(count)
+      (_, d) =
+        drawing(ops, MaskState, @[form("0 0 100 100 re f", box = "[0 0 100 100]")])
+      l = d.list
+      view = PictureView(
+        toPixels: [1'f64, 0, 0, -1, 0, side.float64], width: side, height: side
+      )
+    var calls = 0
+    proc stop(): bool {.gcsafe, raises: [].} =
+      inc calls
+      false
+
+    discard l.picture(l.shown([]), view, side * side, stop)
+    doAssert calls >= count, &"{count} large products asked only {calls} times"
+
+block layersOfMasks:
+  # Room for four layers. A group with a mask needs at most two at a time.
+  const Room = 4 * 9 * 16 * 16
+  var ops = "/M gs " & Fill
+  for i in 0 ..< 30:
+    ops.add "q /H gs /X Do Q "
+  let
+    (_, d) = drawing(
+      ops,
+      MaskState & "/H<</ca .5>>",
+      @[form(Mark.repeat(256)), form(Mark)],
+      "/XObject<</X 9 0 R>>",
+    )
+    l = d.list
+  doAssert l.groups.len == 30 and l.masks.len == 1
+  var asks = 0
+  proc stop(): bool {.gcsafe, raises: [].} =
+    inc asks
+    false
+
+  discard paintCanvas(l, default(PageImages), l.shown([]), View, stop = stop)
+  let ordinary = asks
+  asks = 0
+  let flat = paintCanvas(l, default(PageImages), l.shown([]), View, Room, stop)
+  doAssert flat.parts == 1, "groups in turn beside a mask need no halves"
+  doAssert asks == ordinary + 1, "the depth walk visits 256 mask items once"
+  var
+    forms: seq[string] = @[]
+    states = ""
+  for i in 0 ..< 6:
+    states.add &"/M{i}<</SMask<</S/Alpha/G {i + FirstMore} 0 R>>>>"
+    forms.add form(
+      if i < 5:
+        &"/M{i + 1} gs " & Mark
+      else:
+        Mark
+    )
+  let
+    (_, deep) = drawing("/M0 gs " & Fill, states, forms)
+    nested =
+      paintCanvas(deep.list, default(PageImages), deep.list.shown([]), View, Room)
+  doAssert nested.parts == 2, "six masks in one another are painted in halves"
+
 block visibility:
   let (rgba, d) = render(
     "/OC /Hidden BDC /M gs EMC " & Fill,
@@ -484,6 +589,26 @@ block manual:
   let pic = l.picture(l.shown([]), View, 256)
   pic.rgba.red(2, 1, "a valid hand-built mask paints")
   doAssert pic.skipped[dkFill] == 2, "missing mask index and part are each counted"
+  let tight = paintCanvas(l, default(PageImages), l.shown([]), View, 9 * 256)
+  doAssert tight.parts == 1, "missing masks open no layers"
+
+block longMaskChain:
+  # A hand-built list can link more masks than the painter will enter.
+  var b = initDrawBuilder(Box(x1: 16, y1: 16))
+  var clip = WholePage
+  for i in 0 ..< 65:
+    let
+      item = DrawItem(kind: dkShading, clip: clip)
+      part = b.addPart(item.repeat(if i == 0: 256 else: 1))
+      mask = b.addMask(Mask(content: part))
+    clip = b.addClip(WholePage, ckMask, b.pageBounds, mask)
+  b.addItem(DrawItem(kind: dkShading, clip: clip))
+  let l = b.finish()
+  proc stop(): bool {.gcsafe, raises: [].} =
+    doAssert false, "the depth walk reached the 65th mask"
+    false
+
+  doAssert l.layerDepth(stop) == 64, "the depth walk stops with the painter at 64 masks"
 
 block randomPages:
   var rng = initRand(36)
