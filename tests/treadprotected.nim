@@ -29,8 +29,8 @@
 ## value), reading on after what is no token, and the entries that are in the trailer:
 ## `lockWithoutItsStart`; the depth, the value behind the entry, the end at `endobj` and at
 ## the next object, passing over a stream, and /Filter and /Length of a table that
-## is a stream: `strayValueIsNoLock`. /EncryptMetadata false after the stream's own /Crypt
-## filter: `clearMetadataAndOwnFilter`.
+## is a stream: `strayValueIsNoLock`. /EncryptMetadata false after an own /Crypt filter
+## that is not usable, and before one that is: `clearMetadataAndOwnFilter`.
 ##
 ## /Encrypt under another generation was refused, and these blocks failed:
 ## `dictionaryOfAnotherGeneration`, `chainOfAnotherGeneration`,
@@ -956,22 +956,33 @@ block strayValueIsNoLock:
   doAssert streamed.load(at(2)) == toPdf("two")
 
 block clearMetadataAndOwnFilter:
-  # /EncryptMetadata false: that stream is clear, whatever its own filter says. Any other
-  # stream goes by its filter, and so does metadata in a file that encrypts it.
+  # /EncryptMetadata false: that stream is clear, unless its own filter is one that /CF has.
+  # The usual method stands in for a filter that /CF lacks on any other stream, and on
+  # metadata in a file that encrypts it.
   const Unknown = "/Filter/Crypt/DecodeParms<</Name/Other>>"
-  for name in ["aes128clear", "aes256clear"]:
-    let l = lockOf(name)
+  # The key does not depend on /CFM, so RC4 needs no sample of its own.
+  for (name, encrypt, cipher) in [
+    ("aes128clear", "aes128clear".encryptOf(("/AESV2", "/V2")), cmRc4),
+    ("aes128clear", "aes128clear".encryptOf, cmAesV2),
+    ("aes256clear", "aes256clear".encryptOf, cmAesV3),
+  ]:
+    let usual = lockOf(name)
+    let l = Lock(key: usual.key, cipher: cipher)
     var r = openPdf(
-      name.protected(
+      closed(
         {
           4: stream(Metadata, "/Type/Metadata" & Unknown),
-          5: l.stream(5, Hello, Unknown),
-          6: stream(Metadata, "/Type/Metadata/Filter/Crypt/DecodeParms<</Name/StdCF>>"),
+          5: usual.stream(5, Hello, Unknown),
+          6: l.stream(
+            6, Metadata, "/Type/Metadata/Filter/Crypt/DecodeParms<</Name/StdCF>>"
+          ),
           7: stream(Metadata, "/Type/Metadata/Filter/Crypt"),
           8: stream(
             Metadata, "/Type/Metadata/Filter/Crypt/DecodeParms<</Name/Identity>>"
           ),
-        }
+          DictNum: encrypt,
+        },
+        "/Encrypt 9 0 R" & Id,
       ),
       password = "user",
     )
