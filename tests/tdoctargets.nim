@@ -13,6 +13,7 @@
 ## removed base with a scheme (targets.nim:407): webAddresses
 ## removed base is a string (targets.nim:179): webAddresses
 ## removed base bytes counted (targets.nim:411): longBaseJoinedOften
+## removed base counted for the target that reads it (targets.nim:210): baseCountedOnce
 ## removed tree read once (targets.nim:195): manyNames
 ## removed /Names is a dictionary (targets.nim:174): treePartsWrong
 ## removed /Dests is a dictionary (targets.nim:193): treePartsWrong
@@ -563,6 +564,15 @@ block longBaseJoinedOften:
   except PdfLimitError as error:
     doAssert error.limit == "maxTargetBytes"
   doAssert joined in 1 .. 20, "a long base was joined without a limit"
+
+block baseCountedOnce:
+  # Reading the base counts for the target that asks for it first, beside the address.
+  let base = "<</Base(http://b/" & "x".repeat(1_000_000) & "/)>>"
+  var r = openPdf(fileWith("/URI 6 0 R", base), PdfLimits(maxTargetBytes: 1_500_000))
+  let pages = r.readPages
+  var names = PdfNames()
+  doAssertRaises PdfLimitError:
+    discard r.ask(pages, names, web("q"))
 
 block oneObjectNamedOften:
   # A destination is a chain to an object beyond a limit, then that object itself: one

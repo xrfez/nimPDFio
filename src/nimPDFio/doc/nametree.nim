@@ -18,6 +18,10 @@ type
     met: HashSet[PdfRef] ## The objects used so far: nodes, arrays and names.
     waiting: seq[TreePart] ## Nodes still to be read, the next one last.
 
+func bytes*(seen: Lookups): int {.inline.} =
+  ## Approximate memory of all that was looked up.
+  seen.bytes
+
 proc count*(seen: var Lookups, r: PdfReader, bytes: int) =
   ## Adds to what was looked up. Raises `PdfLimitError` past `maxTargetBytes`, and then
   ## at every later call.

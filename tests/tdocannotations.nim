@@ -1,0 +1,471 @@
+## Before the modules existed, importing them failed. Each line is one guard removed
+## alone, and the case that failed first.
+##
+## removed number of the list (annotwalk.nim:90): listUnusable
+## removed entry is a dictionary (annotwalk.nim:94): listInCircles
+## removed number of a wrong entry (annotwalk.nim:97): oddEntries
+## removed note on a wrong entry (annotwalk.nim:97): listInCircles
+## removed list is an array (annotwalk.nim:91): noList
+## removed no list is no fault (annotwalk.nim:98): noList
+## removed subtype is a name (annotwalk.nim:107): kindMissing
+## removed kind given (annotwalk.nim:111): entryIsThePage
+## removed box of four (annotwalk.nim:128): boxesUnusable
+## removed box of numbers (annotwalk.nim:130): boxesUnusable
+## removed box with an area (annotwalk.nim:139): boxWithoutArea
+## removed /BS is a dictionary (annotwalk.nim:156): oddEntries
+## removed /BS before /Border (annotwalk.nim:158): linkWithoutALook
+## removed /Border has a width (annotwalk.nim:160): linkWithoutALook
+## removed border of 1 by default (annotwalk.nim:163): linkWithoutALook
+## removed popup has no look (annotwalk.nim:196): popup
+## removed /AP is a dictionary (annotwalk.nim:198): listInCircles
+## removed /N is a dictionary (annotwalk.nim:174): looks
+## removed /AS is a name (annotwalk.nim:176): looks
+## removed state is a stream (annotwalk.nim:178): looks
+## removed only /Off may be absent (annotwalk.nim:180): looks
+## removed /Off that is there (annotwalk.nim:180): looks
+## removed flat box lacks no look (annotwalk.nim:204): boxWithoutArea
+## removed plain link lacks no look (annotwalk.nim:204): boxes
+## removed only a link (annotwalk.nim:203): looks
+## removed link without /AP (annotwalk.nim:203): linkWithoutALook
+## removed areas are an array (annotations.nim:66): listInCircles
+## removed areas in eights (annotations.nim:69): areasWrong
+## removed number of an area (annotations.nim:77): areasWrong
+## removed fault of such a number (annotations.nim:81): areasWrong
+## removed areas of a link in its box (annotations.nim:89): areasOutside
+## removed only of a link (annotations.nim:89): areasOutside
+## removed box to compare with (annotations.nim:85): areasWithoutABox
+## removed areas of another kind (annotations.nim:93): areasWrong
+## removed count of the list (annotations.nim:125): listCounted
+## removed count anew for each page (annotations.nim:112): countedAnewForEachPage
+## removed lists stay counted (targets.nim:183): namedPlacesStayCounted
+
+import std/[assertions, options, strutils]
+import nimPDFio/[geometry, limits, objects, reader]
+import nimPDFio/doc/[annotations, annotwalk, pages, targets]
+import ./fuzz/fdocpages
+
+const
+  Box = "/Rect[10 20 110 40]"
+  Link = "/Subtype/Link" & Box & "/Border[0 0 0]" ## Sound without a look.
+  Stamp = "/Subtype/Stamp" & Box
+  Sound: set[AnnotationFault] = {}
+  NoFlags: set[AnnotationFlag] = {}
+  Look = "<</BBox[0 0 1 1]/Length 0>>stream\n\nendstream"
+
+func note(num: int32, what = nkAnnotationList): PdfNote =
+  PdfNote(what: what, num: num)
+
+func fileWith(page: string, objects: varargs[string]): string =
+  ## Pages 0 and 1 are objects 3 and 4, and `page` holds entries of the first. The first of
+  ## `objects` is number 5.
+  fileOf(
+    @[
+      "<</Type/Catalog/Pages 2 0 R/Dests<</there[4 0 R/Fit]>>>>",
+      "<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 300 300]>>",
+      "<</Type/Page" & page & ">>",
+      "<</Type/Page>>",
+    ] & @objects
+  )
+
+proc read(
+    pdf: string, notes: openArray[PdfNote] = [], limits = PdfLimits()
+): seq[Annotation] =
+  ## The annotations of page 0, once the reader's notes are as expected.
+  var r = openPdf(pdf, limits)
+  let pages = r.readPages
+  var names = PdfNames()
+  let page = r.page(pages, 0)
+  result = r.annotations(pages, names, page)
+  doAssert r.notes == @notes, "noted: " & $r.notes
+
+proc one(entries: string, objects: varargs[string]): Annotation =
+  ## The only annotation of a page, with these entries.
+  let found = read(fileWith("/Annots[<<" & entries & ">>]", objects))
+  doAssert found.len == 1, entries & " gave " & $found.len
+  result = found[0]
+
+func subtypes(found: seq[Annotation]): string =
+  for item in found:
+    result.add item.subtype & " "
+
+func box(left, bottom, right, top: float64): Option[PdfBox] =
+  some(PdfBox(left: left, bottom: bottom, right: right, top: top))
+
+func quad(corners: varargs[(int, int)]): Quad =
+  for i, (x, y) in corners:
+    result[i] = Point(x: float32(x), y: float32(y))
+
+block noList:
+  for page in ["", "/Annots null", "/Annots[]", "/Annots 5 0 R"]:
+    doAssert read(fileWith(page, "[]")).len == 0, page
+
+block listUnusable:
+  # What is wrong is told under its own number, or else that of the page.
+  for (page, num) in {
+    "/Annots<<" & Stamp & ">>": 3'i32,
+    "/Annots 42": 3,
+    "/Annots 5 0 R": 5,
+    "/Annots 6 0 R": 6,
+    "/Annots 99 0 R": 99,
+  }:
+    let found = read(fileWith(page, "<<" & Stamp & ">>", Look), [note(num)])
+    doAssert found.len == 0, page
+
+block listDamaged:
+  doAssert read(
+    fileWith("/Annots 5 0 R", "[<<"), [note(5, nkObjectUnreadable), note(5)]
+  ).len == 0
+
+block listInCircles:
+  let itself = [note(5, nkObjectUnreadable), note(5)]
+  doAssert read(fileWith("/Annots 5 0 R", "5 0 R"), itself).len == 0
+  let found = read(fileWith("/Annots 5 0 R", "[5 0 R<<" & Stamp & ">>]"), [note(5)])
+  doAssert found.subtypes == "Stamp "
+
+block oddEntries:
+  # Each is left out alone, and the sound ones around it stay in order.
+  for (entry, notes) in {
+    "null": @[note(3)],
+    "7": @[note(3)],
+    "(a)": @[note(3)],
+    "[]": @[note(3)],
+    "99 0 R": @[note(99)],
+    "5 0 R": @[note(5)],
+    "6 0 R": @[note(6, nkObjectUnreadable), note(6)],
+    "7 0 R": @[note(7, nkObjectUnreadable), note(7)],
+  }:
+    let found = read(
+      fileWith(
+        "/Annots[<<" & Stamp & ">>" & entry & "<<" & Link & ">>]",
+        Look,
+        "<</a[",
+        "7 0 R",
+      ),
+      notes,
+    )
+    doAssert found.subtypes == "Stamp Link ", entry & " gave " & found.subtypes
+
+block entryBeyondALimit:
+  let found = read(
+    fileWith("/Annots[5 0 R<<" & Stamp & ">>]", "<</Contents(" & "x".repeat(99) & ")>>"),
+    [note(5, nkObjectUnreadable), note(5)],
+    PdfLimits(maxStringBytes: 50),
+  )
+  doAssert found.subtypes == "Stamp "
+
+block entryIsThePage:
+  # A dictionary like any other, which is not walked again.
+  let found = read(fileWith("/Annots[3 0 R<<" & Stamp & ">>]"))
+  doAssert found.len == 2 and found[0].id == PdfRef(num: 3)
+  doAssert found[0].faults == {anBoxWrong, anKindMissing, anStateWrong}
+
+block listedTwice:
+  let found = read(fileWith("/Annots[5 0 R 6 0 R 5 0 R]", "<<" & Link & ">>", "<<>>"))
+  doAssert found.len == 3
+  doAssert found[0].id == PdfRef(num: 5) and found[2].id == found[0].id
+  doAssert found[2].box == found[0].box and found[2].box.isSome
+  doAssert found[0].dict.len == 3, "the entries as written are lost"
+
+block tenThousand:
+  var list = ""
+  for i in 0 ..< 10_000:
+    list.add "<</Subtype/Link/Rect[" & $i & " 0 " & $(i + 1) & " 9]/A 5 0 R>>"
+  let found = read(fileWith("/Annots[" & list & "]", "<</S/URI/URI(http://a/)>>"))
+  doAssert found.len == 10_000
+  for i, item in found:
+    doAssert item.box == box(float64(i), 0, float64(i + 1), 9)
+    doAssert item.target.address == "http://a/"
+
+block pageOfAnotherFile:
+  # Its references lead to other objects here, or to none.
+  var other = openPdf(fileWith("/Annots[5 0 R 6 0 R 7 0 R]", "<<>>", "<<>>", "<<>>"))
+  let page = other.page(other.readPages, 0)
+  var r = openPdf(fileWith("", "<<" & Stamp & ">>", "42"))
+  var names = PdfNames()
+  doAssert r.annotations(r.readPages, names, page).subtypes == "Stamp "
+  doAssert r.notes == @[note(6), note(7)], $r.notes
+
+block pageWithoutANumber:
+  let pdf = fileOf(
+    [
+      "<</Type/Catalog/Pages 2 0 R>>",
+      "<</Type/Pages/Count 1/Kids[<</Type/Page/MediaBox[0 0 9 9]/Annots[7<<" & Stamp &
+        ">>]>>]>>",
+    ]
+  )
+  doAssert read(pdf, [note(0)]).subtypes == "Stamp "
+
+block boxes:
+  for (rect, expected) in {
+    "[10 20 110 40]": box(10, 20, 110, 40),
+    "[110 40 10 20]": box(10, 20, 110, 40),
+    "[10 40 110 20]": box(10, 20, 110, 40),
+    "[-1.5 5 0 R 2 3]": box(-1.5, 3, 2, 7),
+    "[0 0 1" & "0".repeat(30) & " 5]": box(0, 0, 1e30, 5),
+    "6 0 R": box(1, 2, 3, 4),
+  }:
+    let found = one("/Subtype/Link/Border[0 0 0]/Rect " & rect, "7", "[1 2 3 4]")
+    doAssert found.box == expected, rect & " gave " & $found.box
+    doAssert found.faults == {}, rect & " gave " & $found.faults
+
+block boxesUnusable:
+  for rect in [
+    "", "/Rect null", "/Rect[1 2 3]", "/Rect[1 2 3 4 5]", "/Rect[1 2 3 (4)]",
+    "/Rect[1 2 3 null]", "/Rect 9", "/Rect 99 0 R",
+  ]:
+    let found = one("/Subtype/Link/Border[0 0 0]" & rect)
+    doAssert found.box.isNone and found.faults == {anBoxWrong}, rect
+
+block boxWithoutArea:
+  # An invisible signature. It has nothing to show, so it lacks no look.
+  for rect in ["[0 0 0 0]", "[5 5 5 9]", "[5 5 9 5]"]:
+    let found = one("/Subtype/Widget/Rect" & rect)
+    doAssert found.box.isNone and found.faults == {}, rect & " gave " & $found.faults
+
+block numberNotFinite:
+  # The lexer refuses it, so the object that holds it counts as null.
+  let pdf = fileWith(
+    "/Annots[5 0 R<<" & Stamp & ">>]", "<</Rect[0 0 1 1" & "0".repeat(400) & "]>>"
+  )
+  doAssert read(pdf, [note(5, nkObjectUnreadable), note(5)]).subtypes == "Stamp "
+
+block kinds:
+  for kind in AnnotationKind:
+    if kind != akOther:
+      let found = one("/Subtype/" & $kind & Box)
+      doAssert found.kind == kind and found.subtype == $kind
+      doAssert anKindMissing notin found.faults
+  for name in ["Screen", "link"]:
+    let found = one("/Subtype/" & name & Box & "/AP<</N 5 0 R>>", Look)
+    doAssert found.kind == akOther and found.subtype == name and found.faults == {}
+
+block kindMissing:
+  for entry in ["", "/Subtype(Link)", "/Subtype/", "/Subtype null", "/Subtype 5"]:
+    let found = one(entry & Box & "/AP<</N 5 0 R>>", Look)
+    doAssert found.kind == akOther and found.subtype == "", entry
+    doAssert found.box.isSome and found.faults == {anKindMissing}, entry
+
+block looks:
+  const
+    States = "/AP<</N<</Yes 5 0 R/Bad 7/Off null>>>>"
+    Ticked = "/AP<</N<</Yes 5 0 R/Off 5 0 R>>>>"
+  for (entries, expected) in {
+    "/AP<</N 5 0 R>>": (asPainted, Sound),
+    "/AP<</N 5 0 R>>/AS/Else": (asPainted, Sound),
+    States & "/AS/Yes": (asPainted, Sound),
+    States & "/AS/Off": (asOff, Sound),
+    Ticked & "/AS/Off": (asPainted, Sound),
+    # Another state is never guessed at.
+    States & "/AS/No": (asNone, {anStateWrong}),
+    States & "/AS/Bad": (asNone, {anStateWrong}),
+    States & "/AS(Yes)": (asNone, {anStateWrong}),
+    States & "/V/Yes": (asNone, {anStateWrong}),
+    "/AP<</N<</Off 7>>>>/AS/Off": (asNone, {anStateWrong}),
+    "/AS/Yes": (asNone, {anStateWrong}),
+    "/AS/Off": (asNone, {anStateWrong}),
+    "/Border[0 0 0]": (asNone, {anStateWrong}),
+    "": (asNone, {anStateWrong}),
+    "/AP<<>>": (asNone, {anStateWrong}),
+    "/AP 5 0 R": (asNone, {anStateWrong}),
+    "/AP<</D 5 0 R/R 5 0 R>>": (asNone, {anStateWrong}),
+    "/AP<</N 99 0 R>>": (asNone, {anStateWrong}),
+    "/AP<</N 7>>/AS/Yes": (asNone, {anStateWrong}),
+  }:
+    let found = one("/Subtype/Widget" & Box & entries, Look)
+    doAssert (found.appearance, found.faults) == expected,
+      entries & " gave " & $found.appearance & " " & $found.faults
+
+block linkWithoutALook:
+  # Only a link that should have a border lacks one.
+  for (entries, faults) in {
+    "": {anStateWrong},
+    "/Border[0 0 1]": {anStateWrong},
+    "/Border[0 0 0.5]": {anStateWrong},
+    "/Border[0 0]": {anStateWrong},
+    "/BS<</S/S>>": {anStateWrong},
+    "/BS<</W 2>>/Border[0 0 0]": {anStateWrong},
+    "/Border[0 0 0]": Sound,
+    "/Border[0 0 0.0]": Sound,
+    "/BS<</W 0>>": Sound,
+    "/BS<</W 0>>/Border[0 0 1]": Sound,
+    "/BS<</S/S>>/Border[0 0 0]": Sound,
+    "/Border[0 0 0]/AP<</D 5 0 R>>": {anStateWrong},
+  }:
+    let found = one("/Subtype/Link" & Box & entries, Look)
+    doAssert found.appearance == asNone and found.faults == faults,
+      entries & " gave " & $found.faults
+
+block popup:
+  for look in ["", "/AP<</N 5 0 R>>"]:
+    let found = one("/Subtype/Popup" & Box & look, Look)
+    doAssert found.kind == akPopup and found.box.isSome
+    doAssert found.appearance == asNone and found.faults == {}, look
+
+block flags:
+  for (written, expected) in {
+    "": NoFlags,
+    "/F 0": NoFlags,
+    "/F 4": {afPrint},
+    "/F 4.0": {afPrint},
+    "/F 2": {afHidden},
+    "/F 33": {afInvisible, afNoView},
+    "/F 1023": {afInvisible .. afLockedContents},
+    "/F 1536": {afLockedContents},
+    # Written as a signed number of 32 bits.
+    "/F -1": {afInvisible .. afLockedContents},
+    "/F -2147483644": {afPrint},
+    "/F(4)": NoFlags,
+    "/F 4.5": NoFlags,
+  }:
+    let found = one(Link & written)
+    doAssert found.flags == expected and found.faults == {},
+      written & " gave " & $found.flags
+
+block areas:
+  const
+    Round = quad((10, 20), (50, 20), (50, 30), (10, 30))
+    Second = quad((60, 20), (90, 20), (90, 40), (60, 40))
+  for (points, expected) in {
+    # Around the edge, as the format has it, and by rows, as most programs write it.
+    "10 20 50 20 50 30 10 30": @[Round],
+    "10 30 50 30 10 20 50 20": @[quad((10, 30), (50, 30), (50, 20), (10, 20))],
+    "10 20 50 30 50 20 10 30": @[Round],
+    "10 20 50 20 50 30 10 30 60 20 90 20 90 40 60 40": @[Round, Second],
+    "": @[],
+  }:
+    let found = one(Link & "/QuadPoints[" & points & "]")
+    doAssert found.areas.len == expected.len, points
+    for i, area in found.areas:
+      if points.startsWith("10 20 50 30"):
+        # The first corner stays the first, and its neighbours are those of the edge.
+        doAssert area[0] == Round[0] and area[2] == Round[2], $area
+      else:
+        doAssert area == expected[i], points & " gave " & $area
+    doAssert found.faults == {}, points
+
+block areasWrong:
+  const Round = "10 20 50 20 50 30 10 30"
+  for (points, count) in {
+    "[1 2 3 4 5 6 7]": 0,
+    "[" & Round & " 10 20 50 20]": 1,
+    "[" & Round & " 10 20 50 20 50 30 10(30)]": 1,
+    "[10 20 50 20 50 30 10 null " & Round & "]": 1,
+    "[" & Round & " 1" & "0".repeat(39) & " 20 50 20 50 30 10 30]": 1,
+    "7": 0,
+    "<<>>": 0,
+  }:
+    for kind in ["/Subtype/Highlight", "/Subtype/Link/Border[0 0 0]"]:
+      let found = one(kind & Box & "/AP<</N 5 0 R>>/QuadPoints " & points, Look)
+      doAssert found.areas.len == count, points & " gave " & $found.areas.len
+      doAssert found.faults == {anAreasWrong}, points & " gave " & $found.faults
+
+block areasOutside:
+  const Outside = "/QuadPoints[10 20 50 20 50 30 10 30 10 20 111 20 50 30 10 30]"
+  # Then the whole box of a link reacts. Marked text may lie anywhere.
+  let link = one(Link & Outside)
+  doAssert link.areas.len == 0 and link.faults == {anAreasWrong}
+  let mark = one("/Subtype/Highlight" & Box & "/AP<</N 5 0 R>>" & Outside, Look)
+  doAssert mark.areas.len == 2 and mark.faults == {}
+
+block areasWithoutABox:
+  # There is nothing to compare them with.
+  let found = one("/Subtype/Link/Border[0 0 0]/QuadPoints[1 1 9 1 9 5 1 5]")
+  doAssert found.areas.len == 1 and found.faults == {anBoxWrong}
+
+block areasByTheMillion:
+  let points = "[" & "10 20 50 20 50 30 10 30 ".repeat(125_000) & "]"
+  let found = one(Link & "/QuadPoints 5 0 R", points)
+  doAssert found.areas.len == 125_000 and found.faults == {}
+
+block targets:
+  for (entries, expected) in {
+    "/Dest[4 0 R/Fit]": some(1),
+    "/Dest/there": some(1),
+    "/Dest(there)": some(1),
+    "/Dest[3 0 R/Fit]/A<</S/GoTo/D[4 0 R/Fit]>>": some(0),
+    "/A<</S/GoTo/D/there/Next<</S/URI/URI(x)>>>>": some(1),
+  }:
+    let found = one(Link & entries)
+    doAssert found.target.kind == tgPage and found.target.page == expected, entries
+    doAssert found.faults == {}
+  doAssert one(Link).target.kind == tgNone and one(Link).target.faults == {}
+  let lost = one(Link & "/Dest(nowhere)")
+  doAssert lost.target.faults == {tfNameUnknown} and lost.faults == {}
+  # A button of a form leads somewhere too.
+  let button =
+    one("/Subtype/Widget" & Box & "/AP<</N 5 0 R>>/A<</S/Named/N/NextPage>>", Look)
+  doAssert button.target.command == "NextPage"
+
+proc limitAfter(pdf: string, bytes, calls: int): string =
+  ## The limit met when page 0 is asked for `calls` times with one `names`, or "".
+  result = ""
+  var r = openPdf(pdf, PdfLimits(maxTargetBytes: bytes))
+  let pages = r.readPages
+  let page = r.page(pages, 0)
+  var names = PdfNames()
+  for _ in 1 .. calls:
+    try:
+      discard r.annotations(pages, names, page)
+    except PdfLimitError as error:
+      result = error.limit
+
+proc leastBytes(pdf: string): int =
+  ## The least limit with which page 0 can be asked for once.
+  var low = 0
+  result = 50_000_000
+  while result - low > 1:
+    let middle = (low + result) div 2
+    if limitAfter(pdf, middle, 1) == "":
+      result = middle
+    else:
+      low = middle
+
+block countedAnewForEachPage:
+  # A viewer that turns the pages without end never meets the limit.
+  let web = "<</S/URI/URI(http://a/" & "x".repeat(10_000) & ")>>"
+  let pdf = fileWith("/Annots[" & "<</A 5 0 R>>".repeat(20) & "]", web)
+  let least = leastBytes(pdf)
+  doAssert least > 20 * 10_000, "the targets were not counted"
+  doAssert limitAfter(pdf, least, 100) == ""
+  doAssert limitAfter(pdf, least - 1, 1) == "maxTargetBytes"
+
+block namedPlacesStayCounted:
+  # Read once, they stay in memory: a later page has only what they leave.
+  let
+    large = "[4 0 R/Fit" & " 0".repeat(20_000) & "]"
+    pdf = fileOf(
+      [
+        "<</Type/Catalog/Pages 2 0 R/Names<</Dests 6 0 R>>>>",
+        "<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 9 9]>>",
+        "<</Type/Page/Annots[<</Dest(a)>>]>>",
+        "<</Type/Page/Annots[<</Dest 5 0 R>>]>>",
+        large,
+        "<</Names[" & "(a)[4 0 R/Fit]".repeat(5_000) & "]>>",
+      ]
+    )
+
+  proc limitOnSecond(bytes: int, isFirstAsked: bool): string =
+    result = ""
+    var r = openPdf(pdf, PdfLimits(maxTargetBytes: bytes))
+    let pages = r.readPages
+    var names = PdfNames()
+    if isFirstAsked:
+      discard r.annotations(pages, names, r.page(pages, 0))
+    try:
+      discard r.annotations(pages, names, r.page(pages, 1))
+    except PdfLimitError as error:
+      result = error.limit
+
+  let least = leastBytes(pdf)
+  doAssert limitOnSecond(least, isFirstAsked = false) == ""
+  doAssert limitOnSecond(least, isFirstAsked = true) == "maxTargetBytes"
+
+block listCounted:
+  # A small page can name one large object without end.
+  let large = "<</Subtype/Stamp/Contents(" & "x".repeat(100_000) & ")>>"
+  let pdf = fileWith("/Annots[" & "5 0 R ".repeat(10_000) & "]", large)
+  doAssert limitAfter(pdf, 100_000_000, 1) == "maxTargetBytes"
+  # An empty one takes four bytes in the page, and far more in the list.
+  let empty = fileWith("/Annots[" & "<<>>".repeat(100_000) & "]")
+  doAssert limitAfter(empty, 10_000_000, 1) == "maxTargetBytes"
+  doAssert limitAfter(empty, 100_000_000, 1) == ""

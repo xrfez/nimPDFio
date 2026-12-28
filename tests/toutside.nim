@@ -37,6 +37,7 @@
 ## The subsets of CFF fonts, with installed fonts where they are there: a page with the subset
 ## differed from that with the whole font when the accent of an accented letter was left out,
 ## when a subroutine that is called became empty, and with every offset one too large.
+## The links: mutool gave other boxes when their corners were not put in order.
 ## Raw pages have no resources. qpdf and the blue ticket check that page.
 ## Six certificates, beside what openssl says of them: each fact that is compared failed when
 ## the reader gave another one, such as a path one longer or a key usage beside the right one.
@@ -55,8 +56,8 @@
 ## were written backwards, and streams without their first byte.
 import
   std/[
-    algorithm, assertions, base64, options, os, osproc, sets, strutils, tables,
-    tempfiles, times,
+    algorithm, assertions, base64, options, os, osproc, sequtils, sets, strutils,
+    tables, tempfiles, times,
   ]
 from std/unicode import Rune, runes, `$`, `==`
 import nimPDFio
@@ -67,6 +68,7 @@ import nimPDFio/fonts/[cff, cffsubset, sfnt]
 import ./fuzz/[ffontsfnt, fpng, fsignchain]
 import ./makex509 except name
 from ./timagejbig2generic import jbig2Page
+from ./fuzz/fdocpages import fileOf
 from ./fuzz/ffontcff import cffFont
 from ./fuzz/ffontcffsubset import InstalledFonts, subsetParts
 from ./fuzz/ffontcharstring import charstring
@@ -963,6 +965,106 @@ proc checkLayers(dir: string, programs: Table[string, string]) =
         )
         picture.pixel(10, 10, [0, 0, 255])
 
+proc linkFile(): string =
+  ## Two pages with ten links each, to the web, to a page and to named places.
+  var annots: array[2, string]
+  for i in 0 ..< 20:
+    let
+      (left, right) = (10 + i, 60 + 2 * i)
+      (bottom, top) = (10 * i, 10 * i + 8)
+      rect =
+        if i mod 3 == 0:
+          @[right, top, left, bottom]
+        else:
+          @[left, bottom, right, top]
+      leads =
+        case i mod 4
+        of 0:
+          "/A<</S/URI/URI(http://a.example/" & $i & ")>>"
+        of 1:
+          "/Dest[4 0 R/Fit]"
+        of 2:
+          "/Dest(first)"
+        else:
+          "/A<</S/GoTo/D(second)>>"
+    annots[i div 10].add "<</Type/Annot/Subtype/Link/Border[0 0 0]/Rect[" &
+      rect.join(" ") & "]" & leads & ">>"
+  result = fileOf(
+    [
+      "<</Type/Catalog/Pages 2 0 R/Names<</Dests 5 0 R>>>>",
+      "<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 300 300]>>",
+      "<</Type/Page/Parent 2 0 R/Annots[" & annots[0] & "]>>",
+      "<</Type/Page/Parent 2 0 R/Annots[" & annots[1] & "]>>",
+      "<</Names[(first)[3 0 R/Fit](second)[4 0 R/Fit]]>>",
+    ],
+    "<</Root 1 0 R/Size 6>>",
+  )
+
+proc checkLinks(dir: string, programs: Table[string, string]) =
+  ## Holds the boxes and targets of links against what other programs say of them.
+  const Script = """
+    var file = new PDFDocument(scriptArgs[0]);
+    for (var i = 0; i < file.countPages(); ++i) {
+      var links = file.loadPage(i).getLinks();
+      for (var j = 0; j < links.length; ++j)
+        print(i, box(links[j]).join(" "), uri(links[j]));
+    }
+    // Newer versions have calls in place of the fields.
+    function box(link) { return link.getBounds ? link.getBounds() : link.bounds; }
+    function uri(link) { return link.getURI ? link.getURI() : link.uri; }"""
+  let pdf = dir / "links.pdf"
+  writeFile(pdf, linkFile())
+  var
+    r = openPdf(linkFile())
+    names = PdfNames()
+    addresses, ours: seq[string]
+  let pages = r.readPages
+  for i in 0 ..< pages.pageCount:
+    let page = r.page(pages, i)
+    for item in r.annotations(pages, names, page):
+      let box = item.box.get
+      # MuPDF counts from the upper edge of the page.
+      ours.add [
+        $i,
+        $int(box.left),
+        $int(page.cropBox.top - box.top),
+        $int(box.right),
+        $int(page.cropBox.top - box.bottom),
+        if item.target.kind == tgWeb:
+          item.target.address
+        else:
+          "#page=" & $(item.target.page.get + 1),
+      ].join(" ")
+      if item.target.kind == tgWeb:
+        addresses.add $(i + 1) & " " & item.target.address
+  doAssert ours.len == 20
+  if programs["pdfinfo"].len > 0:
+    let shown = execProcess(programs["pdfinfo"], args = ["-url", pdf], options = {})
+    var theirs: seq[string] = @[]
+    for line in shown.splitLines:
+      let words = line.splitWhitespace
+      if words.len == 3 and words[1] == "Annotation":
+        theirs.add words[0] & " " & words[2]
+    doAssert theirs == addresses, shown
+    let places = execProcess(programs["pdfinfo"], args = ["-dests", pdf], options = {})
+    for (name, page) in {"first": 0, "second": 1}:
+      let target = r.target(pages, names, initPdfDict(@{"Dest": toPdf(name)}))
+      doAssert target.page == some(page)
+      doAssert places.splitLines.anyIt(
+        it.splitWhitespace.join(" ") == $(page + 1) & " [ Fit ] \"" & name & "\""
+      ), places
+  if programs["mutool"].len > 0:
+    writeFile(dir / "links.js", Script)
+    let shown = execProcess(
+      programs["mutool"], args = ["run", dir / "links.js", pdf], options = {}
+    )
+    var theirs: seq[string] = @[]
+    for line in shown.splitLines:
+      if line.len > 0 and line[0] in Digits:
+        # What follows the page's number says how to show it.
+        theirs.add line.split('&')[0]
+    doAssert theirs == ours, shown
+
 proc checkTrust(openssl, dir: string) =
   ## Whether openssl believes a signer exactly when `findTrust` has no doubt.
   const
@@ -1156,6 +1258,7 @@ proc checkDocuments() =
     checkTrust(programs["openssl"], dir)
   checkNamedSigns(dir, programs)
   checkLayers(dir, programs)
+  checkLinks(dir, programs)
   checkFonts(dir, programs)
   if programs["qpdf"].len > 0:
     checkVersions(programs["qpdf"], dir)

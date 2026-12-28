@@ -145,6 +145,8 @@ type
       "the prefix, style or start of a range of page labels is not wholly usable"
     nkPageLabelLong =
       "a page label is longer than allowed, so the page has its plain number"
+    nkAnnotationList =
+      "the page's list of annotations holds something that cannot be used"
 
   PdfNote* = object ## One fault that was worked around.
     what*: PdfNoteKind
