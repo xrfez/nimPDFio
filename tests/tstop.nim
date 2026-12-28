@@ -4,9 +4,10 @@
 ## those operations went past the requested stop. Removing polls from the curve, stroke
 ## or letter loops reduced the number of checks made during the same work.
 ## With the code poll in placeString removed, one Tj of 200,000 letters returned a list
-## instead of raising PdfStoppedError. With the poll in placeMembers removed, that TJ still
-## stopped, and the poll count was 784, short of both loops. With the number poll in
-## readNumbers removed, one dash array of 200,000 numbers returned a list.
+## instead of raising PdfStoppedError. With the poll or the
+## count of members in placeMembers removed, a TJ of numbers or empty strings asked 3
+## times, not about 780. With the number poll in readNumbers removed, one dash array of
+## 200,000 numbers returned a list.
 
 import std/[assertions, sequtils, strutils]
 import nimPDFio
@@ -80,6 +81,22 @@ block drawOneTextArray:
   let content = "BT /T5 12 Tf [" & "(A)".repeat(200_000) & "] TJ ET"
   checkDraw(pageFile([content]), 4, "drawList did not stop inside one TJ")
   checkDraw(pageFile([content]), 8, "drawList did not keep checking inside one TJ")
+
+block drawArrayMembers:
+  # Numbers and empty strings show no code, so they are counted themselves: after 255
+  # letters every one of them would ask, and after one letter none would.
+  for letters in [1, 255]:
+    for member in ["1 ", "()"]:
+      let content =
+        "BT /T5 12 Tf [(" & "A".repeat(letters) & ")" & member.repeat(200_000) &
+        "] TJ ET"
+      var calls = 0
+      let counter = proc(): bool {.gcsafe, raises: [].} =
+        inc calls
+        false
+      var r = openPdf(pageFile([content]))
+      discard r.drawList(r.page(r.readPages, 0), stop = counter)
+      doAssert calls in 700 .. 900, "a TJ of " & member & "asked " & $calls & " times"
 
 block drawOneDash:
   let content = "[" & "1 ".repeat(200_000) & "] 0 d"
