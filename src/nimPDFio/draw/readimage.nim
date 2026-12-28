@@ -36,6 +36,8 @@ type
   Fineness = object ## How small the cells of an image are asked for.
     isCounted: bool
     halvings: int ## Counted for the image itself.
+    extra: range[0 .. MaxHalvings]
+      ## Beyond the halvings that the picture needs, for each plane.
     sides: PictureSides ## Otherwise: how large a picture shows it.
 
   ImagePart = enum ## What is unpacked for an image.
@@ -244,9 +246,9 @@ proc alphaRows(mask: var Samples, top, rows: int): seq[byte] =
   for i in first ..< result.len:
     result[i] = 255
 
-func halvingsOf(samples: Samples, sides: PictureSides): int =
+func halvingsOf(samples: Samples, sides: PictureSides, extra: Natural): int =
   let (width, height) = (samples.layout.width, samples.layout.height)
-  usableHalvings(width, height, sides.halvingsFor(width, height))
+  usableHalvings(width, height, sides.halvingsFor(width, height) + extra)
 
 func hasSizeOf(mask, samples: Samples): bool =
   mask.layout.width == samples.layout.width and
@@ -256,6 +258,7 @@ proc reduce(
     image: var ReducedImage,
     samples, mask: var Samples,
     sides: PictureSides,
+    extra: Natural,
     limits: PdfLimits,
 ) =
   ## Converts and halves the rows that are there, a band at a time. A mask of the same size
@@ -265,7 +268,7 @@ proc reduce(
     (width, height) = (samples.layout.width, samples.layout.height)
     rows = samples.layout.decodedRows
     channels = samples.channels
-    times = samples.halvingsOf(sides)
+    times = samples.halvingsOf(sides, extra)
     hasKey = samples.colours.key.len > 0
     kind =
       if hasKey or (mask.layout.decodedRows > 0 and mask.hasSizeOf(samples)):
@@ -296,14 +299,14 @@ proc reduce(
   else:
     image.colour = builder.finish()
 
-proc reduceAlone(mask: var Samples, sides: PictureSides): Plane =
+proc reduceAlone(mask: var Samples, sides: PictureSides, extra: Natural): Plane =
   ## The same for a mask of another size than its image, by its own size.
   var builder = initPlaneBuilder(
     mask.layout.width,
     mask.layout.height,
     mask.layout.decodedRows,
     1,
-    mask.halvingsOf(sides),
+    mask.halvingsOf(sides, extra),
     bkMask,
   )
   for top, size in mask.bands:
@@ -549,9 +552,9 @@ proc read(
     except PdfError:
       result.faults.incl ifMask
   let sides = asked.sidesOf(samples.layout)
-  result.reduce(samples, mask, sides, r.limits)
+  result.reduce(samples, mask, sides, asked.extra, r.limits)
   if mask.layout.decodedRows > 0 and not mask.hasSizeOf(samples):
-    result.alpha = mask.reduceAlone(sides)
+    result.alpha = mask.reduceAlone(sides, asked.extra)
   result.addFaults(samples, mask)
 
 proc readImage*(
@@ -613,8 +616,19 @@ proc readImage*(
   r.read(image, Fineness(isCounted: true, halvings: halvings), count)
 
 proc readImage*(
+    r: var PdfReader,
+    image: DrawImage,
+    sides: PictureSides,
+    count: var ImageCount,
+    extra: range[0 .. MaxHalvings],
+): ReducedImage =
+  ## Reads at the fineness of a picture of these sides, with `extra` additional halvings
+  ## for each plane, up to the single-cell and `MaxHalvings` limits.
+  r.read(image, Fineness(sides: sides, extra: extra), count)
+
+proc readImage*(
     r: var PdfReader, image: DrawImage, sides: PictureSides, count: var ImageCount
 ): ReducedImage =
   ## The same for a picture that shows the image with these sides: it is halved until 2 to 4
   ## of its cells lie under a pixel, and so is a soft mask of another size, by its own.
-  r.read(image, Fineness(sides: sides), count)
+  r.readImage(image, sides, count, 0)

@@ -176,11 +176,12 @@ for i in 0 ..< page.sources.len:
 
 Pass `stop` to drop a tile. One stream, font, image or pixel sweep runs to completion.
 
-- `load` halves an image until 2 to 4 of its cells lie under a pixel. Call it again for
-  another view, with the whole window: it reads what is new or has to be finer. What is
-  held finer than the view needs is halved where it is, without the file, so a view from
-  farther away is as fast as a first one and has the same pixels. Keep one `PageImages`
-  for each page.
+- Call `load` for the whole window whenever its view changes. Keep one `PageImages` per page.
+  Set `maxHeldBytes` to limit the held colour and mask planes (default 256 MiB).
+  Images outside the window go in order of least recent use. If the window alone needs more
+  room, all visible images use the same fewest extra halvings that fit, or the smallest copies
+  the decoder can make. `images.isCoarser(i)` reports the extra halvings for a source.
+  A finer or evicted copy is read again. Halving a copy already held needs no file read.
 - An image is asked for by the index of its source in `page.sources`. The index means
   nothing in another list: given one, `load` lets go of what does not agree with it, and
   `picture` counts it in `skipped`. Never use one `PageImages` for the pages of two files:

@@ -35,6 +35,9 @@
 
 ### Drawing a page
 
+- Set `maxHeldBytes` on `PageImages.load` to bound retained image and mask bytes.
+  It evicts the least recently shown images outside the window and uses coarser copies
+  for the whole window under pressure. Query those copies with `isCoarser`.
 - Import `nimPDFio/standins` and pass `liberationFonts()` to `drawList` to supply twelve
   Liberation faces for missing fonts, or load just Sans, Serif or Mono.
 - The list of `drawList` has the transparency groups of a page: the parts of one stand
