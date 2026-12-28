@@ -164,18 +164,20 @@ func under(side: Side, pixel: int): tuple[low, high: float64] =
       b = float64((pixel + 1) * Pixel - side.zero) * scale
     result = (max(result.low, min(a, b)), min(result.high, max(a, b)))
 
-func add(spans: var Spans, low, high: float64, halvings: int) =
+func add(spans: var Spans, low, high: float64, halvings, held: int) =
   ## Weighs the cells under one more pixel by how much of it each covers. The weights are the
-  ## steps between rounded sums, so that their own rounding never adds up.
+  ## steps between rounded sums, so that their own rounding never adds up. The cells from
+  ## `held` on, which a mask lacks, are all opaque and count as one: there can be as many as
+  ## a dictionary claims.
   let
     size = 1 shl halvings
-    first = int(low) shr halvings
+    first = min(int(low) shr halvings, held)
     scale = Full.float64 / (high - low)
   var
     cell = first
     done = 0'i64
   spans.cells.add(first)
-  while float64((cell + 1) * size) < high:
+  while cell < held and float64((cell + 1) * size) < high:
     let upTo = min(Full, nearest((float64((cell + 1) * size) - low) * scale))
     spans.weights.add(uint32(upTo - done))
     done = upTo
@@ -183,9 +185,10 @@ func add(spans: var Spans, low, high: float64, halvings: int) =
   spans.weights.add(uint32(Full - done))
   spans.starts.add(spans.weights.len)
 
-func set(spans: var Spans, side: Side, first, stop, halvings, own, full: int) =
-  ## Finds the cells under the pixels from `first` to before `stop`. A mask can have another
-  ## size than its image: `own` pixels lie along the `full` ones of the image.
+func set(spans: var Spans, side: Side, first, stop, halvings, held, own, full: int) =
+  ## Finds the cells under the pixels from `first` to before `stop`. The side has `held`
+  ## cells. A mask can have another size than its image: `own` pixels lie along the `full`
+  ## ones of the image.
   spans.cells.setLen(0)
   spans.starts.setLen(0)
   spans.starts.add(0)
@@ -196,7 +199,7 @@ func set(spans: var Spans, side: Side, first, stop, halvings, own, full: int) =
       # In this order, so that the end of the image is exactly that of its mask.
       low = low / full.float64 * own.float64
       high = high / full.float64 * own.float64
-    spans.add(low, high, halvings)
+    spans.add(low, high, halvings, held)
 
 func count(spans: Spans, i: int): int {.inline.} =
   spans.starts[i + 1] - spans.starts[i]
@@ -380,15 +383,20 @@ template withChannels(plane: Plane, body: untyped) =
 
 func set(layer: var Layer, plane, image: Plane, lay: ImageLay, part: PixelBox) =
   ## Finds the cells of `plane` under the pixels of `part`. `image` has the size of the image.
-  let (across, down) =
-    if lay.isTurned:
-      ((plane.fullHeight, image.fullHeight), (plane.fullWidth, image.fullWidth))
-    else:
-      ((plane.fullWidth, image.fullWidth), (plane.fullHeight, image.fullHeight))
+  let
+    width = (plane.width, plane.fullWidth, image.fullWidth)
+    height = (plane.height, plane.fullHeight, image.fullHeight)
+    (across, down) =
+      if lay.isTurned:
+        (height, width)
+      else:
+        (width, height)
   layer.across.set(
-    lay.across, part.left, part.right, plane.halvings, across[0], across[1]
+    lay.across, part.left, part.right, plane.halvings, across[0], across[1], across[2]
   )
-  layer.down.set(lay.down, part.top, part.bottom, plane.halvings, down[0], down[1])
+  layer.down.set(
+    lay.down, part.top, part.bottom, plane.halvings, down[0], down[1], down[2]
+  )
   if part.width > 0:
     (layer.first, layer.stop) = layer.across.reached
 
