@@ -16,6 +16,9 @@
 ##   (cannotBeWritten), losses refused and accepted (unreadable).
 ##   Writing: references to nothing (usedAsTheyAre), changed streams (changedAndNew), no
 ##   /Info (correctedOnTheWay); each part of the version (versions) and of /ID (identity).
+##   The rest of the trailer: what it reaches (trailerEntries), a hole and a signature
+##   there (trailerHoles), /Encrypt null (encryptEntries), /ID repairing the table
+##   (identityRepairs).
 ##   Chunks: their size, large ones alone, each freed before the next (largeStreamIsLent),
 ##   the last one (manyObjects).
 
@@ -26,6 +29,7 @@ import
   ]
 import nimPDFio/[limits, objects, reader, xref]
 import nimPDFio/edit/[edit, whole]
+import nimPDFio/read/protection
 
 privateAccess(PdfEdit)
 privateAccess(PdfReader)
@@ -37,6 +41,10 @@ const
   Four = PdfRef(num: 4)
   Eight = PdfRef(num: 8)
   Info = " /Info 8 0 R"
+  OfTheOldTable = [
+    "Size", "Prev", "XRefStm", "W", "Index", "Filter", "DecodeParms", "Length", "Type",
+    "DocChecksum", "ID", "Encrypt",
+  ] ## Trailer entries that a new file states anew or not at all.
 
 func streamOf(dict, data: string): string =
   "<<" & dict & ">>\nstream\n" & data & "\nendstream"
@@ -102,7 +110,7 @@ func fileOf(
   result.add table & "trailer\n<</Size " & $stated & root & trailer & ">>\nstartxref\n" &
     $start & "\n%%EOF\n"
 
-func packedFile(packed, bodies: openArray[Body], filter = ""): string =
+func packedFile(packed, bodies: openArray[Body], filter = "", more = ""): string =
   ## A file whose table is a stream, and whose objects `packed` lie in an object stream.
   func row(kind, place, index: int): string =
     result = $char(kind)
@@ -129,8 +137,8 @@ func packedFile(packed, bodies: openArray[Body], filter = ""): string =
   let table = rows.join
   result.add $rows.high & " 0 obj\n" &
     streamOf(
-      "/Type/XRef/W[1 4 4]/Size " & $rows.len & "/Root 1 0 R/Info 8 0 R/Length " &
-        $table.len,
+      "/Type/XRef/W[1 4 4]/Size " & $rows.len & "/Root 1 0 R/Info 8 0 R" & more &
+        "/Length " & $table.len,
       table,
     ) & "\nendobj\nstartxref\n" & $start & "\n%%EOF\n"
 
@@ -162,10 +170,11 @@ proc compared(
   result = initTable[PdfRef, PdfRef]()
   var saved = editPdf(pdf)
   var pairs: seq[tuple[old, new: PdfObject]] = @[]
-  for key in ["Root", "Info"]:
-    pairs.add (
-      e.reader.trailer.getOrDefault(key), saved.reader.trailer.getOrDefault(key)
-    )
+  for key, value in e.reader.trailer:
+    if key notin OfTheOldTable:
+      pairs.add (value, saved.reader.trailer.getOrDefault(key))
+  for key, _ in saved.reader.trailer:
+    doAssert key in ["Size", "ID"] or key notin OfTheOldTable, key & " was repeated"
   proc addDicts(old, new: PdfDict) =
     var a, b: seq[(string, PdfObject)] = @[]
     for key, value in old:
@@ -387,6 +396,122 @@ block objectStreams:
   doAssert "/ObjStm" notin saved and "/XRef" notin saved
   doAssert saved.startsWith("%PDF-1.7\n")
 
+proc startAt(pdf: string): int =
+  let at = pdf.rfind("startxref\n") + "startxref\n".len
+  parseInt(pdf[at ..< pdf.find('\n', at)])
+
+proc withTrailer(pdf, extra: string): string =
+  ## An update whose newest trailer adds `extra` and names the previous table.
+  let prev = pdf.startAt
+  result = pdf
+  let start = result.len
+  result.add "xref\n0 1\n" & line(0, 'f', 65535) & "trailer\n<</Size 9/Root 1 0 R" &
+    extra & "/Prev " & $prev & ">>\nstartxref\n" & $start & "\n%%EOF\n"
+
+proc breakStart(pdf: string): string =
+  let at = pdf.rfind("startxref\n") + "startxref\n".len
+  pdf[0 ..< at] & "3" & pdf[pdf.find('\n', at) .. ^1]
+
+block trailerEntries:
+  # What only another entry of the trailer reaches is kept. The checksum of the old
+  # bytes is not, nor is an entry that only an older trailer has.
+  let source = streamOf("/Type/EmbeddedFile/Length 6", "source")
+  let bodies =
+    Base.with((9, source), (10, "<</More 11 0 R>>"), (11, "(deep)"), (12, "(old)"))
+  let extra =
+    "/AdditionalStreams[/text#2Fplain 9 0 R]/DocChecksum/AB/Mine 10 0 R/Direct<</A[1 2]>>"
+  let classic = fileOf(bodies, Info & extra & "/OldOnly 12 0 R")
+  savedWell(classic, count = 12)
+  var e = editPdf(classic)
+  var r = openPdf(e.save)
+  doAssert r.trailer["OldOnly"].kind == pkRef
+  doAssert r.resolve(r.trailer["AdditionalStreams"].arrayVal[1]).streamData == "source"
+  doAssert r.resolve(r.resolve(r.trailer["Mine"]).item("More")) == toPdf("deep")
+  doAssert r.trailer["Direct"].item("A").arrayVal.len == 2
+  doAssert "DocChecksum" notin r.trailer
+  let updated = classic.withTrailer("/Kept 9 0 R")
+  var u = editPdf(updated)
+  let updatedSaved = u.save
+  var updatedReader = openPdf(updatedSaved)
+  doAssert updatedReader.resolve(updatedReader.trailer["Kept"]).streamData == "source"
+  doAssert "OldOnly" notin updatedReader.trailer and "Prev" notin updatedReader.trailer
+  let packed = packedFile(
+    @[(10, "(packed)")],
+    Base.with((9, source)),
+    more = "/AdditionalStreams[/text#2Fplain 9 0 R]/DocChecksum/AB",
+  )
+  var p = editPdf(packed)
+  let packedSaved = p.save
+  var packedReader = openPdf(packedSaved)
+  doAssert packedReader.resolve(packedReader.trailer["AdditionalStreams"].arrayVal[1]).streamData ==
+    "source"
+  doAssert "DocChecksum" notin packedReader.trailer
+  doAssert "W" notin packedReader.trailer
+  let hybrid = packed.withTrailer("/XRefStm " & $packed.startAt & "/Odd 9 0 R")
+  var h = editPdf(hybrid)
+  let hybridSaved = h.save
+  var hybridReader = openPdf(hybridSaved)
+  doAssert hybridReader.resolve(hybridReader.trailer["Odd"]).streamData == "source"
+  doAssert "XRefStm" notin hybridReader.trailer
+  let rebuilt = classic.breakStart
+  var b = editPdf(rebuilt)
+  let rebuiltSaved = b.save
+  var rebuiltReader = openPdf(rebuiltSaved)
+  doAssert rebuiltReader.resolve(rebuiltReader.trailer["AdditionalStreams"].arrayVal[1]).streamData ==
+    "source"
+  doAssert b.notes.len > 0
+
+block trailerHoles:
+  # An entry that leads to nothing is null. A signature reached only so is a loss, and
+  # a changed object reached only so is written.
+  let missing = fileOf(Base, Info & "/Gone 12 0 R")
+  var e = editPdf(missing)
+  let saved = e.save
+  doAssert openPdf(saved).trailer["Gone"].kind == pkNull
+  let signature =
+    "<</Filter/Adobe.PPKLite/ByteRange[0 10 20 30]/Contents<308200ff28295c>>>"
+  let signed = fileOf(Base.with((9, signature)), Info & "/Sig 9 0 R")
+  let kept = signed.refuses(lossSignature)
+  doAssert "Adobe.PPKLite" in kept
+  var changed = editPdf(fileOf(Base.with((9, "(old)")), Info & "/Mine 9 0 R"))
+  changed.put(PdfRef(num: 9), toPdf("changed"))
+  doAssert "(changed)" in changed.save
+
+block encryptEntries:
+  for trailer in [Info & "/Encrypt null", Info & "/Encrypt 12 0 R"]:
+    var e = editPdf(fileOf(Base, trailer))
+    doAssert not e.reader.isProtected, trailer
+    doAssert "Encrypt" notin openPdf(e.save).trailer, trailer
+
+block identityRepairs:
+  # Object 2 is free, so the walk takes it for null and does not correct the table. /ID
+  # leads elsewhere, and that correction brings object 2 to life. Both must run again,
+  # or the save would leave it out.
+  var pdf = "%PDF-1.4\n"
+  proc addObj(num: int, text: string): int =
+    result = pdf.len
+    pdf.add $num & " 0 obj\n" & text & "\nendobj\n"
+
+  let catalog = addObj(1, "<</Type/Catalog/Pages 2 0 R>>")
+  let pages = addObj(2, "(alive)")
+  discard addObj(10, "[(one)(two)]")
+  let xref = pdf.len
+  pdf.add "xref\n0 11\n" & line(0, 'f', 65535)
+  for num in 1 .. 10:
+    let offset =
+      if num == 1:
+        catalog
+      elif num == 10:
+        pages
+      else:
+        0
+    pdf.add line(offset, if offset == 0: 'f' else: 'n')
+  pdf.add "trailer\n<</Size 11/Root 1 0 R/ID 10 0 R>>\nstartxref\n" & $xref & "\n%%EOF\n"
+  var e = editPdf(pdf)
+  let saved = e.save
+  doAssert "(alive)" in saved
+  doAssert e.notes == @[PdfNote(what: nkRebuiltMisplaced)]
+
 block unreadable:
   let damaged = Base.with((1, "<</Type/Catalog/Pages 2 0 R/Bad 9 0 R>>"), (9, "<</A"))
   let saved = fileOf(damaged).refuses(lossUnreadable)
@@ -442,6 +567,10 @@ block signed:
         else:
           r.resolve(value)
       doAssert value.item("Contents") == toPdf(Contents)
+  # A filled field whose value has no /Type and no /ByteRange.
+  let filled = "<</FT/Sig/V<</Filter/Adobe.PPKLite/Contents" & Hex & ">>>>"
+  discard fileOf(Base.with((1, "<</Type/Catalog/Pages 2 0 R/F 9 0 R>>"), (9, filled)))
+    .refuses(lossSignature)
   # A field that is not signed yet, and a signature that nothing reaches.
   savedWell(
     fileOf(
@@ -568,7 +697,7 @@ block cannotBeWritten:
 
 block protected:
   var e = editPdf(fileOf(Base))
-  e.reader.table.trailer["Encrypt"] = toPdf(PdfDict())
+  e.reader.protection = some(Protection())
   e.failsAtOnce(PdfUnsupportedError)
   try:
     discard e.save

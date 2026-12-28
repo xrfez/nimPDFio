@@ -2,6 +2,11 @@
 
 import ./objects
 
+const TableKeys* = [
+  "Size", "Prev", "XRefStm", "W", "Index", "Filter", "DecodeParms", "Length", "Type",
+  "DocChecksum",
+] ## Trailer entries that describe the old table, or the old bytes.
+
 type
   PdfTableKind* = enum ## How a cross-reference table is stored.
     ptClassic

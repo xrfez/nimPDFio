@@ -8,7 +8,10 @@ import ../doc/catalog
 from ../xref import hasType, headerVersion, refuse
 import ./edit
 
-const ChunkBytes = 64 * 1024 ## A chunk is given once it holds about this much.
+const
+  ChunkBytes = 64 * 1024 ## A chunk is given once it holds about this much.
+  WrittenAnew = ["Root", "Info", "ID", "Encrypt"]
+    ## Trailer entries written by the new file, or dropped. A protected file is refused.
 
 type
   Stored = object ## An object of the file.
@@ -20,6 +23,7 @@ type
 
   Walk = object ## What the trailer reaches.
     root: PdfFound ## The catalog. It has the number 0 when it stands in the trailer.
+    rest: PdfDict ## The entries that the new trailer repeats, with their old numbers.
     waiting: seq[PdfRef] ## Every object referred to, in the order they were met.
     objects: seq[PdfRef] ## Those that are written. The first gets the number 1.
     numbers: NewNumbers
@@ -76,9 +80,13 @@ proc findRoot(e: var PdfEdit): PdfFound =
         raise syntaxError(0, "the changed PDF file has no document catalog")
 
 func isSignature(dict: PdfDict): bool =
-  ## `/Type` is optional in a signature, but none can be checked without `/ByteRange`.
+  ## A signature dictionary, or a field whose `/V` is filled. An unsigned field is not.
+  let field = dict.getOrDefault("FT")
+  let filled =
+    field.kind == pkName and string(field.nameVal) == "Sig" and
+    dict.getOrDefault("V").kind != pkNull
   dict.getOrDefault("ByteRange").kind != pkNull or dict.hasType("Sig") or
-    dict.hasType("DocTimeStamp")
+    dict.hasType("DocTimeStamp") or filled
 
 proc meet(walk: var Walk, value: PdfObject) =
   ## Adds the objects that `value` refers to, each once, to those that wait. Only the
@@ -137,14 +145,24 @@ proc settleLinks(walk: var Walk, e: var PdfEdit) =
         walk.numbers[passed] = if number > 0: number else: Nowhere
       path.setLen(0)
 
+func repeated(trailer: PdfDict): PdfDict =
+  ## The entries of an old trailer that say nothing of its table or its bytes.
+  result = trailer
+  for key in TableKeys:
+    result.del(key)
+  for key in WrittenAnew:
+    result.del(key)
+
 proc walkOnce(e: var PdfEdit): Walk =
-  ## Finds everything that the catalog and `/Info` reach.
-  result = Walk(root: e.findRoot)
+  ## Finds everything that the trailer reaches.
+  result = Walk(root: e.findRoot, rest: repeated(e.reader.trailer))
   if result.root.id.num != 0:
     result.meet(toPdf(result.root.id))
   else:
     result.meet(result.root.value)
   result.meet(e.reader.trailer.getOrDefault("Info"))
+  for _, value in result.rest:
+    result.meet(value)
   var next = 0
   while next < result.waiting.len:
     let at = result.waiting[next]
@@ -203,17 +221,23 @@ proc checkChanged(e: PdfEdit, walk: Walk) =
       else:
         text.addPdf(renumbered(e.changes[at], walk.numbers))
 
-proc planWhole(e: var PdfEdit): Walk =
-  ## Finds what is written and what that loses.
-  if e.reader.trailer.getOrDefault("Encrypt").kind != pkNull:
+proc oldIdentity(e: var PdfEdit): PdfFileId
+
+proc planWhole(e: var PdfEdit): tuple[walk: Walk, oldId: PdfFileId] =
+  ## Finds what is written, what that loses, and the old `/ID`. A repair on the way, from
+  ## the walk or from `/ID`, is followed by both again.
+  if e.reader.isProtected:
     refuse("saving a protected file, which has to keep its protection")
-  let wasRebuilt = e.reader.fileEnd.rebuilt
-  result = e.walkOnce
-  if e.reader.fileEnd.rebuilt != wasRebuilt:
-    # A wrong entry had the table corrected on the way, which happens once. It can bring
-    # objects to life that were null before.
-    result = e.walkOnce
-  e.checkChanged(result)
+  var wasRebuilt = e.reader.fileEnd.rebuilt
+  result.walk = e.walkOnce
+  result.oldId = e.oldIdentity
+  while e.reader.fileEnd.rebuilt != wasRebuilt:
+    # A wrong entry had the table corrected, which happens once. It can bring objects to
+    # life that were null before, or make a stream's length unreadable.
+    wasRebuilt = e.reader.fileEnd.rebuilt
+    result.walk = e.walkOnce
+    result.oldId = e.oldIdentity
+  e.checkChanged(result.walk)
 
 proc losses*(e: var PdfEdit, way: SaveWay): set[SaveLoss] =
   ## Tells what saving in this way would lose, which the caller then has to accept. Reads
@@ -221,7 +245,7 @@ proc losses*(e: var PdfEdit, way: SaveWay): set[SaveLoss] =
   ## what saving raises before its first chunk, except `PdfLossError`.
   case way
   of saveWhole:
-    result = e.planWhole.losses
+    result = e.planWhole.walk.losses
 
 func isVersion2(text: string): bool =
   ## Checks for a version from 2.0 on.
@@ -252,7 +276,8 @@ proc update(digest: var MD5Context, bytes: string) =
 
 proc startWhole(e: var PdfEdit, accept: set[SaveLoss]): WholeSave =
   ## Makes every check that a save needs.
-  result = WholeSave(walk: e.planWhole, oldId: e.oldIdentity)
+  let plan = e.planWhole
+  result = WholeSave(walk: plan.walk, oldId: plan.oldId)
   let refused = result.walk.losses - accept
   if refused != {}:
     var message = "saving the PDF file would lose something"
@@ -313,7 +338,9 @@ proc writeEnd(save: var WholeSave, e: var PdfEdit): string =
     id.current[i] = char(value)
   if id.original.len == 0:
     id.original = id.current
-  save.writer.finish(root, info, some(id))
+  save.writer.finish(
+    root, info, some(id), renumbered(save.walk.rest, save.walk.numbers)
+  )
   result.add save.writer.take
   save.isFinished = true
 
@@ -346,9 +373,11 @@ iterator wholeFile*(e: var PdfEdit, accept: set[SaveLoss] = {}): string =
   ## Do not change `e` before the last chunk is there. Afterwards it can be changed further
   ## and saved again.
   ##
-  ## Everything that `/Root` and `/Info` of the trailer reach is written once, as it was
-  ## changed last, and numbered anew from 1. Nothing else is: other entries of the trailer,
-  ## the old tables and object streams, and new objects that nothing refers to are left out.
+  ## Everything that the trailer reaches is written once, as it was changed last, and
+  ## numbered anew from 1. Its entries are repeated, but those that describe the old table
+  ## or the old bytes: `/Size`, `/Prev`, `/XRefStm`, `/DocChecksum` and those of a stream
+  ## table. Nothing else is written: the old tables and object streams, and new objects
+  ## that nothing refers to are left out.
   ## A reference to an object that is null or absent becomes null, and one to an object that
   ## is itself a reference leads to where that one led. When `/Root` leads to no catalog,
   ## the one that `catalog` finds is taken. Data of streams is written as stored.

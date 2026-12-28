@@ -1274,6 +1274,15 @@ Raises: PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 
 ## nimPDFio/fileend
 
+### `TableKeys`
+
+```text
+TableKeys = ["Size", "Prev", "XRefStm", "W", "Index", "Filter", "DecodeParms",
+             "Length", "Type", "DocChecksum"]
+```
+
+Trailer entries that describe the old table, or the old bytes.
+
 ### `PdfTableKind`
 
 ```text
@@ -1424,10 +1433,10 @@ Raises nothing.
 
 ```text
 proc finish(w: var PdfWriter; root: PdfRef; info = PdfRef();
-            id = none(PdfFileId))
+            id = none(PdfFileId); rest = PdfDict())
 ```
 
-Appends the cross-reference table and trailer. Supply the catalog as `root` and optionally the information dictionary as `info`. `id` is written as `/ID`, in hexadecimal. Without it the file has none: none is made up. Raises `PdfValueError`, with nothing written, for unwritten objects, unknown trailer references, object offsets exceeding ten digits or an `id` with an empty half. Only `take` may follow success.
+Appends the cross-reference table and trailer. Supply the catalog as `root` and optionally the information dictionary as `info`. `id` is written as `/ID`, in hexadecimal. Without it the file has none: none is made up. Raises `PdfValueError`, with nothing written, for unwritten objects, unknown trailer references, object offsets exceeding ten digits or an `id` with an empty half. Only `take` may follow success. `rest` holds further entries of the trailer, for a file that repeats those of another. Its references are not checked. Raises `PdfValueError` when it has one of the entries that are written here.
 
 Raises: PdfValueError.
 
