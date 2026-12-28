@@ -39,6 +39,9 @@ The walk loads the dictionary of every page, but no content. `page` looks up wha
 page needs and leaves its content streams in the file. `load` returns the data of one,
 still encoded.
 
+`page.toPixels(scale)` takes the page's own coordinates to the pixels of the page as a viewer
+shows it: see [where an annotation is](annotations.md#where-an-annotation-is-on-the-screen).
+
 | Field | Meaning |
 |---|---|
 | `id`, `dict` | The page's reference and its own entries. The reference has number 0 when the page is written inside the tree. |

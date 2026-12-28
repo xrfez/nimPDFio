@@ -126,11 +126,19 @@ else in `box`.
 
 A viewer shows the part of the page inside `cropBox`, turned clockwise by `rotation`, with
 units that are `userUnit` points long. `box` and `areas` know nothing of that: they are in
-the coordinates of the page, like the drawing list. One matrix takes both to the screen.
-Give it to `PictureView` as `toPixels` and to the corners of a box, and the link lies where
-[the picture](draw-a-page.md#the-page-as-a-picture) shows it. The picture is as wide and as
-high as the crop box, times `userUnit` and the scale, with the two swapped for a turn by 90
-or 270 degrees, as in [The pages](pages.md#the-pages).
+the coordinates of the page, like the drawing list. `page.toPixels(scale)`, of
+`nimPDFio/doc/pages`, is the matrix that takes both to the screen, `scale` pixels a point:
+
+| `rotation` | The matrix, with `k = scale * userUnit` and the sides of `cropBox` |
+|---|---|
+| 0 | `[k, 0, 0, -k, -k * left, k * top]` |
+| 90 | `[0, k, k, 0, -k * bottom, -k * left]` |
+| 180 | `[-k, 0, 0, k, k * right, -k * bottom]` |
+| 270 | `[0, -k, -k, 0, k * top, k * right]` |
+
+Apply it to the corners of a box, and the link lies where
+[the picture](draw-a-page.md#the-page-as-a-picture) of `initPictureView(page, scale)` shows
+it.
 
 The example makes one page four times, turned by 0, 90, 180 and 270 degrees. Its crop box
 is 50 30 to 250 180, its unit is two points long, and its link has the box 70 50 to 130 70.
@@ -141,18 +149,6 @@ edge of the crop box, 120 pixels wide and 40 high. Turning the page moves that c
 import std/options
 import nimPDFio
 import nimPDFio/geometry
-
-func toPixels(page: PdfPage, scale: float64): Matrix =
-  ## From the page's coordinates to pixels, `scale` pixels a point. The origin is the top
-  ## left corner of the page as a viewer shows it, and y increases downwards.
-  let
-    k = scale * page.userUnit
-    crop = page.cropBox
-  case page.rotation
-  of 90: [0.0, k, k, 0, -k * crop.bottom, -k * crop.left]
-  of 180: [-k, 0, 0, k, k * crop.right, -k * crop.bottom]
-  of 270: [0.0, -k, -k, 0, k * crop.top, k * crop.right]
-  else: [k, 0, 0, -k, -k * crop.left, k * crop.top]
 
 func dict(entries: varargs[(string, PdfObject)]): PdfObject =
   toPdf(initPdfDict(@entries))
@@ -203,7 +199,7 @@ for (turn, place) in Places:
   let page = r.page(pages, 0)
   var names = PdfNames()
   let
-    onScreen = page.toPixels(1.0)
+    onScreen = page.toPixels
     box = r.annotations(pages, names, page)[0].box.get
     a = onScreen.apply(box.left, box.bottom)
     b = onScreen.apply(box.right, box.top)

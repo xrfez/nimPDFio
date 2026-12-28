@@ -31,10 +31,13 @@
 ## Negative numbers made up for things without one: pagesUnderTrailerCatalog failed with
 ## the notes -2 and -3.
 ##
+## removed scale check (pages.nim:454): viewScaleRefused failed, no ValueError
+## With the 270 case given `crop.bottom` for `crop.top`, viewMatrices failed.
+##
 ## Seen to fail, for how work grows, with a copy of the open node at each kid: largeObjectListedOften.
 
 import std/[assertions, importutils, sequtils, strutils, tables]
-import nimPDFio/[document, limits, objects, reader]
+import nimPDFio/[document, geometry, limits, objects, reader]
 import nimPDFio/doc/[catalog, pages]
 import ./fuzz/fdocpages
 
@@ -817,3 +820,32 @@ block fuzzSeedsPass:
         changed[i] = c
         checkPages(changed)
       changed[i] = original
+
+func turnedPage(rotation: int, userUnit = 1.5): PdfPage =
+  PdfPage(cropBox: box(50, 30, 250, 180), rotation: rotation, userUnit: userUnit)
+
+block viewMatrices:
+  # 0.7 pixels a point and units of 1.5 points: 1.05 pixels a unit, so the crop box of
+  # 200 x 150 units is 210 x 157.5 pixels. For each turn: the page's corner that a viewer
+  # shows at the top left, the opposite one, and where each goes, as does (70, 50).
+  let turns = {
+    0: ((50.0, 180.0), (250.0, 30.0), (210.0, 157.5), (21.0, 136.5)),
+    90: ((50.0, 30.0), (250.0, 180.0), (157.5, 210.0), (21.0, 21.0)),
+    180: ((250.0, 30.0), (50.0, 180.0), (210.0, 157.5), (189.0, 21.0)),
+    270: ((250.0, 180.0), (50.0, 30.0), (157.5, 210.0), (136.5, 189.0)),
+  }
+  for (rotation, expected) in turns:
+    let (first, last, size, inner) = expected
+    let m = turnedPage(rotation).toPixels(0.7)
+    for (place, pixel) in [(first, (0.0, 0.0)), (last, size), ((70.0, 50.0), inner)]:
+      let got = m.apply(place[0], place[1])
+      doAssert abs(got.x - pixel[0]) < 1e-3 and abs(got.y - pixel[1]) < 1e-3,
+        $rotation & ": " & $got
+
+block viewScaleRefused:
+  for scale in [0.0, -1.0, NaN, Inf]:
+    doAssertRaises ValueError:
+      discard turnedPage(0).toPixels(scale)
+  # Too large a product of two finite numbers.
+  doAssertRaises ValueError:
+    discard turnedPage(0, userUnit = 1e200).toPixels(1e200)

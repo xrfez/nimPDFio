@@ -147,10 +147,12 @@ system on which the projected one is based.
 **Page points and the frame are in the page's own units**, the same as its boxes and its
 drawing, before the page is turned by its `rotation`. UserUnit is not applied, so a page
 point compares directly with a box. Multiply a coordinate by the page's `userUnit` to get
-points (1/72 inch). A page point is a pair of `float32`. Up to 2,048 units from the
-origin, that is up to about 0.00006 units off along each axis. At the default user unit of 1
-that is 0.00006 points, or 0.5 mm on the ground at 1:24,000. A larger user unit scales
-that ground error by the same amount. Up to 4,096 units, the error doubles.
+points (1/72 inch). `page.toPixels(scale)` takes a page point to its pixel in [the picture
+of the page](draw-a-page.md#the-page-as-a-picture). A page point is a pair of `float32`.
+Up to 2,048 units from the origin, that is up to about 0.00006 units off along each axis.
+At the default user unit of 1 that is 0.00006 points, or 0.5 mm on the ground at 1:24,000.
+A larger user unit scales that ground error by the same amount. Up to 4,096 units, the
+error doubles.
 
 **A page can have several maps.** They are in the file's order. An inset often lies on the
 main map, and the last map that contains a point is the one that counts there.

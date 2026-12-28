@@ -155,9 +155,10 @@ report.addPage(PageSize(width: 100, height: 100), c)
 report.finish()
 
 var r = openPdf(report.take())
-let page = r.drawList(r.page(r.readPages, 0)).list
+let source = r.page(r.readPages, 0)
+let page = r.drawList(source).list
 let shown = page.shown([])
-let view = PictureView(toPixels: [2.0, 0, 0, -2, 0, 200], width: 200, height: 200)
+let view = initPictureView(source, scale = 2)
 
 var images: PageImages
 images.load(r, page, shown, view)
@@ -174,10 +175,11 @@ for i in 0 ..< page.sources.len:
       echo "not exact: ", fault
 ```
 
-That view fits a page whose crop box starts at 0 0 and that is neither turned nor has a
-`userUnit`. For every other page,
-[Where an annotation is on the screen](annotations.md#where-an-annotation-is-on-the-screen)
-has the matrix.
+`initPictureView` shows the page as a viewer does: the part inside `cropBox`, turned by
+`rotation`, with units of `userUnit` points, `scale` pixels a point. The width and height are
+rounded up to whole pixels. For one tile of it, pass `tile = some(PictureTile(left: 0,
+top: 0, width: 256, height: 256))`, in pixels of the whole picture, with `std/options`
+imported.
 
 Pass `stop` to drop a tile. Drawing the list, finding the images and painting the tile
 all check it while visiting soft-mask contents. One stream, font, image or pixel sweep
