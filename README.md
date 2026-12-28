@@ -19,18 +19,10 @@ and `nim js` are unsupported. Add this line to your `.nimble` file to read and w
 The API may still change.
 
 ```text
-requires "https://github.com/xrfez/nimPDFio >= 0.2.0"
+requires "https://github.com/xrfez/nimPDFio#v0.2.0"
 ```
 
-Nimble and Atlas install nimDeflate, nimJPEGio, checksums and nimcrypto. Release 0.2.0
-also installs nim-bearssl. From 0.3.0 on, it does not. A program that imports
-`nimPDFio/crypto/pubkey.nim` or `nimPDFio/crypto/chain.nim` adds the second of these
-lines. Nimble and Atlas both take the two plain lines:
-
-```text
-requires "https://github.com/xrfez/nimPDFio >= 0.3.0"
-requires "https://github.com/status-im/nim-bearssl >= 0.3.1"
-```
+Nimble and Atlas install nimDeflate, nimJPEGio, checksums and nimcrypto.
 
 ## Write and reopen a PDF
 
@@ -64,8 +56,7 @@ var reopened = openPdf(tablePdf)
 echo reopened.readPages().pageCount, " pages"  # 2 pages
 ```
 
-Without Nimble, check out the tag of the release you require. This checks out 0.2.0;
-from 0.3.0, use that version's tag.
+Without Nimble, get a checkout of the release:
 
 ```sh
 git clone -b v0.2.0 https://github.com/xrfez/nimPDFio && cd nimPDFio

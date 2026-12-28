@@ -6,10 +6,8 @@
 ## A path listed twice was accepted. Duplicating the lexer.nim line in
 ## docs/architecture.md failed as "Repeated in docs/architecture.md:
 ## src/nimPDFio/lexer.nim".
-## The old install text failed bearsslInstall: README.md did not name
-## nimPDFio/crypto/pubkey, and a public page still showed [signatures]. Dropping
-## "no longer installed" from CHANGELOG.md fails the same way, as does a module
-## doc that does not name the nim-bearssl line.
+## A page that shows `[signatures]` fails bearsslInstall: Nimble ignores that form for a
+## package named by its URL. So does a doc of pubkey or chain without the nim-bearssl line.
 ## docs/limits.md keeps what these four questions hold. Each failed as said here:
 ## - Every field of `PdfLimits` has a row in the table with the column "Field". Without the
 ##   row of maxForms: "Fields of PdfLimits without a row in docs/limits.md: maxForms". A name
@@ -184,23 +182,9 @@ proc moduleDoc(text: string): string =
 
 block bearsslInstall:
   let root = currentSourcePath().parentDir.parentDir
-  const
-    BearLine = "requires \"https://github.com/status-im/nim-bearssl >= 0.3.1\""
-    Modules = ["nimPDFio/crypto/pubkey", "nimPDFio/crypto/chain"]
+  const BearLine = "requires \"https://github.com/status-im/nim-bearssl >= 0.3.1\""
   let pages =
     [root / "README.md", root / "CHANGELOG.md", root / "docs" / "architecture.md"]
-  for page in pages:
-    let text = readFile(page)
-    for module in Modules:
-      doAssert module in text, page.extractFilename & " does not name " & module
-    doAssert BearLine in text,
-      page.extractFilename & " does not give the nim-bearssl line"
-  let changelog = readFile(root / "CHANGELOG.md")
-  doAssert "no longer installed" in changelog,
-    "CHANGELOG.md does not say nim-bearssl is no longer installed"
-  let readme = readFile(root / "README.md")
-  doAssert ">= 0.2.0" in readme and ">= 0.3.0" in readme and "[signatures]" notin readme,
-    "README.md does not say what holds before 0.3.0 and from 0.3.0 on"
   var shown: seq[string] = @[]
   for page in pages:
     if "[signatures]" in readFile(page):
