@@ -22,6 +22,12 @@
 - Run a two-page invoice, a rainfall chart, a layered park map or a PDF inspector.
   See the [standalone examples](docs/index.md#standalone-examples).
 
+### Drawing a page
+
+- An embedded Type 1 font, and a bare CFF font (`/FontFile3` `/Type1C`), now give their
+  letters to `drawList` and to `picture`. A composite font with such a program is still
+  left out. See [the guide](docs/guide/draw-a-page.md).
+
 ## 0.3.0
 
 ### Changed

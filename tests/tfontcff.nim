@@ -216,7 +216,9 @@ block codeNames:
   for (length, told) in {127: true, 128: false}:
     parts.strings[0] = repeat('x', length)
     parts.encoding = "\0\3ABa"
-    doAssert (parsed(parts).codeName(byte('a')).len > 0) == told
+    let font = parsed(parts)
+    doAssert (font.codeName(byte('a')).len > 0) == told
+    doAssert (font.glyphName(3).len > 0) == told and font.glyphOf(parts.strings[0]) == 3
 
 block cutPrograms:
   let parts = namedFont()

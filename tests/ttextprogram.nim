@@ -1,5 +1,5 @@
-## Checks what an embedded Type 1 or CFF program gives a font: its kind by its bytes, and its
-## own encoding. The programs are built here. Where Poppler and MuPDF agree on an odd font,
+## Checks what an embedded Type 1 or CFF program gives a font: its kind by its bytes, its own
+## encoding, and the glyph of each code. The programs are built here. Where Poppler and MuPDF agree on an odd font,
 ## the case expects what they read; the comments say so where they differ.
 ##
 ## Before such programs were read, the code 41 was "A" in programsOwnEncoding, not "B".
@@ -16,13 +16,28 @@
 ##   (simplefont.nim, `hasProgram`).
 ## newerCff: a CFF2 program by its first byte (fontprogram.nim, `readProgram`).
 ## programByCid: no program by CID in a simple font (simplefont.nim, `loadSimple`).
+##
+## Before the glyphs of such programs were told, every code had the status gsUnsupported. The
+## guards of what came then:
+## programsOwnEncoding: only a TrueType program has codes alone (simplefont.nim, `guessTexts`).
+## standardEncoding: damage that harms no glyph is not noted (fontprogram.nim, `glyphsSound`).
+## longNames: only a TrueType program has a Unicode table (simplefont.nim, `guessTexts`).
+## glyphByName: the name before its meaning and before the program's encoding
+##   (fontprogram.nim, `codeGlyphs`).
+## glyphByOwnEncoding: the first glyph of a meaning (fontprogram.nim, `codeGlyphs`).
+## namesThatFindNothing: suffix; several parts (fontprogram.nim, `meaning`).
+## nameTwice: the first glyph of a name (fontprogram.nim, `codeGlyphs`).
+## glyphWithoutAName: no name is no name to find (fontprogram.nim, `codeGlyphs`); damage is
+##   noted (simplefont.nim, `fillGlyphs`).
+## dingbats: names of ZapfDingbats in the search (simplefont.nim, `findGlyphs`), in the text,
+##   and there not in TrueType (simplefont.nim, `guessTexts`).
 
 import std/[assertions, options, strutils]
 import nimPDFio/[limits, objects, reader]
 import nimPDFio/text/font
 from ./fuzz/fdocpages import fileOf
 from ./fuzz/ffontcff import CffParts, be16, cffFont, cidFont, namedFont
-from ./fuzz/ffontsfnt import cmapTable, fontFile, requiredTables
+from ./fuzz/ffontsfnt import cmapTable, fontFile, postTable, requiredTables
 import ./fuzz/ffonttype1
 
 const
@@ -83,16 +98,19 @@ func letters(font: PdfFont, first = 65, last = 68): string =
     if text.source == tsGuessed:
       result.add '?'
 
+func glyphAt(font: PdfFont, code: int): CodeGlyph =
+  font.glyph(CmapCode(value: uint32(code), size: 1, valid: true))
+
 func status(font: PdfFont): GlyphStatus =
-  font.glyph(CmapCode(value: 65, size: 1, valid: true)).status
+  font.glyphAt(65).status
 
 template reads(font: PdfFont, what: string, noted: set[FontPart] = {}) =
-  ## The program was read, and gives these letters. Its glyphs are not told.
+  ## The program was read, and gives these letters.
   block:
     let answer = font
     doAssert answer.letters == what, answer.letters
-    doAssert answer.status == gsUnsupported, $answer.status
-    doAssert answer.missing == noted + {fpProgram}, $answer.missing
+    doAssert answer.status in {gsNoGlyph, gsFound}, $answer.status
+    doAssert answer.missing == noted, $answer.missing
     doAssert answer.embedded
 
 # The encoding
@@ -171,6 +189,134 @@ block longNames:
     parts.encoding = "\0\1A"
     let font = loaded(cffFont(parts))
     doAssert font.letters(65, 65) == (if letters == "_": "_" else: "A"), $length
+
+# The glyph of a code
+
+type OwnCode = tuple[code: int, name: string] ## An entry of a program's own encoding.
+
+func programs(
+    names: openArray[string], own: openArray[OwnCode] = []
+): array[2, string] =
+  ## A Type 1 and a CFF program whose glyphs from 1 on have these names.
+  var type1 = smallFont()
+  type1.encoding = Notdefs
+  for (code, name) in own:
+    type1.encoding.add "dup " & $code & "/" & name & " put\n"
+  type1.encoding.add "readonly def\n"
+  type1.charstringsHead =
+    "2 index /CharStrings " & $(names.len + 1) & " dict dup begin\n"
+  type1.glyphs.setLen 1
+  var cff = namedFont()
+  cff.strings = @names
+  cff.charset = "\0"
+  cff.charstrings.setLen 1
+  for i, name in names:
+    type1.glyphs.add (name, name)
+    cff.charset.add be16(391 + i)
+    cff.charstrings.add "\x0E"
+  cff.encoding = "\x80\0" & char(own.len)
+  for (code, name) in own:
+    cff.encoding.add char(code) & be16(391 + names.find(name))
+  result = [type1Font(type1), cffFont(cff)]
+
+func asking(names: string): string =
+  "/Encoding<</Differences[65" & names & "]>>"
+
+proc finds(
+    programs: openArray[string],
+    asked: string,
+    glyphs: openArray[int],
+    name = "Map",
+    kind = "Type1",
+) =
+  ## The codes from 65 on, which the font gives the names `asked`, must have these glyphs.
+  for i, program in programs:
+    let font = loaded(program, asking(asked), name, kind)
+    for k, number in glyphs:
+      let expected =
+        if number > 0:
+          CodeGlyph(number: number, status: gsFound)
+        else:
+          CodeGlyph(status: gsNoGlyph)
+      let got = font.glyphAt(65 + k)
+      doAssert got == expected, asked & ", program " & $i & ", name " & $k & ": " & $got
+
+block glyphByName:
+  for kind in ["Type1", "MMType1", "TrueType"]:
+    programs(["A", "B", "odd"]).finds("/B/odd/A", [2, 3, 1], kind = kind)
+  # The name counts before what the program's own encoding has.
+  programs(["A", "B"], {65: "B", 66: "A"}).finds("/A/B", [1, 2])
+
+block glyphByOwnEncoding:
+  # /.notdef, and a name that is not there, are glyph 0. codeGlyphs does not stop: MuPDF
+  # draws the glyph the program's own encoding has for the code, Poppler .notdef.
+  let own = programs(["A", "B", "odd"], {65: "B", 66: "A", 67: "odd", 1: "B"})
+  own.finds("/nosuch/eacute/.notdef", [2, 1, 3])
+  for program in own:
+    let font = loaded(program, "/Encoding/WinAnsiEncoding")
+    # Both draw it at a code that the font's encoding leaves without a name.
+    doAssert font.glyphAt(1) == CodeGlyph(number: 2, status: gsFound)
+    doAssert font.letters(1, 1) == "B"
+    # The text stays what the font's encoding says.
+    doAssert font.glyphAt(67).number == 3 and font.letters(67, 67) == "C"
+    doAssert font.glyphAt(2) == CodeGlyph(status: gsNoGlyph)
+    # The glyph's name tells the text when that of the code says nothing.
+    doAssert loaded(program, asking("/nosuch/odd")).letters(65, 66) == "B_"
+
+block glyphBySameCharacter:
+  programs(["Delta"]).finds("/increment/uni2206/Delta", [1, 1, 1])
+  programs(["increment"]).finds("/Delta/uni0394/uni2206", [1, 0, 1])
+  # Neither Poppler nor MuPDF looks A up for these. They are the same character by its name,
+  # so the letter is shown here.
+  programs(["A"]).finds("/uni0041/u0041", [1, 1])
+  programs(["uni0041"]).finds("/A/u0041", [1, 1])
+  # The first of several, but the code's own name before them.
+  programs(["B", "uni2206", "increment"]).finds("/Delta/increment", [2, 3])
+  # Before the program's own encoding.
+  programs(["B", "increment"], {65: "B"}).finds("/Delta", [2])
+
+block namesThatFindNothing:
+  let plain = programs(["A", "B", "C", "g1"])
+  plain.finds("/A.alt/A.sc/B_C/g36/cid36/36/nosuch", [0, 0, 0, 0, 0, 0, 0])
+  programs(["A.alt", "uni00420043"]).finds("/A/B_C", [0, 0])
+
+block nameTwice:
+  programs(["B", "A", "A"]).finds("/A", [2])
+
+block glyphWithoutAName:
+  # The charset breaks off, so that no glyph has a name for the codes without one.
+  var parts = namedFont()
+  parts.charset = "\x09"
+  parts.encoding = "\0\0"
+  let font = loaded(cffFont(parts), "/Encoding/WinAnsiEncoding")
+  for code in [1, 65]:
+    doAssert font.glyphAt(code) == CodeGlyph(status: gsNoGlyph), $code
+  doAssert font.missing == {fpProgram}
+
+block dingbats:
+  # What `a1` means is known in ZapfDingbats alone.
+  let program = programs(["a1"], {66: "a1"})
+  program.finds("/uni2701/a1", [1, 1], name = "ZapfDingbats")
+  program.finds("/uni2701", [0])
+  for file in program:
+    let font = loaded(file, asking("/uni2701/nosuch"), "ZapfDingbats")
+    doAssert font.letters(65, 66) == "\u2701\u2701"
+  # The names in a TrueType program are not read so.
+  let tables = @[
+    (tag: "cmap", bytes: cmapTable([(3, 0, be16(6, 12, 0, 0x41, 1, 3))])),
+    (tag: "post", bytes: postTable(0x20000, be16(4, 0, 36, 258, 259) & "\3one\2a1")),
+  ]
+  let trueTypeFile = fontFile(requiredTables() & tables)
+  let font = loaded(trueTypeFile, asking("/nosuch"), "ZapfDingbats", "TrueType")
+  doAssert font.glyphAt(65).number == 3 and font.letters(65, 65) == "_"
+
+block damagedParts:
+  # Noted when a glyph can suffer from it.
+  let whole = programs(["A", "B"])
+  for (entry, noted) in {"FontMatrix": {fpProgram}, "FontName": {}, "FontBBox": {}}:
+    let program = whole[0].replace("/" & entry, "/X" & entry)
+    let font = loaded(program, asking("/A"))
+    doAssert font.status == gsFound and font.missing == noted, entry
 
 # The kind of a program
 

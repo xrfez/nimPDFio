@@ -290,8 +290,10 @@ for item in page.items:
   above it. A text that nothing is painted of, such as one in mode 3 over a scanned page,
   has an empty `box`, so that `pick` passes over it. Go through `items` to search a page.
 - `outline` is -1 when the font has no shape that can be read: a font that is not in the
-  file, and one with a CFF, Type 1 or Type 3 program. The text is there all the same. No
-  font of the computer takes its place, but you can [hand one over](#fonts-that-the-file-lacks).
+  file, a Type 3 font, and a Type 1 or CFF program in a composite font. A simple font with
+  an embedded Type 1 program, or a bare CFF program, has its outline. The text is there
+  all the same. No font of the computer takes its place, but you can
+  [hand one over](#fonts-that-the-file-lacks).
 - Of a damaged glyph the outline holds what could be read, and `incomplete` is set. For a
   code without a glyph it is the font's own sign for a missing letter, as in other programs,
   and `substituted` is set. No note counts either.
@@ -426,9 +428,12 @@ for font in drawing.list.fonts:
 Whichever way the fonts come:
 
 - The font stands in where the file has no program for a font, or one that cannot be read
-  here: damaged, CFF or Type 1. Of a program that is cut off, the letters that it still has are
-  drawn, and the font gives the others. It never replaces the drawings of a Type 3 font, nor
-  a letter that a sound program just does not have.
+  here: damaged, or a Type 1 or CFF program in a composite font. A simple embedded Type 1
+  or bare CFF program is drawn. Of a TrueType program that is cut off, the letters that it
+  still has are drawn, and the font gives the others. A Type 1 or CFF program that ends
+  before the last of its glyphs counts as damaged, so the font gives all its letters. It
+  never replaces the drawings of a Type 3 font, nor a letter that a sound program just
+  does not have.
 - The letter is found by the text of the code. A code without a text, with one of several
   characters, or with a character that the font lacks stays without a shape. `unshaped` of
   the font counts such codes, with or without a font handed over.

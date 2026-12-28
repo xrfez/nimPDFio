@@ -90,6 +90,8 @@ proc loadGlyphs(
     dict, descriptor: PdfDict,
 ) =
   font.program = r.loadProgram(state, descriptor)
+  if font.program.kind in {fkType1, fkCff}:
+    font.program.status = gsUnsupported # What a CID means in them is not told here.
   if font.program.status == gsFound:
     font.characters = font.program.font.glyphCharacters
     state.spendValues(font.characters.len)

@@ -42,6 +42,10 @@ func hasProgram(source: Source): bool =
   ## Whether the file holds a program that counts. One that cannot be read does not.
   source.program.status notin {gsNotEmbedded, gsDamaged}
 
+func dingbats(source: Source): bool =
+  ## Whether its glyph names are those of ZapfDingbats.
+  source.standard == some(Std14Font.ZapfDingbats)
+
 # The encoding
 
 func namedEncoding(name: string): Option[SimpleEncoding] =
@@ -214,6 +218,21 @@ proc isSymbolic(r: var PdfReader, state: var Loading, descriptor: PdfDict): bool
   let flags = max(0, r.entry(state, descriptor, "Flags").count(high(int32)))
   result = (flags and (SymbolicFlag or NonsymbolicFlag)) == SymbolicFlag
 
+proc findGlyphs(
+    r: var PdfReader, state: var Loading, source: Source, names: Names
+): tuple[glyphs: array[byte, int], sound: bool] =
+  ## The glyph of each code, 0 for none, and whether what leads to them is undamaged.
+  if source.program.kind == fkTrueType:
+    # A guessed name does not come before the font's own table for the codes.
+    let byCode =
+      r.isSymbolic(state, source.descriptor) or
+      (not names.named and source.program.font.hasOnlyCodes)
+    result.glyphs = source.program.font.codeGlyphs(names.names, byCode)
+    result.sound = source.program.font.charactersSound
+  else:
+    result.glyphs = source.program.codeGlyphs(names.names, source.dingbats)
+    result.sound = source.program.glyphsSound
+
 proc fillGlyphs(
     r: var PdfReader,
     state: var Loading,
@@ -222,15 +241,11 @@ proc fillGlyphs(
     codes: var SimpleCodes,
 ) =
   if source.read:
-    # A guessed name does not come before the font's own table for the codes.
-    let byCode =
-      r.isSymbolic(state, source.descriptor) or
-      (not names.named and source.program.font.hasOnlyCodes)
-    let glyphs = source.program.font.codeGlyphs(names.names, byCode)
+    let (glyphs, sound) = r.findGlyphs(state, source, names)
     for code, facts in codes.mpairs:
       if glyphs[code] > 0:
         facts.glyph = CodeGlyph(number: glyphs[code], status: gsFound)
-    if not source.program.font.charactersSound:
+    if not sound:
       state.missing.incl fpProgram
   else:
     state.missing.incl fpProgram
@@ -250,8 +265,9 @@ proc guessTexts(
   ## Fills in text that neither /ToUnicode nor the encoding gives. A name that is only
   ## likely gives it, unless the program goes by codes alone and has a name for the glyph.
   ## Without either, the glyph's name or its place in the Unicode table does.
-  let programFirst = source.read and source.program.font.hasOnlyCodes
-  let zapf = source.standard == some(Std14Font.ZapfDingbats)
+  let trueType = source.program.kind == fkTrueType
+  let programFirst = trueType and source.program.font.hasOnlyCodes
+  let zapf = source.dingbats
   var characters: seq[int32] = @[]
   var turned = false
   for code, facts in codes.mpairs:
@@ -261,8 +277,9 @@ proc guessTexts(
         likely.source = tsGuessed
       if facts.glyph.status == gsFound and (programFirst or likely.source == tsNone):
         let glyph = facts.glyph.number
-        facts.text = textOfName(source.program.font.programName(glyph), zapf = false)
-        if facts.text.source == tsNone:
+        let name = source.program.programName(glyph)
+        facts.text = textOfName(name, zapf and not trueType)
+        if facts.text.source == tsNone and trueType:
           if not turned: # slow, and most fonts do not need it
             characters = source.program.font.glyphCharacters
             state.spendValues(characters.len)
@@ -280,7 +297,7 @@ proc fillTexts(
     codes: var SimpleCodes,
 ) =
   let toUnicode = r.loadToUnicode(state, source.dict)
-  let zapf = source.standard == some(Std14Font.ZapfDingbats)
+  let zapf = source.dingbats
   for code, facts in codes.mpairs:
     let text = toUnicode.textOf(CmapCode(value: uint32(code), size: 1, valid: true))
     if text.len > 0:

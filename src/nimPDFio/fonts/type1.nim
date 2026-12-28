@@ -610,9 +610,15 @@ func charstring*(f: Type1Font, glyph: Natural): string =
 
 func subr*(f: Type1Font, index: int): string =
   ## Decrypts a subroutine. A program calls it by this number, without a bias. The result is
-  ## empty when the font has none with the number, or damage hides it.
+  ## empty when the font has none with the number, or damage hides it: see `hasSubr`.
   if index in f.subrs:
     result = f.program(f.subrs.getOrDefault(index))
+
+func hasSubr*(f: Type1Font, index: int): bool =
+  ## Whether the font has a subroutine with the number that damage does not hide. It can be
+  ## empty.
+  if index in f.subrs:
+    result = f.subrs.getOrDefault(index).len >= f.lenIV # A hidden one is shorter.
 
 proc sortNames(f: var Type1Font) =
   for glyph, name in f.names:

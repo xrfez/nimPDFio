@@ -322,9 +322,7 @@ func addParts(g: var Glyph, f: Type1Font, p: var Program) =
   let accentBearing = p.pop
   p.ended = true
   g.drawing.closeContour()
-  if g.drawing.path.verbs.len > 0:
-    g.drawing.path = Path()
-    g.drawing.incomplete = true
+  g.drawing.path = Path()
   g.addPart(f, letter, 0, 0)
   g.addPart(f, accent, p.bearing + x - accentBearing, y)
 
@@ -341,11 +339,11 @@ func run(
 ) {.raises: [PdfSyntaxError].}
 
 func call(g: var Glyph, f: Type1Font, p: var Program) =
-  ## Runs a subroutine. One without any bytes counts as missing: the font does not tell
-  ## the two apart.
-  let place = g.subrPlace(f, p.popWhole)
-  if g.programs[place].len == 0:
+  ## Runs a subroutine. An empty one does nothing.
+  let index = p.popWhole
+  if not f.hasSubr(index):
     fail("a call of a missing subroutine")
+  let place = g.subrPlace(f, index)
   if p.depth == MaxDepth:
     fail("too many calls inside one another")
   inc p.depth
@@ -400,15 +398,15 @@ func outline*(f: Type1Font, glyph: Natural): GlyphOutline {.raises: [].} =
   ## or whose program is empty, gives an empty path and no advance.
   ##
   ## Contours are closed with a straight line, whether the program closes them or not. A
-  ## glyph that is an accent on a letter is drawn as both. The width is that of the glyph's
-  ## own program, through the font's whole matrix, so that a shift in it counts too.
+  ## glyph that is an accent on a letter is drawn as both, without what its program draws
+  ## before them. The width is that of the glyph's own program, through the font's whole
+  ## matrix, so that a shift in it counts too.
   ##
   ## A damaged program is run up to the damage. The outline is then marked `incomplete`, as it
-  ## is when an operator is unknown or leaves out numbers, an accent or its letter is missing,
-  ## or something was drawn before them, which does not show. So is a glyph that passes a
-  ## limit: 65536 points, 1048576 numbers and operators, 48 numbers on the stack, or
-  ## subroutines nested 16 deep. A program that just stops, without the operator for its end,
-  ## is not marked.
+  ## is when an operator is unknown or leaves out numbers, or when a subroutine, an accent or
+  ## its letter is missing. So is a glyph that passes a limit: 65536 points, 1048576 numbers
+  ## and operators, 48 numbers on the stack, or subroutines nested 16 deep. A program that
+  ## just stops, without the operator for its end, is not marked.
   var g = Glyph(drawing: Drawing(matrix: f.fontMatrix))
   var program = Program()
   g.runGlyph(f, program, glyph)
