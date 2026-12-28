@@ -129,9 +129,9 @@ whose tables cannot be read so is a damaged file.
 An object can lie inside an object stream, packed together with others. It is in `refs`
 and loads like any other. The stream is unpacked for the first of its objects and kept for
 the others, as far as `maxCachedBytes` allows, ahead of parsed objects and of colour
-spaces kept by reference. An object stream that takes more than that is unpacked again for
-each object. Its data may take up to `maxDecodedStreamBytes` and list up to
-`maxObjectStreamObjects` objects.
+spaces kept by reference. The one unpacked last is held beyond that, so its objects,
+loaded one behind the other, unpack it once whatever its size. Its data may take up to
+`maxDecodedStreamBytes` and list up to `maxObjectStreamObjects` objects.
 
 An object is found by its number in the list at the start of the data. The list is read as
 far as it holds pairs of whole numbers, whatever `/N` says. The index that the file's table

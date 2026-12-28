@@ -4,7 +4,7 @@ include ./buildmode
 
 import std/options
 from std/strutils import toHex
-import ./[objects, serialize]
+import ./[fileend, objects, serialize]
 import ./write/filelines
 
 type
@@ -146,11 +146,12 @@ proc finish*(
   ## empty half. Only `take` may follow success.
   ## `rest` holds further entries of the trailer, for a file that repeats those of
   ## another. Its references are not checked. Raises `PdfValueError` when it has one of
-  ## the entries that are written here.
+  ## the entries that are written here, one that describes the table or the bytes of the
+  ## other file, such as `/Prev`, or `/Encrypt`, as nothing is encrypted here.
   w.requireOpen()
-  for key in ["Size", "Root", "Info", "ID"]:
+  for key in @TableKeys & @["Root", "Info", "ID", "Encrypt"]:
     if key in rest:
-      raise newException(PdfValueError, "a second /" & key & " for the PDF trailer")
+      raise newException(PdfValueError, "the PDF trailer cannot repeat /" & key)
   for i, offset in w.offsets:
     requireRow(i + 1, offset)
   if not w.allocated(root) or (info.num != 0 and not w.allocated(info)):

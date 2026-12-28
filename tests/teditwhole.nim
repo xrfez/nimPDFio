@@ -18,14 +18,17 @@
 ##   /Info (correctedOnTheWay); each part of the version (versions) and of /ID (identity).
 ##   The rest of the trailer: what it reaches (trailerEntries), a hole and a signature
 ##   there (trailerHoles), /Encrypt null (encryptEntries), /ID repairing the table
-##   (identityRepairs). An object stream's members, read together (objectStreamOnce).
+##   (identityRepairs).
+##   Object streams: each level of the walk in their order, and the one unpacked last held
+##   by the reader (objectStreamOnce); the order of writing (backToAStream). With every
+##   value kept that was read, noValueIsKept fails.
 ##   Chunks: their size, large ones alone, each freed before the next (largeStreamIsLent),
 ##   the last one (manyObjects).
 
 import
   std/[
-    assertions, importutils, options, os, osproc, sequtils, sets, strutils, tables,
-    tempfiles, times,
+    assertions, importutils, math, options, os, osproc, sequtils, sets, strutils,
+    tables, tempfiles, times,
   ]
 import nimPDFio/[limits, objects, reader, xref]
 import nimPDFio/edit/[edit, whole]
@@ -110,30 +113,31 @@ func fileOf(
   result.add table & "trailer\n<</Size " & $stated & root & trailer & ">>\nstartxref\n" &
     $start & "\n%%EOF\n"
 
+func tableRow(kind, place, index: int): string =
+  ## A row of a table that is a stream with `/W[1 4 4]`.
+  result = $char(kind)
+  for value in [place, index]:
+    for shift in [24, 16, 8, 0]:
+      result.add char(value shr shift and 0xFF)
+
 func packedFile(packed, bodies: openArray[Body], filter = "", more = ""): string =
   ## A file whose table is a stream, and whose objects `packed` lie in an object stream.
-  func row(kind, place, index: int): string =
-    result = $char(kind)
-    for value in [place, index]:
-      for shift in [24, 16, 8, 0]:
-        result.add char(value shr shift and 0xFF)
-
   let holder = 20
   var pairs, values = ""
-  var rows = newSeqWith(holder + 2, row(0, 0, 0))
+  var rows = newSeqWith(holder + 2, tableRow(0, 0, 0))
   for i, (num, text) in packed:
     pairs.add $num & " " & $values.len & " "
     values.add text & " "
-    rows[num] = row(2, holder, i)
+    rows[num] = tableRow(2, holder, i)
   let dict =
     "/Type/ObjStm/N " & $packed.len & "/First " & $pairs.len & "/Length " &
     $(pairs.len + values.len) & filter
   result = "%PDF-1.5\n"
   for (num, text) in @bodies & (holder, streamOf(dict, pairs & values)):
-    rows[num] = row(1, result.len, 0)
+    rows[num] = tableRow(1, result.len, 0)
     result.add $num & " 0 obj\n" & text & "\nendobj\n"
   let start = result.len
-  rows[^1] = row(1, start, 0)
+  rows[^1] = tableRow(1, start, 0)
   let table = rows.join
   result.add $rows.high & " 0 obj\n" &
     streamOf(
@@ -512,54 +516,231 @@ block identityRepairs:
   doAssert "(alive)" in saved
   doAssert e.notes == @[PdfNote(what: nkRebuiltMisplaced)]
 
-block objectStreamOnce:
-  # Members of one stream are unpacked once, though the walk meets the other stream
-  # between them and the cache cannot hold either.
-  func row(kind, place, index: int): string =
-    result = $char(kind)
-    for value in [place, index]:
-      for shift in countdown(24, 0, 8):
-        result.add char(value shr shift and 0xFF)
-  func objStm(members: openArray[(int, string)]): tuple[text: string, data: int] =
+type Packing = object ## A file of object streams, and what each unpacks to.
+  pdf: string
+  unpacked: seq[int]
+
+func packing(groups: openArray[seq[Body]], bodies: openArray[Body]): Packing =
+  ## A file whose table is a stream, with one object stream for each of `groups`. Their
+  ## numbers follow the highest of the objects.
+  var highest = 0
+  for group in @groups & @[@bodies]:
+    for (num, _) in group:
+      highest = max(highest, num)
+  result = Packing(pdf: "%PDF-1.5\n")
+  var rows = newSeqWith(highest + groups.len + 2, tableRow(0, 0, 0))
+  var plain = @bodies
+  for i, group in groups:
+    let holder = highest + 1 + i
     var pairs, values = ""
-    for (num, text) in members:
+    for index, (num, text) in group:
       pairs.add $num & " " & $values.len & " "
       values.add text & " "
-    result.data = pairs.len + values.len
-    result.text = streamOf(
-      "/Type/ObjStm/N " & $members.len & "/First " & $pairs.len & "/Length " &
-        $result.data,
-      pairs & values,
+      rows[num] = tableRow(2, holder, index)
+    result.unpacked.add pairs.len + values.len
+    plain.add (
+      holder,
+      streamOf(
+        "/Type/ObjStm/N " & $group.len & "/First " & $pairs.len & "/Length " &
+          $result.unpacked[^1],
+        pairs & values,
+      ),
     )
-  let (a, aLen) = objStm(@[(11, "(a1)"), (12, "(a2)"), (13, "(a3)")])
-  let (b, bLen) = objStm(@[(21, "(b1)"), (22, "(b2)"), (23, "(b3)")])
-  let catalog =
-    "<</Type/Catalog/Pages 2 0 R/All[11 0 R 21 0 R 12 0 R 22 0 R 13 0 R 23 0 R]>>"
-  var pdf = "%PDF-1.5\n"
-  var rows = newSeqWith(33, row(0, 0, 0))
-  proc put(num: int, text: string) =
-    rows[num] = row(1, pdf.len, 0)
-    pdf.add $num & " 0 obj\n" & text & "\nendobj\n"
-
-  put(1, catalog)
-  put(2, "<</Type/Pages/Kids[]/Count 0>>")
-  put(30, a)
-  put(31, b)
-  for i, num in [11, 12, 13]:
-    rows[num] = row(2, 30, i)
-  for i, num in [21, 22, 23]:
-    rows[num] = row(2, 31, i)
-  let start = pdf.len
-  rows[32] = row(1, start, 0)
+  for (num, text) in plain:
+    rows[num] = tableRow(1, result.pdf.len, 0)
+    result.pdf.add $num & " 0 obj\n" & text & "\nendobj\n"
+  let start = result.pdf.len
+  rows[^1] = tableRow(1, start, 0)
   let table = rows.join
-  pdf.add "32 0 obj\n" &
-    streamOf("/Type/XRef/W[1 4 4]/Size 33/Root 1 0 R/Length " & $table.len, table) &
-    "\nendobj\nstartxref\n" & $start & "\n%%EOF\n"
-  var e = editPdf(pdf, PdfLimits(maxCachedBytes: 1))
+  result.pdf.add $rows.high & " 0 obj\n" &
+    streamOf(
+      "/Type/XRef/W[1 4 4]/Size " & $rows.len & "/Root 1 0 R/Length " & $table.len,
+      table,
+    ) & "\nendobj\nstartxref\n" & $start & "\n%%EOF\n"
+
+func catalogTo(nums: openArray[int]): seq[Body] =
+  ## A catalog that refers to these objects in this order, and an empty page tree.
+  var all = ""
+  for num in nums:
+    all.add $num & " 0 R "
+  @[
+    (1, "<</Type/Catalog/Pages 2 0 R/All[" & all & "]>>"),
+    (2, "<</Type/Pages/Kids[]/Count 0>>"),
+  ]
+
+const
+  First = 10 ## The number of the first packed object.
+  Mega = 1024 * 1024
+  Caches = [0, Mega, 64 * Mega]
+
+func inTurn(streams, members, bytes: int): Packing =
+  ## The catalog names one object of each stream, then the next of each. The numbers of
+  ## one stream's objects lie apart too. An object takes about `bytes`.
+  var groups = newSeq[seq[Body]](streams)
+  for i in 0 ..< streams * members:
+    let text = "(member " & $(First + i) & ' '.repeat(bytes) & ")"
+    groups[i mod streams].add (First + i, text)
+  packing(groups, catalogTo(toSeq(First ..< First + streams * members)))
+
+func scattered(streams, members, bytes: int): Packing =
+  ## As `inTurn`, but which stream holds an object, and when it is named, is mixed.
+  let count = streams * members
+  var groups = newSeq[seq[Body]](streams)
+  var order: seq[int] = @[]
+  for i in 0 ..< count:
+    # 7919 is a prime and divides no count used here, so each object comes up once.
+    let mixed = i * 7919 mod count
+    let text = "(member " & $(First + mixed) & ' '.repeat(bytes) & ")"
+    groups[i div members].add (First + mixed, text)
+    order.add First + i
+  packing(groups, catalogTo(order))
+
+proc unpackedBy(e: var PdfEdit, saved: var string): tuple[walk, save: int] =
+  ## Counts the bytes that `losses` unpacks, and then those that `wholeFile` does. At each
+  ## chunk the reader keeps no more than its limit.
   let before = e.reader.unpackedBytes
-  discard e.save
-  doAssert e.reader.unpackedBytes - before == aLen + bLen,
-    $(e.reader.unpackedBytes - before) & " unpacked, once would be " & $(aLen + bLen)
+  doAssert e.losses(saveWhole) == {}
+  result.walk = e.reader.unpackedBytes - before
+  saved = ""
+  for part in e.wholeFile:
+    saved.add part
+    let r {.cursor.} = e.reader
+    doAssert r.keptBytes + r.containerBytes <= r.limits.maxCachedBytes
+  result.save = e.reader.unpackedBytes - before - result.walk
+
+proc unpackedBy(file: Packing, cache: int): tuple[walk, save: int] =
+  ## The same for a file that nobody changed. The new file has every object.
+  var e = editPdf(file.pdf, PdfLimits(maxCachedBytes: cache))
+  var saved = ""
+  result = e.unpackedBy(saved)
+  doAssert "/ObjStm" notin saved
+  discard e.compared(saved)
+
+block objectStreamOnce:
+  # Bytes unpacked are counted, never the clock. Without a cache the walk unpacks each
+  # object stream once, and so does the writing, however many there are.
+  for (name, few, many) in [
+    ("many streams", inTurn(50, 2, 10), inTurn(200, 2, 10)),
+    ("many objects", inTurn(3, 200, 10), inTurn(3, 800, 10)),
+    ("scattered", scattered(20, 20, 10), scattered(80, 20, 10)),
+    ("above 1 MB", scattered(8, 8, 8000), scattered(32, 8, 8000)),
+  ]:
+    for file in [few, many]:
+      let all = file.unpacked.sum
+      for cache in Caches:
+        let (walk, save) = file.unpackedBy(cache)
+        let told =
+          name & ", cache " & $cache & ": " & $walk & " and " & $save & " of " & $all
+        doAssert walk == all, told
+        if cache == 0:
+          doAssert save == 2 * all, told
+        elif all < cache div 2:
+          doAssert save == 0, told
+        else:
+          doAssert save <= 2 * all, told
+
+block backToAStream:
+  # The catalog leads to a stream, that to a second, and that to the first again: three
+  # steps to walk. The writing unpacks each once, though the walk met them as a, b, a.
+  func file(triples: int): Packing =
+    var groups: seq[seq[Body]] = @[]
+    var starts: seq[int] = @[]
+    for i in 0 ..< triples:
+      let num = First + 3 * i
+      starts.add num
+      groups.add @[
+        (num, "<</Next " & $(num + 1) & " 0 R>>"), (num + 2, "(end " & $i & ")")
+      ]
+      groups.add @[(num + 1, "<</Next " & $(num + 2) & " 0 R>>")]
+    packing(groups, catalogTo(starts))
+
+  for triples in [10, 40]:
+    let packed = file(triples)
+    let all = packed.unpacked.sum
+    var twice = 0 # The streams that the walk comes back to.
+    for i in countup(0, packed.unpacked.high, 2):
+      twice += packed.unpacked[i]
+    for cache in Caches:
+      let (walk, save) = packed.unpackedBy(cache)
+      let told = $triples & ", cache " & $cache & ": " & $walk & " and " & $save
+      if cache == 0:
+        doAssert walk == all + twice, told
+        doAssert save - walk == all, told & ": the writing unpacks a stream again"
+      else:
+        doAssert walk == all and save == 0, told
+
+block largerThanTheCache:
+  # The first stream alone is above 1 MB, the small ones are not. They stay in the cache.
+  for (small, members) in [(5, 20), (20, 80)]:
+    var groups: seq[seq[Body]] = @[@[]]
+    var order: seq[int] = @[]
+    for i in 0 ..< members:
+      groups[0].add (First + i, "(" & 'x'.repeat(2 * Mega div members) & ")")
+    for i in 0 ..< small:
+      groups.add @[(First + members + i, "(small " & $i & ")")]
+    for i in 0 ..< max(small, members):
+      if i < members:
+        order.add First + i
+      if i < small:
+        order.add First + members + i
+    let file = packing(groups, catalogTo(order))
+    let all = file.unpacked.sum
+    let (walk, save) = file.unpackedBy(Mega)
+    doAssert walk == all, $walk & " of " & $all
+    doAssert save == 2 * file.unpacked[0], $save & " of " & $file.unpacked[0]
+
+block changedMember:
+  # A changed object is not read from its stream, and one whose objects are all changed
+  # is not unpacked.
+  for streams in [5, 20]:
+    let file = inTurn(streams, 3, 10)
+    var e = editPdf(file.pdf, PdfLimits(maxCachedBytes: 0))
+    e.put(PdfRef(num: First + 1), toPdf("one changed")) # In the second stream.
+    for member in 0 ..< 3: # All of the first.
+      e.put(PdfRef(num: int32(First + member * streams)), toPdf("all changed"))
+    var saved = ""
+    let before = e.reader.unpackedBytes
+    let (walk, save) = e.unpackedBy(saved)
+    let read = file.unpacked.sum - file.unpacked[0]
+    doAssert before == 0 and walk == read and save == 2 * read, $walk & " and " & $save
+    doAssert saved.count("(one changed)") == 1 and saved.count("(all changed)") == 3
+    doAssert saved.count("(member ") == 3 * streams - 4
+    discard e.compared(saved)
+
+block memberLeadsElsewhere:
+  # Each object of the first half is only a reference to one in a stream of the other
+  # half. Such a stream has nothing to write, so the writing does not unpack it.
+  for pairs in [5, 20]:
+    var links, ends: seq[seq[Body]] = @[]
+    for i in 0 ..< pairs:
+      links.add @[(First + i, $(First + pairs + (i + 1) mod pairs) & " 0 R")]
+      ends.add @[(First + pairs + i, "(end " & $i & ")")]
+    let file = packing(links & ends, catalogTo(toSeq(First ..< First + pairs)))
+    let all = file.unpacked.sum
+    let written = file.unpacked[pairs .. ^1].sum
+    for cache in Caches:
+      let (walk, save) = file.unpackedBy(cache)
+      let told = "cache " & $cache & ": " & $walk & " and " & $save & " of " & $all
+      doAssert walk == all, told
+      doAssert save == (if cache == 0: all + written else: 0), told
+
+when declared(getOccupiedMem):
+  block noValueIsKept:
+    # What a save holds beside the reader's cache does not grow with the objects read.
+    proc heldBySave(streams: int): int =
+      var groups = newSeq[seq[Body]](streams)
+      for i in 0 ..< streams * 10:
+        groups[i mod streams].add (First + i, "[" & "1 ".repeat(500) & "]")
+      let file = packing(groups, catalogTo(toSeq(First ..< First + streams * 10)))
+      var e = editPdf(file.pdf, PdfLimits(maxCachedBytes: 0))
+      let opened = getOccupiedMem()
+      result = 0
+      for part in e.wholeFile:
+        result = max(result, getOccupiedMem() - opened)
+
+    let few = heldBySave(10)
+    let many = heldBySave(40)
+    doAssert many < few + 100 * 1024, $few & " bytes held, then " & $many
 
 block unreadable:
   let damaged = Base.with((1, "<</Type/Catalog/Pages 2 0 R/Bad 9 0 R>>"), (9, "<</A"))

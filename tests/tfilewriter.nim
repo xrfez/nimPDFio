@@ -14,7 +14,8 @@
 ## borrowedRefused. Without a check of the writer's state useWithoutInit,
 ## oneWritePerReservation and borrowedRefused fail.
 ## A header that says 1.7 whatever the version fails eachVersion.
-## A second /Size, /Root, /Info or /ID in the repeated entries fails repeatedTrailer.
+## Repeated entries that hold one of the table, or /Root, /Info, /ID or /Encrypt, fail
+## repeatedTrailer: each part of the list was left out.
 ## Without the check of either half of an identity emptyIdentity fails, and with the
 ## halves swapped, or written as literal strings, identity does.
 
@@ -151,10 +152,18 @@ block repeatedTrailer:
   var again = initPdfWriter()
   let other = again.add(toPdf(PdfDict()))
   discard again.take()
-  rest["Size"] = toPdf(1)
-  doAssertRaises PdfValueError:
-    again.finish(other, rest = rest)
-  doAssert again.take() == ""
+  for key in [
+    "Size", "Root", "Info", "ID", "Encrypt", "Prev", "XRefStm", "W", "Index", "Filter",
+    "DecodeParms", "Length", "Type", "DocChecksum",
+  ]:
+    var refused = rest
+    refused[key] = toPdf(1)
+    try:
+      again.finish(other, rest = refused)
+      doAssert false, key & " was repeated"
+    except PdfValueError as error:
+      doAssert error.msg.endsWith("/" & key), error.msg
+    doAssert again.take() == ""
 
 block emptyIdentity:
   var w = initPdfWriter()

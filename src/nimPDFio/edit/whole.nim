@@ -1,6 +1,6 @@
 ## Saves an opened file and its changes as a whole new file.
 
-import std/[options, sets, tables]
+import std/[algorithm, options, sets, tables]
 from std/strutils import Digits
 import checksums/md5
 import ../[filewriter, limits, objects, reader, serialize]
@@ -21,16 +21,14 @@ type
   NewNumbers = Table[PdfRef, int32]
     ## The new number of each object that is referred to. Not positive for one that is null.
 
-  Packed = object
-    ## Members of object streams read for this save, so each stream is unpacked once.
-    values: Table[PdfRef, Stored]
-    opened: HashSet[int32]
-
   Walk = object ## What the trailer reaches.
     root: PdfFound ## The catalog. It has the number 0 when it stands in the trailer.
     rest: PdfDict ## The entries that the new trailer repeats, with their old numbers.
     waiting: seq[PdfRef] ## Every object referred to, in the order they were met.
-    objects: seq[PdfRef] ## Those that are written. The first gets the number 1.
+    objects: seq[PdfRef]
+      ## Those that are written, in the order of their new numbers: first the objects that
+      ## lie in no object stream, then one object stream after the other, so that writing
+      ## unpacks each of them once.
     numbers: NewNumbers
     links: Table[PdfRef, PdfRef] ## Where an object leads that is itself a reference.
     nulls: HashSet[int32] ## The objects of the file that came out as null.
@@ -38,7 +36,6 @@ type
 
   WholeSave = object ## A new file on its way out.
     walk: Walk
-    packed: Packed
     writer: PdfWriter
     oldId: PdfFileId ## A half that the old file lacks is empty.
     digest: MD5Context ## Of the old identity and all bytes given to `held` so far.
@@ -60,9 +57,7 @@ proc readUnchanged(e: var PdfEdit, at: PdfRef): Stored =
     result = Stored(data: 0 .. -1)
     e.reader.addNote(nkObjectUnreadable, at.num)
 
-proc readSaved(e: var PdfEdit, at: PdfRef, packed: var Packed): Stored
-
-proc follow(e: var PdfEdit, value: PdfObject, packed: var Packed): PdfFound =
+proc follow(e: var PdfEdit, value: PdfObject): PdfFound =
   ## Follows `value` through changed objects and those of the file, up to
   ## `maxReferenceHops` references. What cannot be read counts as null.
   result = PdfFound(value: value)
@@ -73,17 +68,17 @@ proc follow(e: var PdfEdit, value: PdfObject, packed: var Packed): PdfFound =
     if result.id in e.changes:
       result.value = e.changes[result.id]
     else:
-      result.value = e.readSaved(result.id, packed).value
+      result.value = e.readUnchanged(result.id).value
 
-proc findRoot(e: var PdfEdit, packed: var Packed): PdfFound =
+proc findRoot(e: var PdfEdit): PdfFound =
   ## Finds the catalog: a changed one that `/Root` leads to, or else the one that the
   ## reader finds, which raises when there is none.
-  result = e.follow(e.reader.trailer.getOrDefault("Root"), packed)
+  result = e.follow(e.reader.trailer.getOrDefault("Root"))
   if result.value.kind != pkDict or result.id notin e.changes:
     let known = e.reader.catalog
     result = PdfFound(id: known.id, value: toPdf(known.dict))
     if known.id.num != 0:
-      result = e.follow(toPdf(known.id), packed)
+      result = e.follow(toPdf(known.id))
       if result.value.kind != pkDict:
         raise syntaxError(0, "the changed PDF file has no document catalog")
 
@@ -119,7 +114,7 @@ proc meet(walk: var Walk, value: PdfObject) =
     discard
 
 proc take(walk: var Walk, at: PdfRef, value: PdfObject) =
-  ## Gives the object `at` its new number, unless it is null or only leads to another.
+  ## Adds `at` to the objects that are written, unless it is null or only leads to another.
   case value.kind
   of pkNull:
     discard
@@ -128,7 +123,6 @@ proc take(walk: var Walk, at: PdfRef, value: PdfObject) =
     walk.meet(value)
   else:
     walk.objects.add at
-    walk.numbers[at] = int32(walk.objects.len)
     walk.meet(value)
 
 proc settleLinks(walk: var Walk, e: var PdfEdit) =
@@ -153,22 +147,20 @@ proc settleLinks(walk: var Walk, e: var PdfEdit) =
         walk.numbers[passed] = if number > 0: number else: Nowhere
       path.setLen(0)
 
-proc readSaved(e: var PdfEdit, at: PdfRef, packed: var Packed): Stored =
-  ## Reads `at`, and every member of its object stream, so the stream is unpacked once.
-  if packed.values.hasKey(at):
-    return packed.values[at]
-  let holder = e.reader.holderOf(at.num)
-  if holder > 0 and holder notin packed.opened:
-    packed.opened.incl holder
-    let high = e.reader.fileEnd.highestNum
-    for num in 1'i32 .. high:
-      if e.reader.holderOf(num) == holder:
-        let member = PdfRef(num: num, gen: 0)
-        if not packed.values.hasKey(member):
-          packed.values[member] = e.readUnchanged(member)
-  if packed.values.hasKey(at):
-    return packed.values[at]
-  result = e.readUnchanged(at)
+proc sortByStream(e: PdfEdit, refs: var openArray[PdfRef]) =
+  ## Brings the objects of one object stream together, behind those that lie in none, and
+  ## changes the order of nothing else. The reader holds one unpacked object stream whatever
+  ## its cache allows, so reading in this order unpacks each of them once.
+  type Placed = tuple[stream: int32, at: PdfRef]
+  var placed = newSeqOfCap[Placed](refs.len)
+  for at in refs:
+    placed.add (e.reader.holderOf(at.num), at)
+  placed.sort(
+    proc(a, b: Placed): int =
+      cmp(a.stream, b.stream)
+  ) # Stable.
+  for i, item in placed:
+    refs[i] = item.at
 
 func repeated(trailer: PdfDict): PdfDict =
   ## The entries of an old trailer that say nothing of its table or its bytes.
@@ -178,9 +170,11 @@ func repeated(trailer: PdfDict): PdfDict =
   for key in WrittenAnew:
     result.del(key)
 
-proc walkOnce(e: var PdfEdit, packed: var Packed): Walk =
-  ## Finds everything that the trailer reaches.
-  result = Walk(root: e.findRoot(packed), rest: repeated(e.reader.trailer))
+proc walkOnce(e: var PdfEdit): Walk =
+  ## Finds everything that the trailer reaches, and gives it its new numbers. The walk
+  ## keeps no object: it goes level by level, the objects that one level refers to sorted
+  ## by their object stream.
+  result = Walk(root: e.findRoot, rest: repeated(e.reader.trailer))
   if result.root.id.num != 0:
     result.meet(toPdf(result.root.id))
   else:
@@ -190,15 +184,21 @@ proc walkOnce(e: var PdfEdit, packed: var Packed): Walk =
     result.meet(value)
   var next = 0
   while next < result.waiting.len:
-    let at = result.waiting[next]
-    inc next
-    if at in e.changes:
-      result.take(at, e.changes[at])
-    else:
-      let stored = e.readSaved(at, packed)
-      result.take(at, stored.value)
-      if stored.value.kind == pkNull:
-        result.nulls.incl at.num
+    let levelEnd = result.waiting.len
+    e.sortByStream(result.waiting.toOpenArray(next, levelEnd - 1))
+    while next < levelEnd:
+      let at = result.waiting[next]
+      inc next
+      if at in e.changes:
+        result.take(at, e.changes[at])
+      else:
+        let value = e.readUnchanged(at).value
+        result.take(at, value)
+        if value.kind == pkNull:
+          result.nulls.incl at.num
+  e.sortByStream(result.objects)
+  for i, at in result.objects:
+    result.numbers[at] = int32(i + 1)
   result.settleLinks(e)
   # Null is what the reader gives for an absent object, and for one in an object stream
   # that cannot be read. Only the second is noted.
@@ -246,23 +246,22 @@ proc checkChanged(e: PdfEdit, walk: Walk) =
       else:
         text.addPdf(renumbered(e.changes[at], walk.numbers))
 
-proc oldIdentity(e: var PdfEdit, packed: var Packed): PdfFileId
+proc oldIdentity(e: var PdfEdit): PdfFileId
 
-proc planWhole(e: var PdfEdit): tuple[walk: Walk, packed: Packed, oldId: PdfFileId] =
+proc planWhole(e: var PdfEdit): tuple[walk: Walk, oldId: PdfFileId] =
   ## Finds what is written, what that loses, and the old `/ID`. A repair on the way, from
   ## the walk or from `/ID`, is followed by both again.
   if e.reader.isProtected:
     refuse("saving a protected file, which has to keep its protection")
   var wasRebuilt = e.reader.fileEnd.rebuilt
-  result.walk = e.walkOnce(result.packed)
-  result.oldId = e.oldIdentity(result.packed)
+  result.walk = e.walkOnce
+  result.oldId = e.oldIdentity
   while e.reader.fileEnd.rebuilt != wasRebuilt:
     # A wrong entry had the table corrected, which happens once. It can bring objects to
     # life that were null before, or make a stream's length unreadable.
     wasRebuilt = e.reader.fileEnd.rebuilt
-    result.packed = Packed()
-    result.walk = e.walkOnce(result.packed)
-    result.oldId = e.oldIdentity(result.packed)
+    result.walk = e.walkOnce
+    result.oldId = e.oldIdentity
   e.checkChanged(result.walk)
 
 proc losses*(e: var PdfEdit, way: SaveWay): set[SaveLoss] =
@@ -277,22 +276,22 @@ func isVersion2(text: string): bool =
   ## Checks for a version from 2.0 on.
   text.len == 3 and text[0] in {'2' .. '9'} and text[1] == '.' and text[2] in Digits
 
-proc newVersion(e: var PdfEdit, catalog: PdfDict, packed: var Packed): NewFileVersion =
+proc newVersion(e: var PdfEdit, catalog: PdfDict): NewFileVersion =
   ## The higher of 1.7 and what the old header and the catalog state.
-  let stated = e.follow(catalog.getOrDefault("Version"), packed).value
+  let stated = e.follow(catalog.getOrDefault("Version")).value
   if isVersion2(headerVersion(e.reader.bytes)) or
       (stated.kind == pkName and isVersion2(string(stated.nameVal))):
     result = pdf20
   else:
     result = pdf17
 
-proc oldIdentity(e: var PdfEdit, packed: var Packed): PdfFileId =
+proc oldIdentity(e: var PdfEdit): PdfFileId =
   ## Returns the two halves of `/ID`, each empty when the file has no such string.
-  let id = e.follow(e.reader.trailer.getOrDefault("ID"), packed).value
+  let id = e.follow(e.reader.trailer.getOrDefault("ID")).value
   var halves: array[2, string] = ["", ""]
   if id.kind == pkArray:
     for i in 0 ..< min(id.arrayVal.len, halves.len):
-      let half = e.follow(id.arrayVal[i], packed).value
+      let half = e.follow(id.arrayVal[i]).value
       if half.kind == pkString:
         halves[i] = half.strVal
   result = PdfFileId(original: halves[0], current: halves[1])
@@ -303,7 +302,7 @@ proc update(digest: var MD5Context, bytes: string) =
 proc startWhole(e: var PdfEdit, accept: set[SaveLoss]): WholeSave =
   ## Makes every check that a save needs.
   let plan = e.planWhole
-  result = WholeSave(walk: plan.walk, packed: plan.packed, oldId: plan.oldId)
+  result = WholeSave(walk: plan.walk, oldId: plan.oldId)
   let refused = result.walk.losses - accept
   if refused != {}:
     var message = "saving the PDF file would lose something"
@@ -312,8 +311,7 @@ proc startWhole(e: var PdfEdit, accept: set[SaveLoss]): WholeSave =
     let error = newException(PdfLossError, message)
     error.losses = refused
     raise error
-  result.writer =
-    initPdfWriter(e.newVersion(result.walk.root.value.dictVal, result.packed))
+  result.writer = initPdfWriter(e.newVersion(result.walk.root.value.dictVal))
   result.digest.md5Init()
   result.digest.update(result.oldId.original)
   result.digest.update(result.oldId.current)
@@ -328,7 +326,7 @@ proc writeObject(save: var WholeSave, e: var PdfEdit, at: PdfRef) =
     else:
       discard save.writer.add(renumbered(e.changes[at], save.walk.numbers))
   else:
-    let stored = e.readSaved(at, save.packed)
+    let stored = e.readUnchanged(at)
     if stored.value.kind == pkStream:
       let dict = renumbered(stored.value.streamDict, save.walk.numbers)
       discard
@@ -401,8 +399,9 @@ iterator wholeFile*(e: var PdfEdit, accept: set[SaveLoss] = {}): string =
   ## and saved again.
   ##
   ## Everything that the trailer reaches is written once, as it was changed last, and
-  ## numbered anew from 1. Its entries are repeated, but those that describe the old table
-  ## or the old bytes: `/Size`, `/Prev`, `/XRefStm`, `/DocChecksum` and those of a stream
+  ## numbered anew from 1: first what lay in no object stream, then what each object stream
+  ## held. The entries of the trailer are repeated, but those that describe the old table or
+  ## the old bytes: `/Size`, `/Prev`, `/XRefStm`, `/DocChecksum` and those of a stream
   ## table. Nothing else is written: the old tables and object streams, and new objects
   ## that nothing refers to are left out.
   ## A reference to an object that is null or absent becomes null, and one to an object that
@@ -415,8 +414,13 @@ iterator wholeFile*(e: var PdfEdit, accept: set[SaveLoss] = {}): string =
   ## file. Without an old first half, both are that digest.
   ##
   ## An unchanged stream stays in the bytes of the file until it is written. What saving
-  ## needs beside them is room for the largest stream, the new numbers, and what the reader
-  ## keeps up to `maxCachedBytes`.
+  ## needs beside them is room for the largest stream and the new numbers, the reader's
+  ## cache of up to `maxCachedBytes`, and one unpacked object stream beyond it.
+  ## An object stream that the cache does not hold is unpacked once to write it, and before
+  ## that once for each step from the trailer at which one of its objects is first referred
+  ## to. So a chain that alternates between two such streams unpacks one at every step, and
+  ## so do streams whose `/Length` lies now in one and now in the other.
+  ## `losses` followed by `wholeFile` looks for what the trailer reaches twice.
   ##
   ## All checks come before the first chunk. Raises `PdfLossError` when something would be
   ## lost that is not in `accept`: `lossSignature` or `lossUnreadable`, as `losses` tells.
