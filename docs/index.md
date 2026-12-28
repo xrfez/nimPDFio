@@ -24,5 +24,20 @@ For people and for coding agents. Start here, read the one page your task needs.
 | see what changed between versions | [CHANGELOG.md](../CHANGELOG.md) |
 | change its code | [architecture.md](architecture.md) |
 
+## Standalone examples
+
+Copy one program into your project and run it with `nim r`. From the repository root,
+run `nim r examples/invoice.nim`. With this version of nimPDFio installed, run
+`nim r invoice.nim` from the folder containing the copy. Pass `output.pdf` to give
+the PDF a different name. The writers create files in the current folder by default
+and stop when the file is there already.
+
+| Program | What it does | Preview |
+|---|---|---|
+| [invoice.nim](../examples/invoice.nim) | Lays out a two-page invoice with item amounts, tax and page totals. | [Invoice](images/example-invoice.png) |
+| [chart.nim](../examples/chart.nim) | Draws two weekly rainfall series with axes and a legend. | [Rainfall chart](images/example-chart.png) |
+| [map_layers.nim](../examples/map_layers.nim) | Draws a park map on three layers and reads back which are visible. | [Park map](images/example-map-layers.png) |
+| [inspect.nim](../examples/inspect.nim) | Prints metadata, pages, layers, bookmarks, map positions, missing font programs and damage notes. Pass `FILE [password]`. | |
+
 The test suite compiles each Nim example and runs the blocks marked `nim`.
 Blocks marked `nim fragment` are compiled only.
