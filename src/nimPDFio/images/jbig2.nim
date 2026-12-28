@@ -1,12 +1,13 @@
 ## JBIG2 pictures as a PDF file embeds them (JBIG2Decode): the walk over the segments, and the
-## page that they describe, on which generic regions in arithmetic coding are put. A stream with
-## another kind of region, a dictionary or a code table is refused by the name of that kind.
+## page that they describe, on which generic regions in arithmetic coding are put. Symbol
+## dictionaries are decoded, but nothing draws their symbols: a stream with another kind of
+## region or dictionary, or with a code table, is refused by the name of that kind.
 ##
 ## The rules are written from memory of ITU-T T.88 and of ISO 32000.
 
 from std/strutils import repeat
 import ../[limits, objects]
-import ./[jbig2generic, raw]
+import ./[jbig2generic, jbig2symbols, raw]
 
 const
   FileSignature = [0x97'u8, 0x4A, 0x42, 0x32, 0x0D, 0x0A, 0x1A, 0x0A]
@@ -20,7 +21,18 @@ type
     jfHeaderPassed ## The header of a JBIG2 file stands before the segments.
     jfSegmentSkipped
       ## A segment of a reserved type, or the end of a stripe that is too short or belongs
-      ## to no page or to another one.
+      ## to no page or to another one. In globals also a region and all that describes a
+      ## page.
+    jfSegmentMissing
+      ## A symbol dictionary refers to a segment that is not a symbol dictionary read before
+      ## it, or that was left out. It is left out too.
+    jfDictionaryLeftOut
+      ## A symbol dictionary is cut or damaged, lacks the marker FF AC at its end or needs one
+      ## that is missing. None of its symbols can be used: a wrong one could stand in every
+      ## word.
+    jfCountMended
+      ## A symbol dictionary gives more or fewer symbols than it claims. Those that are marked
+      ## in it count.
     jfPageRepeated ## There is more than one page information. The first one counts.
     jfRegionCut
       ## The decoder of a region did not stop at its marker FF AC: the data was cut, its
@@ -49,9 +61,12 @@ type
     Reserved = "reserved"
 
   Segment = object
+    number: int64
     kind: Kind
     isSound: bool ## The header can be understood.
     isIntermediate: bool ## A region that is not for the page but for other segments.
+    references: int64 ## The number of segments that it refers to.
+    referencesStart: int64 ## Where their numbers begin.
     page: int64 ## The number of the page that it belongs to.
     start: int64 ## Where its data begins. Past the end of the input for a cut header.
     len: int64 ## Bytes of data by its header, or `Unknown`.
@@ -87,17 +102,27 @@ type
     coding: GenericCoding
     start: int64 ## Where the coded pixels begin.
 
+  DictionaryHeader = object ## The header of a symbol dictionary's segment.
+    isHuffman: bool
+    isRefined: bool ## Symbols are made from others.
+    coding: SymbolCoding
+    start: int64 ## Where the coded symbols begin.
+
   Walk = object ## What the segments read so far say.
     hasPage: bool
     page: Page
     faults: set[Jbig2Fault]
-    regionPixels: int64 ## Decoded so far, also those that are off the page.
+    symbols: SymbolStore
+    allowance: Allowance
     regionStatus: DecodeStatus ## The worst that a region had.
     status: DecodeStatus
 
   Jbig2Globals* = object
-    ## What a `/JBIG2Globals` stream says. One value serves every picture that names it.
-    walk: Walk
+    ## The dictionaries of a `/JBIG2Globals` stream. One value serves every picture that
+    ## names it, and none decodes them again. `Jbig2Globals()` holds none.
+    symbols: SymbolStore
+    faults: set[Jbig2Fault]
+    status: DecodeStatus
 
   Jbig2Picture* = object
     image*: RawImage ## 1 component of 1 bit, 0 is black; the size is the page's own.
@@ -109,9 +134,10 @@ type
 const
   Regions =
     {Kind.TextRegion, Kind.HalftoneRegion, Kind.GenericRegion, Kind.RefinementRegion}
-  Unbuilt =
-    Regions + {Kind.SymbolDictionary, Kind.PatternDictionary, Kind.CodeTable} -
-    {Kind.GenericRegion} ## The kinds that this module cannot decode.
+  OfPage = Regions + {Kind.PageInformation, Kind.EndOfPage, Kind.EndOfStripe}
+    ## The kinds that mean nothing in globals.
+  Unbuilt = Regions + {Kind.PatternDictionary, Kind.CodeTable} - {Kind.GenericRegion}
+    ## The kinds that this module cannot decode.
 
 proc refuse(what: string) {.noinline, noreturn.} =
   raise newException(PdfError, "JBIG2Decode: " & what)
@@ -146,9 +172,17 @@ func kindOf(code: int64): Kind =
   of 52, 62: Kind.Comment
   else: Kind.Reserved
 
+func referenceBytes(number: int64): int =
+  ## The size of each reference in the header of segment `number`.
+  if number <= 256:
+    1
+  elif number <= 65_536:
+    2
+  else:
+    4
+
 func segmentAt(src: openArray[byte], at: int64): Segment =
-  ## Reads the header of the segment at `at`. The segments that it refers to are not looked
-  ## at.
+  ## Reads the header of the segment at `at`. Its references are not looked at.
   let number = src.number(at, 4)
   let flags = src.number(at + 4, 1)
   var pos = at + 5
@@ -160,23 +194,27 @@ func segmentAt(src: openArray[byte], at: int64): Segment =
     pos += 4 + (references + 8) div 8
   else:
     pos += 1
-  let referenceBytes =
-    if number <= 256:
-      1
-    elif number <= 65_536:
-      2
-    else:
-      4
-  pos += references * referenceBytes
+  let referencesStart = pos
+  pos += references * number.referenceBytes
   let pageBytes = if (flags and 0x40) != 0: 4 else: 1
   result = Segment(
+    number: number,
     kind: kindOf(flags and 0x3F),
     isSound: isSound,
     isIntermediate: (flags and 0x3F) in [4'i64, 20, 36, 40],
+    references: references,
+    referencesStart: referencesStart,
     page: src.number(pos, pageBytes),
     start: pos + pageBytes + 4,
     len: src.number(pos + pageBytes, 4),
   )
+
+func referencesOf(src: openArray[byte], segment: Segment): seq[int64] =
+  ## The numbers of the segments that it refers to. Its header has to be all there.
+  let bytes = segment.number.referenceBytes
+  result = newSeqOfCap[int64](segment.references)
+  for i in 0 ..< segment.references:
+    result.add src.number(segment.referencesStart + i * bytes, bytes)
 
 func isPadding(src: openArray[byte], at: int64): bool =
   ## Nothing is left from `at` on, or only zeros that are too few for a segment's number.
@@ -190,6 +228,16 @@ func signed(number: int64): int64 =
     else:
       number
 
+func readMovable(src: openArray[byte], at: int64, coding: var GenericCoding): int64 =
+  ## Reads the movable pixels that stand at `at`, and tells where they end.
+  result = at
+  for i in 0 ..< movablePixels(coding.shape):
+    coding.movable[i] = (
+      x: int(cast[int8](src.number(result, 1))),
+      y: int(cast[int8](src.number(result + 1, 1))),
+    )
+    result += 2
+
 func regionAt(src: openArray[byte], at: int64): Region =
   ## Reads the header of a generic region. What is missing at the end of the data is 0.
   let flags = src.number(at + RegionInformationBytes, 1)
@@ -199,12 +247,7 @@ func regionAt(src: openArray[byte], at: int64): Region =
   let isMmr = (flags and 1) != 0
   var start = at + RegionInformationBytes + 1
   if not isMmr:
-    for i in 0 ..< movablePixels(coding.shape):
-      coding.movable[i] = (
-        x: int(cast[int8](src.number(start, 1))),
-        y: int(cast[int8](src.number(start + 1, 1))),
-      )
-      start += 2
+    start = src.readMovable(start, coding)
   result = Region(
     width: src.number(at, 4),
     height: src.number(at + 4, 4),
@@ -215,6 +258,25 @@ func regionAt(src: openArray[byte], at: int64): Region =
     hasMoreMovable: not isMmr and coding.shape == 0 and (flags and 16) != 0,
     coding: coding,
     start: start,
+  )
+
+func dictionaryAt(src: openArray[byte], at: int64): DictionaryHeader =
+  ## Reads the header of a symbol dictionary in arithmetic coding without refinement. Of
+  ## another one only the flags mean what they say. What is missing at the end is 0.
+  let flags = src.number(at, 2)
+  var bitmaps = GenericCoding(shape: GenericTemplate((flags shr 10) and 3))
+  let counts = src.readMovable(at + 2, bitmaps)
+  result = DictionaryHeader(
+    isHuffman: (flags and 1) != 0,
+    isRefined: (flags and 2) != 0,
+    coding: SymbolCoding(
+      bitmaps: bitmaps,
+      usesContexts: (flags and 0x100) != 0,
+      keepsContexts: (flags and 0x200) != 0,
+      exported: src.number(counts, 4),
+      added: src.number(counts + 4, 4),
+    ),
+    start: counts + 8,
   )
 
 func markerAfter(src: openArray[byte], at: int64): int64 =
@@ -323,18 +385,6 @@ func putRow(
     let drawn = combined(below, pair shr (8 - shift), operator)
     page.bits[pageStart + i] = byte((below and not mask) or (drawn and mask))
 
-proc countPixels(walk: var Walk, region: Region, maxPixels: Natural) =
-  ## Raises when the regions have more than twice `maxPixels` pixels in all.
-  let most =
-    if maxPixels > high(int64) div 2:
-      high(int64)
-    else:
-      2 * int64(maxPixels)
-  if region.width > 0:
-    if region.height > (most - walk.regionPixels) div region.width:
-      raise limitError("maxPixels")
-    walk.regionPixels += region.width * region.height
-
 func isPossible(region: Region): bool =
   ## The standard has the operator, and each movable pixel is known when it is needed.
   result = region.operator <= ord(Operator.high)
@@ -357,7 +407,7 @@ proc leaveOut(walk: var Walk, top: int64, status: DecodeStatus) =
 
 proc draw(walk: var Walk, region: Region, data: openArray[byte], maxPixels: Natural) =
   ## Decodes a region and puts the rows it kept on the page.
-  walk.countPixels(region, maxPixels)
+  walk.allowance.countPixels(region.width, region.height)
   var pageRows = walk.page.height
   if pageRows == Unknown:
     pageRows = region.y + region.height
@@ -413,6 +463,42 @@ proc takeGeneric(
     else:
       walk.draw(region, src.toOpenArray(int(region.start), int(dataEnd) - 1), maxPixels)
 
+proc takeDictionary(
+    walk: var Walk,
+    src: openArray[byte],
+    segment: Segment,
+    stop: int64,
+    globals: SymbolStore,
+) =
+  ## Uses a symbol dictionary that ends at `stop`, or leaves it out when the input ends
+  ## before that.
+  let header = src.dictionaryAt(segment.start)
+  if header.isHuffman:
+    refuseFeature("symbol dictionary in Huffman coding")
+  if header.isRefined:
+    refuseFeature("symbol dictionary with refinement")
+  var outcome = doLeftOut
+  if stop > src.len or header.start > stop:
+    walk.symbols.leaveOut(segment.number)
+  else:
+    outcome = walk.symbols.addDictionary(
+      globals,
+      segment.number,
+      src.referencesOf(segment),
+      header.coding,
+      src.toOpenArray(int(header.start), int(stop) - 1),
+      walk.allowance,
+    )
+  case outcome
+  of doSound:
+    discard
+  of doMended:
+    walk.faults.incl jfCountMended
+  of doMissing:
+    walk.faults.incl {jfSegmentMissing, jfDictionaryLeftOut}
+  of doLeftOut:
+    walk.faults.incl jfDictionaryLeftOut
+
 proc endStripe(page: var Page, rows: int64) =
   page.stripeRows = rows
   page.regionRows = 0
@@ -457,10 +543,15 @@ proc take(
     discard
 
 proc readSegments(
-    walk: var Walk, src: openArray[byte], maxPixels: Natural, inGlobals: bool
+    walk: var Walk,
+    src: openArray[byte],
+    maxPixels: Natural,
+    globals: SymbolStore,
+    inGlobals: bool,
 ) =
   ## Goes from segment to segment up to the end of the data, an end-of-file segment or one
   ## that cannot be passed.
+  walk.allowance = initAllowance(maxPixels)
   var at = walk.passFileHeader(src)
   var ending = dsWhole
   var isDone = false
@@ -471,16 +562,19 @@ proc readSegments(
       ending = dsDamaged
     elif segment.start > src.len:
       ending = dsCut
-    elif segment.kind in Regions and (inGlobals or not walk.hasPage) and
+    elif inGlobals and segment.kind in OfPage:
+      walk.faults.incl jfSegmentSkipped
+    elif segment.kind in Regions and not walk.hasPage and
         (segment.len != Unknown or segment.kind == Kind.GenericRegion):
       refuse("a " & $segment.kind & " stands before the page information")
     elif segment.kind in Unbuilt and segment.len != Unknown:
       refuseFeature($segment.kind)
-    else:
-      if stop <= src.len or segment.kind == Kind.GenericRegion:
-        walk.take(src, segment, stop, maxPixels)
-      if stop > src.len:
-        ending = dsCut
+    elif segment.kind == Kind.SymbolDictionary:
+      walk.takeDictionary(src, segment, stop, globals)
+    elif stop <= src.len or segment.kind == Kind.GenericRegion:
+      walk.take(src, segment, stop, maxPixels)
+    if stop > src.len:
+      ending = max(ending, dsCut)
     isDone = ending != dsWhole or segment.kind == Kind.EndOfFile
     at = stop
   # What follows the end of the page takes nothing from it.
@@ -508,15 +602,22 @@ func image(page: Page, height: int64, status: DecodeStatus): RawImage =
     result.samples[i] = char(not page.pixels.bits[i])
 
 proc readGlobals*(src: openArray[byte], maxPixels: Natural): Jbig2Globals =
-  ## Reads the data of a `/JBIG2Globals` stream. When it is cut or damaged, what stands
-  ## before that is used, and no picture that uses it is `dsWhole`.
+  ## Decodes the symbol dictionaries of a `/JBIG2Globals` stream, in arithmetic coding and
+  ## without refinement. One that cannot be used is left out (`jfDictionaryLeftOut`). A region
+  ## or a page is passed over (`jfSegmentSkipped`). When the data is cut or damaged, what
+  ## stands before that is used, and no picture that uses it is `dsWhole`.
   ##
   ## Raises `PdfUnsupportedError`, whose `feature` is "JBIG2Decode: " and the kind, for a
-  ## dictionary, a code table and a file in random-access order. Raises `PdfError` for a
-  ## region, which has no page here, and for page information that cannot be used, and
-  ## `PdfLimitError` when that page has more than `maxPixels` pixels.
-  result = Jbig2Globals()
-  result.walk.readSegments(src, maxPixels, inGlobals = true)
+  ## symbol dictionary in Huffman coding or with refinement, a pattern dictionary, a code
+  ## table and a file in random-access order. Raises `PdfLimitError` when a symbol has more
+  ## than `maxPixels` pixels or is higher than that, when all symbols together have more than
+  ## twice as many, and when there are more than `maxPixels div 32 + 65_536` symbols. Each
+  ## symbol that one dictionary takes from another counts as one more, and so do a class of
+  ## heights and a run of exports; the contexts of a dictionary count as up to 1,024.
+  var walk = Walk()
+  walk.readSegments(src, maxPixels, SymbolStore(), inGlobals = true)
+  result =
+    Jbig2Globals(symbols: move walk.symbols, faults: walk.faults, status: walk.status)
 
 proc jbig2Decode*(
     src: openArray[byte], maxPixels: Natural, globals = Jbig2Globals()
@@ -524,10 +625,10 @@ proc jbig2Decode*(
   ## Decodes the data of a JBIG2Decode stream: a page with its generic regions in arithmetic
   ## coding.
   ##
-  ## The page information may stand in the globals. When it does not tell the height, the last
-  ## end of a stripe does, or a region that comes after that and ends lower
-  ## (`jfHeightFromRegions`). A region is cut where it leaves the page. It is drawn whatever
-  ## its page number is, unless there is a second page or the page had ended before.
+  ## When the page information does not tell the height, the last end of a stripe does, or a
+  ## region that comes after that and ends lower (`jfHeightFromRegions`). A region is cut
+  ## where it leaves the page. It is drawn whatever its page number is, unless there is a
+  ## second page or the page had ended before.
   ##
   ## The status is `dsCut` when the data ends inside a segment, or a region's decoder did not
   ## stop at the marker FF AC, and `dsDamaged` when the header of a segment or of a region
@@ -543,14 +644,19 @@ proc jbig2Decode*(
   ## not there, and any row of the region may hold wrong pixels. Every one may still be right.
   ## The page shows below the rows that were drawn.
   ##
+  ## The symbol dictionaries of the page are read as in `readGlobals`, and can refer to those
+  ## of the globals. No region that uses them is drawn yet, so one that is left out is told in
+  ## the faults and changes nothing else.
+  ##
   ## Raises `PdfUnsupportedError`, whose `feature` is "JBIG2Decode: " and the kind, for any
-  ## other region, a generic one in MMR or with 12 movable pixels, a dictionary, a code table,
-  ## a file in random-access order and a page whose height nothing tells. Raises `PdfError`
-  ## when there is no page information, or a region before it, and when the page has no width
-  ## or height. Raises `PdfLimitError` when the page has more than `maxPixels` pixels, or its
-  ## regions more than twice as many in all, before memory is taken for them.
-  var walk = globals.walk
-  walk.readSegments(src, maxPixels, inGlobals = false)
+  ## other region, a generic one in MMR or with 12 movable pixels, what `readGlobals` raises
+  ## it for and a page whose height nothing tells. Raises `PdfError` when there is no page
+  ## information, or a region before it, and when the page has no width or height. Raises
+  ## `PdfLimitError` when the page has more than `maxPixels` pixels, or its regions and
+  ## symbols more than twice as many in all, before memory is taken for them, and for its
+  ## symbols as `readGlobals` does. What the globals cost does not count again.
+  var walk = Walk(faults: globals.faults, symbols: initSymbolStore(globals.symbols))
+  walk.readSegments(src, maxPixels, globals.symbols, inGlobals = false)
   if not walk.hasPage:
     refuse("there is no page information")
   let page = walk.page
@@ -564,4 +670,4 @@ proc jbig2Decode*(
   checkRoom(page.width, height, maxPixels)
   result = Jbig2Picture(image: page.image(height, walk.status), faults: walk.faults)
   result.certainRows = int(min(page.uncertainRow, result.image.decodedRows))
-  result.image.status = max(walk.status, globals.walk.status)
+  result.image.status = max(walk.status, globals.status)

@@ -218,6 +218,46 @@ func hasMoved(coding: GenericCoding): bool =
     if coding.movable[i] != place:
       result = true
 
+template forShape(coding: GenericCoding, action: untyped) =
+  ## Calls `action(shape, isMoved)` with both known when it is compiled.
+  template either(shape: static int) =
+    if coding.hasMoved:
+      action(shape, true)
+    else:
+      action(shape, false)
+
+  case coding.shape
+  of 0:
+    either(0)
+  of 1:
+    either(1)
+  of 2:
+    either(2)
+  of 3:
+    either(3)
+
+func contextCount*(shape: GenericTemplate): int =
+  ## The number of contexts that pixels of this shape are decoded with.
+  result = 1 shl Shapes[shape].size
+
+func decodeBitmap*(
+    d: var ArithDecoder,
+    data: openArray[byte],
+    contexts: var openArray[ArithContext],
+    width, height: Natural,
+    coding: GenericCoding,
+): Bitmap =
+  ## Decodes pixels that stand among other coded data, without predicted rows. `contexts` has
+  ## `contextCount(coding.shape)` of them, and goes on learning; none is needed when there are
+  ## no pixels. It takes memory and time for all pixels, also after the end of the data.
+  result = initBitmap(width, height)
+  template rows(shape: static int, isMoved: static bool) =
+    for y in 0 ..< height:
+      d.decodeRow(data, contexts, result, y, coding, shape, isMoved)
+
+  if width > 0:
+    forShape(coding, rows)
+
 func decodeGeneric*(
     data: openArray[byte], width, height: Natural, coding: GenericCoding
 ): GenericRegion =
@@ -229,20 +269,8 @@ func decodeGeneric*(
   ## below stay white. A region without pixels is whole.
   result =
     GenericRegion(bitmap: initBitmap(width, height), isWhole: true, shownRows: height)
-  let isMoved = coding.hasMoved
-  template rows(shape: static int) =
-    if isMoved:
-      decodeRows(data, result, coding, shape, isMoved = true)
-    else:
-      decodeRows(data, result, coding, shape, isMoved = false)
+  template rows(shape: static int, isMoved: static bool) =
+    decodeRows(data, result, coding, shape, isMoved)
 
   if width > 0 and height > 0:
-    case coding.shape
-    of 0:
-      rows(0)
-    of 1:
-      rows(1)
-    of 2:
-      rows(2)
-    of 3:
-      rows(3)
+    forShape(coding, rows)

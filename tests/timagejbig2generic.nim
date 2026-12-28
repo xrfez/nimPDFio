@@ -109,7 +109,7 @@ func at(pixels: Pixels, x, y: int): int =
   if y in 0 .. pixels.high and x in 0 .. pixels[y].high:
     result = pixels[y][x]
 
-func contextOf(pixels: Pixels, x, y: int, coding: Coding): int =
+func contextOf*(pixels: Pixels, x, y: int, coding: Coding): int =
   result = 0
   var moved = 0
   for i, place in Contexts[coding.kind]:
