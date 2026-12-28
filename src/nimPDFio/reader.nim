@@ -200,8 +200,8 @@ func fileEnd*(r: PdfReader): PdfFileEnd =
   if r.rebuilt:
     result.places = r.reachablePlaces
 
-func entryOf(r: PdfReader, at: PdfRef): XrefEntry =
-  ## Returns a free entry when the reference names no object.
+func entryOf*(r: PdfReader, at: PdfRef): XrefEntry =
+  ## Tells where an object lies. Returns a free entry when the reference names no object.
   # Opening an object stream can ask for its /Length, /N or /Filter. These cannot lie in an
   # object stream themselves, whichever it is: a circle of them would never end, and what
   # an object gives would depend on where the circle was entered. Nor can what /Encrypt

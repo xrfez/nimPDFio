@@ -12,6 +12,8 @@
 ##   of a stream (changedAndNew), null (usedAsTheyAre); a circle of links, its note,
 ##   links already followed (links); notes of another kind and of other objects
 ##   (unreadable); the second walk (correctedOnTheWay).
+##   Objects that `delete` of an update took out before: with that call doing nothing
+##   deletedByAnUpdate fails.
 ##   Before the first chunk: a protected file (protected), values that cannot be written
 ##   (cannotBeWritten), losses refused and accepted (unreadable).
 ##   Writing: references to nothing (usedAsTheyAre), changed streams (changedAndNew), no
@@ -31,7 +33,7 @@ import
     tables, tempfiles, times,
   ]
 import nimPDFio/[limits, objects, reader, xref]
-import nimPDFio/edit/[edit, whole]
+import nimPDFio/edit/[edit, update, whole]
 import nimPDFio/read/protection
 
 privateAccess(PdfEdit)
@@ -810,6 +812,31 @@ block signed:
       )
     )
   )
+
+block deletedByAnUpdate:
+  # The object is gone, and what referred to it is null.
+  proc deleting(old: string, at: PdfRef): string =
+    var u = initPdfUpdate(openPdf(old))
+    u.delete(at)
+    u.finish()
+    old & u.take()
+
+  let pdf = deleting(deleting(fileOf(Base), Four), Eight)
+  var e = editPdf(pdf)
+  doAssert e.losses(saveWhole) == {}
+  let saved = e.save
+  doAssert e.compared(saved).len == 6 and openPdf(saved).refs.len == 6
+  doAssert "First" notin saved and "Second" in saved and saved.count("null") == 1
+  doAssert "Info" notin openPdf(saved).trailer
+  readOutside(saved, @["Second"])
+  # What a signature covers is deleted, and the signature is still there to be lost.
+  let signedBy = "<</Type/Sig/ByteRange[0 10 20 30]/Contents<00>>>"
+  let signed =
+    fileOf(Base.with((1, "<</Type/Catalog/Pages 2 0 R/F 9 0 R>>"), (9, signedBy)))
+  discard deleting(signed, Four).refuses(lossSignature)
+  var unsigned = editPdf(deleting(signed, PdfRef(num: 9)))
+  doAssert unsigned.losses(saveWhole) == {}
+  doAssert "/F null" in unsigned.save
 
 block sharedAndCircular:
   var bodies = Base.with((1, "<</Type/Catalog/Pages 2 0 R/All 9 0 R>>"))

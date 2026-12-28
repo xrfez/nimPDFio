@@ -322,7 +322,7 @@ proc changesFile(data: string, at: PdfRef): string {.anyThread.} =
   discard edit.notes
   var update = initPdfUpdate(openPdf(data))
   update.put(update.reserve(), toPdf(1))
-  discard update.add(toPdf(2))
+  update.delete(update.add(toPdf(2)))
   update.finish()
   result = update.take()
 

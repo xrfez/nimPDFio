@@ -29,6 +29,14 @@
 ##   written here (putThenDeleted); the chain of free objects goes on into the older one
 ##   and starts at object 0 (bytesOfADeletion), which has no row without a deletion
 ##   (bytesOfAnUpdate).
+##   update.nim, the way to the catalog: the objects between `/Root` and it, that only a
+##   way to a dictionary counts, and the number of references (wayToTheCatalog); the
+##   catalogs found by their /Type, a /Type that is no name or another one, /Pages that are
+##   no dictionary, damaged objects, entries that are free or lead to another number or
+##   generation (rootLeadsToNone); a catalog without /Type (oneOfTwoCatalogs); one in an
+##   object stream, on the way and as its end (packedCatalog); a way that `put` makes
+##   longer, shorter or a circle (wayChangedByPut). Before that way was followed, object 1
+##   behind an `/Root` that leads through another object could be deleted.
 ##   xref.nim: a chain in a circle, which never ended, or into what is not free or in no
 ##   table (noChainToJoin).
 ## A copy of the stream on its way in `write` failed streamCopiedOnce.
@@ -43,6 +51,7 @@ import
 import nimPDFio
 import nimPDFio/reader
 import nimPDFio/xref
+import nimPDFio/doc/[catalog, pages]
 import nimPDFio/edit/update
 
 type
@@ -626,6 +635,202 @@ proc deleting(old: string, ats: varargs[PdfRef]): string =
     doAssert at notin r.refs and r.load(at) == toPdf(), $at & " is still there"
     doAssert r.load(PdfRef(num: at.num, gen: at.gen + 1)) == toPdf()
   doAssert not r.fileEnd.rebuilt
+
+func rooted(root: string, more: varargs[(int, string)]): Pdf =
+  ## `oldFile` with these objects as well, and this `/Root`.
+  result = fiveObjects()
+  var nums = @[1, 2, 3, 4, 5]
+  for (num, body) in more:
+    result.add(num, body)
+    nums.add num
+  result.addTable(result.rowsOf(nums), "/Size 6/Root " & root & "/Info 5 0 R")
+  result.finish()
+
+func chain(count: int): seq[(int, string)] =
+  ## The objects from 10 on, each a reference to the next, and the last one to object 1.
+  result = @[]
+  for i in 0 ..< count:
+    let next =
+      if i == count - 1:
+        1
+      else:
+        11 + i
+    result.add (10 + i, $next & " 0 R")
+
+proc catalogOf(pdf: string): PdfRef =
+  var r = openPdf(pdf)
+  r.catalog.id
+
+proc refusesCatalog(old: string, ats: varargs[PdfRef]) =
+  ## Each of them is refused, and the last of them is the catalog.
+  var u = initPdfUpdate(openPdf(old))
+  for i, at in ats:
+    let words =
+      if i == ats.high: " is the catalog" else: " leads from /Root to the catalog"
+    refused(PdfValueError, "PDF object " & $at.num & " " & $at.gen & words):
+      u.delete(at)
+  u.finish()
+  doAssert u.take() == "", "a refused deletion changed something"
+
+block wayToTheCatalog:
+  const One = PdfRef(num: 1)
+  let most = PdfLimits().maxReferenceHops
+  for count in [1, 2, most - 1]:
+    let old = rooted("10 0 R", chain(count)).text
+    doAssert old.catalogOf == One
+    refusesCatalog(old, (0 ..< count).mapIt(PdfRef(num: int32(10 + it))) & One)
+    # What does not lie on the way can go.
+    doAssert deleting(old, Info).catalogOf == One
+  # One reference more than a reader follows: such a file has no catalog. Without a part of
+  # the way a reader takes the last object that leads to one.
+  let long = rooted("10 0 R", chain(most)).text
+  doAssertRaises PdfLimitError:
+    discard long.catalogOf
+  doAssert deleting(long, PdfRef(num: 11)).catalogOf == PdfRef(num: int32(9 + most))
+  refusesCatalog(long, One)
+
+block rootLeadsToNone:
+  # A reader then takes a catalog by its /Type, and there is no other one.
+  const One = PdfRef(num: 1)
+  for old in [
+    rooted("6 0 R", (6, "7 0 R"), (7, "6 0 R")), # A circle.
+    rooted("6 0 R", (6, "6 0 R")),
+    rooted("9 0 R"), # In no table.
+    rooted("1 3 R"),
+    rooted("null"),
+    rooted("5 0 R"),
+    rooted("6 0 R", (6, ">>")), # Damaged.
+    rooted("6 0 R", (6, "<</Type 7 0 R>>"), (7, "/Outlines")),
+  ]:
+    doAssert old.text.catalogOf == One
+    refusesCatalog(old.text, One)
+  # The other half of the circle can go.
+  let circle = rooted("6 0 R", (6, "7 0 R"), (7, "6 0 R")).text
+  doAssert deleting(circle, PdfRef(num: 7)).catalogOf == One
+  # An entry that is free, or leads to another object or generation, counts for nothing.
+  let good = rooted("6 0 R", (6, "1 0 R"), (7, Catalog))
+  for wrong in [
+    line(good.offsets[1], 'f'), line(good.offsets[1]), line(good.offsets[6] + 1)
+  ]:
+    let text = good.text.replace(line(good.offsets[6]), wrong)
+    refusesCatalog(text, One)
+  # Object 1 lies at byte 9, where its free entry leads as well.
+  let freed = rooted("1 0 R", (6, Catalog))
+  refusesCatalog(freed.text.replace(line(9), line(9, 'f')), PdfRef(num: 6))
+  let other = rooted("6 3 R", (6, "1 0 R"), (7, Catalog))
+  let place = line(other.offsets[6])
+  let third = other.text.replace(place, line(other.offsets[6], gen = 3))
+  doAssert third.catalogOf == PdfRef(num: 7)
+  refusesCatalog(third, PdfRef(num: 7))
+  # With a /Type that is an object of its own.
+  let typed = rooted("9 0 R", (1, "<</Type 6 0 R/Pages 2 0 R>>"), (6, "/Catalog")).text
+  refusesCatalog(typed, One)
+
+block oneOfTwoCatalogs:
+  # /Root says which one counts, with or without a /Type.
+  for body in [Catalog, "<</Pages 7 0 R>>"]:
+    let old = rooted("6 0 R", (6, body), (7, Tree)).text
+    refusesCatalog(old, PdfRef(num: 6))
+    doAssert deleting(old, PdfRef(num: 1)).catalogOf == PdfRef(num: 6)
+
+block catalogInTheTrailer:
+  let old = rooted(Catalog, (6, Catalog)).text
+  doAssert old.catalogOf == PdfRef()
+  doAssert deleting(old, PdfRef(num: 1), PdfRef(num: 6)).catalogOf == PdfRef()
+
+block wayChangedByPut:
+  const
+    One = PdfRef(num: 1)
+    Six = PdfRef(num: 6)
+  let old = rooted("6 0 R", (6, "1 0 R")).text
+  # Around the old catalog, first over an object that is written after it was named.
+  var u = initPdfUpdate(openPdf(old))
+  let between = u.reserve()
+  u.put(Six, toPdf(between))
+  let fresh = u.add(
+    toPdf(
+      initPdfDict(@{"Type": toPdf(PdfName("Catalog")), "Pages": toPdf(PdfRef(num: 2))})
+    )
+  )
+  u.put(between, toPdf(fresh))
+  u.delete(One)
+  for (at, words) in [
+    (Six, "leads from /Root"), (between, "leads from /Root"), (fresh, "is the catalog")
+  ]:
+    refused(PdfValueError, words):
+      u.delete(at)
+  # The way ends sooner, and what was behind it can go.
+  u.put(Six, toPdf(initPdfDict(@{"Pages": toPdf(PdfRef(num: 2))})))
+  refused(PdfValueError, "is the catalog"):
+    u.delete(Six)
+  u.delete(between)
+  u.delete(fresh)
+  u.finish()
+  let pdf = old & u.take()
+  doAssert pdf.catalogOf == Six
+  doAssert freeChain(pdf) == [1, 7, 8]
+  # A circle ends too.
+  var round = initPdfUpdate(openPdf(old))
+  round.put(One, toPdf(Six))
+  refused(PdfValueError, "to the catalog"):
+    round.delete(Six)
+
+block packedCatalog:
+  # Behind a table that is a stream an update is refused. Behind a classic one that
+  # follows it, the catalog is found in its object stream.
+  var old = fiveObjects()
+  old.add(6, streamOf("/Type/ObjStm/N 1/First 4", "8 0 " & Catalog))
+  old.add(9, "8 0 R")
+  old.table = old.text.len
+  func placed(offset: int): string =
+    "\1" & char(offset shr 8) & char(offset and 0xFF) & "\0"
+
+  var rows = ""
+  for num in 1 .. 6:
+    rows.add placed(old.offsets[num])
+  rows.add placed(old.table) & "\2\0\6\0" & placed(old.offsets[9])
+  old.add(
+    7, streamOf("/Type/XRef/W[1 2 1]/Size 10/Root 9 0 R/Info 5 0 R/Index[1 9]", rows)
+  )
+  old.finish()
+  refused(PdfUnsupportedError, "newest cross-reference table is a stream"):
+    discard initPdfUpdate(openPdf(old.text))
+  let first = old.table
+  old.addTable("0 0\n", "/Size 10/Root 9 0 R/Info 5 0 R/Prev " & $first)
+  old.finish()
+  doAssert old.text.catalogOf == PdfRef(num: 8)
+  refusesCatalog(old.text, PdfRef(num: 9), PdfRef(num: 8))
+  # Another catalog is not the one that counts.
+  doAssert deleting(old.text, PdfRef(num: 1)).catalogOf == PdfRef(num: 8)
+
+block otherRootsOfAFile:
+  # The page tree, /Info and /ID behind references: a file without them still opens.
+  let old = rooted(
+      "1 0 R/ID 9 0 R/Old true",
+      (1, "<</Type/Catalog/Pages 6 0 R>>"),
+      (6, "2 0 R"),
+      (7, "5 0 R"),
+      (9, "[(first)(second)]"),
+    ).text
+    .replace("/Info 5 0 R", "/Info 7 0 R")
+  for (num, pages) in [(2, 0), (6, 0), (5, 1), (7, 1), (9, 1)]:
+    let pdf = deleting(old, PdfRef(num: int32(num)))
+    var r = openPdf(pdf)
+    doAssert r.catalog.id == PdfRef(num: 1)
+    doAssert r.readPages.pageCount == pages, $num
+    doAssert ("Info" in r.trailer) == (num != 7)
+
+block signedObject:
+  # The bytes that a signature covers stay, whatever is deleted.
+  let old = rooted(
+    "1 0 R",
+    (6, "<</FT/Sig/V 7 0 R>>"),
+    (7, "<</Type/Sig/ByteRange[0 9 20 9]/Contents<00>>>"),
+  ).text
+  for at in [Contents, PdfRef(num: 7)]:
+    let pdf = deleting(old, at)
+    doAssert pdf.startsWith(old)
+    doAssert pdf.catalogOf == PdfRef(num: 1)
 
 block bytesOfADeletion:
   # The two rows of the older free objects are not repeated.
