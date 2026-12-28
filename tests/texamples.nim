@@ -5,6 +5,8 @@
 ## missing parent makes the write failure print a stack trace instead of one line.
 ## Without the page handler, FooDecode stops inspection before the next page. Without stand-ins,
 ## the invoice reports text drawing notes. Printing the stand-in note does the same.
+## Without the src path, compiling an example fails with "cannot open file: nimPDFio"
+## where nim.cfg has lost that line.
 
 import std/[assertions, base64, os, osproc, streams, strutils, tempfiles]
 import nimPDFio
@@ -52,6 +54,8 @@ proc build(name, folder: string): string =
     @[
       "--parallelBuild:1",
       "--nimcache:" & folder / "compiler-cache",
+      # examples/ is outside tests/, and `atlas rep` drops `--path:"src"` from nim.cfg.
+      "--path:" & Root / "src",
       "-o:" & result,
       Root / "examples" / (name & ".nim"),
     ]
