@@ -4,9 +4,11 @@
 
 ### Writing
 
-- In a report, U+202F and U+2007 take the width of U+00A0 in the standard fonts that
-  support it.
-- Adjacent dots and hyphens stay together in `breakable`.
+- In text that wraps, as in a report, U+202F and U+2007 were refused by 0.3.0 in the
+  standard fonts other than Symbol and ZapfDingbats, and print now as U+00A0 does. See
+  [the guide](docs/guide/write-a-report.md).
+- `breakable` no longer marks a place right behind a `.` or `-`, so it no longer lets a
+  line end there. See [the guide](docs/guide/write-a-report.md).
 
 ### Reading
 
