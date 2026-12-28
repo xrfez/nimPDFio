@@ -7,13 +7,8 @@ import ../[fileend, limits, objects, reader, serialize]
 import ../write/filelines
 from ../xref import refuse
 
-const
-  MaxNum = 8_388_606
-    # /Size is one more, and some programs lose a file with a larger one.
-  TableKeys = [
-    "Size", "Prev", "XRefStm", "W", "Index", "Filter", "DecodeParms", "Length", "Type",
-    "DocChecksum",
-  ] ## Trailer entries that describe the old table, or the old bytes.
+const MaxNum = 8_388_606
+  # /Size is one more, and some programs lose a file with a larger one.
 
 type
   Row = tuple[offset: int64, gen: uint16]

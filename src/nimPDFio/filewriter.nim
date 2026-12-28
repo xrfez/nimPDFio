@@ -4,7 +4,7 @@ include ./buildmode
 
 import std/options
 from std/strutils import toHex
-import ./objects
+import ./[fileend, objects, serialize]
 import ./write/filelines
 
 type
@@ -115,7 +115,9 @@ proc take*(w: var PdfWriter): string =
   w.taken += w.pending.len
   result = move(w.pending)
 
-func trailerDict(size: int, root, info: PdfRef, id: Option[PdfFileId]): string =
+proc trailerDict(
+    size: int, root, info: PdfRef, id: Option[PdfFileId], rest: PdfDict
+): string =
   # Written here, not by addPdf, as that has no hexadecimal strings.
   result = "<</Size " & $size & "/Root " & $root.num & " 0 R"
   if info.num != 0:
@@ -123,16 +125,33 @@ func trailerDict(size: int, root, info: PdfRef, id: Option[PdfFileId]): string =
   if id.isSome:
     let parts = id.get
     result.add "/ID[<" & parts.original.toHex & "><" & parts.current.toHex & ">]"
+  if rest.len > 0:
+    var entries = ""
+    entries.addPdf(toPdf(rest))
+    result.add entries[2 ..< entries.len - 2] # Without its own "<<" and ">>".
   result.add ">>"
 
-proc finish*(w: var PdfWriter, root: PdfRef, info = PdfRef(), id = none(PdfFileId)) =
+proc finish*(
+    w: var PdfWriter,
+    root: PdfRef,
+    info = PdfRef(),
+    id = none(PdfFileId),
+    rest = PdfDict(),
+) =
   ## Appends the cross-reference table and trailer. Supply the catalog as
   ## `root` and optionally the information dictionary as `info`. `id` is written
   ## as `/ID`, in hexadecimal. Without it the file has none: none is made up.
   ## Raises `PdfValueError`, with nothing written, for unwritten objects, unknown
   ## trailer references, object offsets exceeding ten digits or an `id` with an
   ## empty half. Only `take` may follow success.
+  ## `rest` holds further entries of the trailer, for a file that repeats those of
+  ## another. Its references are not checked. Raises `PdfValueError` when it has one of
+  ## the entries that are written here, one that describes the table or the bytes of the
+  ## other file, such as `/Prev`, or `/Encrypt`, as nothing is encrypted here.
   w.requireOpen()
+  for key in @TableKeys & @["Root", "Info", "ID", "Encrypt"]:
+    if key in rest:
+      raise newException(PdfValueError, "the PDF trailer cannot repeat /" & key)
   for i, offset in w.offsets:
     requireRow(i + 1, offset)
   if not w.allocated(root) or (info.num != 0 and not w.allocated(info)):
@@ -145,10 +164,11 @@ proc finish*(w: var PdfWriter, root: PdfRef, info = PdfRef(), id = none(PdfFileI
   let
     size = w.offsets.len + 1
     start = w.taken + w.pending.len
+    trailer = trailerDict(size, root, info, id, rest)
   w.pending.addTableStart()
   w.pending.addSubsection(0, size)
   w.pending.addRow(0, 65535, 'f')
   for offset in w.offsets:
     w.pending.addRow(offset)
-  w.pending.addTableEnd(trailerDict(size, root, info, id), start)
+  w.pending.addTableEnd(trailer, start)
   w.finished = true

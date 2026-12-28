@@ -1274,6 +1274,15 @@ Raises: PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 
 ## nimPDFio/fileend
 
+### `TableKeys`
+
+```text
+TableKeys = ["Size", "Prev", "XRefStm", "W", "Index", "Filter", "DecodeParms",
+             "Length", "Type", "DocChecksum"]
+```
+
+Trailer entries that describe the old table, or the old bytes.
+
 ### `PdfTableKind`
 
 ```text
@@ -1424,10 +1433,10 @@ Raises nothing.
 
 ```text
 proc finish(w: var PdfWriter; root: PdfRef; info = PdfRef();
-            id = none(PdfFileId))
+            id = none(PdfFileId); rest = PdfDict())
 ```
 
-Appends the cross-reference table and trailer. Supply the catalog as `root` and optionally the information dictionary as `info`. `id` is written as `/ID`, in hexadecimal. Without it the file has none: none is made up. Raises `PdfValueError`, with nothing written, for unwritten objects, unknown trailer references, object offsets exceeding ten digits or an `id` with an empty half. Only `take` may follow success.
+Appends the cross-reference table and trailer. Supply the catalog as `root` and optionally the information dictionary as `info`. `id` is written as `/ID`, in hexadecimal. Without it the file has none: none is made up. Raises `PdfValueError`, with nothing written, for unwritten objects, unknown trailer references, object offsets exceeding ten digits or an `id` with an empty half. Only `take` may follow success. `rest` holds further entries of the trailer, for a file that repeats those of another. Its references are not checked. Raises `PdfValueError` when it has one of the entries that are written here, one that describes the table or the bytes of the other file, such as `/Prev`, or `/Encrypt`, as nothing is encrypted here.
 
 Raises: PdfValueError.
 
@@ -1567,7 +1576,8 @@ PdfLimits = object
   maxCachedBytes*: int = 67108864 ## Approximate memory for the parsed objects that a reader keeps. A colour space
                                   ## written in place is kept with the resources it stands in, not here: those can
                                   ## take up to as much again for each resource dictionary. Exceeding it raises no
-                                  ## error: what is not kept is read again.
+                                  ## error: what is not kept is read again. The object stream unpacked last is held
+                                  ## beyond it, whatever its size, until another one is read.
 ```
 
 Bounds for reading PDF data. Sizes are in bytes. Each comment names the chief thing that its field counts; a like thing elsewhere in a file may be held to the same field, and `PdfLimitError.limit` then names that field.
@@ -2108,6 +2118,16 @@ func notes(r: PdfReader): seq[PdfNote]
 ```
 
 Lists the faults worked around so far, each once, in the order they were met. Loading an object or unpacking its data can add to the list.
+
+Raises nothing.
+
+### `holderOf`
+
+```text
+func holderOf(r: PdfReader; num: int32): int32
+```
+
+The object stream that holds object `num`, or 0 when it stands in the file.
 
 Raises nothing.
 

@@ -84,7 +84,8 @@ type
       ## Approximate memory for the parsed objects that a reader keeps. A colour space
       ## written in place is kept with the resources it stands in, not here: those can
       ## take up to as much again for each resource dictionary. Exceeding it raises no
-      ## error: what is not kept is read again.
+      ## error: what is not kept is read again. The object stream unpacked last is held
+      ## beyond it, whatever its size, until another one is read.
 
   PdfSyntaxError* = object of PdfError ## Invalid PDF syntax or input offset.
     offset*: int ## Zero-based byte offset into the input.

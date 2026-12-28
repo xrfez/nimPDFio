@@ -74,6 +74,7 @@ proc readsObjects(r: var PdfReader, at: PdfRef) {.anyThread.} =
   discard r.lookUp(toPdf(at))
   discard r.load(at)
   discard r.streamPlace(at)
+  discard r.holderOf(at.num)
   discard r.resolve(toPdf(at))
   discard r.decoded(at)
   discard r.decodedForImage(at)

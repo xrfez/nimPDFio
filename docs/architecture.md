@@ -180,6 +180,8 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5, SHA-1 and SHA-2 from
 ### Changing
 
 - `src/nimPDFio/edit/edit.nim` holds an opened file together with its changed and new objects.
+- `src/nimPDFio/edit/whole.nim`: saves an opened file and its changes as a whole new file.
+
 ### Benchmark
 
 - `tools/bench.nim`: Linux benchmark for `nim bench [job substring]`: each job beside the MuPDF call that does the same work, and its Callgrind instructions, when mutool is installed.

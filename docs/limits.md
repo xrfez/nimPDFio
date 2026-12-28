@@ -78,6 +78,8 @@ the whole reading.
 - `PdfPasswordError` comes when a password does not open a protected file, or none was given
   and the empty one does not. It comes with `the PDF file needs a password` or `the password
   does not open the PDF file`.
+- `PdfLossError` comes when saving a changed file would lose something that was not accepted,
+  such as a signature or an object that cannot be read. Nothing was written. `losses` names it.
 - A page number that does not exist raises plain `PdfError`: `no page 1 (from 0) among 1 PDF pages`.
 - `dict["Title"]` raises Nim's `KeyError` for a missing key: `missing PDF dictionary key: Title`.
   It is no `PdfError`. Use `getOrDefault`, which gives null, or ask with `"Title" in dict`.

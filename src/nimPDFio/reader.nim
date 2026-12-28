@@ -37,8 +37,12 @@ type
     kept: Table[int32, ParsedObject]
     keptBytes, keptSlots: int
     containers: Table[int32, Container]
-    containerBytes: int
-      ## Counts against `maxCachedBytes` together with `keptBytes` and `spaces`.
+    containerBytes, unpackedBytes: int
+      ## Cached streams count against `maxCachedBytes`. `unpackedBytes` is every unpack.
+    lastOpened: Container
+      ## The object stream unpacked last, also when the cache has no room for it, so that
+      ## its objects, read one behind the other, unpack it once.
+    lastOpenedNum: int32
     isOpening: bool
       ## An object stream, or the protection of the file, is being opened. See `entryOf`.
     protection: Option[Protection] ## None in a file without /Encrypt.
@@ -148,6 +152,10 @@ func isProtected*(r: PdfReader): bool =
   ## Whether the file is encrypted, so that `load` decrypts what it returns.
   r.protection.isSome
 
+func holderOf*(r: PdfReader, num: int32): int32 =
+  ## The object stream that holds object `num`, or 0 when it stands in the file.
+  r.table.entryOf(num).holder
+
 proc addNote*(r: var PdfReader, what: PdfNoteKind, num = 0'i32) =
   ## Adds a fault worked around by a module that builds on the reader. A note that is
   ## already in the list is not added again.
@@ -210,6 +218,8 @@ proc forgetKept(r: var PdfReader) =
 proc forgetContainers(r: var PdfReader) =
   r.containers = default(Table[int32, Container])
   r.containerBytes = 0
+  r.lastOpened = nil
+  r.lastOpenedNum = 0
 
 proc correctTable(r: var PdfReader) =
   ## Corrects the table by a scan of the file, unless that was done before.
@@ -293,27 +303,6 @@ proc streamLength(r: var PdfReader, dict: PdfDict): Option[int64] =
     result = some(length.intVal)
   else:
     result = none(int64)
-
-func findObjectEnd(data: string, start, bound: int): int =
-  ## Finds the last complete endobj before `bound`.
-  result = -1
-  var pos = start
-  while pos < bound:
-    let mark = data.find(ObjectEnd, pos, bound - 1)
-    if mark < 0:
-      break
-    pos = mark + ObjectEnd.len
-    if (mark == start or data[mark - 1] in TokenBoundary) and
-        keywordAt(data, ObjectEnd, mark, bound):
-      result = mark
-
-func beforeLineEnd(data: string, start, stop: int): int =
-  ## Leaves out one line end at the end of `data[start ..< stop]`.
-  result = stop
-  if result > start and data[result - 1] == '\n':
-    dec result
-  if result > start and data[result - 1] == '\r':
-    dec result
 
 proc nextPlace(r: var PdfReader, start: int): int =
   ## The first position from `start` on where an object or a table really starts.
@@ -736,6 +725,7 @@ proc fill(r: var PdfReader, container: Container, num: int32) =
       if stream.kind == pkStream:
         var faults: Faults = {}
         var data = r.unpackStream(stream, keepImage = false, faults).data
+        r.unpackedBytes += data.len
         for what in faults:
           r.addNote(what, num)
         let first = wholeNumber(r.lookUp(stream.streamDict.getOrDefault("First")).value)
@@ -769,6 +759,10 @@ proc keep(r: var PdfReader, num: int32, container: Container) =
 
 proc containerOf(r: var PdfReader, num: int32): Container =
   ## Returns the object stream `num`, opened at the first call for all of its objects.
+  if r.lastOpenedNum == num and not r.lastOpened.isNil:
+    if not r.lastOpened.error.isNil:
+      raiseRefusal(r.lastOpened.error[])
+    return r.lastOpened
   result = r.containers.getOrDefault(num)
   if result.isNil:
     result = Container()
@@ -782,6 +776,8 @@ proc containerOf(r: var PdfReader, num: int32): Container =
     finally:
       r.isOpening = false
     r.keep(num, result)
+  r.lastOpened = result
+  r.lastOpenedNum = num
   if not result.error.isNil:
     raiseRefusal(result.error[])
 
