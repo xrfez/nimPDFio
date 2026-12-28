@@ -42,7 +42,7 @@
 import std/[assertions, options, strutils]
 import nimPDFio/[geometry, limits, objects, reader]
 import nimPDFio/doc/[annotations, annotwalk, pages, targets]
-import ./fuzz/fdocpages
+import ./fuzz/[fdocannotations, fdocpages]
 
 const
   Box = "/Rect[10 20 110 40]"
@@ -469,3 +469,9 @@ block listCounted:
   let empty = fileWith("/Annots[" & "<<>>".repeat(100_000) & "]")
   doAssert limitAfter(empty, 10_000_000, 1) == "maxTargetBytes"
   doAssert limitAfter(empty, 100_000_000, 1) == ""
+
+block seedsOfFuzzing:
+  # The checks of the fuzz target hold for its seeds, whole and cut anywhere.
+  for seed in annotationSeeds():
+    for size in 0 .. seed.len:
+      checkAnnotations(seed[0 ..< size])
