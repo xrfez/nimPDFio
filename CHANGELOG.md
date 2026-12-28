@@ -4,9 +4,10 @@
 
 ### Writing
 
-- In a report, U+202F and U+2007 take the width of U+00A0 in the standard fonts that
-  support it.
-- Adjacent dots and hyphens stay together in `breakable`.
+- Text with U+202F or U+2007 was refused by 0.3.0 in the standard fonts and prints
+  now as U+00A0 does. See [the guide](docs/guide/write-a-report.md).
+- `breakable` no longer marks a place right behind a `.` or `-`, so no line of an
+  address ends in one. See [the guide](docs/guide/write-a-report.md).
 
 ### Reading
 

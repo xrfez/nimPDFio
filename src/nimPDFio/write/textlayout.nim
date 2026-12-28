@@ -485,6 +485,7 @@ func mayPart(address: string, i: int): bool =
   elif behind in {'?', '&', '=', '#', ';', ','}:
     result = true
   else:
+    # So that no line ends in what reads as the end of a sentence.
     result = behind notin {'.', '-'} and ahead in {'.', '-', '_', '~', '%', '@'}
 
 func markedAt(address: string, i: int): bool =
@@ -535,10 +536,10 @@ proc wrapped*(runs: openArray[TextRun], width: float64): seq[TextLine] =
   ##   (U+200B); and at a soft hyphen (U+00AD), which shows a hyphen only there.
   ## - A letter may carry accents written behind it as characters of their own, as in file
   ##   names from macOS: U+0300 to U+036F, the four smaller blocks of such marks, and the
-  ##   voicing marks of Japanese (U+3099, U+309A). Any other character beside the hyphen,
-  ##   but for the two signs above that give a break (U+200B, U+00AD), keeps the word whole:
-  ##   a digit, an apostrophe, a quote, a bracket, a joiner (U+200C, U+200D), a variation
-  ##   selector, an accent on the hyphen itself.
+  ##   voicing marks of Japanese (U+3099, U+309A). A character next to the hyphen that is
+  ##   not a letter keeps the word whole, other than the two signs above that give a break
+  ##   (U+200B, U+00AD): a digit, an apostrophe, a quote, a bracket, a joiner (U+200C,
+  ##   U+200D), a variation selector, an accent on the hyphen itself.
   ## - So `19,-`, `10–12`, `2024-12-24`, `A4-size` and `km/h` stay whole, and a web address
   ##   breaks at no slash or dot. Put a zero-width space where such a word may break, as
   ##   `breakable` does for a web address: wider than the line and without one, it is
