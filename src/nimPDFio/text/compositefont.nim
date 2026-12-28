@@ -20,7 +20,7 @@ type CompositeFont* = object
   program: FontProgram
   glyphMap: seq[byte]
     ## Two bytes for each CID, its glyph. For a CID past the end the program tells it.
-    ## Empty unless the program is TrueType.
+    ## Empty for a program that `usesGlyphMap` denies.
   characters: seq[int32]
     ## The character of each glyph, see `glyphCharacters`. Empty unless the program is
     ## TrueType.
@@ -93,9 +93,10 @@ proc loadGlyphs(
     dict, descriptor: PdfDict,
 ) =
   font.program = r.loadProgram(state, descriptor)
-  if font.program.kind == fkTrueType: # /CIDToGIDMap counts for no other
+  if font.program.kind == fkTrueType:
     font.characters = font.program.font.glyphCharacters
     state.spendValues(font.characters.len)
+  if font.program.usesGlyphMap:
     r.loadGlyphMap(state, font, dict)
   if font.program.status != gsFound or not font.program.glyphsSound:
     state.missing.incl fpProgram

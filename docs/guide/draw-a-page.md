@@ -301,6 +301,9 @@ for item in page.items:
   for a code of a composite font (`/Type0`) whose glyph the program does not have. The text
   is there all the same. No font of the computer takes the place of a font, but you can
   [hand one over](#fonts-that-the-file-lacks).
+- In a composite font `/CIDToGIDMap` says which glyph a code has when the program is
+  TrueType, or CFF in an OpenType file. It does not count for a bare CFF program, nor for a
+  CFF program that is keyed by CID, whose own table tells the glyph.
 - Of a damaged glyph the outline holds what could be read, and `incomplete` is set. For any
   other code without a glyph it is the font's own sign for a missing letter, as in other
   programs, and `substituted` is set. No note counts either.

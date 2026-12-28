@@ -33,7 +33,7 @@
 ##   missing, or painted apart from MuPDF
 ## damagedProgram: a damaged program that does not take the stand-in
 ## compositePrograms: the letters of a CFF program in a Type 0 font left out, a CID taken for
-##   the glyph number in a program by CID
+##   the glyph number in a program by CID, a glyph map left out in an OpenType file
 import std/[assertions, math, os, osproc, random, strutils]
 import nimPDFio/[geometry, limits, objects, reader]
 import nimPDFio/doc/pages
@@ -1016,11 +1016,13 @@ const FontBody =
 func fontDict(fileKey: string): string =
   "<</Subtype/Type1" & FontBody & fileKey & " 8 0 R>>>>"
 
-func compositeDict(kind = "CIDFontType0", encoding = "Identity-H", more = ""): string =
+func compositeDict(
+    kind = "CIDFontType0", encoding = "Identity-H", more = "", descendant = ""
+): string =
   "<</Type/Font/Subtype/Type0/BaseFont/My/Encoding/" & encoding & more &
     "/DescendantFonts[<</Type/Font/Subtype/" & kind &
     "/BaseFont/My/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>" &
-    "/DW 600/FontDescriptor<</Flags 4/FontFile3 8 0 R>>>>]>>"
+    "/DW 600" & descendant & "/FontDescriptor<</Flags 4/FontFile3 8 0 R>>>>]>>"
 
 proc openDrawing(
     program, font, content: string, fonts = StandIns(), map = ""
@@ -1095,12 +1097,15 @@ proc held(
     places: openArray[float32],
     mutool: string,
     line = 30'f32,
+    map = "",
 ): InkBox {.discardable.} =
   ## The page's letters are in the list and in the picture, whose ink is returned, and where
   ## `mutool` names MuPDF's program, the picture has them where MuPDF paints them.
   let
-    pdf = pageFile([content], "<</Font<</F 9 0 R>>>>", [program, font])
-    drawing = openDrawing(program, font, content)
+    pdf = pageFile(
+      [content], "<</Font<</F 9 0 R>>>>", [program, font, programStream(map, "")]
+    )
+    drawing = openDrawing(program, font, content, map = map)
   doAssert drawing.notes.len == 0, $drawing.notes
   doAssert drawing.list.items.len == 1 and drawing.list.items[0].kind == dkGlyphs
   let run = drawing.list.runs[drawing.list.items[0].data]
@@ -1203,6 +1208,16 @@ block compositePrograms:
         let ours = held(stream, compositeDict(kind), shown, [20'f32, 44], mutool)
         # A box of 12 by 20 and half of one of 8 by 16.
         doAssert abs(ours.ink - 304) < 1 and ours.box == [20, 50, 55, 69], $ours
+  # A glyph map counts in an OpenType file: it gives the CIDs 5 and 6 the glyphs 1 and 2.
+  let mapped = held(
+    programStream(fontFile([(tag: "CFF ", bytes: named)], "OTTO"), "/Subtype/OpenType"),
+    compositeDict(descendant = "/CIDToGIDMap 10 0 R"),
+    ShownAt & "<00050006> Tj ET",
+    [20'f32, 44],
+    mutool,
+    map = "\0\0\0\0\0\0\0\0\0\0\0\1\0\2",
+  )
+  doAssert abs(mapped.ink - 304) < 1 and mapped.box == [20, 50, 55, 69], $mapped
   # In a column the letter hangs 0.88 em below its place and half its width to the left.
   let column = compositeDict(encoding = "Identity-V")
   let ours = held(

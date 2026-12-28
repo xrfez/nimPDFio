@@ -36,9 +36,12 @@
 ## Before the CIDs of such programs were told, every code of a composite font had the status
 ## gsUnsupported. The guards of what came then:
 ## cidByCharset: a CID goes through the charset; one that it lacks is not glyph 0, so that
-##   the outline is none (fontprogram.nim, `glyphOfCid`).
+##   the outline is none (fontprogram.nim, `glyphOfCid`); only a TrueType program is asked
+##   for characters (compositefont.nim, `loadGlyphs`).
 ## cidIsTheGlyphNumber: only of a program by CID (fontprogram.nim, `glyphOfCid`).
-## mapBesideTheProgram: /CIDToGIDMap for TrueType alone (compositefont.nim, `loadGlyphs`).
+## mapBesideProgramByCid: no map for a program by CID (fontprogram.nim, `usesGlyphMap`).
+## mapBesideBareCff: none outside an OpenType file (fontprogram.nim, `usesGlyphMap`).
+## mapBesideOpenTypeByName: the map counts there (fontprogram.nim, `usesGlyphMap`).
 ## damagedCharsets: damage is noted (compositefont.nim, `loadGlyphs`).
 ## twoKindsOfOutlines: the version of the file (sfnt.nim, `cffTable`).
 
@@ -362,6 +365,7 @@ template leads(font: PdfFont, cids: openArray[(int, int)], noted: set[FontPart] 
 
 const
   CidKinds = ["CIDFontType0", "CIDFontType2"]
+  WithMap = "/CIDToGIDMap 3 0 R"
   ToGlyph3 = "\0\3\0\3\0\3\0\3\0\3\0\3\0\3\0\3\0\3\0\3\0\3" ## For the CIDs 0 to 10.
 
 func byCid(charset: string): string =
@@ -388,15 +392,31 @@ block cidIsTheGlyphNumber:
         {0: 0, 1: 1, 2: 2, 4: 4, 5: 0, 65: 0, 65535: 0}
       )
 
-block mapBesideTheProgram:
-  # MuPDF goes by the map in both kinds of CFF programs, Poppler in some OpenType files.
+block mapBesideProgramByCid:
+  # The charset alone tells the glyph. MuPDF goes by the map.
   let program = cffFont(cidFont())
   for kind in CidKinds:
     for file in [program, openType(program)]:
-      composite(file, "/CIDToGIDMap 3 0 R", kind, ToGlyph3).leads({1: 0, 10: 1, 11: 2})
-    for file in turned:
-      composite(file, "/CIDToGIDMap 3 0 R", kind, ToGlyph3).leads({1: 1, 2: 2, 4: 4})
+      composite(file, WithMap, kind, ToGlyph3).leads({1: 0, 10: 1, 11: 2})
+
+block mapBesideBareCff:
+  # The CID is the glyph number, also in a Type 1 program. MuPDF goes by the map.
+  for kind in CidKinds:
+    for file in [type1Turned, cffTurned]:
+      composite(file, WithMap, kind, ToGlyph3).leads({1: 1, 2: 2, 4: 4})
       composite(file, "/CIDToGIDMap 7", kind).leads({1: 1, 2: 2, 4: 4})
+
+block mapBesideOpenTypeByName:
+  # The map tells the glyph, as for TrueType.
+  let file = openType(cffTurned)
+  for kind in CidKinds:
+    composite(file, WithMap, kind, ToGlyph3).leads({0: 3, 1: 3, 4: 3, 10: 3, 11: 0})
+    # Past the end of the map the CID is the glyph number.
+    composite(file, WithMap, kind, "\0\0\0\3\0").leads({1: 3, 2: 2, 4: 4, 5: 0})
+    # The program has no glyph 99.
+    composite(file, WithMap, kind, "\0\0\0\x63").leads({1: 0, 2: 2})
+    composite(file, "/CIDToGIDMap/Identity", kind).leads({1: 1, 2: 2, 4: 4})
+    composite(file, "/CIDToGIDMap 7", kind).leads({1: 1, 2: 2, 4: 4}, {fpProgram})
 
 block charsetRanges:
   # The ranges 10 to 12 and 11 to 12: the first glyph of a CID counts.

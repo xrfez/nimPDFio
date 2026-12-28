@@ -243,7 +243,8 @@ func glyph*(font: PdfFont, code: CmapCode): CodeGlyph =
   ##
   ## In a composite font the code leads to a CID. A CFF program that is keyed by CID says
   ## which glyph that is, and lacks the others. In any other program the CID is the number of
-  ## the glyph, unless /CIDToGIDMap gives another one for a TrueType program.
+  ## the glyph, unless /CIDToGIDMap gives another one. That map counts for a TrueType program
+  ## and for a CFF program in an OpenType file, not for a Type 1 or a bare CFF program.
   ##
   ## In a Type 1 or CFF program of a simple font the name that the font's encoding has for
   ## the code leads to the glyph. A name that the program lacks leads to a glyph whose name
