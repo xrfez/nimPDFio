@@ -64,6 +64,10 @@ type
       ## for; of a JPEG, rows of its own height. `Plane.height` counts cells instead. Nothing
       ## is known of the rows below: they are to be left open. Where the data ends inside a
       ## row of cells, those cells are the mean of the rows of pixels that are there.
+    maskRows*: int
+      ## Pixel rows a soft mask of another size has data for, from the top. 0 when there is
+      ## no such mask. The cells stop there. Rows up to `alpha.fullHeight` still count as
+      ## opaque when that mask is halved, so `halve` is given `fullHeight`, not this.
     faults*: set[ImageFault]
 
   PictureSides* = object

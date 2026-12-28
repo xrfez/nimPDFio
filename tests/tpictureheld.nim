@@ -7,6 +7,9 @@
 ## retention retries refused. Without extra halvings during decoding, packedSamples
 ## fails at maxDecodedStreamBytes. Without the between-read stop, interrupted completes
 ## the whole load. The coarseWindow tiles also check that all the images are painted.
+## Planning a short mask by alpha.fullHeight instead of the rows its stream had leaves
+## shortMask coarser after a move than a fresh PageImages: 3 halvings and 16 bytes,
+## not 2 and 56.
 
 import std/[assertions, strutils]
 import nimPDFio/[geometry, limits, objects, reader]
@@ -352,3 +355,35 @@ block otherLists:
   images.load(r, other, other.shown([]), view, maxHeldBytes = 384)
   fresh.load(r, other, other.shown([]), view, maxHeldBytes = 384)
   doAssert images[0] == fresh[0] and images.held(3) == 384, "replace a different source"
+
+block shortMask:
+  let mask = streamObject(Gray & "/Width 32/Height 24", '\x99'.repeat(32 * 3))
+  let (drawing, pdf) = setup(2, 16, mask = mask)
+  let
+    shown = drawing.shown([])
+    near = window(16)
+    away = window(16, 1)
+  var
+    r = openPdf(pdf)
+    images, fresh, halved, tight: PageImages
+  fresh.load(r, drawing, shown, near, maxHeldBytes = 80)
+  doAssert fresh[0].colour.halvings == 2 and fresh[0].alpha.halvings == 2 and
+    fresh[0].colour.bytes.len + fresh[0].alpha.bytes.len == 56,
+    "a fresh load holds 2 halvings and 56 bytes"
+  halved.load(r, drawing, shown, near, maxHeldBytes = 1000)
+  halved.load(r, drawing, shown, near, maxHeldBytes = 80)
+  doAssert halved[0] == fresh[0], "halving a short mask matches a fresh load"
+  images.load(r, drawing, shown, near, maxHeldBytes = 80)
+  images.load(r, drawing, shown, away, maxHeldBytes = 80)
+  doAssert 0 notin images, "moving away lets the short mask go"
+  images.load(r, drawing, shown, near, maxHeldBytes = 80)
+  doAssert 0 in images and images[0].colour.halvings == 2 and
+    images[0].alpha.halvings == 2 and
+    images[0].colour.bytes.len + images[0].alpha.bytes.len == 56 and
+    images[0] == fresh[0],
+    "coming back holds 2 halvings and 56 bytes, the same planes as a fresh load"
+  images.load(r, drawing, shown, near, maxHeldBytes = 20)
+  tight.load(r, drawing, shown, near, maxHeldBytes = 20)
+  doAssert images[0] == tight[0], "a tighter limit coarsens to the fresh copy"
+  images.load(r, drawing, shown, near, maxHeldBytes = 80)
+  doAssert images[0] == fresh[0], "raising the limit restores the fresh planes"

@@ -160,7 +160,8 @@ func predictedBytes(loaded: Loaded, view: ImageView): uint64 =
             loaded.image.alpha.fullHeight == loaded.image.colour.fullHeight:
           loaded.image.rows
         else:
-          loaded.image.alpha.fullHeight
+          # fullHeight counts rows the stream never stored, and a later load stays coarser.
+          loaded.image.maskRows
       result =
         loaded.image.colour.predictedBytes(asked, loaded.image.rows) +
         loaded.image.alpha.predictedBytes(asked, maskRows)
@@ -231,6 +232,7 @@ proc halve(image: var ReducedImage, view: ImageView) =
       if image.alpha.channels > 0:
         let alpha = image.alpha.depth(view)
         while image.alpha.halvings < alpha:
+          # fullHeight, not maskRows: rows the stream lacks are opaque.
           image.alpha.halve(image.alpha.fullHeight)
 
 proc read(

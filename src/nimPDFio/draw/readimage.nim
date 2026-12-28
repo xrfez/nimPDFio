@@ -555,6 +555,8 @@ proc read(
   result.reduce(samples, mask, sides, asked.extra, r.limits)
   if mask.layout.decodedRows > 0 and not mask.hasSizeOf(samples):
     result.alpha = mask.reduceAlone(sides, asked.extra)
+    # Kept with the image, as `rows` is: a later plan must not use `fullHeight`.
+    result.maskRows = mask.layout.decodedRows
   result.addFaults(samples, mask)
 
 proc readImage*(
@@ -573,9 +575,10 @@ proc readImage*(
   ## image is halved as a picture needs it in which the image is halved so. One that cannot be
   ## used, for whatever reason, leaves the image whole, with the fault `ifMask`: a reference to
   ## nothing, the image itself, a mask that is not gray, that cannot be read or that passes a
-  ## limit. Rows that a mask has no data for are opaque, and its other faults are worked
-  ## around as those of an image are: `ifMaskMended` tells of both. A mask's own mask is not
-  ## looked at. `/Matte` is not taken out of the colours yet, `ifMatte`.
+  ## limit. Rows that a mask has no data for are opaque. One of another size keeps the rows
+  ## its stream had in `maskRows`. Its other faults are worked around as those of an image
+  ## are: `ifMaskMended` tells of both. A mask's own mask is not looked at. `/Matte` is not
+  ## taken out of the colours yet, `ifMatte`.
   ##
   ## A colour key, an array under `/Mask`, gives an alpha as well, of the size of the image: 0
   ## where every sample of a pixel lies in the range of its component, 255 elsewhere, and
