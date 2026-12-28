@@ -11,10 +11,9 @@
 ## dotExample fails if the missing-module diagnostic omits or floods the DOT sample.
 
 import
-  std/[
-    algorithm, assertions, os, osproc, sequtils, sets, streams, strutils, tables,
-    tempfiles,
-  ]
+  std/[algorithm, assertions, os, osproc, sequtils, sets, strutils, tables, tempfiles]
+
+import ./childoutput
 
 type
   Side {.pure.} = enum
@@ -152,7 +151,7 @@ proc compilerOutput(projectDir: string, paths: openArray[string]): string =
   )
   defer:
     child.close()
-  result = child.outputStream.readAll()
+  result = child.outputStream.readToEnd()
   # genDepend writes all.dot before it tries to run Graphviz.
   discard child.waitForExit()
 

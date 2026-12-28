@@ -10,15 +10,19 @@
 ## without fmWrite, or allowing it on other pages, fails it too.
 ## A `nim fragment` block is a whole program that is compiled and never run, so it may
 ## name a file of the reader's. Full Nim blocks are compiled and run.
-## An example that imports std/os is also checked with `nim check --os:windows`, which
+## An example naming os, dirs, files or paths is also checked with `nim check --os:windows`, which
 ## fails for a program that walkFiles on Windows could make raise OSError beyond its `try`.
-## Removing that check fails windows_check.
+## Checking only import lines misses the wrapped import in windows_check.
+## Waiting for a whole group to finish makes example_queue miss the last example's signal.
+## Stopping at the first short read makes child_output lose the rest of a diagnostic.
 ## Without the leading blank lines, the compiler reports the temporary file's line.
 ## A fragment sent to `nim check` accepted `ensureMove` of a copied string. Running
 ## every fragment executed `quit 1`.
 
 import
   std/[algorithm, assertions, os, osproc, sequtils, streams, strutils, tempfiles, times]
+
+import ./childoutput
 
 const Root = currentSourcePath().parentDir.parentDir
 
@@ -122,68 +126,109 @@ func libraryPaths(): seq[string] =
   ]
 
 func importsOs(code: string): bool =
-  # Also finds `os` in a list, as in `import std/[options, os]`.
-  for line in code.splitLines():
-    if line.startsWith("import ") or line.startsWith("from "):
-      for token, isIdentifier in line.tokenize(IdentChars):
-        if isIdentifier and token == "os":
-          return true
+  for token, isIdentifier in code.tokenize(IdentChars):
+    if isIdentifier and token in ["os", "dirs", "files", "paths"]:
+      return true
 
-proc startExample(example: Example, dir: string): Process =
-  createDir(dir)
-  let source = dir / "example.nim"
-  # Leading blank lines make the compiler's line number the page's line.
-  writeFile(source, "\n".repeat(example.line) & example.code)
-  # Every example goes through the whole compiler: `nim check` stops before the pass
-  # that refuses a copy, and accepts a program that `nim c` rejects.
-  var args =
-    @["c", "--hints:off", "--warnings:off"] & libraryPaths() &
-    @["--nimcache:" & dir / "cache", "--outdir:" & dir, "--parallelBuild:1"]
-  if not example.fragment:
-    args.add "-r"
-  args.add source
-  result = startProcess(
-    getCurrentCompilerExe(), workingDir = dir, args = args, options = {poStdErrToStdOut}
-  )
+type
+  ExampleCommand = object
+    dir, label: string
+    args: seq[string]
 
-proc startWindowsCheck(dir: string): Process =
-  # On Windows `walkFiles` may raise OSError where Linux raises nothing, so a program that
-  # compiles here can fail there. It checks the source that startExample wrote in dir.
-  result = startProcess(
-    getCurrentCompilerExe(),
-    workingDir = dir,
-    args =
-      @["check", "--os:windows", "--hints:off", "--warnings:off"] & libraryPaths() &
-      @["--nimcache:" & dir / "windows-cache", dir / "example.nim"],
-    options = {poStdErrToStdOut},
+  RunningExample = tuple[index: int, child: Process]
+
+proc exampleCommands(all: seq[Example], scratch: string): seq[ExampleCommand] =
+  for i, example in all:
+    let dir = scratch / $i
+    createDir(dir)
+    let source = dir / "example.nim"
+    # Leading blank lines make the compiler's line number the page's line.
+    writeFile(source, "\n".repeat(example.line) & example.code)
+    let place = example.page & ":" & $example.line
+    # A fragment requires a whole compile too: nim check accepts some invalid copies.
+    var args =
+      @["c", "--hints:off", "--warnings:off"] & libraryPaths() &
+      @["--nimcache:" & dir / "cache", "--outdir:" & dir, "--parallelBuild:1"]
+    if not example.fragment:
+      args.add "-r"
+    args.add source
+    result.add ExampleCommand(dir: dir, label: place, args: args)
+    when not defined(windows):
+      if example.code.importsOs:
+        # Windows walkFiles can raise OSError where Linux walkFiles raises nothing.
+        result.add ExampleCommand(
+          dir: dir,
+          label: place & " --os:windows check",
+          args:
+            @["check", "--os:windows", "--hints:off", "--warnings:off"] & libraryPaths() &
+            @["--nimcache:" & dir / "windows-cache", source],
+        )
+
+proc exampleJobs(value: string): int =
+  # The tester runs other files beside this one; more than eight has not been measured.
+  try:
+    result = min(8, max(1, parseInt(value)))
+  except ValueError:
+    result = 4
+
+proc captureExample(): int =
+  # Drain each compiler in a separate process so a busy pipe cannot hold up the queue.
+  let child = startProcess(
+    paramStr(3), args = commandLineParams()[3 .. ^1], options = {poStdErrToStdOut}
   )
+  defer:
+    child.close()
+  writeFile(paramStr(2), child.outputStream.readToEnd())
+  result = child.waitForExit()
+
+proc runExamples(
+    commands: seq[ExampleCommand], scratch: string, jobs: int
+): seq[string] =
+  var
+    next = 0
+    running: seq[RunningExample]
+    failures = newSeq[string](commands.len)
+  try:
+    while next < commands.len or running.len > 0:
+      while next < commands.len and running.len < jobs:
+        let log = scratch / ($next & ".log")
+        let command = commands[next]
+        let child = startProcess(
+          getAppFilename(),
+          workingDir = command.dir,
+          args = @["--capture-example", log, getCurrentCompilerExe()] & command.args,
+          options = {poParentStreams},
+        )
+        running.add (next, child)
+        inc next
+      var i = 0
+      while i < running.len:
+        let (index, child) = running[i]
+        let code = child.peekExitCode()
+        if code == -1:
+          inc i
+        else:
+          running.del(i)
+          child.close()
+          if code != 0:
+            let log = scratch / ($index & ".log")
+            failures[index] =
+              readFile(log) & commands[index].label & " (exit " & $code & ")"
+      if i > 0 and (next == commands.len or running.len == jobs):
+        sleep 10
+  finally:
+    for (_, child) in running:
+      discard child.waitForExit()
+      child.close()
+  result = failures.filterIt(it.len > 0)
 
 proc checkExamples(all: seq[Example], scratch: string): seq[string] =
-  # Bound the number of compilers on a shared machine. Each owns its directory and cache.
-  # An example that imports std/os is also checked for Windows, beside its compile.
-  const Jobs = 4
-  var first = 0
-  while first < all.len:
-    var children: seq[Process]
-    var labels: seq[string]
-    try:
-      for i in first ..< min(first + Jobs, all.len):
-        let dir = scratch / $i
-        let place = all[i].page & ":" & $all[i].line
-        children.add startExample(all[i], dir)
-        labels.add place
-        if all[i].code.importsOs and not defined(windows):
-          children.add startWindowsCheck(dir)
-          labels.add place & " --os:windows check"
-    finally:
-      for i, child in children:
-        defer:
-          child.close()
-        let output = child.outputStream.readAll()
-        let code = child.waitForExit()
-        if code != 0:
-          result.add output & labels[i] & " (exit " & $code & ")"
-    first += Jobs
+  runExamples(
+    exampleCommands(all, scratch), scratch, exampleJobs(getEnv("NIM_TEST_JOBS"))
+  )
+
+if paramCount() > 0 and paramStr(1) == "--capture-example":
+  quit captureExample()
 
 const NimPage = (name: "README.md", text: "```nim\ndiscard\n```")
 
@@ -351,13 +396,10 @@ block compiler_line:
   for fragment in [false, true]:
     let example =
       Example(page: "page.md", line: 12, code: "discard nosuch()\n", fragment: fragment)
-    let child = startExample(example, scratch / $fragment)
-    defer:
-      child.close()
-    let output = child.outputStream.readAll()
-    let code = child.waitForExit()
-    doAssert code != 0 and "example.nim(13," in output,
-      "compiler line was not the page line, fragment " & $fragment & ":\n" & output
+    let failures = checkExamples(@[example], scratch / $fragment)
+    doAssert failures.len == 1 and "example.nim(13," in failures[0],
+      "compiler line was not the page line, fragment " & $fragment & ":\n" &
+        failures.join("\n")
 
 block fragment_compiled_not_run:
   let scratch = createTempDir("nimPDFio-fragment-", "")
@@ -379,12 +421,60 @@ block fragment_compiled_not_run:
   doAssert failures.len == 1 and "cannot move 's'" in failures[0] and
     "copy.md:1 (exit " in failures[0], "fragments: " & failures.join("\n")
 
+block os_modules:
+  for name in ["os", "dirs", "files", "paths"]:
+    doAssert importsOs("import std/[options,\n  " & name & "]\n"), "missed " & name
+  doAssert not importsOs("import tempfiles\nlet logos = 0\n"), "matched part of a name"
+
+block job_count:
+  doAssert exampleJobs("4") == 4 and exampleJobs("8") == 8 and exampleJobs("16") == 8
+  doAssert exampleJobs("") == 4 and exampleJobs("many") == 4
+  doAssert exampleJobs("0") == 1 and exampleJobs("-2") == 1
+
+type ShortReads = ref object of Stream
+  inner: Stream
+
+proc shortRead(stream: Stream, buffer: var string, slice: Slice[int]): int =
+  ShortReads(stream).inner.readDataStr(buffer, slice.a .. min(slice.b, slice.a + 2))
+
+block child_output:
+  let text = "a short read is no end of the output\n"
+  let stream = ShortReads(readDataStrImpl: shortRead, inner: newStringStream(text))
+  doAssert stream.readToEnd() == text, "child output was cut off after a short read"
+
+block example_queue:
+  let scratch = createTempDir("nimPDFio-queue-", "")
+  defer:
+    removeDir(scratch)
+  let waitsForLast = """
+import std/[os, times]
+let deadline = epochTime() + 120
+while not fileExists("../released") and epochTime() < deadline:
+  sleep 10
+doAssert fileExists("../released"), "last example was held in the queue"
+quit "first example failed"
+"""
+  let examples = @[
+    Example(page: "first.md", line: 2, code: waitsForLast),
+    Example(page: "second.md", line: 4, code: "discard missingFromExample\n"),
+    Example(page: "third.md", line: 1, code: "discard\n"),
+    Example(page: "fourth.md", line: 1, code: "discard\n"),
+    Example(page: "fifth.md", line: 1, code: "writeFile(\"../released\", \"\")\n"),
+  ]
+  let failures = runExamples(exampleCommands(examples, scratch), scratch, 2)
+  doAssert failures.len == 2, failures.join("\n")
+  doAssert "first example failed" in failures[0] and "first.md:2 (exit " in failures[0],
+    "first example did not finish before reporting:\n" & failures.join("\n")
+  doAssert "undeclared identifier" in failures[1] and "second.md:4 (exit " in failures[
+    1
+  ], "second example was not reported in page order:\n" & failures.join("\n")
+
 block windows_check:
   # The guide's program before the fix: `walkFiles` may raise OSError on Windows, and
   # `ask` may raise PdfError alone. Linux compiles it, so only the Windows check refuses it.
   when not defined(windows):
     let oldProgram = [
-      "import std/[options, os]", "import nimPDFio",
+      "import std/[options,", "  os]", "import nimPDFio",
       "import nimPDFio/draw/[interpret, list]",
       "proc fontsIn(folder: string): StandIns =", "  result = StandIns()",
       "  result.ask = proc(wish: FontWish): Option[StandIn] =",
