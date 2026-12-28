@@ -7,7 +7,7 @@ import ../paint/spacecache
 from ../filters import decoded
 import ../text/font
 from ../text/fontparts import name
-from ./list import BlendMode, DrawImage, VisId
+from ./list import BlendMode, DrawImage, Mask, VisId
 
 const NoFont* = -1'i32 ## The name leads to no font dictionary.
 
@@ -33,6 +33,11 @@ type
     xkImage
     xkForm
 
+  MaskSpec* = ref object ## The resolved entries of a mask dictionary.
+    group*: PdfRef
+    mask*: Mask
+    faulty*: bool
+
   StateChange* = object ## What a dictionary of `/ExtGState` sets.
     width*: Option[float64] ## The line width, when `/LW` is set.
     miterLimit*: Option[float64] ## The mitre limit, when `/ML` is set.
@@ -48,7 +53,8 @@ type
     oddBlend*: bool ## `/BM` names no known mode, so `blend` is the normal one.
     alphaIsShape*: Option[bool]
       ## Whether the opacity counts in what an item knocks out, when `/AIS` is set.
-    masks*: bool ## A soft mask.
+    softMask*: PdfObject ## The resolved /SMask entry.
+    maskSpec*: MaskSpec ## Read when the operator first needs the dictionary.
     faulty*: bool ## The dictionary, or a value in it, is missing or of the wrong kind.
 
   LayerMark* = object ## The `/OC` entry of an XObject, or what marked content names.
@@ -61,6 +67,8 @@ type
     id*: PdfRef
     image*: Option[DrawImage] ## The image dictionary, when its dimensions fit.
     mark*: LayerMark ## The image's own `/OC` entry.
+    softMask: PdfRef
+    ownMask: Option[bool]
 
   Named = object ## One of the dictionaries by name, so that many names are found fast.
     values: Table[string, PdfObject]
@@ -171,6 +179,10 @@ proc unpackedColour*(budget: ValueBudget, r: var PdfReader, id: PdfRef): seq[byt
 func budget*(res: Resources): ValueBudget {.inline.} =
   ## What counts the values read for the page of these resources.
   res.budget
+
+func owner*(res: Resources): int32 {.inline.} =
+  ## Object number of the resources, or of the object that holds them.
+  res.holder
 
 proc follow*(res: Resources, r: var PdfReader, value: sink PdfObject): PdfObject =
   ## The value itself, or what it refers to: null when that is nothing, damaged or a
@@ -347,9 +359,8 @@ proc readState(res: var Resources, r: var PdfReader, dict: PdfDict): StateChange
     # What is no boolean counts as false, as viewers have it.
     change.alphaIsShape = some(isShape.kind == pkBool and isShape.boolVal)
     faulty = faulty or isShape.kind != pkBool
-  let mask = res.follow(r, dict.getOrDefault("SMask"))
-  change.masks = mask.kind == pkDict
-  if mask.kind notin {pkNull, pkName, pkDict}:
+  change.softMask = res.follow(r, dict.getOrDefault("SMask"))
+  if change.softMask.kind notin {pkNull, pkName, pkDict}:
     faulty = true
   change.faulty = change.faulty or faulty
   result = change
@@ -447,9 +458,20 @@ proc placed*(res: var Resources, r: var PdfReader, name: string): var PlacedObje
     if kind == xkImage:
       let dict = found.value.streamDict
       placed.image = res.readImage(r, found.id, dict)
+      let mask = dict.getOrDefault("SMask")
+      if mask.kind == pkRef:
+        placed.softMask = mask.refVal
       placed.mark = LayerMark(value: dict.getOrDefault("OC"), holder: found.id.num)
     res.objects[name] = placed
   result = res.objects.mgetOrPut(name)
+
+proc ownsMask*(placed: var PlacedObject, r: var PdfReader, res: Resources): bool =
+  ## Whether the image supplies its own mask stream. Resolve it only when it would override
+  ## a mask in force, and cache the result for subsequent placements.
+  if placed.softMask.num != 0:
+    if placed.ownMask.isNone:
+      placed.ownMask = some(res.follow(r, toPdf(placed.softMask)).kind == pkStream)
+    result = placed.ownMask.get
 
 proc mark*(res: var Resources, r: var PdfReader, name: string): var LayerMark =
   ## What the operator `BDC` marks content with by this name. The value is null when the

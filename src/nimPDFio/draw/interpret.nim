@@ -3,12 +3,13 @@
 
 include ../buildmode
 
-import std/[options, tables]
+import std/[hashes, options, tables]
 import ../[filters, geometry, limits, objects, reader]
 import ../doc/[layers, pages]
 from ../fonts/std14 import Std14Font
 import ../text/standin
-import ./[forms, list, painter, resources, scan, textpainter, textstate, visibility]
+import
+  ./[build, forms, list, painter, resources, scan, textpainter, textstate, visibility]
 
 export DrawFeature, Std14Font
 export standin except GlyphOutline, outline
@@ -29,10 +30,25 @@ type
     compatible: int ## Open `BX` sections, in which unknown operators are allowed.
     place: TextPlace ## Where the text stands, which `q` and `Q` do not touch.
 
+  MaskKey =
+    tuple[
+      form: PdfRef,
+      owner: int32,
+      matrix: Matrix,
+      luminosity: bool,
+      backdrop: uint8,
+      transfer: seq[byte],
+    ]
+
+  MaskUse = object
+    index: int32 = -1
+    bounds: Box
+
   Interpreter = object
     painter: Painter
     text: TextPainter
     forms: Forms
+    masks: Table[MaskKey, MaskUse]
     section: Section
     contentBytes: int ## Content of the page and of each form drawn so far.
     formsDrawn, formDepth: int
@@ -97,15 +113,19 @@ proc runForm(
     form: Form,
     caller: var Resources,
     rule: VisId,
+    asMask = false,
 ) =
   ## Draws a form that shows by `rule`. The state after it is the one before it.
   ## A form without its own dictionary uses `caller`, and does not keep those names.
   let
-    marks = p.painter.marks.beginForm(p.painter.builder, rule)
+    marks = p.painter.marks.beginForm(p.painter.builder, rule, independent = asMask)
     floor = p.painter.beginForm(r.limits)
     section = p.section
-  if form.group.isGroup:
-    p.painter.beginGroup(form.group.isolated, form.group.knockout)
+    group = form.group.isGroup and (not asMask or form.group.knockout)
+  if asMask:
+    p.painter.freshState()
+  if group:
+    p.painter.beginGroup(asMask or form.group.isolated, form.group.knockout)
   p.section = Section()
   p.painter.transform(form.matrix)
   if form.box.isSome:
@@ -121,7 +141,7 @@ proc runForm(
   form.running = false
   p.section = section
   p.painter.endForm(floor)
-  if form.group.isGroup:
+  if group:
     p.painter.endGroup()
   p.painter.marks.endForm(marks)
 
@@ -139,7 +159,10 @@ proc drawForm(
   if not form.readable:
     p.painter.tell(dfContent)
   elif form.running:
-    p.painter.tell(dfForm) # It would draw itself without an end.
+    if form.makesMask:
+      form.maskCycle = true
+    else:
+      p.painter.tell(dfForm) # It would draw itself without an end.
   else:
     p.countForm(form, r.limits)
     if form.group.faulty:
@@ -151,6 +174,80 @@ proc drawForm(
         p.ruleOf(r, layers, form.mark)
     p.runForm(r, layers, fonts, form, caller, rule)
     result = not form.faulty
+
+proc makeMask(
+    p: var Interpreter,
+    r: var PdfReader,
+    layers: PdfLayers,
+    fonts: StandIns,
+    spec: MaskSpec,
+    caller: var Resources,
+): MaskUse =
+  let form = p.forms.form(r, spec.group)
+  result = MaskUse()
+  if not form.running:
+    let key: MaskKey = (
+      spec.group,
+      (if form.resources == nil: caller.owner else: 0'i32),
+      p.painter.state.matrix,
+      spec.mask.luminosity,
+      spec.mask.backdrop,
+      spec.mask.transfer,
+    )
+    result = p.masks.getOrDefault(key, MaskUse())
+    if key notin p.masks:
+      p.countForm(form, r.limits)
+      let frame = p.painter.builder.beginPart()
+      let path = p.painter.suspendPath()
+      form.makesMask = true
+      p.runForm(r, layers, fonts, form, caller, Always, asMask = true)
+      form.makesMask = false
+      p.painter.resumePath(path)
+      var mask = spec.mask
+      mask.content = p.painter.builder.endPart(frame, result.bounds)
+      if not form.maskCycle:
+        let outside = if mask.luminosity: mask.backdrop else: 0'u8
+        let level =
+          if mask.transfer.len == 0:
+            outside
+          else:
+            mask.transfer[outside]
+        if level != 0:
+          result.bounds = p.painter.builder.pageBounds
+        result.index = p.painter.builder.addMask(mask)
+      form.maskCycle = false
+      p.masks[key] = result
+
+proc graphicsState(
+    p: var Interpreter,
+    r: var PdfReader,
+    layers: PdfLayers,
+    fonts: StandIns,
+    res: var Resources,
+    name: string,
+): bool =
+  template change(): untyped =
+    res.stateChange(r, name)
+
+  result = p.painter.apply(change, r.limits)
+  case change.softMask.kind
+  of pkDict:
+    if change.maskSpec == nil:
+      change.maskSpec = p.forms.maskSpec(r, res, change.softMask.dictVal)
+    let spec = change.maskSpec
+    var use = MaskUse()
+    if spec.group.num != 0:
+      use = p.makeMask(r, layers, fonts, spec, res)
+    p.painter.setMask(use.index, use.bounds)
+    if spec.faulty or use.index < 0:
+      p.painter.tell(dfSoftMask)
+  of pkName:
+    if string(change.softMask.nameVal) == "None":
+      p.painter.setMask(-1)
+    else:
+      p.painter.tell(dfSoftMask)
+  else:
+    discard
 
 proc placeObject(
     p: var Interpreter,
@@ -170,8 +267,9 @@ proc placeObject(
             Always
           else:
             p.ruleOf(r, layers, placed.mark)
+        let ownMask = p.painter.hasMask() and placed.ownsMask(r, res)
         p.painter.marks.open(p.painter.builder, rule)
-        p.painter.addImage(placed.image.get)
+        p.painter.addImage(placed.image.get, ownMask)
         discard p.painter.marks.close()
       else:
         p.painter.tell(dfImage)
@@ -298,8 +396,7 @@ proc perform(
       s.numbers >= 1 and s.readNumbers(2, p.painter.lengths, p.stop) and
       p.painter.setDash(s.number(1), r.limits)
   of op"gs":
-    result =
-      s.readName(1, p.name) and p.painter.apply(res.stateChange(r, p.name), r.limits)
+    result = s.readName(1, p.name) and p.graphicsState(r, layers, fonts, res, p.name)
   of op"ri", op"i":
     discard # Hints for the device.
   # Paths
@@ -474,7 +571,8 @@ proc drawList*(
     stop: PdfStop = nil,
 ): PageDrawing =
   ## Lists the lines, areas, texts and image placements of a page in paint order,
-  ## including those of its forms. Image stream data stays in the file.
+  ## including those of its forms. Soft-mask marks are stored separately in parts.
+  ## Image stream data stays in the file.
   ## `page` must come from the same reader.
   ##
   ## `layers` says which layer each `LayerId` in the rules of the list means. Read them
@@ -491,7 +589,8 @@ proc drawList*(
   ## Every error is a `PdfError`, also one that `ask` of `fonts` raises, which is passed on
   ## as it is. No list is left then, and `r` can be used on.
   ## `stop`, when given, is called on this thread. If it returns true, raises
-  ## `PdfStoppedError`. Inside a long text or dash array it is asked every 256 codes or
+  ## `PdfStoppedError`. The operator loop also asks it inside soft-mask forms.
+  ## Inside a long text or dash array it is asked every 256 codes or
   ## numbers. In a `TJ` array each member counts as well as each code.
   ## Unpacking one stream or font runs to completion.
   stop.checkStop()

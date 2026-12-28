@@ -73,6 +73,8 @@ type
     ## A soft mask whose coverage comes from its content's luminosity or alpha.
     content*: Part
     luminosity*: bool
+    backdrop*: uint8 ## Luminosity of the backdrop, including outside the form's box.
+    transfer*: seq[byte] ## Output for each byte, or empty for the identity.
 
   Group* = object
     ## A compositing group and the number of items between its begin and end markers.
@@ -189,7 +191,7 @@ type
     blend*: BlendMode
     evenOdd*: bool
     alphaIsShape*: bool
-      ## The opacity, and the soft mask of an image, count in the shape that the item knocks
+      ## The opacity and soft mask count in the shape that the item knocks
       ## out with. Without a group that has `knockout` around it, this means nothing.
     alpha*: float32 = 1
     vis*: VisId
@@ -206,6 +208,7 @@ type
 
   DrawList* = object
     ## The ordered operations and shared data for a page. The default value is empty.
+    groupDepth*: int ## Greatest nesting of groups and mask parts during construction.
     items, partItems: seq[DrawItem]
     rules: seq[VisRule]
     ruleArgs: seq[VisId]
@@ -352,10 +355,15 @@ func shown*(l: DrawList, layerOn: openArray[bool]): seq[bool] =
     of voNot:
       result[i] = not result[l.ruleArgs[rule.first.int].int]
 
-template pickNext(l: DrawList, shown: openArray[bool], rect: Box, i: int) =
-  let item = l.items[i]
+func contains*(l: DrawList, part: Part): bool =
+  ## Whether the whole range belongs to the list's part items.
+  part.first >= 0 and part.count >= 0 and
+    part.count.int <= l.partItems.len - part.first.int
+
+template pickNext(l, items, shown, rect, i: untyped) =
+  let item = items[i]
   if item.kind == dkGroupEnd or (shown[item.vis.int] and item.box.touches(rect)):
-    yield l.items[i]
+    yield items[i]
     inc i
   elif item.kind == dkGroupBegin:
     i += l.groups[item.data].inside.int + 2
@@ -367,17 +375,31 @@ iterator pick*(l: DrawList, shown: openArray[bool], rect: Box): lent DrawItem =
   ## A skipped group is omitted whole. Each yielded group begin has a matching end.
   var i = 0
   while i < l.items.len:
-    pickNext(l, shown, rect, i)
+    pickNext(l, l.items, shown, rect, i)
+
+template pickBatches(l, items, shown, rect, first, beyond, stop: untyped) =
+  var i = first
+  while i < beyond:
+    let last = i + min(256, beyond - i)
+    while i < last:
+      pickNext(l, items, shown, rect, i)
+    if i < beyond:
+      stop.checkStop()
 
 iterator pick*(
     l: DrawList, shown: openArray[bool], rect: Box, stop: PdfStop
 ): lent DrawItem =
   ## Yield the same items as `pick`. Checks `stop` between batches of items, even when
   ## none are visible.
-  var i = 0
-  while i < l.items.len:
-    let last = i + min(256, l.items.len - i)
-    while i < last:
-      pickNext(l, shown, rect, i)
-    if i < l.items.len:
-      stop.checkStop()
+  pickBatches(l, l.items, shown, rect, 0, l.items.len, stop)
+
+iterator pick*(
+    l: DrawList, part: Part, shown: openArray[bool], rect: Box, stop: PdfStop = nil
+): lent DrawItem =
+  ## Yield visible items in a part, by the same rule as for the page.
+  ## Checks `stop` before a valid part and between batches of items.
+  if l.contains(part):
+    stop.checkStop()
+    let first = part.first.int
+    let beyond = first + part.count.int
+    pickBatches(l, l.partItems, shown, rect, first, beyond, stop)

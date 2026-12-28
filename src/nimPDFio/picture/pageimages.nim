@@ -1,5 +1,5 @@
 ## Reads the images that a view of a page shows, and holds them for the pictures of it.
-import std/[algorithm, math, options, tables]
+import std/[algorithm, math, options, sets, tables]
 import ../[geometry, limits, reader]
 import ../draw/[list, readimage]
 from ../objects import PdfError
@@ -340,16 +340,35 @@ proc needed(
 ): ShownImages =
   ## The sources that a view shows, in the order of the page, and the longest sides that any
   ## of its places gives each.
-  result = initOrderedTable[int32, PictureSides]()
-  for item in list.pick(shown, view.pageUnder(list, shown), stop):
+  let rect = view.pageUnder(list, shown)
+  var
+    needed = initOrderedTable[int32, PictureSides]()
+    seen: HashSet[int32]
+    pending: seq[Part] = @[]
+  template record(item: DrawItem) =
+    if list.masks.len > 0:
+      let link = list.clips[item.clip.int]
+      if link.kind == ckMask and link.data in 0 ..< list.masks.len.int32:
+        if not seen.containsOrIncl(link.data):
+          pending.add(list.masks[link.data].content)
     if item.kind == dkImage and list.hasColours(item):
       let
         place = list.images[item.data]
         sides = place.m.sidesOf(view.toPixels)
-        largest = result.getOrDefault(place.image)
-      result[place.image] = PictureSides(
+        largest = needed.getOrDefault(place.image)
+      needed[place.image] = PictureSides(
         across: max(sides.across, largest.across), down: max(sides.down, largest.down)
       )
+
+  for item in list.pick(shown, rect, stop):
+    record(item)
+  var i = 0
+  while i < pending.len:
+    let part = pending[i]
+    inc i
+    for item in list.pick(part, shown, rect, stop):
+      record(item)
+  result = move(needed)
 
 proc load*(
     images: var PageImages,
@@ -364,6 +383,8 @@ proc load*(
   ## Each visible image and its mask are halved until 2 to 4 cells lie under a pixel of the
   ## largest place that shows them. A coarser copy is made in place. A missing or finer copy
   ## is read from the file. Use one `PageImages` for each page of a reader.
+  ##
+  ## Images in the visible contents of soft masks are included.
   ##
   ## `maxHeldBytes` counts the bytes of the colour and mask planes held between reads.
   ## Offscreen images go in order of least recently shown, measured in calls to `load`.
@@ -383,7 +404,8 @@ proc load*(
   ##
   ## An empty view reads nothing. Raises `ValueError` for a view without an inverse or
   ## missing visibility rules. Asks `stop` on this thread and raises `PdfStoppedError` if it
-  ## returns true. One image read runs to completion. Completed images remain usable.
+  ## returns true. The scan of visible soft-mask contents also checks `stop`.
+  ## One image read runs to completion. Completed images remain usable.
   stop.checkStop()
   images.forgetStrangers(list)
   inc images.visit

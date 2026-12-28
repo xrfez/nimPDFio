@@ -142,9 +142,16 @@ proc close*(v: var Visibility): bool =
   if result:
     v.current = v.outer.pop()
 
-proc beginForm*(v: var Visibility, b: var DrawBuilder, rule: VisId): int =
+proc beginForm*(
+    v: var Visibility, b: var DrawBuilder, rule: VisId, independent = false
+): int =
   ## Starts a form, in which no `EMC` ends a mark around it. `endForm` takes the result.
-  v.open(b, rule)
+  ## An independent form starts with only its own visibility rule.
+  if independent:
+    v.outer.add v.current
+    v.current = rule
+  else:
+    v.open(b, rule)
   result = v.floor
   v.floor = v.outer.len
 

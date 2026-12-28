@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changed
+
+- When painting a `drawList` yourself, handle `ckMask` links and read the mask content
+  from `partItems`. To drop a mask, use the parent of the innermost `ckMask` link.
+  The `DrawBuilder.removeMask` procedure is gone. See [Forms](docs/guide/draw-a-page.md#forms).
+
 ### Writing
 
 - In text that wraps, as in a report, U+202F and U+2007 were refused by 0.3.0 in the
@@ -27,6 +33,11 @@
 - An embedded Type 1 font, and a bare CFF font (`/FontFile3` `/Type1C`), now give their
   letters to `drawList` and to `picture`. A composite font with such a program is still
   left out. See [the guide](docs/guide/draw-a-page.md).
+- `drawList` stores soft masks set by `gs` and their contents, including the transform
+  in force when the mask is set. See [Forms](docs/guide/draw-a-page.md#forms).
+- `picture` applies alpha and luminosity masks to fills, strokes, text, images and
+  groups. `PageImages.load` includes the images used by visible masks in its held-image
+  budget. See [Draw a page](docs/guide/draw-a-page.md).
 
 ## 0.3.0
 

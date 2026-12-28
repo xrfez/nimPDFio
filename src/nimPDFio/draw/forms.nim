@@ -2,15 +2,17 @@
 ## unpacked once, however often it is drawn. What is kept is no more than what was drawn,
 ## and `maxContentBytes` bounds that.
 
-import std/[hashes, options, tables]
+import std/[hashes, math, options, tables]
 import ../[filters, geometry, limits, objects, reader]
-import ./[resources, scan]
+import ../paint/[color, functions]
+import ./[functionreader, resources, scan, spaces]
 from ../doc/pages import PdfBox
 
 type
   GroupEntry* = object ## What the `/Group` of a form or a page asks for.
     isGroup*: bool ## Of transparency. Otherwise the rest but `faulty` is false.
     isolated*, knockout*: bool
+    space: PdfObject
     faulty*: bool ## The entry or one of its flags is of the wrong kind.
 
   Form* = ref object ## Content that `Do` draws as a part of a page.
@@ -25,6 +27,8 @@ type
     faulty*: bool ## An entry was left out because it is missing or of the wrong kind.
     readable*: bool ## Otherwise `content` is empty.
     running*: bool ## Set by the caller while it draws this form.
+    makesMask*: bool ## While this is the root form of a mask.
+    maskCycle*: bool ## The form was reached again while making that mask.
 
   Forms* = object ## The forms of a page. Construct with `initForms`.
     budget: ValueBudget
@@ -111,6 +115,7 @@ proc readGroup*(budget: ValueBudget, r: var PdfReader, dict: PdfDict): GroupEntr
       let
         isolated = budget.find(r, group.dictVal.getOrDefault("I")).value
         knockout = budget.find(r, group.dictVal.getOrDefault("K")).value
+      result.space = group.dictVal.getOrDefault("CS")
       result.isolated = isolated.kind == pkBool and isolated.boolVal
       result.knockout = knockout.kind == pkBool and knockout.boolVal
       result.faulty = {isolated.kind, knockout.kind} - {pkNull, pkBool} != {}
@@ -140,3 +145,107 @@ proc form*(forms: var Forms, r: var PdfReader, id: PdfRef): Form =
       result.group = forms.budget.readGroup(r, found.streamDict)
       r.readContent(result, id)
     forms.known[id] = result
+
+proc transfer(r: var PdfReader, budget: ValueBudget, dict: PdfDict, spec: MaskSpec) =
+  # Keep the operand as a reference if it points to a stream.
+  let entry = dict.getOrDefault("TR")
+  let value = budget.find(r, entry).value
+  if entry.kind != pkNull and
+      not (value.kind == pkName and string(value.nameVal) == "Identity"):
+    try:
+      let fn = r.readFunction(budget, if value.kind == pkStream: entry else: value)
+      if fn.inputCount == 1 and fn.outputCount == 1:
+        var values = newSeq[byte](256)
+        var output: array[1, float64]
+        var identity = true
+        for i in 0 .. 255:
+          fn.eval([i / 255], output)
+          values[i] = byte(round(clamp(output[0], 0.0, 1.0) * 255))
+          identity = identity and values[i] == byte(i)
+        if not identity:
+          spec.mask.transfer = values
+      else:
+        spec.faulty = true
+    except PdfLimitError:
+      raise
+    except PdfError:
+      spec.faulty = true
+
+proc backdrop(
+    r: var PdfReader,
+    res: var Resources,
+    space: ColorSpace,
+    entry: PdfObject,
+    spec: MaskSpec,
+) =
+  let value = res.follow(r, entry)
+  let count = space.componentCount
+  var components = newSeq[float64](count)
+  var usable = true
+  case value.kind
+  of pkNull:
+    for i in 0 ..< count:
+      components[i] = space.initialValue(i)
+  of pkArray:
+    spec.faulty = spec.faulty or value.arrayVal.len != count
+    for i in 0 ..< min(count, value.arrayVal.len):
+      let component = res.follow(r, value.arrayVal[i]).number
+      usable = usable and component.isSome
+      components[i] = component.get(0.0)
+  else:
+    usable = false
+  if usable:
+    var rgb: Rgb
+    usable = space.toRgb(components, rgb)
+    if usable:
+      spec.mask.backdrop =
+        byte(round(255 * (0.3 * rgb.red + 0.59 * rgb.green + 0.11 * rgb.blue)))
+  spec.faulty = spec.faulty or not usable
+
+proc maskSpec*(
+    forms: var Forms, r: var PdfReader, caller: var Resources, dict: PdfDict
+): MaskSpec =
+  ## Reads usable mask entries and records whether any were substituted.
+  result = MaskSpec()
+  let kind = caller.follow(r, dict.getOrDefault("S"))
+  let mode =
+    if kind.kind == pkName:
+      string(kind.nameVal)
+    else:
+      ""
+  if mode in ["Alpha", "Luminosity"]:
+    let found = forms.budget.find(r, dict.getOrDefault("G"))
+    if found.id.num != 0 and found.value.kind == pkStream:
+      let subtype = caller.follow(r, found.value.streamDict.getOrDefault("Subtype"))
+      let form =
+        if subtype.kind == pkName and string(subtype.nameVal) == "Form":
+          forms.form(r, found.id)
+        else:
+          nil
+      if form != nil and form.readable:
+        result.group = found.id
+        result.mask.luminosity = mode == "Luminosity"
+        result.faulty =
+          form.faulty or not form.group.isGroup or form.group.faulty or
+          form.group.space.kind == pkNull
+        template readBackdrop(res: var Resources) =
+          let entry = dict.getOrDefault("BC")
+          var space = DeviceRgb
+          if form.group.isGroup and form.group.space.kind != pkNull:
+            try:
+              let read = res.readSpace(r, form.group.space)
+              space = read.value
+              result.faulty = result.faulty or read.adjusted
+            except PdfLimitError:
+              raise
+            except PdfError:
+              result.faulty = true
+          r.backdrop(res, space, entry, result)
+
+        if result.mask.luminosity:
+          if form.resources == nil:
+            readBackdrop(caller)
+          else:
+            readBackdrop(form.resources[])
+        r.transfer(forms.budget, dict, result)
+  result.faulty = result.faulty or result.group.num == 0

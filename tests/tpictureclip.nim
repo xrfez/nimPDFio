@@ -360,8 +360,8 @@ block strokes:
   doAssert b.finish().draw() == filled(@[Triangle]), "a stroke is clipped as a fill is"
 
 block notPainted:
-  # Text and masks cannot be painted yet, wherever they stand in a chain. Neither can a
-  # path that the list does not hold.
+  # Text clips and missing masks and paths are counted as skipped, wherever they
+  # stand in the chain.
   for kind in [ckText, ckMask, ckPath]:
     var b = initDrawBuilder(Page)
     let bad = b.addClip(WholePage, kind, Page, data = if kind == ckPath: 7 else: 0)

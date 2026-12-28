@@ -18,6 +18,7 @@ const
     PictureView(toPixels: [0.55, 0.45, 0.45, -0.55, -30, 22], width: Size, height: Size)
     ## It shows no edge of the page.
   NoLimit* = int.high
+  Fixed = 10 ## Objects before those of the forms.
 
 type
   PagePart* = object
@@ -26,6 +27,8 @@ type
     line*: int
       ## That of a line painted with an area, in tenths. The same one when below 0.
     blend*: BlendMode
+    mask*: seq[PagePart] ## The contents of a soft mask set for this part.
+    maskLuminosity*: bool ## Read its luminance instead of alpha.
     isShape*: bool ## With `/AIS`: its opacity counts in what it knocks out.
     case isForm*: bool
     of true:
@@ -143,7 +146,7 @@ let Dots = block:
     each = char(r.rand(255))
   bytes
 
-func content(part: PagePart, forms: var seq[string]): string =
+func content(part: PagePart, forms: var seq[string], masks: var string): string =
   ## Operators that draw a part, whose forms are numbered from `forms.len` on.
   var start = &"q {part.clip} /A{part.alpha} gs "
   if part.blend != bmNormal:
@@ -152,10 +155,20 @@ func content(part: PagePart, forms: var seq[string]): string =
     start.add &"/L{part.line} gs "
   if part.isShape:
     start.add "/Shape gs "
+  if part.mask.len > 0:
+    var marks = ""
+    for mark in part.mask:
+      marks.add mark.content(forms, masks)
+    forms.add stream(
+      "/Subtype/Form/BBox[0 0 100 100]/Group<</S/Transparency/CS/DeviceRGB>>", marks
+    )
+    let mode = if part.maskLuminosity: "Luminosity" else: "Alpha"
+    masks.add &"/M{forms.high}<</SMask<</S/{mode}/G {FirstMore + Fixed + forms.high} 0 R>>>>"
+    start.add &"/M{forms.high} gs "
   if part.isForm:
     var inner = ""
     for child in part.parts:
-      inner.add child.content(forms)
+      inner.add child.content(forms, masks)
     forms.add stream("/Subtype/Form/BBox[-9 -9 109 109]" & part.group, inner)
     result = &"{start}/F{forms.high} Do Q\n"
   else:
@@ -169,21 +182,20 @@ proc open*(parts: openArray[PagePart], states = "", pageGroup = ""): Source =
   ## Reads a page of these parts. `states` are more entries of its `/ExtGState`, and
   ## `pageGroup` one of the page itself.
   const
-    Fixed = 10 ## Objects before those of the forms.
     Rgb = "/BitsPerComponent 8/ColorSpace/DeviceRGB"
     Colours = "\xFF\x20\x10\x10\xE0\x30\x20\x30\xF0\xF0\xF0\x10"
     Key = "/Mask[16 16 224 224 48 48]" ## The second pixel of these.
   var
     forms: seq[string] = @[]
-    page = ""
+    page, masks = ""
   for part in parts:
-    page.add part.content(forms)
+    page.add part.content(forms, masks)
   var resources = "<</Font<</T 8 0 R>>/ExtGState<<"
   for i in 0 .. 10:
     resources.add &"/A{i}<</ca {i / 10}/CA {i / 10}>>/L{i}<</CA {i / 10}>>"
   for mode in BlendMode:
     resources.add &"/{mode}<</BM/{($mode)[2 .. ^1]}>>"
-  resources.add "/Shape<</AIS true>>" & states &
+  resources.add "/Shape<</AIS true>>" & states & masks &
     ">>/XObject<</Image 10 0 R/Masked 11 0 R" &
     "/Keyed 13 0 R/Both 14 0 R/Fitted 15 0 R/Dotted 17 0 R"
   for i in 0 ..< forms.len:
@@ -565,6 +577,26 @@ func asPlain(ops: string): string =
     ("/Dotted", "/Image"),
   )
 
+proc addPart(
+  layer: var Layer, part: PagePart, around, layers: string, view: PictureView
+)
+
+proc softMask(part: PagePart, view: PictureView): seq[float64] =
+  if part.mask.len > 0:
+    var mask = initLayer(view.width * view.height)
+    for mark in part.mask:
+      mask.addPart(mark, "", "", view)
+    result = newSeq[float64](mask.rgba.len)
+    for i, pixel in mask.rgba:
+      let light = 0.3 * pixel[0] + 0.59 * pixel[1] + 0.11 * pixel[2]
+      result[i] = (if part.maskLuminosity: light else: pixel[3]).rounded
+
+func at(mask: seq[float64], pixel: int): float64 =
+  if mask.len > 0:
+    mask[pixel]
+  else:
+    1.0
+
 proc addItem(layer: var Layer, part: PagePart, clip: string, view: PictureView) =
   ## What a path or text covers alone is taken from the library, painted in the normal mode,
   ## and so are the colours of an image with what its own mask or key leaves of them.
@@ -576,32 +608,40 @@ proc addItem(layer: var Layer, part: PagePart, clip: string, view: PictureView) 
       layer.addItem(alone, clip, view)
   elif part.isPath or "Tj" in part.ops:
     let
+      mask = part.softMask(view)
       covered = paint([item(part.ops, part.ink, part.alpha, clip)], view).sums
       reach = paint([item(part.ops, part.ink, 10, clip)], view).sums
     var ink = [0.0, 0, 0, 1]
     for i in 0 .. 2:
       ink[i] = round(255 * part.ink[i]) / 255
     for x, pixel in covered:
-      let shape =
-        if part.isShape:
-          pixel[3]
-        else:
-          reach[x][3]
-      layer.add(x, ink, pixel[3], part.blend, shape)
+      let
+        strength = rounded(pixel[3] * mask.at(x))
+        shape =
+          if part.isShape:
+            strength
+          else:
+            reach[x][3]
+      layer.add(x, ink, strength, part.blend, shape)
   else:
     let
       colours = paint([item(part.ops)], view).sums
       through = clip.opening(view)
       isKeyed = "/Keyed" in part.ops or "/Dotted" in part.ops
       # An opaque one reaches a little further than one that is seen through.
-      isOpaque = part.alpha == 10 and "/Image" in part.ops
+      mask =
+        if "/Masked" in part.ops or "/Both" in part.ops or "/Fitted" in part.ops:
+          newSeq[float64]()
+        else:
+          part.softMask(view)
+      isOpaque = part.alpha == 10 and mask.len == 0 and "/Image" in part.ops
       square =
         paint([item(part.ops.asPlain, alpha = if isOpaque: 10 else: 5)], view).sums
       opacity = float32(part.alpha / 10).float64 # As the list has it.
     for x, colour in colours:
       if square[x][3] > 0:
         let
-          level = rounded(opacity * through[x][3])
+          level = rounded(opacity * rounded(through[x][3] * mask.at(x)))
           shape =
             if part.isShape:
               level * colour[3]
@@ -610,10 +650,6 @@ proc addItem(layer: var Layer, part: PagePart, clip: string, view: PictureView) 
             else:
               through[x][3]
         layer.add(x, colour, level, part.blend, shape)
-
-proc addPart(
-  layer: var Layer, part: PagePart, around, layers: string, view: PictureView
-)
 
 proc addGroup(
     layer: var Layer, part: PagePart, clip, layers: string, view: PictureView
@@ -624,10 +660,14 @@ proc addGroup(
       inner.behind[x] = layer.backdrop(x)
   for child in part.parts:
     inner.addPart(child, "", layers & clip, view)
-  let through = clip.opening(view)
+  let
+    through = clip.opening(view)
+    mask = part.softMask(view)
   for x, pixel in inner.rgba:
     # As fine as the library has it.
-    let level = floor(round(part.alpha / 10 * 65280) * through[x][3] + 0.5) / 65280
+    let level =
+      floor(round(part.alpha / 10 * 65280) * rounded(through[x][3] * mask.at(x)) + 0.5) /
+      65280
     layer.add(
       x,
       pixel,
@@ -649,7 +689,8 @@ proc addBoth(
   parts[1].ink = part.lineInk
   if parts[1].alpha == 0:
     layer.addPart(parts[0], clip, layers, view)
-  elif part.alpha == 10 and parts[1].alpha == 10 and part.blend == bmNormal:
+  elif part.alpha == 10 and parts[1].alpha == 10 and part.blend == bmNormal and
+      part.mask.len == 0:
     for each in parts:
       layer.addPart(each, clip, layers, view)
   else:
@@ -674,7 +715,7 @@ proc addPart(
       layer.addItem(part, clip, view)
   elif part.isGroup and (
     part.alpha < 10 or part.isIsolated or part.knocksOut or part.blend != bmNormal or
-    layer.knocksOut
+    layer.knocksOut or part.mask.len > 0
   ):
     layer.addGroup(part, clip, layers, view)
   else:
