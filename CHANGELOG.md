@@ -2,69 +2,101 @@
 
 ## Unreleased
 
-### Dependencies
+### Changed
 
 - nim-bearssl is no longer installed by default. A program that imports
   `nimPDFio/crypto/pubkey` or `nimPDFio/crypto/chain` adds
   `requires "https://github.com/status-im/nim-bearssl >= 0.3.1"`.
-- nimDeflate now requires `>= 0.7.0 & < 0.8.0`. Compressed stream bytes can differ
-  from earlier releases for the same content.
+- Update any pin on nimDeflate to `>= 0.7.0 & < 0.8.0`.
+- If you store `drawList`, `picture` or `decodedForImage` as a proc value, update its type
+  or wrap the call with the old signature. They take optional `fonts` and `stop`, `stop`,
+  and `sizeHint`, respectively. Calls with the old arguments still work.
+- Import `strokeOutset` from `nimPDFio/draw/list` if you used it from `nimPDFio/draw/build`.
+  Proc types for `beginGroup` and `readNumbers` need the new `alphaIsShape` and `stop`
+  parameters, respectively, or a wrapper with the old signature. Move calls to
+  `readNumbers` out of a `func` into a `proc`.
+- When calling the drawing helpers directly, pass a `StandIns` value to `showText`.
+  Read `Form.group.isGroup` in place of `Form.grouped` and use `StateChange.blend` to
+  read the blend mode in place of the `blends` flag.
+- When calling the picture helpers directly, drop the scratch points from clip
+  `select` and path `fill` calls. Pass a `Mixer` to clip and coverage `paint`.
+
+### Reading
+
+- Read the bookmark tree with `bookmarks`. Each entry gives its depth, title, style,
+  colour, initial open state and destination.
+- Use `pageLabels` for the labels a viewer shows, such as “iv” and “A-3”. Without labels
+  from the file, `fromFile` is false and the labels are “1”, “2”, and so on.
+  A label past `maxPageLabelBytes` (1,024 by default) gets its plain number and a note.
+  `maxTargetBytes` also bounds the work of reading bookmarks and page labels.
+- `documentInfo` uses XMP for fields that are missing or blank in `/Info`. `origins`
+  tells where each value came from, and notes name fields that disagree. `claims` lists
+  PDF/A, PDF/UA and PDF/X claims and their sources without checking conformance.
+  Use `xmpPacket` for the packet bytes. A `PdfDate` gives the last field present in its
+  text through `precision`.
+- Within the reader cache, repeated requests for a damaged object reuse the saved
+  failure and raise a fresh error each time.
+
+#### Drawing a page
+
+- `drawList` takes stand-in fonts for missing or unreadable fonts. Supply fonts with
+  `standIns`, or use its `ask` callback to choose by name and style. The outlines
+  come from the stand-in and the text, widths and positions come from the file.
+  Import `nimPDFio/standins` for `liberationFonts()` or just Sans, Serif or Mono.
+- `picture` paints text outlines and images. It handles mirrored images and quarter
+  turns. Skewed images, other angles and stencil images count as skipped.
+  Load the sources for the view with `PageImages.load` and look them up by source index.
+  `readImage` can read a source directly, with `extra` halvings past the picture size.
+  `maxImageBytes` bounds the unpacked image data for a page.
+- Images show through gray soft masks (`/SMask`) and colour keys (arrays under
+  `/Mask`). `ReducedImage.maskRows` gives the number of rows read from a separate soft
+  mask. Missing mask rows are opaque. An image with a stencil mask or an unusable
+  mask is painted whole and reports the fault.
+- Set `maxHeldBytes` on `PageImages.load` to limit retained colour and mask planes.
+  It evicts the least recently used images outside the view. If the view alone
+  exceeds the limit, every visible image gets the same fewest extra halvings that fit.
+  If even the smallest copies exceed the limit, it holds those. `isCoarser` tells
+  whether the source is held with extra halvings due to the limit.
+- `drawList` gives transparency groups between `dkGroupBegin` and `dkGroupEnd` and
+  records each item's blend mode. `dfBlendMode` counts unknown modes. `dfGroup`
+  counts damaged group entries and knockout requested for the whole page.
+- `picture` paints nested transparency groups with their opacity through path clips,
+  and all 16 blend modes for fills, strokes, text, images and groups. In a knockout
+  group each item replaces earlier marks as far as its shape reaches. `alphaIsShape`
+  makes opacity and a soft mask count in that shape. Pixels hidden by a colour key
+  never knock out earlier marks.
+- Pass a `stop` callback to `drawList`, `load` or `picture`. A request to stop raises
+  `PdfStoppedError` and the reader, drawing list and held images can be used again.
+  The drawing list checks during page and form operators and inside long text and
+  dash arrays. Unpacking one stream or font runs to completion.
+- Painting curves under a clip, including in a turned view, skips the parts well
+  outside the visible area. Group painting splits a view when its layers would
+  take too much memory.
 
 ### Writing
 
-- Write a report with `initReport`: headings, text, tables with a total, pictures and page
-  numbers, laid out on as many pages as they need. See [the guide](docs/guide/write-a-report.md).
-- Text copied from Word, a web page or a Mac prints in the standard fonts of a report: a
-  no-break hyphen as `-`, a letter and its accent stored apart as one letter, and nothing for
-  the invisible signs U+2060 and U+FEFF. No line breaks at any of them, unless a soft hyphen,
-  U+200B or a blank stands beside it.
-- `breakable` marks where a web address, a file path or an e-mail address may wrap in a
-  report, without a sign more in what is printed or copied.
+- `initReport` lays out headings, paragraphs, pictures and tables across pages.
+  Tables can repeat their heading row and keep a total with the last row. Set
+  fixed or shared column widths, including columns for whole numbers. Page
+  footers can show the current page and total pages. `ReportTheme` controls
+  margins, fonts, colours and spacing. Use `bold`, `italic` and `textRun` for
+  styled text, with a standard font or an embedded `FontFace`. The report also
+  gives access to its document and content for resources and drawing by hand.
+  See [the guide](docs/guide/write-a-report.md).
+- Report paragraphs using standard fonts print a no-break hyphen as `-`
+  and compose a letter with its separate accent where possible. U+2060 and U+FEFF
+  remain invisible and prevent a wrap. Use `breakable` for addresses or paths
+  that may wrap without adding a printed or copied character.
 
-### Reading
+### Fixed
 
-- Pass `stop` to `drawList` to stop between streams, during page and form operators, or
-  inside one long text or dash array. It raises `PdfStoppedError`, and the reader can draw
-  again.
-- Pass `stop` to `load` or `picture` to stop loading or painting a view. The list and
-  images already loaded can be used again after `PdfStoppedError`.
-- `r.pageLabels(pages)` returns the number that a viewer shows for each page, such as "iv" or
-  "A-3". A file without labels of its own gives "1", "2", "3", and `fromFile` is false. See
-  [the guide](docs/guide/pages.md#the-labels-of-the-pages).
-- `PdfLimits.maxPageLabelBytes` bounds one label, by default to 1,024 bytes.
-
-### Drawing a page
-
-- `readImage` takes `extra`, halvings beyond what a picture of the given sides needs, and
-  `ReducedImage.maskRows` says how many rows a soft mask of another size had.
-- Set `maxHeldBytes` on `PageImages.load` to bound retained image and mask bytes.
-  It evicts the least recently shown images outside the window and uses coarser copies
-  for the whole window under pressure. Query those copies with `isCoarser`.
-- Import `nimPDFio/standins` and pass `liberationFonts()` to `drawList` to supply twelve
-  Liberation faces for missing fonts, or load just Sans, Serif or Mono.
-- The list of `drawList` has the transparency groups of a page: the parts of one stand
-  between a `dkGroupBegin` and a `dkGroupEnd` item, which has the opacity. A program that
-  paints the list by itself and passes over these two shows such parts too strongly. The
-  note `dfGroup` counts only the groups that are damaged, and a page that asks for knockout.
-- `blend` of an item in the list of `drawList` is the blend mode that the page asks for, one
-  of 16. The note `dfBlendMode` counts only what names no known mode, no longer every use.
-- `picture` paints all 16 blend modes, of areas, lines, texts, images and groups. Such items
-  were left out before, or drawn in the normal mode.
-- `picture` paints groups with their opacity, isolated or not, in one another and under any
-  clip of paths.
-- In a group with `knockout`, `picture` lays each item over what is behind the group, not
-  over the items before it. `drawList` hands on the `/K` of a group, and the `/AIS` of the
-  page as `alphaIsShape` of an item.
-- An area and its outline painted by one operator, such as `B`, with an opacity below 1 or a
-  blend mode, stand in a group with `knockout` in the list of `drawList`. The line then hides
-  the area under it, where both showed before.
-
-### Reading
-
-- A protected file whose cross-reference table is lost or damaged opens with its password.
-  `openPdf` raised `PdfUnsupportedError` for it. It still does when the last trailer does not
-  lead to the file's `/Encrypt` dictionary, as after a cut. See
-  [the guide](docs/guide/reading.md#damaged-files).
+- A protected file with a lost or damaged cross-reference table can open with
+  its password when the recovered trailer leads to its `/Encrypt` dictionary.
+  A wrong generation number for that dictionary is accepted with a note. A
+  damaged file whose trailer does not lead to the known dictionary is refused.
+  See [damaged files](docs/guide/reading.md#damaged-files).
+- When one operator fills and strokes a path with partial opacity or a blend
+  mode, the stroke now hides the fill where they overlap.
 
 ## 0.2.0
 
@@ -126,11 +158,6 @@ With a module imported by its own name:
   The reader refuses certificate protection, unknown encryption methods, protected files
   whose cross-reference tables cannot be read and files whose protection a later update
   dropped.
-- Read what a file says about itself with `documentInfo`: the fields of `/Info`, and those of
-  the XMP packet where `/Info` has none. `origins` tells which it was, and a note names each
-  field in which the two differ. `claims` lists the PDF/A, PDF/UA and PDF/X that the file
-  claims to follow, unchecked. `xmpPacket` returns the bytes of the packet. The `precision`
-  of a `PdfDate` tells the last field that its text had.
 - Inspect page boxes and rotation, catalog and document metadata, named destinations, layer
   trees and visibility rules, and map positions in ISO and TerraGo/OGC form.
 - Unpack Flate streams with predictors, ASCII85, ASCIIHex and RunLength streams. Use
@@ -141,10 +168,7 @@ With a module imported by its own name:
 - Use `nimPDFio/draw/interpret` to get page geometry, clips, layer visibility and placed
   text as glyph runs. Each text-showing operator that yields glyphs produces one `dkGlyphs`
   item in page order, with the place, text, width and any available outline of each glyph.
-  `nimPDFio/picture/picture` renders supported fills, strokes, text and upright
-  images and counts skipped items. Its `load` reads the images that a view shows. An image
-  shows through its soft mask, `/SMask`, and without the colours that a colour key, an array
-  under `/Mask`, leaves out. A stencil mask, a stream under `/Mask`, is not used yet.
+  `nimPDFio/picture/picture` renders supported fills and strokes and counts skipped items.
   The image decoders handle JPEG, CCITT fax and supported JBIG2 data.
 
 ### Writing
