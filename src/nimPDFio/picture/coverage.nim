@@ -8,7 +8,7 @@
 ## that turn tighter than the pen is wide can gain up to a pixel of width. A hairline's
 ## mitre is drawn as a bevel.
 import std/math
-import ../geometry
+import ../[geometry, limits]
 import ./[blending, composite, curves, stretches]
 
 export curves except Far, isNear, within, held
@@ -54,6 +54,7 @@ type
     steps*: int ## Rows, pixels and groups visited since the start, to bound the work.
     looks*: int
       ## Points worked out on curves and stretches of curves looked at since the start.
+    stop*: PdfStop ## Kept only for the current picture.
 
   Corner = object # A vertex of a contour.
     p: Vec
@@ -435,9 +436,12 @@ proc stretch(c: var Coverage, w: Window, q: Curve, steps, i0, i1: int) =
   template corner(i: int): Corner =
     c.corner(q.point(i, steps) + w.place)
 
-  inc c.looks
-  if i1 - i0 <= Few:
-    c.looks += i1 - i0
+  let before = c.looks
+  let short = i1 - i0 <= Few
+  c.looks += 1 + (if short: i1 - i0 else: 0)
+  if (before xor c.looks) >= 256:
+    c.stop.checkStop()
+  if short:
     var at = corner(i0)
     for i in i0 + 1 .. i1:
       let next = corner(i)
@@ -461,6 +465,7 @@ proc outline(
     pts: openArray[Point],
     m: Matrix,
     place: Vec,
+    canStop: static bool,
 ) =
   # Lay the contours of a path for `fill`.
   var
@@ -494,7 +499,7 @@ proc outline(
       flush()
       count = 1
 
-  for verb in verbs:
+  template layVerb(verb: PathVerb) =
     case verb
     of pvMove:
       close()
@@ -534,6 +539,11 @@ proc outline(
       k += 3
     of pvClose:
       close()
+
+  for i, verb in verbs:
+    when canStop:
+      c.stop.checkStop(i)
+    layVerb(verb)
   close()
 
 proc fill*(
@@ -550,7 +560,10 @@ proc fill*(
   ## or in one corner of a clip at an angle, and laying one edge for a stretch left of it.
   ## The path is not looked at when the item has no pixels to show in.
   if c.bottom > 0:
-    c.outline(verbs, pts, m, place)
+    if verbs.len >= 256 and not c.stop.isNil:
+      c.outline(verbs, pts, m, place, true)
+    else:
+      c.outline(verbs, pts, m, place, false)
 
 proc fill*(c: var Coverage, verbs: openArray[PathVerb], pts: openArray[Point]) =
   ## Add every contour of a path in page coordinates.

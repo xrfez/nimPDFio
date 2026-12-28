@@ -1,6 +1,6 @@
 ## Positions in device pixels, and the straight steps that stand for a curve.
 import std/math
-import ../geometry
+import ../[geometry, limits]
 
 type
   Vec* = object ## A position or offset in device pixels.
@@ -85,9 +85,10 @@ func point*(q: Curve, i, steps: int): Vec {.noinline.} =
       q[0] * (s * s * s) + q[1] * (3 * s * s * t) + q[2] * (3 * s * t * t) +
       q[3] * (t * t * t)
 
-proc cubic(points: var seq[Vec], q: Curve) {.noinline.} =
+proc cubic(points: var seq[Vec], q: Curve, stop: PdfStop) {.noinline.} =
   let steps = q.stepCount
   for i in 1 ..< steps:
+    stop.checkStop(i)
     points.add(q.point(i, steps))
   points.add(q[3])
 
@@ -97,10 +98,12 @@ iterator contours*(
     m: Matrix,
     points: var seq[Vec],
     place = Vec(),
+    stop: PdfStop = nil,
 ): bool =
   ## Yield each subpath's closed flag with its device coordinates in `points`: where `m`,
   ## without its translation, and then the offset `place` put it. A subpath of one point
   ## is yielded only when it is closed.
+  ## Checks `stop` while tracing the path.
   template pixel(i: int): Vec =
     m.pixel(pts[i]) + place
 
@@ -108,7 +111,8 @@ iterator contours*(
     k = 0
     begun = false # A second close in a row adds no subpath.
   points.setLen(0)
-  for verb in verbs:
+  for i, verb in verbs:
+    stop.checkStop(i)
     case verb
     of pvMove:
       if points.len > 1:
@@ -126,7 +130,7 @@ iterator contours*(
           Vec()
         else:
           points[^1]
-      points.cubic([start, pixel(k), pixel(k + 1), pixel(k + 2)])
+      points.cubic([start, pixel(k), pixel(k + 1), pixel(k + 2)], stop)
       k += 3
     of pvClose:
       if points.len > 1 or (begun and points.len == 1):

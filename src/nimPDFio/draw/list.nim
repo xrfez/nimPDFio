@@ -5,7 +5,7 @@
 include ../buildmode
 
 import std/math
-import ../[geometry, layerid]
+import ../[geometry, layerid, limits]
 import ../fonts/codes
 from ../fonts/cmap import CmapCode
 from ../objects import PdfRef
@@ -352,16 +352,32 @@ func shown*(l: DrawList, layerOn: openArray[bool]): seq[bool] =
     of voNot:
       result[i] = not result[l.ruleArgs[rule.first.int].int]
 
+template pickNext(l: DrawList, shown: openArray[bool], rect: Box, i: int) =
+  let item = l.items[i]
+  if item.kind == dkGroupEnd or (shown[item.vis.int] and item.box.touches(rect)):
+    yield l.items[i]
+    inc i
+  elif item.kind == dkGroupBegin:
+    i += l.groups[item.data].inside.int + 2
+  else:
+    inc i
+
 iterator pick*(l: DrawList, shown: openArray[bool], rect: Box): lent DrawItem =
   ## Yield visible items that touch the rectangle, in paint order.
   ## A skipped group is omitted whole. Each yielded group begin has a matching end.
   var i = 0
   while i < l.items.len:
-    let item = l.items[i]
-    if item.kind == dkGroupEnd or (shown[item.vis.int] and item.box.touches(rect)):
-      yield l.items[i]
-      inc i
-    elif item.kind == dkGroupBegin:
-      i += l.groups[item.data].inside.int + 2
-    else:
-      inc i
+    pickNext(l, shown, rect, i)
+
+iterator pick*(
+    l: DrawList, shown: openArray[bool], rect: Box, stop: PdfStop
+): lent DrawItem =
+  ## Yield the same items as `pick`. Checks `stop` between batches of items, even when
+  ## none are visible.
+  var i = 0
+  while i < l.items.len:
+    let last = i + min(256, l.items.len - i)
+    while i < last:
+      pickNext(l, shown, rect, i)
+    if i < l.items.len:
+      stop.checkStop()

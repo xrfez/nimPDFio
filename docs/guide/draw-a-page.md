@@ -163,6 +163,9 @@ var images: PageImages
 images.load(r, page, shown, view)
 let drawn = page.picture(images, shown, view, maxPixels = 1_000_000)
 echo drawn.rgba.len, " bytes, ", drawn.skipped[dkImage], " images missing"
+let obsolete = proc(): bool {.gcsafe, raises: [].} = true
+try: discard page.picture(images, shown, view, 1_000_000, stop = obsolete)
+except PdfStoppedError: discard
 for i in 0 ..< page.sources.len:
   if images.refusal(i) != "":
     echo "left out: ", images.refusal(i)
@@ -170,6 +173,8 @@ for i in 0 ..< page.sources.len:
     for fault in images[i].faults:
       echo "not exact: ", fault
 ```
+
+Pass `stop` to drop a tile. One stream, font, image or pixel sweep runs to completion.
 
 - `load` halves an image until 2 to 4 of its cells lie under a pixel. Call it again for
   another view, with the whole window: it reads what is new or has to be finer. What is

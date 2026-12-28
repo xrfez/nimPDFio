@@ -1,5 +1,5 @@
 import std/[algorithm, math, options]
-import ../geometry, ../draw/list
+import ../[geometry, limits], ../draw/list
 import ./[coverage, stretches]
 
 type
@@ -192,12 +192,19 @@ proc outline(
   var
     i = 1
     last = pts.high
+    work = 0
+  template step() =
+    c.stop.checkStop(work)
+    inc work
+
   while i <= last and p.segment(pts[i] - pts[0]).length == 0:
+    step()
     inc i
   if i > last:
     c.dot(p, pts[0], along)
   else:
     while closed and p.segment(pts[0] - pts[last]).length == 0:
+      step()
       dec last
     var
       seg = p.segment(pts[i] - pts[0])
@@ -210,6 +217,7 @@ proc outline(
       start = Section(plus: cap.minus, minus: cap.plus)
     var prev = pts[i]
     for j in i + 1 .. last:
+      step()
       let next = p.segment(pts[j] - prev)
       if next.length > 0:
         let join = c.corner(p, prev, seg, next)
@@ -275,14 +283,17 @@ func initPen(style: StrokeStyle, m: Matrix, width, height: int): Pen =
     let stretch = 1 + 1 / (256 * result.reach)
     result.gentle = 2 / (stretch * stretch)
 
-proc loadPattern(s: var Stroker, dashes: openArray[float32], phase: float64) =
+proc loadPattern(
+    s: var Stroker, dashes: openArray[float32], phase: float64, stop: PdfStop
+) =
   var
     valid = true
     period = 0.0
   s.ends.setLen(0)
   s.longest = 0
   for repeat in 0 .. dashes.len mod 2:
-    for d in dashes:
+    for i, d in dashes:
+      stop.checkStop(i)
       valid = valid and d >= 0
       if s.ends.len mod 2 == 0:
         s.longest = max(s.longest, d.float64)
@@ -303,20 +314,22 @@ proc elementAt(s: Stroker, pos: float64): int =
   while s.ends[result] == pos and elen(s, result) > 0:
     inc result
 
-func penLength(p: Pen, pts: seq[Vec], closed: bool): float64 =
+proc penLength(p: Pen, pts: seq[Vec], closed: bool, stop: PdfStop): float64 =
   if pts.len > 1:
     var a = pts[0]
     for i in 1 .. pts.high + ord(closed):
+      stop.checkStop(i)
       let b = pts[i mod pts.len]
       result += p.metric.linear(b - a).length
       a = b
 
-func slack(p: Pen, pts: seq[Vec], length: float64): float64 =
+proc slack(p: Pen, pts: seq[Vec], length: float64, stop: PdfStop): float64 =
   ## How far a place along a contour of this length can be off by the rounding of its
   ## points and pen, in the pattern's units. A dash or gap that ends this close to the
   ## end of a line ends there. One value for the contour, the same in every tile.
   var far = 0.0 # `pts` leave out the view's shift, so this is measured on the page.
-  for at in pts:
+  for i, at in pts:
+    stop.checkStop(i)
     far = max(far, p.metric.linear(at).length)
   result = Float32Slack * (far + length)
 
@@ -347,13 +360,14 @@ func standOut(p: Pen, dash: openArray[Vec]): float64 {.inline.} =
   else:
     1.5
 
-func reaches(p: Pen, dash: openArray[Vec], moved = Vec()): bool =
+proc reaches(p: Pen, dash: openArray[Vec], stop: PdfStop, moved = Vec()): bool =
   ## Whether the ink of a dash can fall inside the picture when it is moved by up to
   ## `moved`.
   var
     least = dash[0]
     most = dash[0]
-  for at in dash:
+  for i, at in dash:
+    stop.checkStop(i)
     least = Vec(x: min(least.x, at.x), y: min(least.y, at.y))
     most = Vec(x: max(most.x, at.x), y: max(most.y, at.y))
   let
@@ -364,17 +378,20 @@ func reaches(p: Pen, dash: openArray[Vec], moved = Vec()): bool =
   result =
     last.x >= 0 and last.y >= 0 and first.x <= p.extent.x and first.y <= p.extent.y
 
-func reaches(p: Pen, dash: openArray[Vec], shift: Shift, kept: bool): bool =
+proc reaches(
+    p: Pen, dash: openArray[Vec], shift: Shift, kept: bool, stop: PdfStop
+): bool =
   ## Whether the ink of a dash can fall inside the picture, or be moved there by a clip at
   ## an angle, one side of which passes through it. `kept` when it is known not to lie all
   ## beyond a side.
-  if not kept and shift.loses(dash, p.standOut(dash) * p.reach):
+  if not kept and shift.loses(dash, p.standOut(dash) * p.reach, stop):
     result = false
   else:
     result =
-      p.reaches(dash) or p.reaches(dash, shift.moved(dash, p.standOut(dash) * p.reach))
+      p.reaches(dash, stop) or
+      p.reaches(dash, stop, shift.moved(dash, p.standOut(dash) * p.reach, stop))
 
-func shown(
+proc shown(
     p: Pen, a, b: Vec, shift: Shift, most: Vec
 ): tuple[first, last: float64] {.noinline.} =
   ## As `visible` for the line from `a` to `b` under a clip at an angle, one side of which
@@ -387,10 +404,11 @@ func shown(
   # A dash has to be in both parts, also where these do not meet.
   result = (max(seen.first, kept.first), min(seen.last, kept.last))
 
-func isDistant(pts: openArray[Vec]): bool =
+proc isDistant(pts: openArray[Vec], stop: PdfStop): bool =
   ## Whether a point lies past `Edge`, so that the lines have to be cut there.
   result = false
-  for at in pts:
+  for i, at in pts:
+    stop.checkStop(i)
     result = result or max(abs(at.x), abs(at.y)) > Edge
 
 func trimmed(a, b: Vec): tuple[start, finish: Vec] =
@@ -428,6 +446,7 @@ proc solidPieces(s: var Stroker, c: var Coverage, p: Pen, pts: seq[Vec], closed:
   s.seam.setLen(0)
   s.points.setLen(0)
   for i in 1 .. pts.high + ord(closed):
+    c.stop.checkStop(i)
     let
       b = pts[i mod pts.len]
       cut = trimmed(a, b)
@@ -449,11 +468,12 @@ proc solidPieces(s: var Stroker, c: var Coverage, p: Pen, pts: seq[Vec], closed:
 proc drawDash(s: var Stroker, c: var Coverage, p: Pen, kept = false) =
   ## Draws the dash in `s.dash` as an open path, if it can be seen, and empties it. `kept`
   ## is for `reaches`.
-  if s.dash.len > 0 and
-      (if s.shift.acts: p.reaches(s.dash, s.shift, kept)
-      else: p.reaches(s.dash)):
+  if s.dash.len > 0 and (
+    if s.shift.acts: p.reaches(s.dash, s.shift, kept, c.stop)
+    else: p.reaches(s.dash, c.stop)
+  ):
     inc s.drawn
-    if s.dash.isDistant:
+    if s.dash.isDistant(c.stop):
       s.solidPieces(c, p, s.dash, false)
     else:
       c.outline(p, s.dash, false, s.along)
@@ -474,6 +494,11 @@ proc dashContour(s: var Stroker, c: var Coverage, p: Pen, pts: seq[Vec], closed:
     index = s.elementAt(s.phase) # The dash (even) or gap (odd) under the walk.
     left = s.ends[index] - s.phase # What remains of it.
     a = pts[0]
+    work = 0
+  template step() =
+    c.stop.checkStop(work)
+    inc work
+
   template enterNext() =
     inc index
     if index == s.ends.len:
@@ -481,14 +506,15 @@ proc dashContour(s: var Stroker, c: var Coverage, p: Pen, pts: seq[Vec], closed:
     left = elen(s, index)
 
   let
-    length = p.penLength(pts, closed)
-    close = p.slack(pts, length)
+    length = p.penLength(pts, closed, c.stop)
+    close = p.slack(pts, length, c.stop)
     # Of the ink of the longest dash that lies on one line, with its caps.
     moved = s.shift.farthest((s.longest + close) * p.widest + 3 * p.reach)
   if closed and index mod 2 == 0 and left >= length - close:
     s.solidPieces(c, p, pts, closed)
   else:
     for i in 1 .. pts.high + ord(closed):
+      step()
       let
         b = pts[i mod pts.len]
         delta = b - a
@@ -505,6 +531,7 @@ proc dashContour(s: var Stroker, c: var Coverage, p: Pen, pts: seq[Vec], closed:
         var here = 0.0 # How far along this line the walk is.
         s.along = p.segment(delta).dir
         while here < total and left <= total - here + close:
+          step()
           let stop =
             if left >= total - here - close:
               total
@@ -528,18 +555,26 @@ proc dashContour(s: var Stroker, c: var Coverage, p: Pen, pts: seq[Vec], closed:
     s.drawDash(c, p)
 
 proc begin*(
-    s: var Stroker, list: DrawList, style: StrokeStyle, m: Matrix, width, height: int
+    s: var Stroker,
+    list: DrawList,
+    style: StrokeStyle,
+    m: Matrix,
+    width, height: int,
+    stop: PdfStop = nil,
 ) =
   ## Take up the pen and the dashes of a style for a picture that shows the page through
   ## `m`. Dashes too fine to see are drawn solid. Raise ValueError for a pen without an
   ## inverse and for an invalid dash pattern.
+  ## Checks `stop` while preparing the dash pattern.
   s.drawn = 0
   s.ends.setLen(0)
   s.pen = initPen(style, m, width, height)
   if style.dashCount > 0:
     let first = style.dashFirst.int
     s.loadPattern(
-      list.dashes.toOpenArray(first, first + style.dashCount.int - 1), style.dashPhase
+      list.dashes.toOpenArray(first, first + style.dashCount.int - 1),
+      style.dashPhase,
+      stop,
     )
     if s.pen.narrowest * s.ends[^1] / s.ends.len.float64 < 0.25:
       s.ends.setLen(0)
@@ -563,13 +598,16 @@ proc stroke*(
   if dashed:
     s.shift = c.shift
     var count = 0.0 # Dashes and gaps, no fewer than the walk will pass.
-    for closed in contours(list.verbs(path), list.points(path), m, points, place):
-      count += (p.penLength(points, closed) / s.ends[^1] + 1) * s.ends.len.float64
+    for closed in contours(
+      list.verbs(path), list.points(path), m, points, place, c.stop
+    ):
+      count +=
+        (p.penLength(points, closed, c.stop) / s.ends[^1] + 1) * s.ends.len.float64
     dashed = count <= DashLimit # The count of an endless line is no number.
-  for closed in contours(list.verbs(path), list.points(path), m, points, place):
-    if dashed and points.len > 1 and p.penLength(points, closed) > 0:
+  for closed in contours(list.verbs(path), list.points(path), m, points, place, c.stop):
+    if dashed and points.len > 1 and p.penLength(points, closed, c.stop) > 0:
       s.dashContour(c, p, points, closed)
-    elif points.isDistant:
+    elif points.isDistant(c.stop):
       s.solidPieces(c, p, points, closed)
     else:
       c.outline(p, points, closed)
@@ -584,5 +622,5 @@ proc stroke*(
     points: var seq[Vec],
 ) =
   ## Outlines of an item of kind dkStroke in its own style. Raises as `begin` does.
-  s.begin(list, list.styles[item.style], m, width, height)
+  s.begin(list, list.styles[item.style], m, width, height, c.stop)
   s.stroke(c, list, PathId(item.data), m, Vec(), points)

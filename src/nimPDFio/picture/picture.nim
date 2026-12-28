@@ -3,7 +3,7 @@
 include ../buildmode
 
 import std/math
-import ../geometry, ../draw/list
+import ../[geometry, limits], ../draw/list
 import ./[blending, clipmask, coverage, imagerows, layers, letters, pageimages, stroke]
 
 export pageimages except hasColours, isHeldFor, pageUnder
@@ -182,6 +182,7 @@ proc paint(canvas: var Canvas, list: DrawList, images: PageImages, item: DrawIte
     inc canvas.skipped[item.kind]
     canvas.missing += ord(item.kind == dkGroupBegin) - ord(item.kind == dkGroupEnd)
   elif item.kind == dkGroupEnd:
+    canvas.coverage.stop.checkStop()
     canvas.endGroup(list)
   elif not (
     list.supported(item) and canvas.clips.select(canvas.coverage, list, item.clip)
@@ -189,6 +190,7 @@ proc paint(canvas: var Canvas, list: DrawList, images: PageImages, item: DrawIte
     inc canvas.skipped[item.kind]
     canvas.missing = ord(item.kind == dkGroupBegin)
   elif item.kind == dkGroupBegin:
+    canvas.coverage.stop.checkStop()
     canvas.beginGroup(list, item)
   else:
     canvas.layers.mixer.mode = item.blend
@@ -204,12 +206,13 @@ proc paint(canvas: var Canvas, list: DrawList, images: PageImages, item: DrawIte
           canvas.layers.mixer,
         )
     elif item.kind == dkImage:
+      canvas.coverage.stop.checkStop()
       if not canvas.paintImage(list, images, item):
         inc canvas.skipped[dkImage]
     else:
       canvas.paintPath(list, item)
 
-func layerBytes(
+proc layerBytes(
     canvas: Canvas, list: DrawList, shown: openArray[bool], part: PixelBox
 ): int =
   # At most what the layers of a part of the picture take. Each depth keeps the room of its
@@ -219,7 +222,7 @@ func layerBytes(
     largest, behind, shaped: seq[int] = @[]
     depth = 0
     knockoutDepth = int.high ## Of the outermost open group that knocks out.
-  for item in list.pick(shown, canvas.query):
+  for item in list.pick(shown, canvas.query, canvas.coverage.stop):
     if item.kind == dkGroupBegin:
       if depth == largest.len:
         largest.add 0
@@ -267,11 +270,12 @@ proc paint(
   if pixels > 1 and list.groups.len > maxLayerBytes div (9 * pixels) and
       canvas.layerBytes(list, shown, part) > maxLayerBytes:
     for half in part.halves:
+      canvas.coverage.stop.checkStop()
       canvas.paint(list, images, shown, half, maxLayerBytes)
   else:
     canvas.coverage.target.cut = part
     reset(canvas.skipped) # Every part goes through all items and counts the same ones.
-    for item in list.pick(shown, canvas.query):
+    for item in list.pick(shown, canvas.query, canvas.coverage.stop):
       canvas.paint(list, images, item)
 
 proc paintCanvas(
@@ -280,8 +284,10 @@ proc paintCanvas(
     shown: openArray[bool],
     view: PictureView,
     maxLayerBytes = MaxLayerBytes,
+    stop: PdfStop = nil,
 ): Canvas =
   result = initCanvas(list, shown, view)
+  result.coverage.stop = stop
   result.paint(list, images, shown, result.coverage.pixels, maxLayerBytes)
 
 proc picture*(
@@ -290,6 +296,7 @@ proc picture*(
     shown: openArray[bool],
     view: PictureView,
     maxPixels: Natural,
+    stop: PdfStop = nil,
 ): Picture =
   ## Draw colour fills, strokes, text and upright images through clips of any shape, and
   ## groups of them. Count unsupported operations, such as text that is filled or outlined
@@ -369,6 +376,9 @@ proc picture*(
   ## A zero dimension gives an empty picture. Raise ValueError for negative
   ## dimensions, an oversized picture, missing rule values or a non-invertible
   ## transform on a nonempty view.
+  ## Asks `stop` on this thread. When it returns true, raises `PdfStoppedError`.
+  ## One sweep of pixels may finish. The list and images can be used again.
+  stop.checkStop()
   let
     w = view.width
     h = view.height
@@ -378,11 +388,17 @@ proc picture*(
       (w > 0 and h > int32.high.int):
     raise newException(ValueError, "picture dimensions exceed the pixel or byte limit")
   if w > 0 and h > 0:
-    var canvas = paintCanvas(list, images, shown, view)
+    var canvas = paintCanvas(list, images, shown, view, stop = stop)
+    stop.checkStop()
     result = Picture(rgba: canvas.layers.take, skipped: canvas.skipped)
 
 proc picture*(
-    list: DrawList, shown: openArray[bool], view: PictureView, maxPixels: Natural
+    list: DrawList,
+    shown: openArray[bool],
+    view: PictureView,
+    maxPixels: Natural,
+    stop: PdfStop = nil,
 ): Picture =
   ## Draw a page as above without its images, which are counted in `skipped`.
-  picture(list, PageImages(), shown, view, maxPixels)
+  ## Asks `stop` and raises `PdfStoppedError` as above.
+  picture(list, PageImages(), shown, view, maxPixels, stop)

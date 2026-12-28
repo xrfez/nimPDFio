@@ -3,7 +3,7 @@
 ## Rectangles that are upright in the picture only bound the pixels that can show. Any
 ## other clip becomes a mask of one byte a pixel: the coverage a fill of it would have.
 import std/algorithm
-import ../geometry, ../draw/list
+import ../[geometry, limits], ../draw/list
 import ./[blending, coverage, imagerows, layers]
 from ../paint/planes import ReducedImage
 
@@ -142,6 +142,7 @@ proc addMask(s: var Clips, c: var Coverage, list: DrawList, id: ClipId) =
     mask.bytes.fill(255)
   for at in links:
     mask.cutBy(c, list, list.clips[at.int])
+    c.stop.checkStop()
   s.taken += size
   s.kept.add(mask)
 
@@ -192,6 +193,9 @@ proc begin*(s: Clips, c: var Coverage, bounds: Box) =
   ## Start an item under the selected clip. All of it has to lie within `bounds`, in page
   ## coordinates, and a pixel around; what does not may be lost.
   let area = s.extent(c, bounds)
+  # Large areas can take most of a polling interval in a single sweep.
+  if area.width * area.height >= 256:
+    c.stop.checkStop()
   if s.reach == rcBox:
     c.begin(area, s.box)
   else:

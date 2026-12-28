@@ -106,10 +106,19 @@ type
   PdfStop* = proc(): bool {.closure, gcsafe, raises: [].}
     ## Return true to stop the current call. Runs on the caller's thread.
 
-proc checkStop*(stop: PdfStop) {.inline.} =
+proc stopped() {.noinline, noreturn.} =
+  raise newException(PdfStoppedError, "PDF operation stopped")
+
+template checkStop*(stop: PdfStop) =
   ## Raises `PdfStoppedError` when the caller asks to stop.
-  if stop != nil and stop():
-    raise newException(PdfStoppedError, "PDF operation stopped")
+  if not stop.isNil:
+    if stop():
+      stopped()
+
+template checkStop*(stop: PdfStop, index: SomeInteger) =
+  ## Check at the end of each batch of 256 units of work, indexed from zero.
+  if (index and 255) == 255:
+    checkStop(stop)
 
 proc syntaxError*(offset: int, message: string): ref PdfSyntaxError =
   ## Creates a syntax error at the given byte offset.
