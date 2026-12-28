@@ -23,6 +23,8 @@
 
 ### Reading
 
+- Pass `stop` to `drawList` to stop between streams or during page and form operators.
+  It raises `PdfStoppedError`, and the reader can draw again.
 - `r.pageLabels(pages)` returns the number that a viewer shows for each page, such as "iv" or
   "A-3". A file without labels of its own gives "1", "2", "3", and `fromFile` is false. See
   [the guide](docs/guide/pages.md#the-labels-of-the-pages).

@@ -1608,6 +1608,22 @@ PdfPasswordError = object of PdfError
 
 Neither the password given nor the empty one opens a protected file.
 
+### `PdfStoppedError`
+
+```text
+PdfStoppedError = object of PdfError
+```
+
+The caller stopped drawing, loading images or painting a page.
+
+### `PdfStop`
+
+```text
+PdfStop = proc (): bool {.closure, gcsafe, raises: [].}
+```
+
+Return true to stop the current call. Runs on the caller's thread.
+
 ## nimPDFio/mapposition
 
 ### `MapForm`

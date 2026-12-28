@@ -37,6 +37,8 @@ type
     contentBytes: int ## Content of the page and of each form drawn so far.
     formsDrawn, formDepth: int
     name: string ## Used again for each name operand.
+    stop: PdfStop
+    operators: uint ## Shared by the page and all its forms.
 
 # Layers
 
@@ -390,6 +392,9 @@ proc run(
   ## Carries out the operators of `s`, whose names are those of `res`.
   var operator = s.nextOperator()
   while operator != NoOperator:
+    inc p.operators
+    if (p.operators and 255) == 0:
+      p.stop.checkStop()
     let
       needed = numbersNeeded(operator)
       operands = operandsNeeded(operator)
@@ -418,6 +423,7 @@ proc readContent(
     failure: ref PdfError = nil
     unreadable = 0
   for at in streams:
+    p.stop.checkStop()
     let first = result.len
     if at in places:
       let place = places.getOrDefault(at)
@@ -460,7 +466,11 @@ proc pageResources(
     forms.share(page.resourcesId, result)
 
 proc drawList*(
-    r: var PdfReader, page: PdfPage, layers = PdfLayers(), fonts = StandIns()
+    r: var PdfReader,
+    page: PdfPage,
+    layers = PdfLayers(),
+    fonts = StandIns(),
+    stop: PdfStop = nil,
 ): PageDrawing =
   ## Lists the lines, areas, texts and image placements of a page in paint order,
   ## including those of its forms. Image stream data stays in the file.
@@ -479,12 +489,16 @@ proc drawList*(
   ##
   ## Every error is a `PdfError`, also one that `ask` of `fonts` raises, which is passed on
   ## as it is. No list is left then, and `r` can be used on.
+  ## `stop`, when given, is called on this thread. If it returns true, raises
+  ## `PdfStoppedError`. Unpacking one stream or font runs to completion.
+  stop.checkStop()
   let budget = ValueBudget()
   var p = Interpreter(
     painter:
       initPainter(pageBox(page.cropBox), initVisibility(layers, budget), r.limits),
     text: initTextPainter(r.limits),
     forms: initForms(budget),
+    stop: stop,
   )
   let resources = pageResources(page, p.forms, budget)
   var content = p.readContent(r, page.contents)
@@ -500,6 +514,7 @@ proc drawList*(
     # The builder has it for unsound rules, which are not made here.
     raise newException(PdfValueError, error.msg, error)
   p.text.finish(p.painter)
+  stop.checkStop()
   result = PageDrawing(list: p.painter.finish())
   for feature, count in p.painter.counts:
     if count > 0:

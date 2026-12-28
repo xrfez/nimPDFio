@@ -558,7 +558,8 @@ for states in [known.states, @[true, false], @[false, true]]:
 ## What it takes
 
 `drawList` unpacks all of the page's own content first, and each form when it is first
-drawn. A page that passes one of these fields of `PdfLimits` raises `PdfLimitError`:
+drawn. Pass `stop` to end it with `PdfStoppedError` and draw again with the same reader.
+A page that passes one of these fields of `PdfLimits` raises `PdfLimitError`:
 `maxContentBytes`, `maxForms`, `maxFormDepth`, `maxStateDepth`, `maxPoolLen`,
 `maxDecodedStreamBytes`, `maxStringBytes`, `maxResourceValues`, `maxColourBytes` or
 `maxLayerDepth`. [Its fields](../api.md#pdflimits) say what each bounds, and

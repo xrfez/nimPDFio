@@ -100,6 +100,17 @@ type
   PdfPasswordError* = object of PdfError
     ## Neither the password given nor the empty one opens a protected file.
 
+  PdfStoppedError* = object of PdfError
+    ## The caller stopped drawing, loading images or painting a page.
+
+  PdfStop* = proc(): bool {.closure, gcsafe, raises: [].}
+    ## Return true to stop the current call. Runs on the caller's thread.
+
+proc checkStop*(stop: PdfStop) {.inline.} =
+  ## Raises `PdfStoppedError` when the caller asks to stop.
+  if stop != nil and stop():
+    raise newException(PdfStoppedError, "PDF operation stopped")
+
 proc syntaxError*(offset: int, message: string): ref PdfSyntaxError =
   ## Creates a syntax error at the given byte offset.
   result = newException(PdfSyntaxError, message & " at byte " & $offset)
