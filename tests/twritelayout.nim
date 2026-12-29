@@ -15,6 +15,8 @@
 ## colour, drawn. A scan of all that came before, at every 256th part, failed growth.
 ##
 ## Seen to fail, for how work grows, with a look at all earlier atoms at every 32nd one: growth.
+## In fwritelayout.nim, the join of a letter and its accent, the two blanks and the half
+## thousandth in the width were each removed alone: secondWayFindings failed.
 ## Without the standard-font substitution for U+2007 and U+202F, noBreakSpaces failed.
 
 import std/[assertions, options, random, strutils, times, unicode]
@@ -537,6 +539,23 @@ block secondWay:
     if checkBytes(data, face) > 1:
       inc withSubstitutes
   doAssert withSubstitutes > 5_000, $withSubstitutes
+
+block secondWayFindings:
+  # What the check of the fuzz target once got wrong itself.
+  proc linesOf(hex: string): int =
+    let data = parseHexStr(hex)
+    checkBytes(data.toOpenArrayByte(0, data.high), face)
+
+  # An o and its accent print as one letter, on the third of four lines.
+  doAssert linesOf("3CE86A23EDFF6FFDE8E8031B11032B1B0500") == 4
+  for (_, pair) in Pairs:
+    doAssert checkLayout(@[plain(pair)], Wide) == 1
+  for blank in ["\u2007", "\u202F"]:
+    doAssert checkLayout(@[plain("a" & blank & "b")], Wide) == 1
+  # Each measures 0.0005 more than the line, so it fits. With 0.001 more, a sum by letters
+  # and one by words differed in the last bit.
+  doAssert linesOf("2F1A1A1B1B1A1614160216") == 1
+  doAssert linesOf("2F16141A16141A1A0216") == 1
 
 proc seconds(runs: openArray[TextRun], width: float64): float64 =
   ## The shortest of three times that it takes to wrap the runs, or to refuse them.
