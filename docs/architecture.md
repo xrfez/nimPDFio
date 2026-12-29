@@ -13,7 +13,6 @@ modules; a module it does not name is shared.
 - Shared modules can import only other shared modules.
 - Writers can use shared modules and other writers. Readers can use shared modules and other readers.
 - Only the root module and modules in `edit/` may import both sides. The root only re-exports APIs.
-  Only the root and tests may import `edit/`. The root does not yet.
   Only the root and tests may import `edit/`.
 - Optional modules may use shared modules and at most one side. The root never imports them.
 
@@ -24,7 +23,7 @@ or names a file that is gone.
 
 ### Root
 
-- `src/nimPDFio.nim` re-exports the object model, the writing API with reports, and the API to open and read files for `import nimPDFio`.
+- `src/nimPDFio.nim` re-exports the object model, the writing API with reports, and the APIs to read and to change files for `import nimPDFio`.
 
 ### Shared
 
@@ -189,6 +188,7 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5, SHA-1 and SHA-2 from
 ### Changing
 
 - `src/nimPDFio/edit/edit.nim` holds an opened file together with its changed and new objects.
+- `src/nimPDFio/edit/pages.nim`: picks the pages of an opened file, puts them in another order and leaves others out.
 - `src/nimPDFio/edit/whole.nim`: saves an opened file and its changes as a whole new file.
 - `src/nimPDFio/edit/update.nim` writes new, changed and deleted objects behind the bytes of a file.
 

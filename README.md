@@ -1,12 +1,13 @@
 # nimPDFio
 
 nimPDFio writes PDF reports with layers and reads PDFs, including files protected by a
-password. It reads pages, layers, text and where a map lies in the world. It is written
+password. It takes pages out of a file, puts them in another order and saves them as a
+new file. It reads pages, layers, text and where a map lies in the world. It is written
 in Nim: one import, no C PDF library to install. It mends many damaged files and lists
-what it worked around in `notes`. A page's text comes as items of its drawing list.
-It does not yet return a page's plain text, merge or split files, or render a whole page.
-The suite checks written PDFs with qpdf, Poppler and MuPDF
-([interoperability tests](tests/toutside.nim)).
+what it worked around in `notes`. A page's text comes as items of its drawing list. It
+does not yet return a page's plain text, merge files, or render a whole page. The suite
+checks written PDFs with qpdf, Poppler and MuPDF ([interoperability
+tests](tests/toutside.nim)).
 
 ![Rainfall report with a line plot and ruled table. April through July totals are 24, 41, 32 and 58 mm.](docs/images/rainfall-report.png)
 
@@ -78,6 +79,7 @@ nim depsSync && nim c -r squares.nim
 | Write layers | Give a layer to the document, then draw on it. Viewers can let users switch unlocked layers. | [Layers](docs/guide/write-layers.md) |
 | Inspect a PDF | Read page sizes and rotation, document metadata, objects and streams. | [Pages](docs/guide/pages.md), [Reading](docs/guide/reading.md) |
 | Open a PDF with a password | Pass the password to `openPdf(data, password = "...")`. | [Files with a password](docs/guide/reading.md#files-with-a-password) |
+| Pick pages, or split a file | Keep the pages you name, in that order, and save them as a new file. | [Change a file](docs/guide/change-a-file.md) |
 | Inspect map layers | Read layer visibility and where a map lies in the world. | [Layers](docs/guide/list-the-layers.md), [Map position](docs/guide/map-position.md) |
 | Draw from a PDF | Get a page's paths, fills, clips, text and images, with their places, for your own renderer. An image comes with its size and the way to its data; inline images are left out. Import `nimPDFio/draw/interpret` as well. `nimPDFio/picture/picture` paints fills, lines, filled text and upright images into pixels, images through their soft masks (`/SMask`) and colour keys (`/Mask` as an array) but not yet through stencil masks (`/Mask` as a stream). | [Drawing lists](docs/guide/draw-a-page.md) |
 
@@ -87,10 +89,10 @@ The reader refuses certificate protection, unknown encryption methods, files who
 protection a later update dropped, and protected files with a lost cross-reference table
 when the last trailer does not lead to the `/Encrypt` dictionary. It also refuses some
 damaged files with compressed objects or cross-reference streams. Incremental writing
-refuses protected PDFs. The writer refuses text that runs right to left or joins its
-letters, and fonts with CFF outlines. Pages cannot yet be merged, split or stamped, and
-no call returns a page's plain text or renders a whole page. See
-[errors and limits](docs/limits.md).
+and saving a changed file refuse protected PDFs. The writer refuses text that runs right
+to left or joins its letters, and fonts with CFF outlines. Files cannot yet be merged or
+stamped, and no call returns a page's plain text or renders a whole page. See [errors
+and limits](docs/limits.md).
 
 ## Documentation and tests
 

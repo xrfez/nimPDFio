@@ -11,6 +11,7 @@ For people and for coding agents. Start here, read the one page your task needs.
 | count the pages, read their size and what stands on them | [guide/pages.md](guide/pages.md) |
 | tell the number that a viewer shows for each page, such as iv or A-3 | [guide/pages.md](guide/pages.md#the-labels-of-the-pages) |
 | get the lines, areas, texts and images of a page, to draw it yourself | [guide/draw-a-page.md](guide/draw-a-page.md) |
+| take pages out of a file, put them in another order, split a file, or change an entry | [guide/change-a-file.md](guide/change-a-file.md) |
 | write a report or an invoice: text, tables and pictures that fill pages by themselves | [guide/write-a-report.md](guide/write-a-report.md) |
 | place each line of a multi-page table yourself | [guide/write-a-table.md](guide/write-a-table.md) |
 | put pictures on a page | [guide/write-images.md](guide/write-images.md) |
