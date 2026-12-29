@@ -98,7 +98,8 @@ Each round copies the bytes of the file and reads its page tree.
 
 `turnPages` turns the pages that you name by a quarter or a half, on top of how a viewer
 shows them: `turnRight` is 90 degrees clockwise, `turnLeft` 90 degrees the other way, and
-`turnOver` 180. To name all pages, use `toSeq(0 ..< e.pageCount)` of `std/sequtils`. This
+`turnOver` 180. An angle in the file that is no multiple of 90 is wrong and does not count,
+though some viewers round it. To name all pages, use `toSeq(0 ..< e.pageCount)` of `std/sequtils`. This
 program turns the second of two pages and prints `0 90`:
 
 ```nim
