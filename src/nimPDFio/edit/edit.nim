@@ -173,6 +173,11 @@ proc findRoot*(e: var PdfEdit): PdfFound =
         ", which /Root leads to, is no document catalog after the changes",
     )
 
+proc catalog*(e: var PdfEdit): PdfCatalog =
+  ## `findRoot` by the name that the reading of targets and bookmarks calls.
+  var root = e.findRoot
+  result = PdfCatalog(id: root.id, dict: move(root.value.dictVal))
+
 func limits*(e: PdfEdit): PdfLimits =
   ## Returns the limits the file was opened with.
   e.reader.limits

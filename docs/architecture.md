@@ -198,6 +198,7 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5, SHA-1 and SHA-2 from
 - `src/nimPDFio/edit/edit.nim` holds an opened file together with its changed and new objects.
 - `src/nimPDFio/edit/pages.nim`: picks the pages of an opened file, puts them in another order, leaves others out and turns them.
 - `src/nimPDFio/edit/labels.nim`: gives picked pages the labels that they had.
+- `src/nimPDFio/edit/outlines.nim`: takes out the bookmarks that led to removed pages.
 - `src/nimPDFio/edit/whole.nim`: saves an opened file and its changes as a whole new file.
 - `src/nimPDFio/edit/update.nim` writes new, changed and deleted objects behind the bytes of a file.
 

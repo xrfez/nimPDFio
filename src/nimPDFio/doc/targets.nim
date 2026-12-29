@@ -68,6 +68,7 @@ type
     of tgPage:
       page*: Option[int] ## Counted from 0. None when the page is gone.
       place*: PagePlace
+      isCounted: bool ## Whether the file gives the page by its number.
     of tgFile:
       other*: FilePlace
     of tgWeb:
@@ -177,17 +178,24 @@ func textBytes*(target: Target): int =
   of tgPage, tgScript:
     0
 
+func isCounted*(target: Target): bool =
+  ## Checks for a page of this file that is given by its number and not as an object, so
+  ## that the target leads elsewhere once the pages change.
+  target.kind == tgPage and target.isCounted
+
 proc startPage*(names: var PdfNames) =
   ## Forgets what the targets so far looked up, so that a viewer can ask for page after
   ## page without end. What was read once for the whole file stays counted.
   names.seen = names.lists
 
-proc noteWrong(r: var PdfReader, found: PdfFound, holder: int32) =
+proc noteWrong[Source](r: var Source, found: PdfFound, holder: int32) =
   ## Notes a list of names under its own number, or that of the object that has it.
+  mixin addNote
   r.addNote(nkNamesWrong, if found.id.num != 0: found.id.num else: holder)
 
-proc open(names: var PdfNames, r: var PdfReader) =
+proc open[Source](names: var PdfNames, r: var Source) =
   ## Takes from the catalog what targets need, unless that was done before.
+  mixin catalog
   if not names.isOpen:
     let catalog = r.catalog
     names.holder = catalog.id.num
@@ -209,7 +217,7 @@ proc open(names: var PdfNames, r: var PdfReader) =
     names.isOpen = true
     names.seen.count(r, names.lists.bytes - before)
 
-proc read(names: var PdfNames, r: var PdfReader) =
+proc read[Source](names: var PdfNames, r: var Source) =
   ## Reads all named places, unless that was done before.
   if not names.isRead:
     names.open(r)
@@ -235,7 +243,7 @@ func nameIn(value: PdfObject): string =
   else:
     ""
 
-proc find(names: var PdfNames, r: var PdfReader, name: PdfObject): PdfObject =
+proc find[Source](names: var PdfNames, r: var Source, name: PdfObject): PdfObject =
   ## Returns what a name or string stands for, or null. Programs accept either kind in
   ## both lists, so the kind only tells which list is asked first.
   names.read(r)
@@ -251,17 +259,17 @@ proc find(names: var PdfNames, r: var PdfReader, name: PdfObject): PdfObject =
   # Many links can ask for one large value.
   names.seen.count(r, result.memoryBytes)
 
-proc unwrapped(
-    names: var PdfNames, r: var PdfReader, value: sink PdfObject
+proc unwrapped[Source](
+    names: var PdfNames, r: var Source, value: sink PdfObject
 ): PdfObject =
   ## Looks up a place, which can be wrapped, once, as the `/D` of a dictionary.
   result = names.seen.peek(r, value).value
   if result.kind == pkDict:
     result = names.seen.peek(r, result.dictVal.getOrDefault("D")).value
 
-proc number(
+proc number[Source](
     names: var PdfNames,
-    r: var PdfReader,
+    r: var Source,
     items: seq[PdfObject],
     i: int,
     faults: var set[TargetFault],
@@ -287,9 +295,9 @@ func viewOf(value: PdfObject): Option[PlaceView] =
       if $view == string(value.nameVal):
         result = some(view)
 
-proc readPlace(
+proc readPlace[Source](
     names: var PdfNames,
-    r: var PdfReader,
+    r: var Source,
     items: seq[PdfObject],
     faults: var set[TargetFault],
 ): PagePlace =
@@ -336,16 +344,22 @@ proc readPlace(
         result.right = some(max(sides[0].get, sides[2].get))
         result.top = some(max(sides[1].get, sides[3].get))
 
-proc pageNumber(
-    names: var PdfNames, r: var PdfReader, pages: PdfPages, value: PdfObject
+proc pageNumber[Source](
+    names: var PdfNames,
+    r: var Source,
+    pages: PdfPages,
+    value: PdfObject,
+    isCounted: var bool,
 ): Option[int] =
   ## Finds a page by its reference, or by its number from 0, which programs accept too.
+  ## `isCounted` tells a number, also one that no page has.
   var number = -1
   if value.kind == pkRef:
     number = pages.find(value.refVal)
   if number < 0:
     let found = names.seen.peek(r, value)
-    if found.value.kind == pkInt:
+    isCounted = found.value.kind == pkInt
+    if isCounted:
       if found.value.intVal in 0'i64 ..< int64(pages.pageCount):
         number = int(found.value.intVal)
     else:
@@ -356,21 +370,21 @@ proc pageNumber(
     else:
       none(int)
 
-proc pageTarget(
-    names: var PdfNames, r: var PdfReader, pages: PdfPages, place: PdfObject, name = ""
+proc pageTarget[Source](
+    names: var PdfNames, r: var Source, pages: PdfPages, place: PdfObject, name = ""
 ): Target =
   ## Reads the array of a place in this file. `name` is what led to it.
   if place.kind == pkArray and place.arrayVal.len > 0:
     result = Target(kind: tgPage)
-    result.page = names.pageNumber(r, pages, place.arrayVal[0])
+    result.page = names.pageNumber(r, pages, place.arrayVal[0], result.isCounted)
     if result.page.isNone:
       result.faults.incl tfPageGone
     result.place = names.readPlace(r, place.arrayVal, result.faults)
   else:
     result = Target(kind: tgNone, name: name, faults: {tfPlaceWrong})
 
-proc placeTarget(
-    names: var PdfNames, r: var PdfReader, pages: PdfPages, value: sink PdfObject
+proc placeTarget[Source](
+    names: var PdfNames, r: var Source, pages: PdfPages, value: sink PdfObject
 ): Target =
   ## Follows a place of this file: an array, or a name for one.
   let place = names.unwrapped(r, value)
@@ -383,7 +397,9 @@ proc placeTarget(
   else:
     result = names.pageTarget(r, pages, place)
 
-proc fileName(names: var PdfNames, r: var PdfReader, value: sink PdfObject): string =
+proc fileName[Source](
+    names: var PdfNames, r: var Source, value: sink PdfObject
+): string =
   ## Reads a file specification: a string, or a dictionary whose Unicode name counts
   ## first. Empty when it names no file.
   result = ""
@@ -408,7 +424,7 @@ proc fileName(names: var PdfNames, r: var PdfReader, value: sink PdfObject): str
         if name.kind == pkString:
           result = names.fileName(r, name)
 
-proc fileTarget(names: var PdfNames, r: var PdfReader, action: PdfDict): Target =
+proc fileTarget[Source](names: var PdfNames, r: var Source, action: PdfDict): Target =
   ## Reads a place in another file. Its pages can be told by their numbers alone.
   result = Target(kind: tgFile)
   result.other.file = names.fileName(r, action.getOrDefault("F"))
@@ -429,7 +445,9 @@ proc fileTarget(names: var PdfNames, r: var PdfReader, action: PdfDict): Target 
   else:
     result.faults.incl tfPlaceWrong
 
-proc webTarget(names: var PdfNames, r: var PdfReader, address: sink string): Target =
+proc webTarget[Source](
+    names: var PdfNames, r: var Source, address: sink string
+): Target =
   result = Target(kind: tgWeb, address: address)
   let reference = splitAddress(result.address)
   if reference.scheme.len == 0:
@@ -442,7 +460,7 @@ proc webTarget(names: var PdfNames, r: var PdfReader, address: sink string): Tar
       names.seen.count(r, names.base.len)
       result.address = base.joined(reference)
 
-proc programName(names: var PdfNames, r: var PdfReader, action: PdfDict): string =
+proc programName[Source](names: var PdfNames, r: var Source, action: PdfDict): string =
   ## The file that a launch action starts, for any system or else for one of them.
   result = names.fileName(r, action.getOrDefault("F"))
   for key in ["Win", "Mac", "Unix"]:
@@ -450,8 +468,8 @@ proc programName(names: var PdfNames, r: var PdfReader, action: PdfDict): string
       # Only for Windows does the standard say what stands there: a dictionary with /F.
       result = names.fileName(r, action.getOrDefault(key))
 
-proc actionTarget(
-    names: var PdfNames, r: var PdfReader, pages: PdfPages, action: PdfDict
+proc actionTarget[Source](
+    names: var PdfNames, r: var Source, pages: PdfPages, action: PdfDict
 ): Target =
   ## Reads an action. What `/Next` holds is not followed.
   let kind = names.seen.peek(r, action.getOrDefault("S")).value.nameIn
@@ -478,6 +496,22 @@ proc actionTarget(
   elif kind.len > 0:
     result.faults = {tfActionUnknown}
 
+proc readTarget*[Source](
+    r: var Source, pages: PdfPages, names: var PdfNames, dict: PdfDict
+): Target =
+  ## `target` for any `Source` with the `catalog`, `peek`, `addNote` and `limits` of a
+  ## `PdfReader`, so that the targets of a changed file are told by the same rules.
+  result = Target(kind: tgNone)
+  let place = names.seen.peek(r, dict.getOrDefault("Dest")).value
+  if place.kind != pkNull:
+    result = names.placeTarget(r, pages, place)
+  else:
+    let action = names.seen.peek(r, dict.getOrDefault("A")).value
+    if action.kind == pkDict:
+      result = names.actionTarget(r, pages, action.dictVal)
+    elif action.kind != pkNull:
+      result.faults.incl tfActionWrong
+
 proc target*(
     r: var PdfReader, pages: PdfPages, names: var PdfNames, dict: PdfDict
 ): Target =
@@ -491,13 +525,4 @@ proc target*(
   ## that was looked up for `names` exceeds `maxTargetBytes`, `PdfSyntaxError` when the
   ## file has no catalog, and `PdfUnsupportedError` like `lookUp`. `annotations` starts
   ## that count anew, except for the lists of named places.
-  result = Target(kind: tgNone)
-  let place = names.seen.peek(r, dict.getOrDefault("Dest")).value
-  if place.kind != pkNull:
-    result = names.placeTarget(r, pages, place)
-  else:
-    let action = names.seen.peek(r, dict.getOrDefault("A")).value
-    if action.kind == pkDict:
-      result = names.actionTarget(r, pages, action.dictVal)
-    elif action.kind != pkNull:
-      result.faults.incl tfActionWrong
+  r.readTarget(pages, names, dict)
