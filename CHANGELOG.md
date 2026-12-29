@@ -35,6 +35,9 @@
 - `annotations` lists the links, form fields, stamps and notes of a page, each with its
   box, flags and target. See [annotations](docs/guide/annotations.md).
 - `pageText` of `nimPDFio/draw/words` gives the words and lines of a drawing list.
+- `page.toPixels` and `initPictureView(page)` give the matrix and the picture's view of a
+  page as a viewer shows it, cropped and turned. See
+  [the page as a picture](docs/guide/draw-a-page.md#the-page-as-a-picture).
 
 ### Examples
 

@@ -562,6 +562,12 @@ block viewSizes:
   for scale in [1e9, 1e300, 0.0, NaN]:
     doAssertRaises ValueError:
       discard plainPage(200).initPictureView(scale)
+  # A tile side below 0 is stored. picture refuses it; no check is added here.
+  for tile in [PictureTile(width: -3, height: 4), PictureTile(width: 4, height: -3)]:
+    let under = plainPage(100).initPictureView(tile = some(tile))
+    doAssert under.width == tile.width and under.height == tile.height
+    doAssertRaises ValueError:
+      discard picture(default(DrawList), [], under, 1)
 
 block cropBeyondMedia:
   var r = openPdf(linkedSquare(0, crop = [-100, -100, 900, 900]))

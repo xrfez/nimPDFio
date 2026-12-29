@@ -141,6 +141,7 @@ texts, images and [transparency groups](#forms). The images are read first, by `
 painted. This paints a page at two pixels a point:
 
 ```nim
+import std/options
 import nimPDFio
 import nimPDFio/reader
 import nimPDFio/doc/pages
@@ -164,6 +165,12 @@ var images: PageImages
 images.load(r, page, shown, view)
 let drawn = page.picture(images, shown, view, maxPixels = 1_000_000)
 echo drawn.rgba.len, " bytes, ", drawn.skipped[dkImage], " images missing"
+let window = initPictureView(source, 4, some(PictureTile(left: 0, top: 0, width: 80, height: 60)))
+let west = initPictureView(source, 4, some(PictureTile(left: 0, top: 0, width: 40, height: 60)))
+let east = initPictureView(source, 4, some(PictureTile(left: 40, top: 0, width: 40, height: 60)))
+images.load(r, page, shown, window)
+discard page.picture(images, shown, west, maxPixels = 1_000_000)
+discard page.picture(images, shown, east, maxPixels = 1_000_000)
 let obsolete = proc(): bool {.gcsafe, raises: [].} = true
 try: discard page.picture(images, shown, view, 1_000_000, stop = obsolete)
 except PdfStoppedError: discard
@@ -177,9 +184,11 @@ for i in 0 ..< page.sources.len:
 
 `initPictureView` shows the page as a viewer does: the part inside `cropBox`, turned by
 `rotation`, with units of `userUnit` points, `scale` pixels a point. The width and height are
-rounded up to whole pixels. For one tile of it, pass `tile = some(PictureTile(left: 0,
-top: 0, width: 256, height: 256))`, in pixels of the whole picture, with `std/options`
-imported.
+rounded up to whole pixels. The window on the screen is itself a tile of that picture and may
+be smaller than the page. Call `load` once with the window, then paint its tiles from the
+same images: not the whole page, and not each tile. Above, `window` is that window and
+`west` and `east` are two tiles of it, in pixels of the whole picture. `some` is from
+`std/options`.
 
 Pass `stop` to drop a tile. Drawing the list, finding the images and painting the tile
 all check it while visiting soft-mask contents. One stream, font, image or pixel sweep
@@ -197,8 +206,9 @@ runs to completion.
   nothing in another list: given one, `load` lets go of what does not agree with it, and
   `picture` counts it in `skipped`. Never use one `PageImages` for the pages of two files:
   their lists can name alike what is not alike.
-- To paint a large view in tiles, call `load` once for the whole of it, then `picture` for
-  each tile. A tile is always equal to its part of the whole.
+- To paint the window in tiles, call `load` once with that window, then `picture` for
+  each tile of it, not for the whole page and not once per tile. A tile is always equal
+  to its part of that window.
 - Several threads may paint from one list and one `PageImages` at once. `load` changes the
   `PageImages`, so nothing may paint from it meanwhile.
 - A pixel is the mean of the part of the image that lies under it. An enlarged image shows
