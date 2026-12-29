@@ -47,7 +47,7 @@ func isSignature(dict: PdfDict): bool =
   dict.getOrDefault("ByteRange").kind != pkNull or dict.hasType("Sig") or
     dict.hasType("DocTimeStamp") or filled
 
-proc meet(walk: var Walk, e: PdfEdit, value: PdfObject) =
+proc meet(walk: var Walk, value: PdfObject) =
   ## Adds the objects that `value` refers to, each once, to those that wait. Only the
   ## nesting within one object recurses.
   case value.kind
@@ -56,34 +56,30 @@ proc meet(walk: var Walk, e: PdfEdit, value: PdfObject) =
       walk.waiting.add value.refVal
   of pkArray:
     for item in value.arrayVal:
-      walk.meet(e, item)
+      walk.meet(item)
   of pkDict:
     if value.dictVal.isSignature:
       walk.losses.incl lossSignature
-    if e.tellsOfRemoved(value.dictVal):
-      walk.losses.incl lossRemovedStays
     for _, item in value.dictVal:
-      walk.meet(e, item)
+      walk.meet(item)
   of pkStream:
     for key, item in value.streamDict:
       if key != "Length": # The writer states the length itself.
-        walk.meet(e, item)
+        walk.meet(item)
   of pkNull, pkBool, pkInt, pkReal, pkName, pkString:
     discard
 
-proc take(walk: var Walk, e: PdfEdit, at: PdfRef, value: PdfObject) =
+proc take(walk: var Walk, at: PdfRef, value: PdfObject) =
   ## Adds `at` to the objects that are written, unless it is null or only leads to another.
   case value.kind
   of pkNull:
     discard
   of pkRef:
     walk.links[at] = value.refVal
-    walk.meet(e, value)
+    walk.meet(value)
   else:
-    if e.isLeftBehind(at):
-      walk.losses.incl lossRemovedStays
     walk.objects.add at
-    walk.meet(e, value)
+    walk.meet(value)
 
 proc settleLinks(walk: var Walk, e: var PdfEdit) =
   ## Gives an object that is itself a reference the number of the object it leads to in the
@@ -136,12 +132,12 @@ proc walkOnce(e: var PdfEdit): Walk =
   ## by their object stream.
   result = Walk(root: e.findRoot, rest: repeated(e.reader.trailer))
   if result.root.id.num != 0:
-    result.meet(e, toPdf(result.root.id))
+    result.meet(toPdf(result.root.id))
   else:
-    result.meet(e, result.root.value)
-  result.meet(e, e.reader.trailer.getOrDefault("Info"))
+    result.meet(result.root.value)
+  result.meet(e.reader.trailer.getOrDefault("Info"))
   for _, value in result.rest:
-    result.meet(e, value)
+    result.meet(value)
   var next = 0
   while next < result.waiting.len:
     let levelEnd = result.waiting.len
@@ -150,10 +146,10 @@ proc walkOnce(e: var PdfEdit): Walk =
       let at = result.waiting[next]
       inc next
       if at in e.changes:
-        result.take(e, at, e.change(at))
+        result.take(at, e.change(at))
       else:
         let value = e.readUnchanged(at).value
-        result.take(e, at, value)
+        result.take(at, value)
         if value.kind == pkNull:
           result.nulls.incl at.num
   e.sortByStream(result.objects)
@@ -228,6 +224,8 @@ proc losses*(e: var PdfEdit, way: SaveWay): set[SaveLoss] =
   ## Tells what saving in this way would lose, which the caller then has to accept. Reads
   ## every object that is written, and adds to `notes` which ones cannot be read. Raises
   ## what saving raises before its first chunk, except `PdfLossError`.
+  ## It tells nothing of what `selectPages` removed: an empty set does not mean that
+  ## nothing of a removed page is left in the file.
   case way
   of saveWhole:
     result = e.planWhole.walk.losses
@@ -401,8 +399,7 @@ iterator wholeFile*(e: var PdfEdit, accept: set[SaveLoss] = {}): string =
   ## `losses` followed by `wholeFile` looks for what the trailer reaches twice.
   ##
   ## All checks come before the first chunk. Raises `PdfLossError` when something would be
-  ## lost, or stay after `selectPages` removed it, that is not in `accept`, as `losses`
-  ## tells.
+  ## lost that is not in `accept`: `lossSignature` or `lossUnreadable`, as `losses` tells.
   ## An accepted signature is written as it was, but no longer fits the file. Raises
   ## `PdfValueError` for a changed object that cannot be written and for changes that leave
   ## `/Root` without a catalog, `PdfUnsupportedError` for a protected file, and what

@@ -27,9 +27,6 @@ type
     isListed: bool ## False again when a change can have changed the pages.
     followed: HashSet[PdfRef]
       ## At least the objects that `pages` was read from: all that `lookUp` came by since.
-    removed: HashSet[PdfRef] ## The pages that `removePage` made null.
-    leftBehind: HashSet[PdfRef]
-      ## What those pages alone showed. The rest of the file may still refer to it.
 
   Stored* = object ## An object of the file.
     value*: PdfObject ## A stream is here without its data.
@@ -326,35 +323,3 @@ proc add*(e: var PdfEdit, o: sink PdfObject): PdfRef =
   e.highest = used + 1
   result = PdfRef(num: e.highest)
   e.changed[result] = o
-
-proc removePage*(e: var PdfEdit, at: PdfRef, parts: openArray[PdfRef]) =
-  ## Makes a page null, so that whatever refers to it leads nowhere. `parts` are the
-  ## objects that it showed.
-  e.put(at, toPdf())
-  e.removed.incl at
-  for part in parts:
-    e.leftBehind.incl part
-
-proc keepPart*(e: var PdfEdit, part: PdfRef) =
-  ## Takes back what `removePage` said of an object that a page of the file shows too.
-  e.leftBehind.excl part
-
-proc leaveBehind*(e: var PdfEdit, part: PdfRef) =
-  ## Marks an object that a removed annotation belongs to, so a save names it when the
-  ## object stays reachable.
-  e.leftBehind.incl part
-
-func isLeftBehind*(e: PdfEdit, at: PdfRef): bool =
-  ## Checks for an object that only removed pages showed.
-  at in e.leftBehind
-
-func tellsOfRemoved*(e: PdfEdit, dict: PdfDict): bool =
-  ## Checks for a piece of the structure tree or of an article thread that says it is
-  ## about a removed page.
-  result = false
-  if e.removed.len > 0:
-    for key in ["Pg", "P"]:
-      let page = dict.getOrDefault(key)
-      if page.kind == pkRef and page.refVal in e.removed:
-        # An annotation has a /P too, but which page shows it is said by /Annots alone.
-        result = result or key == "Pg" or "Subtype" notin dict

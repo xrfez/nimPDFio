@@ -132,58 +132,20 @@ the same beforehand:
 |---|---|
 | `lossSignature` | The file has a digital signature. It is written, but no longer fits the file. |
 | `lossUnreadable` | An object that something refers to cannot be read. It becomes null. |
-| `lossRemovedStays` | Something other than a page still leads to what a removed page showed: the value of a form field, the structure tree of a tagged file, an article thread. It can be read from the new file. |
 
-Accept what you can live with, such as `e.wholeFile({lossSignature})`. This program removes
-the page with a form field. It prints what stays in the file, then saves it all the same:
+Accept what you can live with, such as `e.wholeFile({lossSignature})`.
 
-```nim
-import nimPDFio
+## What stays of a removed page
 
-func dict(entries: varargs[(string, PdfObject)]): PdfObject =
-  toPdf(initPdfDict(@entries))
-
-func name(text: string): PdfObject =
-  toPdf(PdfName(text))
-
-var w = initPdfWriter()
-let tree = w.reserve()
-let field = toPdf(
-  w.add(
-    dict({
-      "Type": name("Annot"), "Subtype": name("Widget"), "FT": name("Tx"),
-      "T": toPdf("salary"), "V": toPdf("a secret"),
-      "Rect": toPdf(@[toPdf(72), toPdf(700), toPdf(272), toPdf(720)]),
-    })
-  )
-)
-let box = toPdf(@[toPdf(0), toPdf(0), toPdf(612), toPdf(792)])
-let first = w.add(dict({"Type": name("Page"), "Parent": toPdf(tree), "MediaBox": box}))
-let second = w.add(
-  dict({
-    "Type": name("Page"), "Parent": toPdf(tree), "MediaBox": box,
-    "Annots": toPdf(@[field]),
-  })
-)
-let kids = toPdf(@[toPdf(first), toPdf(second)])
-w.put(tree, dict({"Type": name("Pages"), "Kids": kids, "Count": toPdf(2)}))
-let form = dict({"Fields": toPdf(@[field])})
-w.finish(
-  w.add(dict({"Type": name("Catalog"), "Pages": toPdf(tree), "AcroForm": form}))
-)
-
-var e = editPdf(w.take())
-e.selectPages([0])
-for loss in e.losses(saveWhole):
-  echo loss
-var saved = ""
-for part in e.wholeFile({lossRemovedStays}):
-  saved.add part
-```
-
-Fonts and images are not named: when a kept page has the same `/Resources` as a removed one,
-all of them stay in the file, also those that only the removed page used. Do not rely on
-`selectPages` to take something secret out of a file.
+`selectPages` picks pages. It does not clean a file, and it is no way to take something
+secret out of one. Only the removed pages and what nothing else leads to are left out. What
+a removed page showed can stay in the saved file, where a PDF tool or a text editor finds it:
+the value of a form field, text in the structure tree of a tagged file, the title of a
+bookmark, an attachment or the metadata of the whole document, and fonts, images and forms in
+`/Resources` that a kept page has too. `losses` names none of it: an empty set means that
+saving loses nothing, not that nothing of the removed pages is left.
+To pass on only what the kept pages show, use a program made for redaction, or make a new
+file from pictures of the pages.
 
 ## What is refused
 

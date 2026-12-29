@@ -16,14 +16,9 @@
 ##   the tree (damagedTrees); a new root, the catalog that leads to it, one in the trailer
 ##   (rootsOfOtherKinds, flatTree); a copy of a page named twice (aPageTwice); a catalog
 ##   that is listed as a page (catalogAsAPage).
-##   Losses: /Pg, /P but not that of an annotation, what pages showed, what a kept page
-##   shows too (contentThatStays); an array read once (sharedLargeValues). A field named
-##   only as /Parent, through others, in a circle, and one that is no field (fieldByParent).
-##   A parent that is no reference or no dictionary, and an item that is no reference, are
-##   not defects (contentThatStays). A widget a kept page shows is not followed, as an item
-##   or as the annotation itself (fieldByParent). A chain past maxReferenceHops is refused
-##   before a page changes (fieldByParent). An absent /Annots is not a reference (picked).
-##   The array of annotations is read once for parents too (sharedLargeValues).
+##   What stays: only the pages become null, so what the rest of the file leads to is
+##   written and no loss is named, and what nothing else leads to is not (whatStays). An
+##   absent /Annots is no page (picked).
 ##   Refusals: no pick, an index below 0 or past the end (refusals).
 
 import std/[assertions, importutils, sequtils, sets, strutils, tables, times]
@@ -403,156 +398,58 @@ const Form = "/AcroForm<</Fields[30 0 R]>>"
 func widget(more = ""): string =
   "<</Type/Annot/Subtype/Widget/FT/Tx/T(name)/V(Secret)/Rect[0 0 9 9]" & more & ">>"
 
-block contentThatStays:
-  proc loses(pdf: string, picks: openArray[int], stays: bool) =
-    var e = editPdf(pdf)
-    e.selectPages(picks)
-    let losses =
-      if stays:
-        {lossRemovedStays}
-      else:
-        {}
-    doAssert e.losses(saveWhole) == losses, $e.losses(saveWhole)
-    if stays:
-      try:
-        for part in e.wholeFile({lossSignature, lossUnreadable}):
-          doAssert false, "written in spite of the loss"
-        doAssert false, "not refused"
-      except PdfLossError as error:
-        doAssert error.losses == losses and $lossRemovedStays in error.msg
-    comparePages(pdf, e.save(losses), picks)
+block whatStays:
+  # `selectPages` removes pages and nothing else. Whatever the rest of the file still leads
+  # to is written, and no loss is named for it.
+  proc staysUntold(pdf: string, stays = true) =
+    let saved = pdf.picked([0])
+    doAssert ("Secret" in saved) == stays, saved
 
-  # A form field on page 2, which /Annots of the page names, with a /P and without.
-  for p in ["", "/P 12 0 R"]:
-    var pdf = plainFile(2, Form, @[(30, widget(p))], "/Annots[3$i 0 R]")
-    pdf = pdf.replace("31 0 R", "null  ").replace("32 0 R", "30 0 R")
-    pdf.loses([0], stays = true)
-    pdf.loses([1], stays = false)
-  # The array of annotations is an object, which both pages have: the field is still shown.
-  let shared =
-    plainFile(2, Form, @[(30, widget("/P 12 0 R")), (31, "[30 0 R]")], "/Annots 31 0 R")
-  shared.loses([0], stays = false)
-  # An annotation that nothing else refers to goes with its page.
-  plainFile(2, "", @[(30, widget())], "/Annots[30 0 R]").loses([0], stays = false)
-  # The structure tree: an element, and an item of its kids that names the page itself.
-  for item in ["/Pg 1$ 0 R/K 0", "/K[<</Type/MCR/Pg 1$ 0 R/MCID 0>>]"]:
-    for page in 1 .. 2:
-      let element =
-        "<</S/P/P 30 0 R/ActualText(Secret)" & item.replace("$", $page) & ">>"
-      plainFile(
-        2,
-        "/StructTreeRoot 30 0 R",
-        @[(30, "<</Type/StructTreeRoot/K 31 0 R>>"), (31, element)],
-      )
-        .loses([0], stays = page == 2)
-  # An article thread with a bead on page 2.
+  # A form field whose box was on page 2: in /Fields, and tied by /Parent alone.
+  plainFile(2, Form, @[(30, widget("/P 12 0 R"))], "/Annots[3$i 0 R]")
+    .replace("31 0 R", "null  ")
+    .replace("32 0 R", "30 0 R").staysUntold
+  plainFile(
+    2,
+    Form,
+    @[(30, "<</FT/Tx/T(name)/V(Secret)>>"), (32, "<</Subtype/Widget/Parent 30 0 R>>")],
+    "/Annots[3$i 0 R]",
+  )
+    .replace("/Annots[31 0 R]", "").staysUntold
+  # An element of the structure tree and a bead of an article thread on page 2.
+  let tree: seq[Body] = @[
+    (30, "<</Type/StructTreeRoot/K 31 0 R>>"),
+    (31, "<</S/P/P 30 0 R/Pg 12 0 R/K 0/ActualText(Secret)>>"),
+  ]
+  plainFile(2, "/StructTreeRoot 30 0 R", tree).staysUntold
   let beads: seq[Body] = @[
-    (30, "<</F 31 0 R/I<</Title(Thread)>>>>"),
+    (30, "<</F 31 0 R/I<</Title(Secret)>>>>"),
     (31, "<</T 30 0 R/N 31 0 R/V 31 0 R/P 12 0 R/R[0 0 9 9]>>"),
   ]
-  plainFile(2, "/Threads[30 0 R]", beads).loses([0], stays = true)
-  plainFile(2, "/Threads[30 0 R]", beads).loses([1], stays = false)
-  # The content of a page is reached from elsewhere.
-  plainFile(2, "/Extra 112 0 R").loses([0], stays = true)
-  plainFile(2, "/Extra 111 0 R").loses([0], stays = false)
-  # The second selection still knows what the first one removed.
-  var e = editPdf(plainFile(3, "/Extra 113 0 R"))
-  e.selectPages([0, 1])
-  e.selectPages([1])
-  doAssert e.losses(saveWhole) == {lossRemovedStays}
-  # Once the program takes the reference away, nothing is left to name.
+  plainFile(2, "/Threads[30 0 R]", beads).staysUntold
+  # A form that page 2 alone drew, from the resources that both pages have.
+  let drawn = streamOf("BT (Secret) Tj ET", "/Type/XObject/Subtype/Form/BBox[0 0 9 9]")
+  plainFile(2, extra = @[(30, drawn)])
+    .replace("/Font<</F 3 0 R>>", "/Font<</F 3 0 R>>/XObject<</X 30 0 R>>").staysUntold
+  # The content of page 2, which the catalog names too.
+  doAssert "Word2" in plainFile(2, "/Extra 112 0 R").picked([0])
+  # What nothing else leads to goes with its page: its content and its annotations.
+  doAssert "Word2" notin plainFile(2).picked([0])
+  plainFile(2, "", @[(30, widget())], "/Annots[3$i 0 R]")
+    .replace("31 0 R", "null  ")
+    .replace("32 0 R", "30 0 R")
+    .staysUntold(stays = false)
+  # Once the program takes the reference away, the value is not written.
+  var e = editPdf(
+    plainFile(2, Form, @[(30, widget())], "/Annots[3$i 0 R]")
+      .replace("31 0 R", "null  ")
+      .replace("32 0 R", "30 0 R")
+  )
+  e.selectPages([0])
   var catalog = e.load(at(1))
-  catalog.dictVal.del("Extra")
+  catalog.dictVal.del("AcroForm")
   e.put(at(1), catalog)
-  doAssert e.losses(saveWhole) == {} and e.save.words == "Word2"
-
-block fieldByParent:
-  # The field has no /Kids. Only /Parent of a widget on a removed page ties them.
-  proc onRemoved(
-      extra: seq[Body], annot: string, catalog = "/AcroForm<</Fields[30 0 R]>>"
-  ): string =
-    result = plainFile(2, catalog, extra, "/Annots[3$i 0 R]")
-    result = result.replace("/Annots[31 0 R]", "")
-    result = result.replace("/Annots[32 0 R]", annot)
-
-  proc namesLoss(pdf: string, picks: openArray[int] = [0], secret = "HIDDENSECRET") =
-    var e = editPdf(pdf)
-    e.selectPages(picks)
-    doAssert e.losses(saveWhole) == {lossRemovedStays}, $e.losses(saveWhole)
-    let saved = e.save({lossRemovedStays})
-    doAssert secret in saved, "the value of the field was dropped"
-    comparePages(pdf, saved, picks)
-
-  proc noLoss(pdf: string, picks: openArray[int] = [0]) =
-    var e = editPdf(pdf)
-    e.selectPages(picks)
-    doAssert e.losses(saveWhole) == {}, $e.losses(saveWhole)
-
-  let field = "<</FT/Tx/T(name)/V(HIDDENSECRET)>>"
-  let widget = "<</Subtype/Widget/Parent 30 0 R/Rect[0 0 1 1]>>"
-  onRemoved(@[(30, field), (31, widget)], "/Annots[31 0 R]").namesLoss
-  # A chain of three, and a circle, which has to end and still name the field.
-  onRemoved(
-    @[
-      (30, field),
-      (31, "<</Subtype/Widget/Parent 32 0 R/Rect[0 0 1 1]>>"),
-      (32, "<</Parent 30 0 R>>"),
-    ],
-    "/Annots[31 0 R]",
-  ).namesLoss
-  onRemoved(
-    @[(30, "<</FT/Tx/T(name)/V(HIDDENSECRET)/Parent 31 0 R>>"), (31, widget)],
-    "/Annots[31 0 R]",
-  ).namesLoss
-  # /Parent is no field. It stays reachable, so the loss is named. A name, or an object
-  # that is no dictionary, is not a defect.
-  onRemoved(
-    @[(30, "<</V(HIDDENSECRET)>>"), (31, widget)], "/Annots[31 0 R]", "/Extra 30 0 R"
-  ).namesLoss
-  noLoss(
-    onRemoved(
-      @[(31, "<</Subtype/Widget/Parent/Nope/Rect[0 0 1 1]>>")], "/Annots[31 0 R]", ""
-    )
-  )
-  noLoss(
-    onRemoved(
-      @[(31, "<</Subtype/Widget/Parent 32 0 R/Rect[0 0 1 1]>>"), (32, "5")],
-      "/Annots[31 0 R]",
-      "",
-    )
-  )
-  # Radio buttons on two pages, one kept: the same loss as a field that names both in /Kids.
-  let kids = "<</FT/Tx/T(name)/V(HIDDENSECRET)/Kids[31 0 R 32 0 R]>>"
-  let onFirst = "<</Subtype/Widget/Parent 30 0 R/Rect[0 0 1 1]>>"
-  let onSecond = "<</Subtype/Widget/Parent 30 0 R/Rect[2 2 3 3]>>"
-  plainFile(2, Form, @[(30, field), (31, onFirst), (32, onSecond)], "/Annots[3$i 0 R]").namesLoss
-  plainFile(2, Form, @[(30, kids), (31, onFirst), (32, onSecond)], "/Annots[3$i 0 R]").namesLoss
-  noLoss(
-    plainFile(
-      2, Form, @[(30, field), (31, onFirst), (32, onSecond)], "/Annots[3$i 0 R]"
-    ),
-    [0, 1],
-  )
-  # The same widget on a kept page is still shown, as an item and as the annotation itself.
-  noLoss(
-    plainFile(2, Form, @[(30, field), (31, widget), (32, "[31 0 R]")], "/Annots 32 0 R")
-  )
-  noLoss(plainFile(2, Form, @[(30, field), (31, widget)], "/Annots 31 0 R"))
-  # Written in the page, not as an object.
-  onRemoved(@[(30, field)], "/Annots[<</Subtype/Widget/Parent 30 0 R/Rect[0 0 1 1]>>]").namesLoss
-  # Past the bound the pages stay as they were.
-  let chain = onRemoved(
-    @[
-      (30, field),
-      (31, "<</Subtype/Widget/Parent 32 0 R/Rect[0 0 1 1]>>"),
-      (32, "<</Parent 30 0 R>>"),
-    ],
-    "/Annots[31 0 R]",
-  )
-  var limited = editPdf(chain, PdfLimits(maxReferenceHops: 1))
-  doAssert "maxReferenceHops" in refused(PdfLimitError, limited.selectPages([0]))
-  doAssert limited.pageCount == 2
-  doAssert limited.load(at(30)).dictVal["V"].strVal == "HIDDENSECRET"
+  doAssert e.losses(saveWhole) == {} and "Secret" notin e.save
 
 block deadPointers:
   # All that leads to a removed page stays, with null in the place of the page.

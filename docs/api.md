@@ -1571,9 +1571,9 @@ Keeps these pages in this order, counted from 0 as they stand now, and removes a
 
 The page tree becomes flat, below its old root. The resources, media box, crop box and rotation that a page inherits are put into the page, by the rules of `page` of the reader. A box that a page lacks everywhere stays missing. Entries of the tree that `pageCount` does not count are left out.
 
-The object of a removed page becomes null, so bookmarks, links and named places that lead to it stay, and lead nowhere. Page labels are counted by position in the file: they stay too, and may now name another page. When something else than a page still leads to what a removed page showed, such as the value of a form field, the structure tree or an article thread, saving names `lossRemovedStays`. A field that a removed annotation names only as `/Parent` counts the same way, also when the field does not name the annotation. The chain of parents stops at a circle and at `maxReferenceHops`. It does not name fonts and images that a removed page used from resources that a kept page has too: they stay in the file.
+The object of a removed page becomes null, so bookmarks, links and named places that lead to it stay, and lead nowhere. Page labels are counted by position in the file: they stay too, and may now name another page. Nothing else of the file is removed. What only a removed page showed stays in the saved file wherever something else leads to it: the value of a form field, the structure tree, the title of a bookmark, an attachment, and fonts, images and forms in `/Resources` that a kept page has too. `losses` does not name it, so this is no way to take something secret out of a file.
 
-Raises `PdfValueError` for no pick or for a page that is not there, what `pageCount` raises, and `PdfLimitError` when a new object would exceed `maxObjects` or a chain of parents passes `maxReferenceHops`. Raises `PdfUnsupportedError` when `/Pages` has to change in a catalog that is written in the trailer. The pages are unchanged after an error.
+Raises `PdfValueError` for no pick or for a page that is not there, what `pageCount` raises, and `PdfLimitError` when a new object would exceed `maxObjects`. Raises `PdfUnsupportedError` when `/Pages` has to change in a catalog that is written in the trailer. The pages are unchanged after an error.
 
 Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 
@@ -1585,7 +1585,7 @@ Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError, PdfValueEr
 proc losses(e: var PdfEdit; way: SaveWay): set[SaveLoss]
 ```
 
-Tells what saving in this way would lose, which the caller then has to accept. Reads every object that is written, and adds to `notes` which ones cannot be read. Raises what saving raises before its first chunk, except `PdfLossError`.
+Tells what saving in this way would lose, which the caller then has to accept. Reads every object that is written, and adds to `notes` which ones cannot be read. Raises what saving raises before its first chunk, except `PdfLossError`. It tells nothing of what `selectPages` removed: an empty set does not mean that nothing of a removed page is left in the file.
 
 Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 
@@ -1603,7 +1603,7 @@ The header states version 2.0 when the header or the catalog of the old file doe
 
 An unchanged stream stays in the bytes of the file until it is written. What saving needs beside them is room for the largest stream and the new numbers, the reader's cache of up to `maxCachedBytes`, and one unpacked object stream beyond it. An object stream that the cache does not hold is unpacked once to write it, and before that once for each step from the trailer at which one of its objects is first referred to. So a chain that alternates between two such streams unpacks one at every step, and so do streams whose `/Length` lies now in one and now in the other. `losses` followed by `wholeFile` looks for what the trailer reaches twice.
 
-All checks come before the first chunk. Raises `PdfLossError` when something would be lost, or stay after `selectPages` removed it, that is not in `accept`, as `losses` tells. An accepted signature is written as it was, but no longer fits the file. Raises `PdfValueError` for a changed object that cannot be written and for changes that leave `/Root` without a catalog, `PdfUnsupportedError` for a protected file, and what `catalog` raises for a file without a catalog.
+All checks come before the first chunk. Raises `PdfLossError` when something would be lost that is not in `accept`: `lossSignature` or `lossUnreadable`, as `losses` tells. An accepted signature is written as it was, but no longer fits the file. Raises `PdfValueError` for a changed object that cannot be written and for changes that leave `/Root` without a catalog, `PdfUnsupportedError` for a protected file, and what `catalog` raises for a file without a catalog.
 
 Raises: PdfError, PdfLimitError, PdfLossError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 
