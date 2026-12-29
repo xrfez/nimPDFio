@@ -4,11 +4,6 @@
 
 ### Changed
 
-- `drawList` paints the annotations that show on the screen, such as stamps and filled form
-  fields, after the page's content. 0.3.0 left them out without a word. Pass
-  `annotations = auNone` for the list of before. A `case` that names every `DrawFeature`
-  needs the new `dfAnnotation` or an `else`. See
-  [Annotations](docs/guide/draw-a-page.md#annotations).
 - When painting a `drawList` yourself, handle `ckMask` links and read the mask content
   from `partItems`. To drop a mask, use the parent of the innermost `ckMask` link.
   The `DrawBuilder.removeMask` procedure is gone. See [Forms](docs/guide/draw-a-page.md#forms).
@@ -16,6 +11,11 @@
 - When the lists of named places alone pass `maxTargetBytes`, a later `target` that
   needs no name still works. Before, every later lookup raised. See
   [where a bookmark leads](docs/guide/bookmarks.md#where-a-bookmark-leads).
+- `drawList` paints the annotations that show on the screen, such as stamps and filled form
+  fields, after the page's content. 0.3.0 left them out without a word. Pass
+  `annotations = auNone` for the list of before. A `case` that names every `DrawFeature`
+  needs the new `dfAnnotation` or an `else`. See
+  [Annotations](docs/guide/draw-a-page.md#annotations).
 
 ### Writing
 
