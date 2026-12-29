@@ -88,7 +88,8 @@ type
     maxCmapTextBytes*: int = 16 * 1024 * 1024
       ## UTF-8 bytes of all texts in one character map.
     maxTextBytes*: int = 16 * 1024 * 1024
-      ## UTF-8 bytes in the text of one page, with what stands between its words.
+      ## UTF-8 bytes in the text of one page, with what stands between its words. The
+      ## letters of words left out count too, second prints and unseen words alike.
     maxSigners*: int = 100 ## Signers in the data of one signature.
     maxCertificates*: int = 100 ## Certificates in the data of one signature.
     maxAttributes*: int = 1000

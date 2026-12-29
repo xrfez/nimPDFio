@@ -13,6 +13,7 @@
 ## verticalWriting: the direction of a column
 ##
 ## In draw/pieces.nim:
+## limitOfTwice: the limit on the letters as they are gathered, a print left out too
 ## bothKept: `keepTwice`
 ## accents: each condition of an accent on a letter, and what the next letter is held against
 ## otherTextOver: a letter that lies over the last one
@@ -678,6 +679,22 @@ block limitOfUnseen:
     discard l.pageText([true], page = Sheet, limits = PdfLimits(maxTextBytes: 3))
   doAssert l.pageText([true], page = Sheet, limits = PdfLimits(maxTextBytes: 4)).text ==
     "ab"
+
+block limitOfTwice:
+  # A word printed twice counts against the limit both ways: with its second print left
+  # out, its four letters are gathered first; kept, the text is `ab` and `ab` with a tab.
+  let l = listOf(at(20, 50, "(ab)") & at(20, 50, "(ab)"))
+  limited("maxTextBytes"):
+    discard l.pageText([true], page = Sheet, limits = PdfLimits(maxTextBytes: 3))
+  doAssert l.pageText([true], page = Sheet, limits = PdfLimits(maxTextBytes: 4)).text ==
+    "ab"
+  limited("maxTextBytes"):
+    discard l.pageText(
+      [true], TextRules(keepTwice: true), Sheet, limits = PdfLimits(maxTextBytes: 4)
+    )
+  doAssert l.pageText(
+    [true], TextRules(keepTwice: true), Sheet, limits = PdfLimits(maxTextBytes: 5)
+  ).text == "ab\tab"
 
 block everyStepAsks:
   # 2,560 words, a line each. When all are off the page, two steps over them are taken
