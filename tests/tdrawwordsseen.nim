@@ -7,23 +7,28 @@
 ## offsets: both distances, and the cells beside that of the letter
 ## atAnyAngle: the slack for rounding, the frame
 ## sizesAndFonts: the size along and across, and the cells of a size a rounding away
-## overAnotherWord: the text of the letter
 ## fontsOfTheSystem, crowdedPlace: half the width of thin letters
-## crowdedPlace: the most letters that are compared
+## wordsInOneSlot: the most letters that are compared
 ## verticalWriting: the direction of a column
 ##
-## In draw/words.nim:
-## bothKept, offThePage: `keepTwice` for a word and for a letter, `keepUnseen`
-## overAnotherWord: that all of a word must be there already
-## ordersOfPrints: the end of a word at a blank, a gap and a step back
+## In draw/pieces.nim:
+## bothKept: `keepTwice` for a word and for a letter
+## letterByLetter, overAnotherWord: a whole word, whatever operators paint it
+## noLetterLost: every word `keepTwice` gives is in the text
+## ordersOfPrints: a word goes on across operators, and ends at a blank, a gap and a step back
+## comparisonAsks: `stop` inside the comparison
 ## withoutWidth: letters that stand in one place
+## clippedGroup: the start and the end of a group
+## millionInOnePlace: each question to `stop` while letters are gathered
+##
+## In draw/words.nim:
+## offThePage: `keepUnseen`
 ## whatIsNoted, unseenAndTwice: what a second print tells about the first, and the notes
 ## that count only what is given
 ## halfOffInPieces: that the parts of a word are seen together
 ## unseenBetween: how pieces go on when one between them is left out, and the count of
 ## lines over others, which starts anew
-## clippedGroup: the start and the end of a group
-## millionInOnePlace, everyStepAsks: each question to `stop`, with `everyStepAsks` of
+## everyStepAsks: each question to `stop` after the pieces, with `everyStepAsks` of
 ## tdrawwords.nim
 ##
 ## In draw/seen.nim:
@@ -145,8 +150,9 @@ block ordersOfPrints:
   gives at(20, 50, "(a)") & at(20.3, 50, "(a)") & at(26, 50, "(b)") & at(
     26.3, 50, "(b)"
   ), "ab", twice = 2
+  # Pieces of a word, each printed twice before the next, are no whole words: both are given.
   gives at(20, 50, "(ab)") & at(20.3, 50, "(ab)") & at(32, 50, "(cd)") &
-    at(32.3, 50, "(cd)"), "abcd", twice = 4
+    at(32.3, 50, "(cd)"), "ab\tabcd\tcd"
   gives at(20, 50, "(ab cd)") & at(20.3, 50, "(ab cd)") & at(20, 38, "(ef)") &
     at(20.3, 38, "(ef)"), "ab cd\nef", twice = 6
   gives at(20, 50, "(ab cd)") & at(20, 38, "(ef)") & at(60, 10, "(other)") &
@@ -194,6 +200,95 @@ block overAnotherWord:
   gives at(20, 50, "(ton)") & at(20, 50, "(ten)"), "ton\tten"
   gives at(20, 50, "(1,250)") & at(20, 50, "(1,300)"), "1,250\t1,300"
   gives at(20, 50, "[(ton)1800(ten)]"), "ton\tten"
+
+block letterByLetter:
+  # Whatever operators paint a word, other text over it loses no letter.
+  func spelled(x: float, word: string): string =
+    for i, letter in word:
+      result.add at(x + 6 * i.float, 50, "(" & letter & ")")
+
+  for (under, over) in [("10", "16"), ("ton", "ten"), ("10", "106"), ("106", "10")]:
+    for content in [
+      spelled(20, under) & spelled(20, over),
+      at(20, 50, "(" & under & ")") & spelled(20, over),
+      spelled(20, under) & at(20, 50, "(" & over & ")"),
+    ]:
+      gives content, under & "\t" & over
+  # A whole word again is one: by letters, by one operator, half and half.
+  for content in [
+    spelled(20, "ton") & spelled(20.3, "ton"),
+    at(20, 50, "(ton)") & spelled(20.3, "ton"),
+    spelled(20, "ton") & at(20.3, 50, "(ton)"),
+    spelled(20, "ton") & at(20.3, 50, "(t)") & at(26.3, 50, "(on)"),
+  ]:
+    gives content, "ton", twice = 3
+  gives spelled(20, "ton") & spelled(20, "ten") & spelled(20, "ten"), "ton\tten", 3
+
+proc paintedOver(seed: int): DrawList =
+  ## Words of 2 to 5 letters painted over each other at two places, each by one operator,
+  ## by letters of its own, or half and half, in either paint order.
+  var
+    state = seed.uint32 * 2654435761'u32 + 1
+    b = initDrawBuilder(Sheet)
+
+  proc next(most: int): int =
+    state = state * 1664525 + 1013904223
+    int(state shr 16) mod most
+
+  let font = b.addFont(DrawFont())
+  for letter in 'a' .. 'e':
+    discard b.addGlyphInfo(
+      GlyphInfo(facts: SimpleCode(text: CodeText(text: $letter), width: 0.6))
+    )
+  type Painted = object
+    glyphs: seq[Glyph]
+    cut: int
+
+  var words: seq[Painted]
+  for word in 0 .. 1 + next(3):
+    var glyphs: seq[Glyph]
+    let (x, y) = (20 + 0.3 * next(2).float, 50 - 1.0 * next(2).float)
+    for i in 0 .. 1 + next(4):
+      glyphs.add Glyph(x: x + 6 * i.float, y: y, info: next(5).int32)
+    words.add Painted(glyphs: glyphs, cut: [glyphs.len, 1, glyphs.len div 2][next(3)])
+  if next(2) == 1:
+    var flipped: seq[Painted]
+    for i in countdown(words.high, 0):
+      flipped.add words[i]
+    words = flipped
+  for word in words:
+    var first = 0
+    while first < word.glyphs.len:
+      let run = b.addGlyphRun(
+        word.glyphs.toOpenArray(first, min(first + word.cut, word.glyphs.len) - 1),
+        GlyphRun(font: font, m: [10, 0, 0, 10]),
+      )
+      b.addItem(DrawItem(kind: dkGlyphs, data: run))
+      first += word.cut
+  b.finish()
+
+block noLetterLost:
+  # Every word that `keepTwice` gives is in the text, unless an equal one stands there,
+  # and the text has no other word.
+  func isThere(page: PageText, text: string, word: Word): bool =
+    for other in page.words:
+      if page.text[other.first ..< other.first + other.len] == text and
+          abs(other.quad[0].x - word.quad[0].x) < 1.06 and
+          abs(other.quad[0].y - word.quad[0].y) < 2.06:
+        return true
+
+  for seed in 0 ..< 20_000:
+    let l = paintedOver(seed)
+    for order in TextOrder:
+      let
+        all = l.pageText([true], TextRules(order: order, keepTwice: true))
+        once = l.pageText([true], TextRules(order: order))
+      for word in all.words:
+        let text = all.text[word.first ..< word.first + word.len]
+        doAssert once.isThere(text, word), $seed & " lost " & text & " of " & all.text
+      for word in once.words:
+        let text = once.text[word.first ..< word.first + word.len]
+        doAssert all.isThere(text, word), $seed & " made " & text & " of " & all.text
 
 block tightLetters:
   # Helvetica's `l` is 0.222 em wide and `1` 0.556 em. Set at half their width or a little
@@ -338,19 +433,78 @@ block millionInOnePlace:
 
   let many = lettersAt(newSeq[Point](100_000))
   doAssert many.pageText([true]).counted(tnTwice) == 99_999
-  # Its items, its letters, and each of them looked for.
-  doAssert many.asks in 300_000 div 256 .. 300_000 div 256 + 10
+  # Its items and its letters. Each letter after the first prints the one before it again.
+  doAssert many.asks in 200_000 div 256 .. 200_000 div 256 + 10
 
 block crowdedPlace:
-  # 100 letters thinner than any font has them, in 1 point. Only the last 64 there are
-  # looked at, or a million of them would take hours. What is missed is given twice.
+  # 100 letters thinner than any font has them, in 1 point. They are one word, so a letter
+  # over one in the middle is other text. What is missed is given twice.
   var places: seq[Point]
   for i in 0 ..< 100:
     places.add Point(x: 20 + 0.01 * i.float32, y: 50)
-  for (again, twice) in {99: 1, 40: 1, 0: 0}:
+  # One letter over a word of 100 is no word printed again. The last one, twice, is.
+  for (again, twice) in {99: 1, 40: 0, 0: 0}:
     let page = lettersAt(places & places[again], width = 0.001).pageText([true])
     doAssert page.counted(tnTwice) == twice
     doAssert page.text.count('a') == 101 - twice
+
+proc twoLetterWords(n: int, reprint: seq[int] = @[]): DrawList =
+  ## `n` distinct words of two letters, first letters in one cell, then those of `reprint`
+  ## painted again at the same places.
+  var b = initDrawBuilder(Sheet)
+  let font = b.addFont(DrawFont())
+  var infos: seq[int32]
+  for i in 0 .. n:
+    infos.add b.addGlyphInfo(
+      GlyphInfo(facts: SimpleCode(text: CodeText(text: $i), width: 0.6))
+    )
+  proc place(i: int) =
+    let run = b.addGlyphRun(
+      [Glyph(x: 20, y: 50, info: infos[i]), Glyph(x: 26, y: 50, info: infos[n])],
+      GlyphRun(font: font, m: [10, 0, 0, 10]),
+    )
+    b.addItem(DrawItem(kind: dkGlyphs, data: run))
+
+  for i in 0 ..< n:
+    place(i)
+  for i in reprint:
+    place(i)
+  b.finish()
+
+block wordsInOneSlot:
+  # 80 words share a cell. Only the last 64 entries there are looked at, so an old word
+  # printed again is kept and a recent one is left out. Without that cap the old one goes too.
+  let page = twoLetterWords(80, @[0, 79]).pageText([true])
+  func times(page: PageText, text: string): int =
+    for word in page.words:
+      if page.text[word.first ..< word.first + word.len] == text:
+        inc result
+  doAssert times(page, "0" & $80) == 2
+  doAssert times(page, "79" & $80) == 1
+  doAssert page.counted(tnTwice) == 2
+
+proc repeatedWord(n: int): DrawList =
+  ## One word of two letters, painted `n` times at one place, each by its own operator.
+  var b = initDrawBuilder(Sheet)
+  let font = b.addFont(DrawFont())
+  let first =
+    b.addGlyphInfo(GlyphInfo(facts: SimpleCode(text: CodeText(text: "a"), width: 0.6)))
+  let second =
+    b.addGlyphInfo(GlyphInfo(facts: SimpleCode(text: CodeText(text: "b"), width: 0.6)))
+  for _ in 0 ..< n:
+    let run = b.addGlyphRun(
+      [Glyph(x: 20, y: 50, info: first), Glyph(x: 26, y: 50, info: second)],
+      GlyphRun(font: font, m: [10, 0, 0, 10]),
+    )
+    b.addItem(DrawItem(kind: dkGlyphs, data: run))
+  b.finish()
+
+block comparisonAsks:
+  # Each second print of a word of two letters asks `stop` inside the comparison. Without
+  # that ask, the count is short.
+  let l = repeatedWord(512)
+  doAssert l.pageText([true]).counted(tnTwice) == 511 * 2
+  doAssert l.asks == 10
 
 # Cut away or off the page
 

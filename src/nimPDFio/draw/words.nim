@@ -355,9 +355,9 @@ proc pageText*(
   ##
   ## A letter that is printed again within 0.1 em along the line and 0.2 em across it, in
   ## the same size, is given once, as for a shadow or a bold look. Of a letter less than
-  ## 0.2 em wide the second print lies within half its width. A word that differs in a
-  ## letter from the one below it is other text and is given whole, unless the file
-  ## paints it letter by letter.
+  ## 0.2 em wide the second print lies within half its width. Only a whole word is left
+  ## out, whatever operators paint it: one that differs in a letter from the one below
+  ## it is other text and is given whole.
   ##
   ## A word is left out when all of it lies outside `page` or outside the box around its
   ## clip. By default no page box is known, and only clips count. What a clip leaves

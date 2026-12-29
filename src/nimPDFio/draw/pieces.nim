@@ -50,6 +50,9 @@ const
     ## In em of the smaller: how far the baselines of a row lie apart when the sizes
     ## differ more than that.
   StepBackSlack = 0.05 ## In em. For the rounding of a zero-wide accent's place.
+  OverlapMost = 0.2
+    ## In em. Kerned letters overlap a little. A new operator that lies further over the
+    ## last letter may start another word.
   CellBelow* = 0.25 ## In em. The list does not know how far a font's letters reach.
   Replacement = "\xEF\xBF\xBD" ## U+FFFD.
   FullTurn = 4 * 360 ## In quarter degrees.
@@ -108,7 +111,8 @@ type
     pieces*: seq[Piece]
     last: Extent ## The last glyph of the last piece, which may be a blank.
     looks: seq[CodeLook] ## One for each entry of the list's `glyphInfo`.
-    waiting: seq[Letter] ## The word of the operator at hand, up to here.
+    waiting: seq[Letter] ## The word at hand, up to here, whatever operators paint it.
+    held: Show ## Of the letters that wait.
     prints: Prints
     isCut*: bool ## Whether there is a letter that is not seen.
     counts*: array[TextNoteKind, int]
@@ -261,20 +265,25 @@ func addLetter(p: var Pieces, letter: Letter, text: string, show: Show) =
   part.twice += letter.twice
 
 proc isPrintedAgain(p: var Pieces, show: Show, stop: PdfStop): bool =
-  ## Whether each waiting letter prints one again that the text has. Other text over the
-  ## first, as `16` over `10`, does not, though its `1` is there twice.
+  ## Whether the waiting letters print a whole word again that the text has, letter for
+  ## letter. Other text over it, as `16` over `10`, does not, though its `1` is there twice.
   if not p.rules.keepTwice:
-    for letter in p.waiting.mitems:
-      stop.checkStop(p.work)
-      inc p.work
-      letter.first = p.prints.find(letter.print, show.size)
-      if letter.first < 0:
-        return false
-    result = true
+    for first in p.prints.again(p.waiting[0].print, show.size, p.waiting.len):
+      var n = 1'i32
+      while n < p.waiting.len and
+          p.prints.isAgainAt(first + n, p.waiting[n].print, show.size):
+        stop.checkStop(p.work)
+        inc p.work
+        inc n
+      if n == p.waiting.len:
+        for i, letter in p.waiting.mpairs:
+          letter.first = p.prints.part(first + i.int32)
+        return true
 
-proc endWord(p: var Pieces, l: DrawList, show: Show, stop: PdfStop) =
+proc endWord(p: var Pieces, l: DrawList, stop: PdfStop) =
   ## Adds the letters that wait, unless they are a second print.
-  if p.isPrintedAgain(show, stop):
+  let show = p.held
+  if p.waiting.len > 0 and p.isPrintedAgain(show, stop):
     for letter in p.waiting:
       # What is seen or painted once is, whichever print it was.
       template part(): untyped =
@@ -284,13 +293,27 @@ proc endWord(p: var Pieces, l: DrawList, show: Show, stop: PdfStop) =
       part.unpainted = part.unpainted and show.isUnpainted
       part.twice += 1 + letter.twice
   else:
-    for letter in p.waiting:
+    for i, letter in p.waiting:
       stop.checkStop(p.work)
       inc p.work
       p.addLetter(letter, l.glyphInfo[letter.info].facts.text.text, show)
       if not p.rules.keepTwice:
-        p.prints.add(letter.print, show.size, p.parts.high.int32)
+        let word = if i == 0: p.waiting.len else: 0
+        p.prints.add(letter.print, show.size, p.parts.high.int32, word)
   p.waiting.setLen(0)
+
+func isSameWord(p: Pieces, letter: Letter, size: PrintSize, isNewShow: bool): bool =
+  ## Whether a letter goes on with the word that waits. The first letter of an operator
+  ## does so only behind a letter with a width, or as that letter printed again: over it,
+  ## it may start the second print of a word.
+  let (at, last) = (letter.at, p.waiting[^1].at)
+  result = at.follows(last, at.em, p.rules.wordGap)
+  if result and isNewShow and last.stop > last.start:
+    result =
+      between(last.stop, at.start) >= -OverlapMost * at.em or
+      size.isAgain(letter.print, p.waiting[^1].print)
+  elif isNewShow:
+    result = false
 
 func hold(p: var Pieces, letter: sink Letter, show: Show) =
   ## Keeps a letter until the end of its word, unless it prints the last one again, as
@@ -329,6 +352,12 @@ proc addRun(p: var Pieces, l: DrawList, show: Show, stop: PdfStop) =
     run = show.run
     em = hypot(run.m[0].float64, run.m[1].float64)
     frame = p.frames[show.frame]
+  if p.waiting.len > 0 and (
+    p.held.frame != show.frame or p.held.em != show.em or p.held.tall != show.tall or
+    p.held.isUnpainted != show.isUnpainted
+  ):
+    p.endWord(l, stop)
+  p.held = show
   for i in run.first ..< run.first + run.count:
     stop.checkStop(p.work)
     inc p.work
@@ -352,10 +381,8 @@ proc addRun(p: var Pieces, l: DrawList, show: Show, stop: PdfStop) =
         tall: show.tall,
       )
       isBlank = p.looks[glyph.info].isBlank
-    if p.waiting.len > 0 and
-        (isBlank or not at.follows(p.waiting[^1].at, at.em, p.rules.wordGap)):
-      p.endWord(l, show, stop)
     if isBlank:
+      p.endWord(l, stop)
       p.addBlank(at, show.frame)
     else:
       let
@@ -366,8 +393,10 @@ proc addRun(p: var Pieces, l: DrawList, show: Show, stop: PdfStop) =
         print = show.size.initPrint(
           p.looks[glyph.info].text, show.frame, at.start, at.stop, at.base
         )
-      p.hold(Letter(at: at, print: print, info: glyph.info, isSeen: isSeen), show)
-  p.endWord(l, show, stop)
+        letter = Letter(at: at, print: print, info: glyph.info, isSeen: isSeen)
+      if p.waiting.len > 0 and not p.isSameWord(letter, show.size, i == run.first):
+        p.endWord(l, stop)
+      p.hold(letter, show)
 
 proc looksOf(l: DrawList, stop: PdfStop): seq[CodeLook] =
   var numbers: Table[string, int32]
@@ -422,3 +451,4 @@ proc gather*(
         result.addRun(l, result.showOf(run, frame, window), stop)
     else:
       discard
+  result.endWord(l, stop)

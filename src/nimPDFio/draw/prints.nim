@@ -20,6 +20,7 @@ type
     em, tall: float32
     part: int32
     next: int32 ## One more than the index of the next one in the slot, or 0.
+    word: int32 ## How many letters its word has, in the first of them. Else 0.
 
   Prints* = object ## The letters that the text has so far.
     entries: seq[Entry]
@@ -112,25 +113,30 @@ func isAgain*(size: PrintSize, print, first: Print): bool {.inline.} =
       first.along, print.along, min(size.reachAlong(first), size.reachAlong(print))
     ) and isSame(first.across, print.across, size.reachAcross)
 
-func findIn(p: Prints, print: Print, size: PrintSize, slot: int): int32 =
-  result = -1
-  var
-    next = p.slots[slot]
-    compared = 0
-  while next > 0 and compared < ComparedMost and result < 0:
+func isAgainAt*(p: Prints, at: int32, print: Print, size: PrintSize): bool =
+  ## Whether `print` is the letter at `at` printed again. An index that is not an entry is not.
+  if at >= 0 and at < p.entries.len:
     template entry(): untyped =
-      p.entries[next - 1]
+      p.entries[at]
 
-    if size.isAgain(print, entry.print) and
-        isSame(entry.em, size.em, SizeRounding * size.em) and
-        isSame(entry.tall, size.tall, SizeRounding * size.tall):
-      result = entry.part
-    next = entry.next
-    inc compared
+    result =
+      size.isAgain(print, entry.print) and
+      isSame(entry.em, size.em, SizeRounding * size.em) and
+      isSame(entry.tall, size.tall, SizeRounding * size.tall)
 
-func find*(p: Prints, print: Print, size: PrintSize): int32 =
-  ## The part of the text with the letter that `print` prints again, or -1.
-  result = -1
+func part*(p: Prints, at: int32): int32 {.inline.} =
+  ## The part of the text that holds the letter at `at`.
+  ##
+  ## `at` is an index `again` yielded, or one of the letters that follow it in that word.
+  ## Another raises `IndexDefect`.
+  p.entries[at].part
+
+iterator again*(p: Prints, print: Print, size: PrintSize, letters: Positive): int32 =
+  ## The index of each first letter of a word of `letters` letters that `print` prints again.
+  ## The other letters of that word are the entries that follow the index, in order.
+  ##
+  ## A word is missed once `ComparedMost` entries of its slot have been looked at. What is
+  ## missed is given twice, and no letter is lost.
   let
     along = size.reachAlong(print)
     across = size.reachAcross
@@ -140,16 +146,30 @@ func find*(p: Prints, print: Print, size: PrintSize): int32 =
           cellOf(print.along + along, grid):
         for row in cellOf(print.across - across, grid) ..
             cellOf(print.across + across, grid):
-          if result < 0:
-            result = p.findIn(print, size, p.slotOf(print.frame, grid, column, row))
+          var
+            next = p.slots[p.slotOf(print.frame, grid, column, row)]
+            compared = 0
+          while next > 0 and compared < ComparedMost:
+            let at = next - 1
+            next = p.entries[at].next
+            inc compared
+            if p.entries[at].word == letters and p.isAgainAt(at, print, size):
+              yield at
 
-func add*(p: var Prints, print: Print, size: PrintSize, part: int32) =
+func add*(p: var Prints, print: Print, size: PrintSize, part: int32, word = 0) =
   ## Adds a letter for later ones to be compared with. It stands in this part of the text.
+  ## `word` is how many letters its word has, on the first of them, and 0 on the others,
+  ## which follow it in order.
   let
     grid = size.grids[0]
     slot =
       p.slotOf(print.frame, grid, cellOf(print.along, grid), cellOf(print.across, grid))
   p.entries.add Entry(
-    print: print, em: size.em, tall: size.tall, part: part, next: p.slots[slot]
+    print: print,
+    em: size.em,
+    tall: size.tall,
+    part: part,
+    next: p.slots[slot],
+    word: word.int32,
   )
   p.slots[slot] = p.entries.len.int32
