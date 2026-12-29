@@ -152,6 +152,9 @@ func drawSeeds*(): seq[string] =
       "0 0 5 5 re f\n\xFF\n/OC /L1 BDC EMC EMC 0 0 m 1 1 l S\n\xFF\n/OC /L1 BDC 0 0 5 5 re B",
     "BT /T0 9 Tf 5 50 Td 1 Tc 2 Tw 90 Tz 3 Ts 12 TL (AB C) Tj 2 Tr [(D) -20 <414G>] TJ\n" &
       "T* 1 2 (A) \" (B) ' q /T1 5 Tf 1 0 0 1 9 9 Tm <0001000200> Tj Q 1 1 TD (A) Tj ET",
+    "/Span <</ActualText (fi)/B <</C [(x)]>>>> BDC BT /T0 9 Tf 5 50 Td (AB) Tj /F0 Do EMC\n" &
+      "/Span <</#41ctualText <FEFFD800>>> BDC (A) Tj /Span /L0 BDC (B) Tj ET EMC\n\xFF\n" &
+      "/Span <</ActualText 5/ActualText()>> BDC BT /T1 5 Tf <0001> Tj ET",
     "BT /T2 9 Tf 50 90 Td <00010002> Tj /T3 9 Tf 7 Tr (A) Tj /T4 9 Tf (A) Tj ET\n" &
       "/T5 1 Tf (x) Tj /F0 Do\n\xFF\n(A) Tj BT /T0 3 Tf (B) Tj",
     # The second form is a group, and its content draws the third.
@@ -200,6 +203,9 @@ proc checkRun(list: DrawList, item: DrawItem, bounds: Box) =
   let run = list.runs[item.data]
   doAssert run.count > 0 and list.fonts[run.font].name.len >= 0
   doAssert run.stroke in -1 ..< list.paints.len and run.strokeAlpha in 0'f32 .. 1'f32
+  if run.actual != -1:
+    let actual = list.actuals[run.actual]
+    doAssert substr(list.actualText(run.actual)).len == actual.len
   doAssert run.stroke == -1 or list.styles[item.style].width >= 0
   for term in run.m:
     doAssert abs(term) <= maximumPositiveValue(float32)
