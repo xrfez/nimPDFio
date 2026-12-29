@@ -221,12 +221,47 @@ block wrongData:
   twoComponents[frame + 3] = '\x0E' # the length of a frame header of two
   twoComponents[frame + 9] = '\x02'
   twoComponents.insert("\x02\x11\x00", frame + 13)
-  for bytes in ["", "not a picture", jpeg[0 ..< 30], noRows, twoComponents]:
+  for bytes in ["", "not a picture", jpeg[0 ..< 30]]:
     let message = refusal:
       discard doc.addJpeg(bytes)
     doAssert message.startsWith("PDF image from JPEG bytes: JPEG: "), message
-    if bytes == twoComponents:
-      doAssert message.endsWith("only 1, 3 or 4 components are supported"), message
+  # A sound file of a kind that is not supported. Seen to fail as a PdfValueError.
+  var kinds = @[
+    (
+      twoComponents, "JPEG with other than 1, 3 or 4 components",
+      "only 1, 3 or 4 components are supported",
+    )
+  ]
+  for (at, value, feature, said) in [
+    (1, '\xC9', "JPEG with arithmetic coding", "arithmetic coding is not supported"),
+    (1, '\xC3', "lossless JPEG", "lossless JPEG is not supported"),
+    (1, '\xC5', "hierarchical JPEG", "hierarchical JPEG is not supported"),
+    (
+      4, '\x0C', "JPEG with samples of other than 8 bits",
+      "only 8-bit samples are supported",
+    ),
+    (
+      9, '\x05', "JPEG with other than 1, 3 or 4 components",
+      "only 1, 3 or 4 components are supported",
+    ),
+  ]:
+    var altered = jpeg
+    altered[frame + at] = value
+    kinds.add (altered, feature, said)
+  var noHeight = jpeg
+  noHeight[frame + 5] = '\0'
+  noHeight[frame + 6] = '\0'
+  kinds.add (
+    noHeight, "JPEG with its height in a DNL marker",
+    "a frame height defined by a DNL marker is not supported",
+  )
+  for (bytes, feature, said) in kinds:
+    try:
+      discard doc.addJpeg(bytes)
+      doAssert false, "accepted: " & said
+    except PdfUnsupportedError as error:
+      doAssert error.feature == feature, error.feature
+      doAssert error.msg == "PDF image from JPEG bytes: JPEG: " & said, error.msg
   for (width, height, channels, pixels, alpha, expected) in [
     (0, 2, 1, 0, 0, "PDF image has no pixels: 0 x 2"),
     (2, 0, 1, 0, 0, "PDF image has no pixels: 2 x 0"),

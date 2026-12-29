@@ -237,10 +237,36 @@ func headerVersion*(data: string): string =
   if mark >= 0:
     discard data.parseWhile(result, Digits + {'.'}, mark + HeaderMark.len)
 
+func isHtml(data: string): bool =
+  var at = if data.startsWith("\xEF\xBB\xBF"): 3 else: 0
+  at += data.skipWhitespace(at)
+  let opening = data.substr(at, at + 13).toLowerAscii
+  result = opening.startsWith("<!doctype html") or opening.startsWith("<html")
+
+func isFileName(data: string): bool =
+  ## Short, one line, and ending as the name of a PDF file does.
+  data.len <= HeaderWindow and data.find({'\r', '\n'}) < 0 and
+    data.toLowerAscii.endsWith(".pdf")
+
+func noHeaderMessage(data: string): string =
+  ## Says what the data is instead, where its first bytes or its shape tell.
+  if data.len == 0:
+    "no PDF header: the input is empty"
+  elif data.startsWith("\x89PNG\r\n\x1A\n"):
+    "no PDF header: this is a PNG image"
+  elif data.startsWith("PK\x03\x04"):
+    "no PDF header: this is a ZIP archive"
+  elif data.isHtml:
+    "no PDF header: this is an HTML page"
+  elif data.isFileName:
+    "no PDF header: openPdf takes a file's bytes, as from readFile(path), not its name"
+  else:
+    "no PDF header in the first " & $HeaderWindow & " bytes"
+
 proc findHeader(data: string): int =
   result = headerPosition(data)
   if result < 0:
-    raise syntaxError(0, "no PDF header in the first " & $HeaderWindow & " bytes")
+    raise syntaxError(0, noHeaderMessage(data))
 
 proc readStart(table: var XrefTable, data: string, limits: PdfLimits): int64 =
   ## Reads the offset of the newest table from the last `startxref`.

@@ -141,7 +141,31 @@ proc syntaxError*(offset: int, message: string): ref PdfSyntaxError =
   result = newException(PdfSyntaxError, message & " at byte " & $offset)
   result.offset = offset
 
+func isField(limit: string): bool =
+  result = false
+  for name, _ in PdfLimits().fieldPairs:
+    if name == limit:
+      return true
+
+func remedy(limit: string): string =
+  ## Says whether the caller can raise the limit, and where.
+  case limit
+  of "maxDepth":
+    "PdfLimits.maxDepth can be raised; arrays and dictionaries stop at " & $MaxPdfDepth
+  of "maxPoolLen":
+    "PdfLimits.maxPoolLen, or the parameter of initDrawBuilder, can be raised"
+  of "maxClipDepth":
+    "a parameter of initDrawBuilder, which can be raised"
+  of "maxPixels", "maxEntries":
+    "a parameter of the call, which can be raised"
+  elif limit.isField:
+    "PdfLimits." & limit & " can be raised"
+  else:
+    "fixed by the library"
+
 proc limitError*(limit: string): ref PdfLimitError =
-  ## Creates an error naming the exceeded limit.
-  result = newException(PdfLimitError, "PDF limit exceeded: " & limit)
+  ## Creates an error naming the exceeded limit, and saying whether it can be raised.
+  result = newException(
+    PdfLimitError, "PDF limit exceeded: " & limit & " (" & remedy(limit) & ")"
+  )
   result.limit = limit

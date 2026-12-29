@@ -250,8 +250,15 @@ block noFont:
 block refusedFiles:
   let tables = tablesOf(4, abc)
   let cff = tables[0 .. 3] & (tag: "CFF ", bytes: "\1\0\4\1") & tables[^1]
-  unsupported("CFF outlines"):
+  # Seen to fail with the feature "subset of a font with CFF outlines".
+  try:
     discard newFontFace(fontFile(cff, version = "OTTO"))
+    doAssert false, "took CFF outlines"
+  except PdfUnsupportedError as error:
+    doAssert error.feature == "an OpenType font with CFF outlines", error.feature
+    doAssert error.msg ==
+      "unsupported font feature: an OpenType font with CFF " &
+      "outlines; embed a TrueType file (.ttf)", error.msg
   unsupported("wOFF"):
     discard newFontFace("wOFF" & fontFile(tables)[4 .. ^1])
   # A symbol font, and one that has no character table at all.

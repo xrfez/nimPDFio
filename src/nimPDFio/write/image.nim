@@ -2,7 +2,7 @@
 ## writes the objects with `addJpeg`, `addPng` and `addImage`.
 
 import std/[atomics, options]
-import ../objects
+import ../[limits, objects]
 import ../images/[dct, png]
 
 type ImageHandle* = object
@@ -45,12 +45,18 @@ proc imageDict*(width, height, components: int): PdfDict =
 proc readJpegInfo(bytes: string): DctInfo =
   try:
     result = jpegInfo(bytes.toOpenArrayByte(0, bytes.high))
+  except PdfUnsupportedError as e:
+    let error =
+      newException(PdfUnsupportedError, "PDF image from JPEG bytes: " & e.msg, e)
+    error.feature = e.feature
+    raise error
   except PdfError as e:
     raise newException(PdfValueError, "PDF image from JPEG bytes: " & e.msg, e)
 
 proc jpegImage*(bytes: sink string): PdfObject =
   ## Wraps the bytes of a JPEG file, unchanged, as an image. Raises `PdfValueError`
-  ## when they have no frame header or are of an unsupported kind of JPEG.
+  ## when they have no sound frame header, and `PdfUnsupportedError` for a kind of JPEG
+  ## that is not supported.
   let info = readJpegInfo(bytes)
   var dict = imageDict(info.width, info.height, info.components)
   if info.components == 4 and info.adobeTransform.isSome:

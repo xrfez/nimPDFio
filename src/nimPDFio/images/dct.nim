@@ -22,6 +22,25 @@ type DctInfo* = object ## What the headers of a JPEG stream say.
     ## the /ColorTransform a writer gives a stream of three or four components: 1
     ## for YCbCr and YCCK, 0 for RGB and CMYK. 0 for grey, which needs no entry.
 
+func unsupportedFeature(status: JpegStatus): string =
+  ## Names the kind of a sound JPEG that the status refuses, empty for any other status.
+  case status
+  of jsArithmetic: "JPEG with arithmetic coding"
+  of jsLossless: "lossless JPEG"
+  of jsHierarchical: "hierarchical JPEG"
+  of jsPrecision: "JPEG with samples of other than 8 bits"
+  of jsDnl: "JPEG with its height in a DNL marker"
+  of jsComponents: "JPEG with other than 1, 3 or 4 components"
+  else: ""
+
+func refusal(status: JpegStatus, reason: string): ref PdfError =
+  ## A `PdfUnsupportedError` for a kind that is not supported, a `PdfError` for a fault.
+  let feature = unsupportedFeature(status)
+  if feature.len == 0:
+    newException(PdfError, "JPEG: " & reason)
+  else:
+    (ref PdfUnsupportedError)(msg: "JPEG: " & reason, feature: feature)
+
 proc scanHeaders(src: openArray[byte]): JpegInfo =
   ## Facts a decode uses, read through the first scan header. A cut or damaged
   ## stream after an accepted frame still returns them: the peek is sound there,
@@ -29,9 +48,9 @@ proc scanHeaders(src: openArray[byte]): JpegInfo =
   let res = peekJpeg(src, JpegOptions(output: joStored, maxSamples: high(int)))
   # The decoder reads two components as stored, but nothing says which colours they are.
   if res.info.components == 2 or res.status == jsComponents:
-    raise newException(PdfError, "JPEG: only 1, 3 or 4 components are supported")
+    raise refusal(jsComponents, "only 1, 3 or 4 components are supported")
   if res.mcusTotal == 0:
-    raise newException(PdfError, "JPEG: " & describe(res.status))
+    raise refusal(res.status, describe(res.status))
   result = res.info
 
 func colourModel(info: JpegInfo, colorTransform: Option[int]): JpegColour =
@@ -64,8 +83,9 @@ proc jpegInfo*(src: openArray[byte]): DctInfo =
   ##
   ## Raises `PdfError` when no frame was accepted: the bytes are not a JPEG stream,
   ## a marker or table before the frame is not valid, the data ends too soon, the
-  ## frame header is not valid, the frame is a kind that is not supported, such as one
-  ## of two components, or it is larger than the decoder allows.
+  ## frame header is not valid or it is larger than the decoder allows. For a kind that
+  ## is not supported, such as one of two components or with arithmetic coding, the error
+  ## is a `PdfUnsupportedError`.
   let info = scanHeaders(src)
   DctInfo(
     width: info.width,
@@ -160,8 +180,9 @@ proc jpegDecode*(
   ##
   ## Raises `PdfLimitError` when the picture has more than `maxPixels` pixels (before
   ## its memory is taken). Raises `PdfError` when no scan was started, so nothing can
-  ## be decoded, when the picture has two components, and when the header declares more
-  ## than 512 pixels for each byte of `src`, also before memory is taken.
+  ## be decoded, and when the header declares more than 512 pixels for each byte of
+  ## `src`, also before memory is taken. Raises `PdfUnsupportedError` for a kind that is
+  ## not supported, such as a picture of two components.
   let head = scanHeaders(src)
   checkSize(head, maxPixels)
   checkData(head, src.len)
