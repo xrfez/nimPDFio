@@ -4,7 +4,6 @@ import std/[algorithm, options, sets, tables]
 from std/strutils import Digits
 import checksums/md5
 import ../[filewriter, limits, objects, reader, serialize]
-import ../doc/catalog
 from ../xref import hasType, headerVersion, refuse
 import ./edit
 
@@ -14,10 +13,6 @@ const
     ## Trailer entries written by the new file, or dropped. A protected file is refused.
 
 type
-  Stored = object ## An object of the file.
-    value: PdfObject ## A stream is here without its data.
-    data: Slice[int] ## Where the data of a stream lies in the bytes of the file.
-
   NewNumbers = Table[PdfRef, int32]
     ## The new number of each object that is referred to. Not positive for one that is null.
 
@@ -43,60 +38,6 @@ type
     held: string ## Written, but too large to go into the chunk before it.
     isFinished: bool
 
-proc readUnchanged(e: var PdfEdit, at: PdfRef): Stored =
-  ## Reads an object of the file and copies no stream data. One that cannot be read is
-  ## null and noted.
-  try:
-    result = Stored(data: e.reader.streamPlace(at))
-    if result.data.len > 0:
-      # A stream is no reference, so `lookUp` follows nothing here.
-      result.value = e.reader.lookUp(toPdf(at)).value
-    else:
-      result.value = e.reader.load(at)
-  except PdfSyntaxError, PdfLimitError, PdfUnsupportedError:
-    result = Stored(data: 0 .. -1)
-    e.reader.addNote(nkObjectUnreadable, at.num)
-
-proc follow(e: var PdfEdit, value: PdfObject): PdfFound =
-  ## Follows `value` through changed objects and those of the file, up to
-  ## `maxReferenceHops` references. What cannot be read counts as null.
-  result = PdfFound(value: value)
-  var hops = 0
-  while result.value.kind == pkRef and hops < e.reader.limits.maxReferenceHops:
-    inc hops
-    result.id = result.value.refVal
-    if result.id in e.changes:
-      result.value = e.changes[result.id]
-    else:
-      result.value = e.readUnchanged(result.id).value
-
-proc isCatalog(e: var PdfEdit, value: PdfObject): bool =
-  ## Checks what `/Root` leads to as `catalog` of the reader does: a dictionary with
-  ## `/Type /Catalog`, or one whose `/Pages` lead to a dictionary.
-  result = false
-  if value.kind == pkDict:
-    let kind = e.follow(value.dictVal.getOrDefault("Type")).value
-    result =
-      (kind.kind == pkName and string(kind.nameVal) == "Catalog") or
-      e.follow(value.dictVal.getOrDefault("Pages")).value.kind == pkDict
-
-proc findRoot(e: var PdfEdit): PdfFound =
-  ## Finds the catalog: a changed one that `/Root` leads to, or else the one that the
-  ## reader finds, which raises when the file has none. Raises `PdfValueError` when the
-  ## changes leave no catalog there, as the saved file would not open.
-  result = e.follow(e.reader.trailer.getOrDefault("Root"))
-  if result.value.kind != pkDict or result.id notin e.changes:
-    let known = e.reader.catalog
-    result = PdfFound(id: known.id, value: toPdf(known.dict))
-    if known.id.num != 0:
-      result = e.follow(toPdf(known.id))
-  if not e.isCatalog(result.value):
-    raise newException(
-      PdfValueError,
-      "PDF object " & $result.id.num & " " & $result.id.gen &
-        ", which /Root leads to, is no document catalog after the changes",
-    )
-
 func isSignature(dict: PdfDict): bool =
   ## A signature dictionary, or a field whose `/V` is filled. An unsigned field is not.
   let field = dict.getOrDefault("FT")
@@ -106,7 +47,7 @@ func isSignature(dict: PdfDict): bool =
   dict.getOrDefault("ByteRange").kind != pkNull or dict.hasType("Sig") or
     dict.hasType("DocTimeStamp") or filled
 
-proc meet(walk: var Walk, value: PdfObject) =
+proc meet(walk: var Walk, e: PdfEdit, value: PdfObject) =
   ## Adds the objects that `value` refers to, each once, to those that wait. Only the
   ## nesting within one object recurses.
   case value.kind
@@ -115,30 +56,34 @@ proc meet(walk: var Walk, value: PdfObject) =
       walk.waiting.add value.refVal
   of pkArray:
     for item in value.arrayVal:
-      walk.meet(item)
+      walk.meet(e, item)
   of pkDict:
     if value.dictVal.isSignature:
       walk.losses.incl lossSignature
+    if e.tellsOfRemoved(value.dictVal):
+      walk.losses.incl lossRemovedStays
     for _, item in value.dictVal:
-      walk.meet(item)
+      walk.meet(e, item)
   of pkStream:
     for key, item in value.streamDict:
       if key != "Length": # The writer states the length itself.
-        walk.meet(item)
+        walk.meet(e, item)
   of pkNull, pkBool, pkInt, pkReal, pkName, pkString:
     discard
 
-proc take(walk: var Walk, at: PdfRef, value: PdfObject) =
+proc take(walk: var Walk, e: PdfEdit, at: PdfRef, value: PdfObject) =
   ## Adds `at` to the objects that are written, unless it is null or only leads to another.
   case value.kind
   of pkNull:
     discard
   of pkRef:
     walk.links[at] = value.refVal
-    walk.meet(value)
+    walk.meet(e, value)
   else:
+    if e.isLeftBehind(at):
+      walk.losses.incl lossRemovedStays
     walk.objects.add at
-    walk.meet(value)
+    walk.meet(e, value)
 
 proc settleLinks(walk: var Walk, e: var PdfEdit) =
   ## Gives an object that is itself a reference the number of the object it leads to in the
@@ -149,12 +94,12 @@ proc settleLinks(walk: var Walk, e: var PdfEdit) =
   var path: seq[PdfRef] = @[]
   for start in walk.waiting:
     var at = start
-    while at in walk.links and walk.numbers[at] == 0:
+    while at in walk.links and walk.numbers.getOrDefault(at) == 0:
       walk.numbers[at] = OnPath
       path.add at
-      at = walk.links[at]
+      at = walk.links.getOrDefault(at)
     if path.len > 0:
-      let number = walk.numbers[at]
+      let number = walk.numbers.getOrDefault(at)
       if number == OnPath:
         walk.losses.incl lossUnreadable
         e.reader.addNote(nkObjectUnreadable, at.num)
@@ -191,12 +136,12 @@ proc walkOnce(e: var PdfEdit): Walk =
   ## by their object stream.
   result = Walk(root: e.findRoot, rest: repeated(e.reader.trailer))
   if result.root.id.num != 0:
-    result.meet(toPdf(result.root.id))
+    result.meet(e, toPdf(result.root.id))
   else:
-    result.meet(result.root.value)
-  result.meet(e.reader.trailer.getOrDefault("Info"))
+    result.meet(e, result.root.value)
+  result.meet(e, e.reader.trailer.getOrDefault("Info"))
   for _, value in result.rest:
-    result.meet(value)
+    result.meet(e, value)
   var next = 0
   while next < result.waiting.len:
     let levelEnd = result.waiting.len
@@ -205,10 +150,10 @@ proc walkOnce(e: var PdfEdit): Walk =
       let at = result.waiting[next]
       inc next
       if at in e.changes:
-        result.take(at, e.changes[at])
+        result.take(e, at, e.change(at))
       else:
         let value = e.readUnchanged(at).value
-        result.take(at, value)
+        result.take(e, at, value)
         if value.kind == pkNull:
           result.nulls.incl at.num
   e.sortByStream(result.objects)
@@ -221,7 +166,7 @@ proc walkOnce(e: var PdfEdit): Walk =
     if note.what == nkObjectUnreadable and note.num in result.nulls:
       result.losses.incl lossUnreadable
 
-func renumbered(value: PdfObject, numbers: NewNumbers): PdfObject
+func renumbered(value: PdfObject, numbers: NewNumbers): PdfObject {.gcsafe, raises: [].}
 
 func renumbered(dict: PdfDict, numbers: NewNumbers): PdfDict =
   var entries = newSeqOfCap[tuple[key: string, value: PdfObject]](dict.len)
@@ -256,12 +201,12 @@ proc checkChanged(e: PdfEdit, walk: Walk) =
   for at in walk.objects:
     if at in e.changes:
       var text = ""
-      if e.changes[at].kind == pkStream:
-        text.addPdf(renumbered(e.changes[at].streamDict, walk.numbers), "")
+      if e.change(at).kind == pkStream:
+        text.addPdf(renumbered(e.change(at).streamDict, walk.numbers), "")
       else:
-        text.addPdf(renumbered(e.changes[at], walk.numbers))
+        text.addPdf(renumbered(e.change(at), walk.numbers))
 
-proc oldIdentity(e: var PdfEdit): PdfFileId
+proc oldIdentity(e: var PdfEdit): PdfFileId {.gcsafe, raises: [PdfError].}
 
 proc planWhole(e: var PdfEdit): tuple[walk: Walk, oldId: PdfFileId] =
   ## Finds what is written, what that loses, and the old `/ID`. A repair on the way, from
@@ -293,7 +238,7 @@ func isVersion2(text: string): bool =
 
 proc newVersion(e: var PdfEdit, catalog: PdfDict): NewFileVersion =
   ## The higher of 1.7 and what the old header and the catalog state.
-  let stated = e.follow(catalog.getOrDefault("Version")).value
+  let stated = e.lookUp(catalog.getOrDefault("Version")).value
   if isVersion2(headerVersion(e.reader.bytes)) or
       (stated.kind == pkName and isVersion2(string(stated.nameVal))):
     result = pdf20
@@ -302,11 +247,11 @@ proc newVersion(e: var PdfEdit, catalog: PdfDict): NewFileVersion =
 
 proc oldIdentity(e: var PdfEdit): PdfFileId =
   ## Returns the two halves of `/ID`, each empty when the file has no such string.
-  let id = e.follow(e.reader.trailer.getOrDefault("ID")).value
+  let id = e.lookUp(e.reader.trailer.getOrDefault("ID")).value
   var halves: array[2, string] = ["", ""]
   if id.kind == pkArray:
     for i in 0 ..< min(id.arrayVal.len, halves.len):
-      let half = e.follow(id.arrayVal[i]).value
+      let half = e.lookUp(id.arrayVal[i]).value
       if half.kind == pkString:
         halves[i] = half.strVal
   result = PdfFileId(original: halves[0], current: halves[1])
@@ -334,7 +279,7 @@ proc startWhole(e: var PdfEdit, accept: set[SaveLoss]): WholeSave =
 proc namedCatalog(e: var PdfEdit, value: PdfObject): PdfObject =
   ## A catalog written anew. `/Type` becomes `/Catalog` when it is missing or wrong, also
   ## through a reference, which is where the reader had to guess. No other entry changes.
-  let kind = e.follow(value.dictVal.getOrDefault("Type")).value
+  let kind = e.lookUp(value.dictVal.getOrDefault("Type")).value
   if kind.kind == pkName and string(kind.nameVal) == "Catalog":
     result = value
   else:
@@ -346,11 +291,11 @@ proc writeObject(save: var WholeSave, e: var PdfEdit, at: PdfRef) =
   ## Writes one object. They come in the order of their new numbers, so the writer gives
   ## each the number that the walk gave it.
   if at in e.changes:
-    if e.changes[at].kind == pkStream:
-      let dict = renumbered(e.changes[at].streamDict, save.walk.numbers)
-      discard save.writer.add(dict, e.changes[at].streamData)
+    if e.change(at).kind == pkStream:
+      let dict = renumbered(e.change(at).streamDict, save.walk.numbers)
+      discard save.writer.add(dict, e.change(at).streamData)
     else:
-      var value = e.changes[at]
+      var value = e.change(at)
       if at == save.walk.root.id:
         value = e.namedCatalog(value)
       discard save.writer.add(renumbered(value, save.walk.numbers))
@@ -456,7 +401,8 @@ iterator wholeFile*(e: var PdfEdit, accept: set[SaveLoss] = {}): string =
   ## `losses` followed by `wholeFile` looks for what the trailer reaches twice.
   ##
   ## All checks come before the first chunk. Raises `PdfLossError` when something would be
-  ## lost that is not in `accept`: `lossSignature` or `lossUnreadable`, as `losses` tells.
+  ## lost, or stay after `selectPages` removed it, that is not in `accept`, as `losses`
+  ## tells.
   ## An accepted signature is written as it was, but no longer fits the file. Raises
   ## `PdfValueError` for a changed object that cannot be written and for changes that leave
   ## `/Root` without a catalog, `PdfUnsupportedError` for a protected file, and what

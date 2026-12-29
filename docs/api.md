@@ -1410,6 +1410,203 @@ Writes the font files that pages use, each once with only the letters shown, the
 
 Raises: PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 
+## nimPDFio/edit/edit
+
+### `PdfEdit`
+
+```text
+PdfEdit = object
+```
+
+An opened file and its changes. Construct with `editPdf`. It owns the reader, and holds only the objects that were changed or made new: all others stay in the bytes of the file. The changes are in memory alone, and the bytes of the file are never touched. It can be moved or borrowed by a proc. It cannot be copied.
+
+### `SaveWay`
+
+```text
+SaveWay = enum
+  saveWhole                  ## As a new file, which holds nothing that is no longer reached.
+```
+
+How a changed file is saved.
+
+### `SaveLoss`
+
+```text
+SaveLoss = enum
+  lossSignature = "a digital signature in the file breaks",
+  lossUnreadable = "an object that cannot be read is replaced by null",
+  lossRemovedStays = "removed content can still be read from the saved file"
+```
+
+What saving would lose or leave behind. The text of each says it to a user.
+
+### `PdfLossError`
+
+```text
+PdfLossError = object of PdfError
+  losses*: set[SaveLoss]     ## What was not accepted.
+```
+
+Saving would lose what the caller did not accept. Nothing was written.
+
+### `editPdf`
+
+```text
+proc editPdf(reader: sink PdfReader): PdfEdit
+```
+
+Starts changing a file that is open already, and takes ownership of its reader.
+
+Raises nothing.
+
+### `editPdf`
+
+```text
+proc editPdf(data: sink string; limits = PdfLimits()): PdfEdit
+```
+
+Opens a file from its bytes to change it, and takes ownership of them. Raises like `openPdf`.
+
+Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError.
+
+### `reader`
+
+```text
+func reader(e: PdfEdit): lent PdfReader
+```
+
+Borrows the reader, which knows nothing of the changes.
+
+Raises nothing.
+
+### `reader`
+
+```text
+proc reader(e: var PdfEdit): var PdfReader
+```
+
+Borrows the reader to look objects of the file up, as it notes and keeps what it reads.
+
+Raises nothing.
+
+### `notes`
+
+```text
+func notes(e: PdfEdit): seq[PdfNote]
+```
+
+Lists the faults of the file that were worked around so far, as `notes` of the reader does. `load`, `resolve` and the first `add` can add to the list.
+
+Raises nothing.
+
+### `load`
+
+```text
+proc load(e: var PdfEdit; at: PdfRef): PdfObject
+```
+
+Returns a copy of the object that `at` refers to, as it was changed last. One that was not changed is read from the file, and gives and raises what `load` of the reader does.
+
+Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError.
+
+### `resolve`
+
+```text
+proc resolve(e: var PdfEdit; value: sink PdfObject): PdfObject
+```
+
+Follows `value` while it is a reference, through changed objects and those of the file, and returns the first object that is none. Any other value comes back as it is. Raises like `load`, and `PdfLimitError` after `maxReferenceHops` references, which also ends a circle of them.
+
+Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError.
+
+### `put`
+
+```text
+proc put(e: var PdfEdit; at: PdfRef; o: sink PdfObject)
+```
+
+Replaces an object of the file, or one that `add` made. The last one put counts. The object is not read, so a damaged one can be replaced too. Whether `o` can be written is not checked. Raises `PdfValueError`, and changes nothing, when `add` gave no such reference and the file has no object in use with this number and this generation. An object that the reader finds only once it has corrected the file's table counts from then on.
+
+Raises: PdfValueError.
+
+### `add`
+
+```text
+proc add(e: var PdfEdit; o: sink PdfObject): PdfRef
+```
+
+Adds a new object and returns its reference, of generation 0. For objects that refer to each other, add one as null first and `put` it once the other is there. The number is above every one that the tables of the file list, freed ones included, above `/Size`, and above every one that the file or a changed object refers to: a reference to an object that is missing must not lead to the new one. A `/Size` above 8,388,607 is wrong and counts for nothing. The first call reads every object of the file for that, but copies no stream data. An object that cannot be read is passed over, and `notes` says so. Raises `PdfLimitError` when the number would exceed `maxObjects`.
+
+Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError.
+
+## nimPDFio/edit/pages
+
+### `pageCount`
+
+```text
+proc pageCount(e: var PdfEdit): int
+```
+
+Returns the number of pages as they stand now, by the rules of `readPages`: whatever number the file claims, and a page that is listed twice counts twice. The first call walks the page tree, and so does the next one after a `put` that can have changed it. An entry of the tree that is no page, or cannot be read, is left out and noted. Raises `PdfSyntaxError` when the file has no catalog, `PdfValueError` when the changes leave none, and `PdfLimitError` beyond `maxPages` or `maxPageTreeDepth`.
+
+Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
+
+### `page`
+
+```text
+proc page(e: var PdfEdit; index: int): PdfRef
+```
+
+Returns the object that page `index` is, counted from 0 as the pages stand now, for `load` and `put`. Its number is 0 for a page that is written inside the page tree. Raises `PdfValueError` when there is no such page, and what `pageCount` raises.
+
+Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
+
+### `selectPages`
+
+```text
+proc selectPages(e: var PdfEdit; picks: openArray[int])
+```
+
+Keeps these pages in this order, counted from 0 as they stand now, and removes all others. A page named once stays the object it was. Named again, or listed twice in the file, it is copied: the copy refers to the same content streams, resources and annotations.
+
+The page tree becomes flat, below its old root. The resources, media box, crop box and rotation that a page inherits are put into the page, by the rules of `page` of the reader. A box that a page lacks everywhere stays missing. Entries of the tree that `pageCount` does not count are left out.
+
+The object of a removed page becomes null, so bookmarks, links and named places that lead to it stay, and lead nowhere. Page labels are counted by position in the file: they stay too, and may now name another page. When something else than a page still leads to what a removed page showed, such as the value of a form field, the structure tree or an article thread, saving names `lossRemovedStays`. It does not name fonts and images that a removed page used from resources that a kept page has too: they stay in the file.
+
+Raises `PdfValueError` for no pick or for a page that is not there, what `pageCount` raises, and `PdfLimitError` when a new object would exceed `maxObjects`. Raises `PdfUnsupportedError` when `/Pages` has to change in a catalog that is written in the trailer. The pages are unchanged after an error.
+
+Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
+
+## nimPDFio/edit/whole
+
+### `losses`
+
+```text
+proc losses(e: var PdfEdit; way: SaveWay): set[SaveLoss]
+```
+
+Tells what saving in this way would lose, which the caller then has to accept. Reads every object that is written, and adds to `notes` which ones cannot be read. Raises what saving raises before its first chunk, except `PdfLossError`.
+
+Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
+
+### `wholeFile`
+
+```text
+iterator wholeFile(e: var PdfEdit; accept: set[SaveLoss] = {}): string
+```
+
+Yields the changed file as a new one, in chunks to be written one behind the other. A chunk is given as soon as it holds 64 KB, and a larger stream comes in one piece. Do not change `e` before the last chunk is there. Afterwards it can be changed further and saved again.
+
+Everything that the trailer reaches is written once, as it was changed last, and numbered anew from 1: first what lay in no object stream, then what each object stream held. The entries of the trailer are repeated, but those that describe the old table or the old bytes: `/Size`, `/Prev`, `/XRefStm`, `/DocChecksum` and those of a stream table. Nothing else is written: the old tables and object streams, and new objects that nothing refers to are left out. A reference to an object that is null or absent becomes null, and one to an object that is itself a reference leads to where that one led. When `/Root` leads to no catalog, the one that `catalog` finds is taken, and one whose `/Type` is missing or wrong is written with `/Type /Catalog`. Data of streams is written as stored.
+
+The header states version 2.0 when the header or the catalog of the old file does, and 1.7 otherwise. The first half of `/ID` stays. The second is the MD5 digest of both old halves and of all bytes in front of the new table, so the same input gives the same file. Without an old first half, both are that digest.
+
+An unchanged stream stays in the bytes of the file until it is written. What saving needs beside them is room for the largest stream and the new numbers, the reader's cache of up to `maxCachedBytes`, and one unpacked object stream beyond it. An object stream that the cache does not hold is unpacked once to write it, and before that once for each step from the trailer at which one of its objects is first referred to. So a chain that alternates between two such streams unpacks one at every step, and so do streams whose `/Length` lies now in one and now in the other. `losses` followed by `wholeFile` looks for what the trailer reaches twice.
+
+All checks come before the first chunk. Raises `PdfLossError` when something would be lost, or stay after `selectPages` removed it, that is not in `accept`, as `losses` tells. An accepted signature is written as it was, but no longer fits the file. Raises `PdfValueError` for a changed object that cannot be written and for changes that leave `/Root` without a catalog, `PdfUnsupportedError` for a protected file, and what `catalog` raises for a file without a catalog.
+
+Raises: PdfError, PdfLimitError, PdfLossError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
+
 ## nimPDFio/fileend
 
 ### `TableKeys`

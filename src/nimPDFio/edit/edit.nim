@@ -1,7 +1,8 @@
 ## Holds an opened file together with its changed and new objects.
 
-import std/[algorithm, hashes, tables]
+import std/[algorithm, hashes, sets, tables]
 import ../[limits, objects, reader, xref]
+import ../doc/[catalog, pages]
 from ../parser import parseObject
 
 const MaxFileNumber = 8_388_607
@@ -22,6 +23,17 @@ type
       ## known once `isWalked`.
     isWalked: bool
     walked: int ## Objects that the walk of the first `add` has read, for the tests.
+    pages: PdfPages ## The pages as they stand, once `isListed`.
+    isListed: bool ## False again when a change can have changed the pages.
+    followed: HashSet[PdfRef]
+      ## At least the objects that `pages` was read from: all that `lookUp` came by since.
+    removed: HashSet[PdfRef] ## The pages that `removePage` made null.
+    leftBehind: HashSet[PdfRef]
+      ## What those pages alone showed. The rest of the file may still refer to it.
+
+  Stored* = object ## An object of the file.
+    value*: PdfObject ## A stream is here without its data.
+    data*: Slice[int] ## Where the data of a stream lies in the bytes of the file.
 
   SaveWay* = enum ## How a changed file is saved.
     saveWhole ## As a new file, which holds nothing that is no longer reached.
@@ -47,15 +59,20 @@ proc editPdf*(data: sink string, limits = PdfLimits()): PdfEdit =
 
 func reader*(e: PdfEdit): lent PdfReader =
   ## Borrows the reader, which knows nothing of the changes.
-  e.reader
+  result = e.reader
 
 proc reader*(e: var PdfEdit): var PdfReader =
   ## Borrows the reader to look objects of the file up, as it notes and keeps what it reads.
-  e.reader
+  result = e.reader
 
 func changes*(e: PdfEdit): lent Table[PdfRef, PdfObject] =
   ## Borrows the changed and the new objects, so that a large one is not copied.
   e.changed
+
+func change*(e: PdfEdit, at: PdfRef): lent PdfObject =
+  ## Borrows an object that `changes` has, which the caller has asked before.
+  {.cast(raises: []).}:
+    result = e.changed[at]
 
 func notes*(e: PdfEdit): seq[PdfNote] =
   ## Lists the faults of the file that were worked around so far, as `notes` of the
@@ -82,6 +99,92 @@ proc resolve*(e: var PdfEdit, value: sink PdfObject): PdfObject =
       raise limitError("maxReferenceHops")
     inc hops
     result = e.load(result.refVal)
+
+proc readUnchanged*(e: var PdfEdit, at: PdfRef): Stored =
+  ## Reads an object of the file and copies no stream data. One that cannot be read is
+  ## null and noted.
+  try:
+    result = Stored(data: e.reader.streamPlace(at))
+    if result.data.len > 0:
+      # A stream is no reference, so `lookUp` follows nothing here.
+      result.value = e.reader.lookUp(toPdf(at)).value
+    else:
+      result.value = e.reader.load(at)
+  except PdfSyntaxError, PdfLimitError, PdfUnsupportedError:
+    result = Stored(data: 0 .. -1)
+    e.reader.addNote(nkObjectUnreadable, at.num)
+
+proc lookUp*(e: var PdfEdit, value: PdfObject): PdfFound =
+  ## Follows `value` through changed objects and those of the file, up to
+  ## `maxReferenceHops` references. What cannot be read counts as null.
+  result = PdfFound(value: value)
+  var hops = 0
+  while result.value.kind == pkRef and hops < e.reader.limits.maxReferenceHops:
+    inc hops
+    result.id = result.value.refVal
+    e.followed.incl result.id
+    if result.id in e.changed:
+      result.value = e.changed.getOrDefault(result.id)
+    else:
+      result.value = e.readUnchanged(result.id).value
+
+proc isCatalog(e: var PdfEdit, value: PdfObject): bool =
+  ## Checks what `/Root` leads to as `catalog` of the reader does: a dictionary with
+  ## `/Type /Catalog`, or one whose `/Pages` lead to a dictionary.
+  result = false
+  if value.kind == pkDict:
+    let kind = e.lookUp(value.dictVal.getOrDefault("Type")).value
+    result =
+      (kind.kind == pkName and string(kind.nameVal) == "Catalog") or
+      e.lookUp(value.dictVal.getOrDefault("Pages")).value.kind == pkDict
+
+proc findRoot*(e: var PdfEdit): PdfFound =
+  ## Finds the catalog: a changed one that `/Root` leads to, or else the one that the
+  ## reader finds, which raises when the file has none. Raises `PdfValueError` when the
+  ## changes leave no catalog there, as the saved file would not open.
+  result = e.lookUp(e.reader.trailer.getOrDefault("Root"))
+  if result.value.kind != pkDict or result.id notin e.changed:
+    let known = e.reader.catalog
+    result = PdfFound(id: known.id, value: toPdf(known.dict))
+    if known.id.num != 0:
+      result = e.lookUp(toPdf(known.id))
+  if not e.isCatalog(result.value):
+    raise newException(
+      PdfValueError,
+      "PDF object " & $result.id.num & " " & $result.id.gen &
+        ", which /Root leads to, is no document catalog after the changes",
+    )
+
+func limits*(e: PdfEdit): PdfLimits =
+  ## Returns the limits the file was opened with.
+  e.reader.limits
+
+proc addNote*(e: var PdfEdit, what: PdfNoteKind, num: int32) =
+  ## Adds a fault that was worked around to `notes`.
+  e.reader.addNote(what, num)
+
+proc walkPages(e: var PdfEdit) =
+  e.followed.clear()
+  let root = e.findRoot
+  e.pages = e.listPages(root.value.dictVal.getOrDefault("Pages"), root.id.num)
+
+proc pageList*(e: var PdfEdit): lent PdfPages =
+  ## Borrows the pages as they stand now, by the rules of `readPages`.
+  if not e.isListed:
+    let wasRebuilt = e.reader.fileEnd.rebuilt
+    e.walkPages
+    if e.reader.fileEnd.rebuilt != wasRebuilt:
+      # A wrong entry had the table corrected on the way, which can bring pages to life
+      # that were null before.
+      e.walkPages
+    e.isListed = true
+  result = e.pages
+
+func isStillPage(e: PdfEdit, at: PdfRef, o: PdfObject): bool =
+  ## Checks that `at` is in the list of pages and that `o` in its place leaves it there.
+  result = false
+  if e.pages.find(at) >= 0 and o.kind == pkDict:
+    result = o.dictVal.hasType("Page") and "Kids" notin o.dictVal
 
 func lastNumber(e: PdfEdit): int32 =
   ## The highest number that a new object can have.
@@ -199,6 +302,8 @@ proc put*(e: var PdfEdit, at: PdfRef, o: sink PdfObject) =
   if at notin e.changed and not e.isInFile(at):
     raise newException(PdfValueError, "no PDF object " & $at.num & " " & $at.gen)
   e.highest = max(e.highest, highestRef(o, e.lastNumber))
+  if at in e.followed and not e.isStillPage(at, o):
+    e.isListed = false
   e.changed[at] = o
 
 proc add*(e: var PdfEdit, o: sink PdfObject): PdfRef =
@@ -221,3 +326,30 @@ proc add*(e: var PdfEdit, o: sink PdfObject): PdfRef =
   e.highest = used + 1
   result = PdfRef(num: e.highest)
   e.changed[result] = o
+
+proc removePage*(e: var PdfEdit, at: PdfRef, parts: openArray[PdfRef]) =
+  ## Makes a page null, so that whatever refers to it leads nowhere. `parts` are the
+  ## objects that it showed.
+  e.put(at, toPdf())
+  e.removed.incl at
+  for part in parts:
+    e.leftBehind.incl part
+
+proc keepPart*(e: var PdfEdit, part: PdfRef) =
+  ## Takes back what `removePage` said of an object that a page of the file shows too.
+  e.leftBehind.excl part
+
+func isLeftBehind*(e: PdfEdit, at: PdfRef): bool =
+  ## Checks for an object that only removed pages showed.
+  at in e.leftBehind
+
+func tellsOfRemoved*(e: PdfEdit, dict: PdfDict): bool =
+  ## Checks for a piece of the structure tree or of an article thread that says it is
+  ## about a removed page.
+  result = false
+  if e.removed.len > 0:
+    for key in ["Pg", "P"]:
+      let page = dict.getOrDefault(key)
+      if page.kind == pkRef and page.refVal in e.removed:
+        # An annotation has a /P too, but which page shows it is said by /Annots alone.
+        result = result or key == "Pg" or "Subtype" notin dict

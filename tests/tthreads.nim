@@ -52,7 +52,7 @@ import nimPDFio
 import nimPDFio/[geometry, lexer, parser, textstring]
 import nimPDFio/crypto/[chain, cms, x509]
 import nimPDFio/draw/[build, interpret, list, resources, spaces, words]
-import nimPDFio/edit/[edit, update]
+import nimPDFio/edit/update
 import nimPDFio/images/[ccitt, dct, jbig2, png, raw]
 import nimPDFio/paint/[color, functions, images]
 import nimPDFio/picture/picture
@@ -321,6 +321,12 @@ proc changesFile(data: string, at: PdfRef): string {.anyThread.} =
   edit.put(at, toPdf(1))
   discard edit.add(toPdf(2))
   discard edit.notes
+  discard edit.reader.catalog
+  edit.selectPages([edit.pageCount - 1, 0])
+  discard edit.page(0)
+  discard edit.losses(saveWhole)
+  for part in edit.wholeFile({lossRemovedStays}):
+    discard part
   var update = initPdfUpdate(openPdf(data))
   update.put(update.reserve(), toPdf(1))
   update.delete(update.add(toPdf(2)))
@@ -351,6 +357,13 @@ proc raisesPdfError(o: PdfObject) {.raises: [PdfError], used.} =
   discard doc.take()
   var r = openPdf(bytes)
   discard r.drawList(r.page(r.readPages, 0), r.layers, standIns(initStandIn(bytes)))
+
+proc raisesPdfError(e: var PdfEdit) {.raises: [PdfError], used.} =
+  e.selectPages([e.pageCount - 1])
+  e.put(e.page(0), e.load(e.page(0)))
+  discard e.losses(saveWhole)
+  for part in e.wholeFile:
+    discard part
 
 proc raisesPdfError(r: var PdfReader) {.raises: [PdfError], used.} =
   discard r.documentInfo
