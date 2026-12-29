@@ -314,7 +314,8 @@ block sharedDictionaries:
   let before = images.count.bytes
   images.load(r, pages[1], pages[1].shown([]), view)
   doAssert 0 in images and images[0].faults == {}
-  doAssert images.count.bytes - before == Side * Side div 8,
+  # The bytes of its rows, and one for every 8 pixels decoded.
+  doAssert images.count.bytes - before == 2 * Side * Side div 8,
     "not decoded for the next page"
   # They only take what the images leave of the limit.
   for (limit, held) in [(Side * Side + size, size), (Side * Side + size - 1, 0)]:

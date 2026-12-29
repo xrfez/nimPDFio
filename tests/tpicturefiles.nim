@@ -25,6 +25,7 @@ const
   Height = 40
   Upright = Layout(corner: 1)
   Line = [(0, 1, 2), (1, 7, 2), (2, 17, 2), (3, 27, 2), (4, 29, 16), (0, 3, 30)]
+  Sizes = [(5, 7), (9, 7), (8, 7), (1, 12), (30, 12), (17, 40)] ## Of the letters.
   Scan =
     "/ColorSpace/DeviceGray/BitsPerComponent 1/Filter/JBIG2Decode" &
     "/DecodeParms<</JBIG2Globals 4 0 R>>"
@@ -69,7 +70,7 @@ func plain(fill: char): string =
 proc book(seed: int): string =
   ## Two pages, objects 2 and 3, that write a line with the letters of object 4.
   let
-    shapes = letters(seed, [(5, 7), (9, 7), (8, 7), (1, 12), (30, 12), (17, 40)])
+    shapes = letters(seed, Sizes)
     text = segment(
       6,
       2,
@@ -151,7 +152,12 @@ block onePage:
     before = images.count.bytes
   doAssert letters > 0
   let shown = images.shownBy(r, pageThree)
-  doAssert images.count.bytes - before == (Width + 7) div 8 * Height,
+  # What a page counts: its rows, and a byte for every 8 pixels of it and of the letters put
+  # on it.
+  var pixels = Width * Height
+  for (number, _, _) in Line:
+    pixels += Sizes[number][0] * Sizes[number][1]
+  doAssert images.count.bytes - before == (Width + 7) div 8 * Height + (pixels + 7) div 8,
     "the letters were decoded again"
   doAssert images.count.globalsBytes == letters, "the letters are not held"
   doAssert shown == alone.shownBy(r, pageThree), "another picture"

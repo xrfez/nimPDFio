@@ -173,6 +173,14 @@ func topOnPage(region: Region): int64 =
   let top = max(region.y, 0)
   result = if region.y + region.height > top: top else: NoRow
 
+func misses(page: Page, region: Region): bool =
+  ## No pixel of the region is on the page, whatever its data holds. Not told of a page whose
+  ## height is not known yet.
+  let isBeside =
+    min(region.x + region.width, page.width) <= max(region.x, 0) or
+    min(region.y + region.height, page.height) <= max(region.y, 0)
+  result = page.height != Unknown and isBeside
+
 proc distrust(walk: var Walk, top: int64, status: DecodeStatus) =
   ## Notes a region that is not all right from row `top` of the page on.
   walk.regionStatus = max(walk.regionStatus, status)
@@ -231,10 +239,12 @@ proc takeGeneric(
   if segment.len == Unknown and stop <= src.len:
     dataEnd -= 4
     region.height = min(region.height, src.number(dataEnd, 4))
-  # Of an intermediate region nothing is drawn: all that could use one is refused.
-  if not segment.isIntermediate:
-    # A header that is not all there does not tell where the region is.
-    let top = if header.start > dataEnd: 0'i64 else: region.topOnPage
+  # A header that is not all there does not tell where the region is.
+  let isPlaced = header.start <= dataEnd
+  # Of an intermediate region nothing is drawn: all that could use one is refused. Of one off
+  # the page nothing is said either, sound or not: the page lacks no pixel by it.
+  if not (segment.isIntermediate or isPlaced and walk.page.misses(region)):
+    let top = if isPlaced: region.topOnPage else: 0'i64
     if header.start >= dataEnd:
       walk.leaveOut(top, dsCut)
     elif not (region.hasOperator and header.coding.isPossible):
@@ -261,14 +271,13 @@ proc takeText(
   let region = src.regionAt(segment.start)
   let header = src.textAt(segment.start)
   let dataEnd = min(stop, src.len)
-  # Of an intermediate region nothing is drawn: all that could use one is refused.
-  if not segment.isIntermediate:
-    # A header that is not all there does not tell where the region is.
-    let top = if header.start > dataEnd: 0'i64 else: region.topOnPage
+  # As for a generic region.
+  let isPlaced = header.start <= dataEnd
+  if not (segment.isIntermediate or isPlaced and walk.page.misses(region)):
+    let top = if isPlaced: region.topOnPage else: 0'i64
     let symbols =
       gather(walk.symbols, globals, src.referencesOf(segment), walk.allowance)
-    if header.start > dataEnd or
-        (header.start == dataEnd and header.coding.instances > 0):
+    if not isPlaced or (header.start == dataEnd and header.coding.instances > 0):
       walk.leaveOut(top, dsCut)
     elif not region.hasOperator:
       walk.leaveOut(top, dsDamaged)
@@ -482,7 +491,9 @@ func image(page: Page, height: int64, status: DecodeStatus): RawImage =
   for i in 0 ..< min(result.samples.len, page.pixels.bits.len):
     result.samples[i] = char(not page.pixels.bits[i])
 
-proc readGlobals*(src: openArray[byte], maxPixels: Natural): Jbig2Globals =
+proc readGlobals*(
+    src: openArray[byte], maxPixels: Natural, pixels: var int64
+): Jbig2Globals =
   ## Decodes the symbol dictionaries of a `/JBIG2Globals` stream, in arithmetic coding and
   ## without refinement. One that cannot be used is left out (`jfDictionaryLeftOut`). A region
   ## or a page is passed over (`jfSegmentSkipped`). When the data is cut or damaged, what
@@ -496,17 +507,27 @@ proc readGlobals*(src: openArray[byte], maxPixels: Natural): Jbig2Globals =
   ## `maxPixels div 32 + 65_536` symbols. Each symbol that one dictionary takes from another
   ## counts as one more, and so do a class of heights and a run of exports; the contexts of a
   ## dictionary count as up to 1,024.
+  ##
+  ## `pixels` becomes the number of pixels decoded, also when an error is raised.
   var walk = Walk()
-  walk.readSegments(src, maxPixels, SymbolStore(), inGlobals = true)
+  try:
+    walk.readSegments(src, maxPixels, SymbolStore(), inGlobals = true)
+  finally:
+    pixels = walk.allowance.worked
   result =
     Jbig2Globals(symbols: move walk.symbols, faults: walk.faults, status: walk.status)
+
+proc readGlobals*(src: openArray[byte], maxPixels: Natural): Jbig2Globals =
+  ## The same, for a caller that does not ask what it cost.
+  var pixels = 0'i64
+  result = src.readGlobals(maxPixels, pixels)
 
 func bytes*(globals: Jbig2Globals): int =
   ## About the memory that the dictionaries take.
   globals.symbols.bytes
 
 proc jbig2Decode*(
-    src: openArray[byte], maxPixels: Natural, globals = Jbig2Globals()
+    src: openArray[byte], maxPixels: Natural, globals: Jbig2Globals, pixels: var int64
 ): Jbig2Picture =
   ## Decodes the data of a JBIG2Decode stream: a page with its generic regions and its text
   ## regions in arithmetic coding, the latter without refinement.
@@ -514,7 +535,9 @@ proc jbig2Decode*(
   ## When the page information does not tell the height, the last end of a stripe does, or a
   ## region that comes after that and ends lower (`jfHeightFromRegions`). A region is cut
   ## where it leaves the page. It is drawn whatever its page number is, unless there is a
-  ## second page or the page had ended before.
+  ## second page or the page had ended before. One that has no pixel on a page whose height
+  ## the page information tells is not decoded, and no fault tells of it: whatever its data
+  ## holds, the page lacks nothing.
   ##
   ## The status is `dsCut` when the data ends inside a segment, or a region's decoder did not
   ## stop at the marker FF AC, and `dsDamaged` when the header of a segment or of a region makes
@@ -547,8 +570,15 @@ proc jbig2Decode*(
   ## for them; when the symbols that text regions put on them have more than 8 times as many; and
   ## for its symbols as `readGlobals` does, where each one that a region takes from a dictionary
   ## or puts down counts as one more. What the globals cost does not count again.
+  ##
+  ## `pixels` becomes the number of pixels worked through, also when an error is raised: those
+  ## of each region and symbol that was decoded, by the size its header claims, and those of
+  ## the symbols each time that a text region put one down. The globals' own are not in it.
   var walk = Walk(faults: globals.faults, symbols: initSymbolStore(globals.symbols))
-  walk.readSegments(src, maxPixels, globals.symbols, inGlobals = false)
+  try:
+    walk.readSegments(src, maxPixels, globals.symbols, inGlobals = false)
+  finally:
+    pixels = walk.allowance.worked
   if not walk.hasPage:
     refuse("there is no page information")
   let page = walk.page
@@ -563,3 +593,10 @@ proc jbig2Decode*(
   result = Jbig2Picture(image: page.image(height, walk.status), faults: walk.faults)
   result.certainRows = int(min(page.uncertainRow, result.image.decodedRows))
   result.image.status = max(walk.status, globals.status)
+
+proc jbig2Decode*(
+    src: openArray[byte], maxPixels: Natural, globals = Jbig2Globals()
+): Jbig2Picture =
+  ## The same, for a caller that does not ask what it cost.
+  var pixels = 0'i64
+  result = src.jbig2Decode(maxPixels, globals, pixels)

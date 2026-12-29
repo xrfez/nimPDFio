@@ -14,6 +14,11 @@
 ## for 120 bytes: `refusedBeforeDecoding` failed at the limit of pixels for each kind, in
 ## globals too, and `lastOfManyRefused` behind its 998 regions. With pixels decoded in the walk
 ## over the headers as well, all three blocks from `refusedBeforeDecoding` on failed.
+## With a region off the page decoded, 69 bytes took 3.4 s: `offThePage` failed, as with each
+## edge of the page alone, with the page of unknown height taken for a known one, with a place
+## taken from a header that is cut, and with a text region alone. Without the pixels of a
+## region, of a pasted symbol, or those told when an error is raised, `pixelsWorkedThrough`
+## failed.
 ##
 ## The segments of JBIG2 pictures (`nimPDFio/images/jbig2`) in the page and in the globals,
 ## and the page that is made from them. All data is put together here. What a generic region
@@ -23,9 +28,9 @@ import std/[assertions, random, strutils]
 import nimPDFio/[limits, objects]
 import nimPDFio/images/[jbig2, raw]
 import ./fuzz/fjbig2
-from ./timagejbig2generic import blank, encode
+from ./timagejbig2generic import blank, encode, put, regionHeader
 from ./timagejbig2symbols import dictionary, letters, usual, word
-from ./timagejbig2text import Layout, encodeText, textHeader
+from ./timagejbig2text import Layout, Placed, encodeText, textHeader
 
 const
   NoLimit = 1 shl 24
@@ -264,6 +269,133 @@ block decodedOnce:
   passesLimit page.decode(room = 165)
   discard globals(shared, room = 38)
   passesLimit globals(shared, room = 37)
+
+proc worked(data: string, room = NoLimit, globals = Jbig2Globals()): int64 =
+  ## The pixels that are told, also when an error is raised.
+  result = -1
+  try:
+    discard jbig2Decode(data.toOpenArrayByte(0, data.high), room, globals, result)
+  except PdfError:
+    discard
+
+func endless(width, height: int64, y = 0'i64): string =
+  ## A generic region whose data is the marker alone: every pixel is decoded, from no byte.
+  segment(38, regionHeader(width, height, usual(0), y = y) & "\xff\xac")
+
+block offThePage:
+  let
+    # 69 bytes that name 512 million pixels.
+    huge = endless(1 shl 20, 512, y = -512)
+    pixels = blank(16, 8, 1)
+    letter = letters(5, [(4, 5)])
+    shared = dictionary(1, letter)
+    layout = Layout(corner: 1)
+  proc drawnAt(x, y: int64): string =
+    regionHeader(16, 8, usual(0), x, y) & pixels.encode(usual(0))
+
+  proc textAt(x, y: int64, operator = 0, dictionary = '\1'): string =
+    ## Black, whatever its letters are. They are so many that the last strip does not begin
+    ## on the marker.
+    const Places = [(0, 0, 0), (0, 7, 0), (0, 3, 0), (0, 11, 0), (0, 1, 0), (0, 9, 0)]
+    let text =
+      Layout(corner: 1, isBlack: true).textHeader(16, 8, 6, x, y, operator) &
+      layout.encodeText(letter, Places)
+    bytes(2, 4) & "\6\x20" & dictionary & "\1" & bytes(text.len, 4) & text
+
+  doAssert (small & huge).len == 30 + 39
+  (small & huge).decode.check()
+  doAssert (small & huge).worked == 0
+  let letterPixels = (small & shared).worked
+  doAssert letterPixels == 20
+  # One pixel on the page, over each edge and each corner, and one step further away.
+  for (x, y) in [
+    (15, 0), (-15, 0), (0, 7), (0, -7), (15, 7), (-15, 7), (15, -7), (-15, -7)
+  ]:
+    var page = blank(16, 8, 0)
+    page.put(pixels, x, y, 0)
+    var samples = ""
+    for row in page:
+      var bits = 0
+      for pixel in row:
+        bits = bits shl 1 or (1 - pixel)
+      samples.add bytes(bits, 2)
+    let generic = small & segment(38, drawnAt(x, y))
+    let text = small & shared & textAt(x, y)
+    for data in [generic, text]:
+      let picture = data.decode
+      doAssert picture.image.samples == samples, $(x, y)
+      doAssert picture.faults == {}, $(x, y) & $picture.faults
+      doAssert picture.certainRows == 8
+    doAssert generic.worked == 128
+    doAssert text.worked == letterPixels + 128 + 6 * 20
+  for (x, y) in [
+    (16, 0), (-16, 0), (0, 8), (0, -8), (high(int32).int, 0), (0, low(int32).int)
+  ]:
+    # Nothing is said of it, whole or not: the page lacks no pixel by it.
+    let
+      region = drawnAt(x, y)
+      header = regionHeader(16, 8, usual(0), x, y)
+      odd = regionHeader(16, 8, usual(0), x, y, operator = 5) & "data"
+    for data in [region, region[0 ..< ^2], header, odd]:
+      let page = small & segment(38, data)
+      page.decode.check()
+      doAssert page.decode.certainRows == 8 and page.worked == 0, $(x, y)
+    # Of unknown length, with its 8 rows told behind the marker.
+    let open = small & segment(38, region & bytes(8, 4), len = Unknown) & stripeEnd(7)
+    open.decode.check()
+    doAssert open.worked == 0
+    for text in [
+      textAt(x, y), textAt(x, y, operator = 5), textAt(x, y, dictionary = '\7')
+    ]:
+      let page = small & shared & text
+      page.decode.check()
+      doAssert page.decode.certainRows == 8 and page.worked == letterPixels, $(x, y)
+    # Where it is nobody knows when its header is cut.
+    for data in [segment(38, header[0 ..< ^1]), textAt(x, y)[0 ..< 11 + 22]]:
+      let picture = (small & shared & data).decode
+      doAssert jfRegionLeftOut in picture.faults and picture.certainRows == 0
+
+block pixelsWorkedThrough:
+  let region = endless(16, 8)
+  # Of a height that is told too late, or never, every region is decoded.
+  let above = tall & endless(1024, 512, y = -512)
+  lacks("page of unknown height", above.decode)
+  doAssert above.worked == 1024 * 512
+  (above & stripeEnd(7)).decode.check()
+  doAssert (above & stripeEnd(7)).worked == 1024 * 512
+  # Regions over each other, as many as the limit has room for.
+  let many = small & region.repeat(1000)
+  doAssert many.decode(room = 64_000).faults == {}
+  doAssert many.worked(room = 64_000) == 128_000
+  # The one that passes the limit is not decoded.
+  passesLimit (many & region).decode(room = 64_000)
+  doAssert (many & region).worked(room = 64_000) == 128_000
+  # Letters are decoded before it shows that there is no page.
+  let shared = dictionary(1, word)
+  refuses("no page information", shared.decode)
+  doAssert shared.worked > 0
+  # Those of the globals are told with them, and not again.
+  var told = 0'i64
+  let globals = readGlobals(shared.toOpenArrayByte(0, shared.high), NoLimit, told)
+  doAssert told == shared.worked
+  doAssert small.worked(globals = globals) == 0
+  let room = int(told) div 2 - 1
+  passesLimit readGlobals(shared.toOpenArrayByte(0, shared.high), room)
+  told = 0
+  passesLimit readGlobals(shared.toOpenArrayByte(0, shared.high), room, told)
+  doAssert told in 1 .. 2 * room
+  # What is refused by its headers costs nothing.
+  for (feature, data) in unread():
+    lacks(feature, (small & region & data).decode)
+    doAssert (small & region & data).worked == 0, feature
+  # A letter counts each time that it is put down.
+  let
+    large = letters(6, [(100, 50)])
+    layout = Layout(corner: 1)
+    text = layout.textHeader(100, 50, 7) & layout.encodeText(large, newSeq[Placed](7))
+    line = bytes(2, 4) & "\6\x20\1\1" & bytes(text.len, 4) & text
+    page = segment(Info, info(100, 50)) & dictionary(1, large) & line
+  doAssert page.worked == (1 + 1 + 7) * 5000
 
 block headerSizes:
   # A field of the wrong size moves the segment behind it.

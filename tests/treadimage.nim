@@ -43,7 +43,9 @@
 ## is refused by name: `scansRefusedAtOnce`; letters decoded once for the
 ## images in a row, counted, and dropped: `scansOfOneBook`; a pixel that counts as a byte, what
 ## a refused page and refused letters count, both forgotten together, the count of the
-## rows: `limitsOfAScan`.
+## rows: `limitsOfAScan`; what a page counts for pixels, shown or not: of letters
+## `scansOfOneBook`, of regions, of one refused behind them, more than the limit when more was
+## done, and nothing more for one refused at once: `scansOfManyPixels`.
 ## A refused image forgotten whole, its data: `sameImageAgain`, `paletteRefused`; its
 ## colours: `sameImageAgain`; when the count refuses it: `coloursThatDoNotFit`.
 
@@ -52,10 +54,10 @@ import nimDeflate/deflate
 import nimPDFio/[limits, objects, reader]
 import nimPDFio/doc/pages
 import nimPDFio/draw/[interpret, list, readimage]
-import nimPDFio/images/[ccitt, dct, raw]
+import nimPDFio/images/[ccitt, dct, jbig2, raw]
 import nimPDFio/paint/[color, images]
 import ./[faxencoder, timagejbig2text]
-from ./timagejbig2generic import blank, info, region
+from ./timagejbig2generic import Coding, blank, encode, info, region, regionHeader
 from ./timagejbig2symbols import Letter, dictionary, header, segment, usual, word
 from ./fuzz/fdocpages import fileOf
 from ./fuzz/fdrawpage import limited, pageFile
@@ -1014,26 +1016,37 @@ block scansOfOneBook:
   func page(num: int): DrawImage =
     DrawImage(id: PdfRef(num: int32(num)), width: ScanWidth, height: ScanHeight)
 
-  const Each = ScanHeight * 8 # Bytes of a page, more than it has packed.
+  # What a page counts, more than it has packed: its rows, and its decoded pixels with those
+  # of the letters put on them.
+  var pasted, inLetters = 0
+  for (number, _, _) in Line:
+    pasted += word[number].width * word[number].height
+  for letter in word:
+    inLetters += letter.width * letter.height
+  let
+    Each = ScanHeight * 8 + (ScanWidth * ScanHeight + pasted + 7) div 8
+    work = (inLetters + 7) div 8 # Counts with the memory of the letters.
   for i in 0 ..< Pages:
     let image = r.readImage(page(i + 2), 0, count)
     doAssert image.colour.bytes == scanned() and image.faults == {}
-    doAssert count.bytes == count.globalsBytes + (i + 1) * Each, "decoded again"
+    doAssert count.bytes == count.globalsBytes + work + (i + 1) * Each, "decoded again"
   let first = count.globalsBytes
+  let firstCost = first + work
   doAssert first > letters.len
   # Others take their place.
   discard r.readImage(page(Pages + 4), 0, count)
   let second = count.globalsBytes
+  let secondCost = second + 2 * work
   doAssert second > first
-  doAssert count.bytes == first + second + (Pages + 1) * Each
+  doAssert count.bytes == firstCost + secondCost + (Pages + 1) * Each
   # The image that had them decoded before counts them once, another one anew.
   discard r.readImage(page(2), 0, count)
   doAssert count.globalsBytes == first
-  doAssert count.bytes == first + second + (Pages + 1) * Each
+  doAssert count.bytes == firstCost + secondCost + (Pages + 1) * Each
   count.dropGlobals()
   doAssert count.globalsBytes == 0
   discard r.readImage(page(3), 0, count)
-  doAssert count.bytes == 2 * first + second + (Pages + 1) * Each
+  doAssert count.bytes == 2 * firstCost + secondCost + (Pages + 1) * Each
 
 block limitsOfAScan:
   # A pixel counts as a byte here, and the bytes of the rows for the page.
@@ -1064,6 +1077,9 @@ block limitsOfAScan:
       doAssert count.bytes - before >= Pixels, "a refusal costs nothing"
   # One refused for its data is forgotten with its letters: decoded again, they count again.
   let wide = info(ScanWidth + 1, ScanHeight) & genericPart
+  var told = 0'i64
+  discard readGlobals(letters.toOpenArrayByte(0, letters.high), Pixels, told)
+  let lettersWork = (told + 7) div 8
   var r = openPdf(imageFile(jbig2(), wide, [streamObject("", letters)]), small)
   var count = ImageCount()
   for i in 1 .. 2:
@@ -1072,7 +1088,8 @@ block limitsOfAScan:
       discard r.readImage(
         DrawImage(id: Image, width: ScanWidth, height: ScanHeight), 0, count
       )
-    doAssert count.bytes == before + Pixels + wide.len + count.globalsBytes, "forgotten"
+    let lettersCost = count.globalsBytes + lettersWork
+    doAssert count.bytes == before + Pixels + wide.len + lettersCost, "forgotten"
     count.dropGlobals()
   # 60,000 by 60,000 claimed by the page: refused before memory is taken.
   limited("maxDecodedStreamBytes"):
@@ -1082,10 +1099,93 @@ block limitsOfAScan:
   doAssert all.rows == ScanHeight
   limited("maxImageBytes"):
     discard readScan(scan, limits = PdfLimits(maxImageBytes: letters.len))
+  # Beside its rows the page counts a byte for every 8 pixels that were decoded.
+  const Counted = 8 * ScanHeight + Pixels div 8
   limited("maxImageBytes"):
-    discard readScan(drawn, "", limits = PdfLimits(maxImageBytes: 8 * ScanHeight - 1))
-  doAssert readScan(drawn, "", limits = PdfLimits(maxImageBytes: 8 * ScanHeight)).rows ==
+    discard readScan(drawn, "", limits = PdfLimits(maxImageBytes: Counted - 1))
+  doAssert readScan(drawn, "", limits = PdfLimits(maxImageBytes: Counted)).rows ==
     ScanHeight
+
+block scansOfManyPixels:
+  # What the pixels that a decoder worked through count, whether they show or not.
+  func endless(width, height: int, y = 0'i64): string =
+    ## Two bytes that keep the decoder busy for every pixel.
+    segment(38, 3, regionHeader(width, height, usual(0), y = y) & "\xff\xac")
+
+  proc counted(
+      data: string, times: int, limits = PdfLimits(), letters = "", refusal = ""
+  ): seq[int64] =
+    ## What the page counts after each time that the image is asked for.
+    var r = openPdf(
+      imageFile(
+        jbig2(if letters == "": "" else: Shared), data, [streamObject("", letters)]
+      ),
+      limits,
+    )
+    var count = ImageCount()
+    result = @[]
+    for _ in 1 .. times:
+      var said = ""
+      try:
+        discard r.readImage(DrawImage(id: Image, width: 16, height: 8), 0, count)
+      except PdfError as error:
+        said = error.msg
+      doAssert refusal in said and (refusal == "") == (said == ""), said
+      result.add count.bytes
+
+  let small = info(16, 8)
+  # 512 million pixels off the page: only the 69 bytes themselves.
+  let off = small & endless(1 shl 20, 512, y = -512)
+  doAssert off.len == 69 and off.counted(2) == @[69'i64, 69]
+  # On a page of unknown height they are decoded, and then it is refused. It counts so each
+  # time, until the page is full.
+  let
+    tall = info(16, 0xFFFF_FFFF) & endless(1024, 256, y = -256)
+    cost = int64(tall.len + 1024 * 256 div 8)
+    unknown = "page of unknown height"
+  doAssert tall.counted(3, refusal = unknown) == @[cost, 2 * cost, 3 * cost]
+  var r = openPdf(imageFile(jbig2(""), tall, []), PdfLimits(maxImageBytes: 3 * cost))
+  var count = ImageCount()
+  for _ in 1 .. 3:
+    leftOut PdfUnsupportedError, unknown:
+      r.readImage(DrawImage(id: Image, width: 16, height: 8), 0, count)
+  for _ in 1 .. 2:
+    limited("maxImageBytes"):
+      discard r.readImage(DrawImage(id: Image, width: 16, height: 8), 0, count)
+  doAssert count.bytes == 3 * cost + tall.len, "decoded past the limit"
+  # Refused by its headers, it has decoded nothing and counts its data once.
+  for (flags, name) in {"\1": "generic region in MMR", "\x10": "12 movable pixels"}:
+    var refused = small & endless(1024, 256) & endless(16, 8)
+    refused[^11] = flags[0] # Behind the size, the place and the operator.
+    doAssert refused.counted(2, refusal = name) == @[refused.len.int64, refused.len]
+  # A thousand regions over each other, within the limit: more than their own bytes.
+  let many = info(64, 64) & endless(64, 64).repeat(1000)
+  doAssert many.counted(1, PdfLimits(maxDecodedStreamBytes: 2_048_000)) ==
+    @[int64(64 * 8 + 1000 * 64 * 8)]
+  # The same image a thousand times on a page counts once.
+  let one = small & endless(16, 8)
+  doAssert one.counted(1000) == repeat(int64(one.len), 1000)
+  let wide = info(640, 8) & endless(640, 8)
+  doAssert wide.counted(1000) == repeat(2 * 640'i64, 1000)
+  # A sound scan of 5,000 x 7,000 counts its rows and as much again. Rows that are each the
+  # one above code the same whatever their width is.
+  let
+    coding = Coding(kind: 0, isPredicted: true, movable: usual(0).movable)
+    rows = regionHeader(5000, 7000, coding) & blank(16, 7000, 0).encode(coding)
+  doAssert counted(info(5000, 7000) & segment(38, 3, rows), 1) == @[2 * 625 * 7000'i64]
+  # A letter as large as the page, put down as often as the limit allows: the work before
+  # the refusal is more than the limit, and counts.
+  let
+    letter = [Letter(width: 60, height: 40, pixels: blank(60, 40, 1))]
+    text = Upright.textHeader(60, 40, 8) & Upright.encodeText(letter, newSeq[Placed](8))
+    full = info(60, 40) & segment(6, 2, text, @[1]) & endless(60, 40).repeat(2)
+    refused = full.counted(
+      2,
+      PdfLimits(maxDecodedStreamBytes: 2400),
+      dictionary(1, letter),
+      "maxDecodedStreamBytes",
+    )
+  doAssert refused[1] - refused[0] == full.len + (2 + 8) * 2400 div 8, $refused
 
 block masks:
   for entry in ["/Mask 3 0 R", "/Mask 9 0 R", "/Mask/None", "/Mask 7"]:

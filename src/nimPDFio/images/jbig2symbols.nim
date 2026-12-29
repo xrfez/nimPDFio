@@ -39,6 +39,7 @@ type
     largest: int64 ## Pixels in one symbol.
     pixels: int64 ## Still to be decoded.
     pasted: int64 ## Pixels of symbols still to be put on text regions.
+    worked: int64 ## Pixels taken so far, to decode and to put on text regions.
     entries: int64
       ## Symbols, classes, runs and instances in text regions still to be read, and symbols
       ## still to be taken from dictionaries. They cost time and memory also without a pixel.
@@ -85,6 +86,10 @@ func initAllowance*(maxPixels: Natural): Allowance =
     entries: FreeEntries + most div PixelsForAnEntry,
   )
 
+func worked*(allowance: Allowance): int64 {.inline.} =
+  ## The pixels that were decoded, and those of symbols that were put on text regions.
+  allowance.worked
+
 func countPixels*(allowance: var Allowance, width, height: int64) =
   ## Raises `PdfLimitError` when there are fewer left. Divides, because the product of two
   ## numbers from a file can overflow.
@@ -92,6 +97,7 @@ func countPixels*(allowance: var Allowance, width, height: int64) =
     if height > allowance.pixels div width:
       raise limitError("maxPixels")
     allowance.pixels -= width * height
+    allowance.worked += width * height
 
 func countPasted*(allowance: var Allowance, symbol: Bitmap) =
   ## Raises `PdfLimitError` when there are fewer pixels left to paste than the symbol has.
@@ -99,6 +105,7 @@ func countPasted*(allowance: var Allowance, symbol: Bitmap) =
   if pixels > allowance.pasted:
     raise limitError("maxPixels")
   allowance.pasted -= pixels
+  allowance.worked += pixels
 
 func countEntries*(allowance: var Allowance, count: int) =
   if count > allowance.entries:
