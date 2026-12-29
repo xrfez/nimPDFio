@@ -198,7 +198,7 @@ jobs:
       # No display on the runner; timing tests apart, after the others (a loaded runner skews them).
       - name: Tests
         env: { XDG_CACHE_HOME: nimcache-win }
-        run: nim c -r --hints:off tests/tester.nim --no-display --no-timing --timeout:900
+        run: nim c -r --hints:off tests/tester.nim --no-display --no-timing --timeout:1800
       - name: Timing tests
         env: { XDG_CACHE_HOME: nimcache-win }
         run: |

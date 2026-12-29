@@ -13,6 +13,7 @@
 ## An example naming os, dirs, files or paths is also checked with `nim check --os:windows`, which
 ## fails for a program that walkFiles on Windows could make raise OSError beyond its `try`.
 ## Checking only import lines misses the wrapped import in windows_check.
+## Giving every running example the same slot makes example_queue compile the wrong program.
 ## Waiting for a whole group to finish makes example_queue miss the last example's signal.
 ## Stopping at the first short read makes child_output lose the rest of a diagnostic.
 ## Without the leading blank lines, the compiler reports the temporary file's line.
@@ -122,10 +123,10 @@ func importsOs(code: string): bool =
 
 type
   ExampleCommand = object
-    dir, label: string
+    dir, source, label: string
     args: seq[string]
 
-  RunningExample = tuple[index: int, child: Process]
+  RunningExample = tuple[index, slot: int, child: Process]
 
 proc exampleCommands(all: seq[Example], scratch: string): seq[ExampleCommand] =
   let paths = compilerPaths()
@@ -137,22 +138,22 @@ proc exampleCommands(all: seq[Example], scratch: string): seq[ExampleCommand] =
     writeFile(source, "\n".repeat(example.line) & example.code)
     let place = example.page & ":" & $example.line
     # A fragment requires a whole compile too: nim check accepts some invalid copies.
+    # Most of the time is the C compiler's: it gets four processes and pipes, no files
+    # between its stages.
     var args =
       @["c", "--hints:off", "--warnings:off"] & paths &
-      @["--nimcache:" & dir / "cache", "--outdir:" & dir, "--parallelBuild:1"]
+      @["--outdir:" & dir, "--parallelBuild:4", "--passC:-pipe"]
     if not example.fragment:
       args.add "-r"
-    args.add source
-    result.add ExampleCommand(dir: dir, label: place, args: args)
+    result.add ExampleCommand(dir: dir, source: source, label: place, args: args)
     when not defined(windows):
       if example.code.importsOs:
         # Windows walkFiles can raise OSError where Linux walkFiles raises nothing.
         result.add ExampleCommand(
           dir: dir,
+          source: source,
           label: place & " --os:windows check",
-          args:
-            @["check", "--os:windows", "--hints:off", "--warnings:off"] & paths &
-            @["--nimcache:" & dir / "windows-cache", source],
+          args: @["check", "--os:windows", "--hints:off", "--warnings:off"] & paths,
         )
 
 proc exampleJobs(value: string): int =
@@ -177,6 +178,7 @@ proc runExamples(
 ): seq[string] =
   var
     next = 0
+    freeSlots = toSeq(0 ..< jobs)
     running: seq[RunningExample]
     failures = newSeq[string](commands.len)
   try:
@@ -184,22 +186,38 @@ proc runExamples(
       while next < commands.len and running.len < jobs:
         let log = scratch / ($next & ".log")
         let command = commands[next]
+        # The examples that run in one slot, one after another, share a cache, so that a C
+        # file that stays the same is not compiled again. Their source must stay in one
+        # folder too: Nim writes that folder's name into every C file.
+        let slot = freeSlots.pop()
+        let slotDir = scratch / ("slot" & $slot)
+        createDir(slotDir)
+        let source = slotDir / "example.nim"
+        copyFile(command.source, source)
         let child = startProcess(
           getAppFilename(),
           workingDir = command.dir,
-          args = @["--capture-example", log, getCurrentCompilerExe()] & command.args,
+          args =
+            @[
+              "--capture-example",
+              log,
+              getCurrentCompilerExe(),
+              command.args[0],
+              "--nimcache:" & slotDir / "cache",
+            ] & command.args[1 ..^ 1] & source,
           options = {poParentStreams},
         )
-        running.add (next, child)
+        running.add (next, slot, child)
         inc next
       var i = 0
       while i < running.len:
-        let (index, child) = running[i]
+        let (index, slot, child) = running[i]
         let code = child.peekExitCode()
         if code == -1:
           inc i
         else:
           running.del(i)
+          freeSlots.add slot
           child.close()
           if code != 0:
             let log = scratch / ($index & ".log")
@@ -208,7 +226,7 @@ proc runExamples(
       if i > 0 and (next == commands.len or running.len == jobs):
         sleep 10
   finally:
-    for (_, child) in running:
+    for (_, _, child) in running:
       discard child.waitForExit()
       child.close()
   result = failures.filterIt(it.len > 0)
