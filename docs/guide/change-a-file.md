@@ -247,5 +247,8 @@ file from pictures of the pages.
 | `PdfSyntaxError`, `PdfLimitError` | As for [reading](../limits.md#the-errors). |
 
 `e.notes` lists the damage that was worked around. An entry of the page tree that is no page,
-or that cannot be read, is not counted and not kept.
+or that cannot be read, is not counted and not kept. In a file where an object
+cannot be read, is missing or only refers to another, a page that does not say it is one is
+written with `/Type /Page`,
+so it stays a page even when its content cannot be read.
 Files cannot be merged yet.

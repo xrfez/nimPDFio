@@ -1,20 +1,28 @@
 ## Saves an opened file and its changes as a whole new file.
 
-import std/[algorithm, options, sets, tables]
+import std/[algorithm, options, sequtils, sets, tables]
 from std/strutils import Digits
 import checksums/md5
 import ../[filewriter, objects, reader, serialize]
 from ../xref import hasType, headerVersion, refuse
+from ../doc/pages import TreeKind, treeKind
 import ./edit
 
 const
   ChunkBytes = 64 * 1024 ## A chunk is given once it holds about this much.
   WrittenAnew = ["Root", "Info", "ID", "Encrypt"]
     ## Trailer entries written by the new file, or dropped. A protected file is refused.
+  TreeNames = ["Page", "Pages"] ## What `/Type` says in the page tree.
 
 type
   NewNumbers = Table[PdfRef, int32]
     ## The new number of each object that is referred to. Not positive for one that is null.
+
+  PageTree = object ## The objects of the file that the reader finds its pages in.
+    isNamed: bool ## False where nothing is named, as all pages stay pages without it.
+    entries: HashSet[PdfRef] ## Whatever stands in the place of a page or a node.
+    lists: HashSet[PdfRef] ## The arrays that a node has as its `/Kids`.
+    waiting: seq[PdfRef] ## Entries that were met and not read yet.
 
   Walk = object ## What the trailer reaches.
     root: PdfFound ## The catalog. It has the number 0 when it stands in the trailer.
@@ -28,6 +36,7 @@ type
     links: Table[PdfRef, PdfRef] ## Where an object leads that is itself a reference.
     nulls: HashSet[int32] ## The objects of the file that came out as null.
     losses: set[SaveLoss]
+    tree: PageTree
 
   WholeSave = object ## A new file on its way out.
     walk: Walk
@@ -126,6 +135,42 @@ func repeated(trailer: PdfDict): PdfDict =
   for key in WrittenAnew:
     result.del(key)
 
+proc meet(tree: var PageTree, e: var PdfEdit, value: PdfObject, holder: int32) =
+  ## Adds an entry of the page tree, and all that is written in place in it. `holder` is
+  ## the object it stands in, for notes. Only the nesting within one object recurses.
+  if value.kind == pkRef:
+    if not tree.entries.containsOrIncl(value.refVal):
+      tree.waiting.add value.refVal
+  elif e.treeKind(value, holder) == tkNode:
+    let kids = e.lookUp(value.dictVal.getOrDefault("Kids"))
+    if kids.value.kind == pkArray and
+        (kids.id.num == 0 or not tree.lists.containsOrIncl(kids.id)):
+      for kid in kids.value.arrayVal:
+        tree.meet(e, kid, holder)
+
+proc findPageTree(e: var PdfEdit, root: PdfFound): PageTree =
+  ## Finds the page tree level by level, each sorted as in `walkOnce`. Unlike `pageList`
+  ## it has no limit of pages or depth, as a file beyond them can be saved all the same.
+  result = PageTree(isNamed: true)
+  result.meet(e, root.value.dictVal.getOrDefault("Pages"), root.id.num)
+  while result.waiting.len > 0:
+    var level = move(result.waiting)
+    e.sortByStream(level)
+    for at in level:
+      if at in e.changes:
+        result.meet(e, e.change(at), at.num)
+      else:
+        result.meet(e, e.readUnchanged(at).value, at.num)
+
+proc typeName(e: var PdfEdit, dict: PdfDict): string =
+  ## The name that `/Type` gives, also through a reference, or an empty one.
+  let kind = e.lookUp(dict.getOrDefault("Type")).value
+  result =
+    if kind.kind == pkName:
+      string(kind.nameVal)
+    else:
+      ""
+
 proc walkOnce(e: var PdfEdit): Walk =
   ## Finds everything that the trailer reaches, and gives it its new numbers. The walk
   ## keeps no object: it goes level by level, the objects that one level refers to sorted
@@ -161,6 +206,14 @@ proc walkOnce(e: var PdfEdit): Walk =
   for note in e.notes:
     if note.what == nkObjectUnreadable and note.num in result.nulls:
       result.losses.incl lossUnreadable
+  # The reader tells pages by which entries are not null, by `/Type` and by `/Kids`. All
+  # three stay as they are when each object met is written as itself. One that is null
+  # takes an entry away. One that is a reference is left out, so the reader comes to the
+  # end of a chain that was longer than `maxReferenceHops`. Apart from that only the
+  # `/Type` of the catalog changes, which counts when it named a page or a node.
+  if result.objects.len < result.waiting.len or
+      e.typeName(result.root.value.dictVal) in TreeNames:
+    result.tree = e.findPageTree(result.root)
 
 func renumbered(value: PdfObject, numbers: NewNumbers): PdfObject {.gcsafe, raises: [].}
 
@@ -222,7 +275,8 @@ proc planWhole(e: var PdfEdit): tuple[walk: Walk, oldId: PdfFileId] =
 
 proc losses*(e: var PdfEdit, way: SaveWay): set[SaveLoss] =
   ## Tells what saving in this way would lose, which the caller then has to accept. Reads
-  ## every object that is written, and adds to `notes` which ones cannot be read. Raises
+  ## every object that is written, and adds to `notes` which ones cannot be read and, where
+  ## `wholeFile` names the pages, what in the page tree had to be guessed. Raises
   ## what saving raises before its first chunk, except `PdfLossError`.
   ## It tells nothing of what `selectPages` removed: an empty set does not mean that
   ## nothing of a removed page is left in the file.
@@ -274,16 +328,92 @@ proc startWhole(e: var PdfEdit, accept: set[SaveLoss]): WholeSave =
   result.digest.update(result.oldId.original)
   result.digest.update(result.oldId.current)
 
-proc namedCatalog(e: var PdfEdit, value: PdfObject): PdfObject =
-  ## A catalog written anew. `/Type` becomes `/Catalog` when it is missing or wrong, also
-  ## through a reference, which is where the reader had to guess. No other entry changes.
-  let kind = e.lookUp(value.dictVal.getOrDefault("Type")).value
-  if kind.kind == pkName and string(kind.nameVal) == "Catalog":
-    result = value
-  else:
+proc named(e: var PdfEdit, value: PdfObject, name: string): PdfObject =
+  ## A dictionary whose `/Type` becomes `name` when it is missing or wrong, which is where
+  ## the reader had to guess. No other entry changes.
+  result = value
+  if e.typeName(value.dictVal) != name:
     var dict = value.dictVal
-    dict["Type"] = toPdf(PdfName("Catalog"))
+    dict["Type"] = toPdf(PdfName(name))
     result = toPdf(dict)
+
+func isWrittenAsNull(walk: Walk, value: PdfObject): bool =
+  value.kind == pkNull or
+    (value.kind == pkRef and walk.numbers.getOrDefault(value.refVal) <= 0)
+
+proc namedEntry(
+  walk: Walk, e: var PdfEdit, value: PdfObject, num: int32, isCatalog = false
+): PdfObject {.gcsafe, raises: [PdfError].}
+
+proc namedKids(walk: Walk, e: var PdfEdit, kids: PdfObject, num: int32): PdfObject =
+  ## The `/Kids` of a node, in which each page that is written in place is named.
+  result = kids
+  if kids.kind == pkArray:
+    result = toPdf(kids.arrayVal.mapIt(walk.namedEntry(e, it, num)))
+
+proc namedPage(
+    walk: Walk, e: var PdfEdit, page: PdfObject, isCatalog: bool
+): PdfObject =
+  ## A page that the reader takes for one again. In a damaged tree the catalog can be a
+  ## page too, and be named `/Catalog` after this.
+  result = e.named(page, "Page")
+  if walk.isWrittenAsNull(page.dictVal.getOrDefault("Contents")):
+    let kids = e.lookUp(page.dictVal.getOrDefault("Kids")).value
+    if isCatalog or (kids.kind == pkArray and kids.arrayVal.len > 0):
+      # Beside kids, or without `/Type /Page`, only `/Contents` tell a page from a node or
+      # from nothing. An empty array draws as little as null does.
+      var dict = result.dictVal
+      dict["Contents"] = toPdf(newSeq[PdfObject]())
+      result = toPdf(dict)
+
+proc namedNode(walk: Walk, e: var PdfEdit, node: PdfObject, num: int32): PdfObject =
+  ## A node that the reader takes for one again: without `/Kids` it could become a page.
+  result = node
+  let kids = node.dictVal.getOrDefault("Kids")
+  if kids.kind != pkNull:
+    var dict = node.dictVal
+    dict["Kids"] =
+      if walk.isWrittenAsNull(kids):
+        toPdf(newSeq[PdfObject]())
+      else:
+        walk.namedKids(e, kids, num)
+    result = toPdf(dict)
+
+proc namedEntry(
+    walk: Walk, e: var PdfEdit, value: PdfObject, num: int32, isCatalog = false
+): PdfObject =
+  ## An entry of the page tree that says what the reader took it for, by its own rule.
+  case e.treeKind(value, num)
+  of tkPage:
+    result = walk.namedPage(e, value, isCatalog)
+  of tkNode:
+    result = walk.namedNode(e, value, num)
+  of tkNeither:
+    result = value
+
+proc namedCatalog(walk: Walk, e: var PdfEdit, value: PdfObject): PdfObject =
+  ## A catalog with `/Type /Catalog`. A page tree that is written in place in it is named
+  ## where the others are.
+  result = e.named(value, "Catalog")
+  let pages = value.dictVal.getOrDefault("Pages")
+  if walk.tree.isNamed and pages.kind == pkDict:
+    var dict = result.dictVal
+    dict["Pages"] = walk.namedEntry(e, pages, walk.root.id.num)
+    result = toPdf(dict)
+
+proc rewritten(walk: Walk, e: var PdfEdit, at: PdfRef, value: PdfObject): PdfObject =
+  ## An object, but no stream, as the new file has it.
+  result = value
+  if at in walk.tree.entries:
+    result = walk.namedEntry(e, result, at.num, isCatalog = at == walk.root.id)
+  if at in walk.tree.lists:
+    result = walk.namedKids(e, result, at.num)
+  if at == walk.root.id:
+    # A catalog in its own page tree that says `/Page` or `/Pages` is named as there, as
+    # that is what the pages were told by. The reader finds the catalog by its `/Pages` then.
+    if at notin walk.tree.entries or e.typeName(value.dictVal) notin TreeNames:
+      result = walk.namedCatalog(e, result)
+  result = renumbered(result, walk.numbers)
 
 proc writeObject(save: var WholeSave, e: var PdfEdit, at: PdfRef) =
   ## Writes one object. They come in the order of their new numbers, so the writer gives
@@ -293,10 +423,7 @@ proc writeObject(save: var WholeSave, e: var PdfEdit, at: PdfRef) =
       let dict = renumbered(e.change(at).streamDict, save.walk.numbers)
       discard save.writer.add(dict, e.change(at).streamData)
     else:
-      var value = e.change(at)
-      if at == save.walk.root.id:
-        value = e.namedCatalog(value)
-      discard save.writer.add(renumbered(value, save.walk.numbers))
+      discard save.writer.add(save.walk.rewritten(e, at, e.change(at)))
   else:
     let stored = e.readUnchanged(at)
     if stored.value.kind == pkStream:
@@ -304,10 +431,7 @@ proc writeObject(save: var WholeSave, e: var PdfEdit, at: PdfRef) =
       discard
         save.writer.add(dict, e.reader.bytes.toOpenArray(stored.data.a, stored.data.b))
     else:
-      var value = stored.value
-      if at == save.walk.root.id:
-        value = e.namedCatalog(value)
-      discard save.writer.add(renumbered(value, save.walk.numbers))
+      discard save.writer.add(save.walk.rewritten(e, at, stored.value))
 
 proc newRef(save: var WholeSave, value: PdfObject): PdfRef =
   ## Returns the new reference for an entry of the trailer. A value that stands in the
@@ -327,7 +451,7 @@ proc writeEnd(save: var WholeSave, e: var PdfEdit): string =
     if save.walk.root.id.num != 0:
       save.newRef(toPdf(save.walk.root.id))
     else:
-      save.newRef(e.namedCatalog(save.walk.root.value))
+      save.newRef(save.walk.namedCatalog(e, save.walk.root.value))
   let info = save.newRef(e.reader.trailer.getOrDefault("Info"))
   result = save.writer.take
   save.digest.update(result)
@@ -383,6 +507,14 @@ iterator wholeFile*(e: var PdfEdit, accept: set[SaveLoss] = {}): string =
   ## is itself a reference leads to where that one led. When `/Root` leads to no catalog,
   ## the one that `catalog` finds is taken, and one whose `/Type` is missing or wrong is
   ## written with `/Type /Catalog`. Data of streams is written as stored.
+  ## The new file has the pages that `readPages` finds in the changed one, in a sound file
+  ## as they are. When anything that the trailer reaches is null, absent or itself a
+  ## reference, or the catalog says `/Page` or `/Pages`, pages are named: one whose
+  ## `/Type` is missing or wrong is written with `/Type /Page`, also where its `/Contents`,
+  ## by which alone it was known for one, become null. Where that is not enough, an entry
+  ## that would be null is an empty array: `/Contents` of a page that has `/Kids` too, or
+  ## that is the catalog, and `/Kids` of a node. A catalog that says `/Page` or `/Pages` and
+  ## stands in its own page tree is named for its place there.
   ##
   ## The header states version 2.0 when the header or the catalog of the old file does, and
   ## 1.7 otherwise. The first half of `/ID` stays. The second is the MD5 digest of both old
@@ -395,7 +527,9 @@ iterator wholeFile*(e: var PdfEdit, accept: set[SaveLoss] = {}): string =
   ## An object stream that the cache does not hold is unpacked once to write it, and before
   ## that once for each step from the trailer at which one of its objects is first referred
   ## to. So a chain that alternates between two such streams unpacks one at every step, and
-  ## so do streams whose `/Length` lies now in one and now in the other.
+  ## so do streams whose `/Length` lies now in one and now in the other. Where pages are
+  ## named, a stream that holds pages or nodes is unpacked once more for each level of the
+  ## page tree they are on.
   ## `losses` followed by `wholeFile` looks for what the trailer reaches twice.
   ##
   ## All checks come before the first chunk. Raises `PdfLossError` when something would be

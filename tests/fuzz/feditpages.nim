@@ -124,17 +124,6 @@ proc savedTurned(file: string, picks: openArray[int]): Option[string] {.raises: 
   except PdfError:
     result = none(string)
 
-proc savedPlain(file: string): Option[string] {.raises: [].} =
-  ## The new file with nothing changed.
-  try:
-    var e = editPdf(file, Limits)
-    var saved = ""
-    for part in e.wholeFile(Everything):
-      saved.add part
-    result = some(saved)
-  except PdfError:
-    result = none(string)
-
 proc countOf(file: string): int {.raises: [].} =
   try:
     var e = editPdf(file, Limits)
@@ -228,17 +217,15 @@ proc checkPicks(file: string, count: int, picks: openArray[int]) =
           doAssert a.contents.len == b.contents.len and
             a.resources.len == b.resources.len
 
-proc checkTurns(file: string, picks: openArray[int]) =
-  ## Compares with a save of nothing changed, as that alone can lose a page: one whose
-  ## only sign of being a page is a `/Contents` that cannot be read, which becomes null.
+proc checkTurns(file: string, count: int, picks: openArray[int]) =
   let saved = file.savedTurned(picks)
-  let plain = file.savedPlain
-  if saved.isSome and plain.isSome:
-    let before = plain.get.pagesOf
+  if saved.isSome:
+    let before = file.pagesOf
     let after = saved.get.pagesOf
-    if before.len > picks[0]:
-      doAssert after.len == before.len, "a turn changed the number of pages"
-      for i in 0 ..< before.len:
+    # A table corrected on the way can bring pages to life that the reader took for null.
+    if before.len == count:
+      doAssert after.len == count, "a turn changed the number of pages"
+      for i in 0 ..< count:
         if before[i].isSome and after[i].isSome:
           let turn = if i in picks: 90 else: 0
           doAssert after[i].get.rotation == (before[i].get.rotation + turn) mod 360
@@ -254,7 +241,7 @@ proc checkEdit*(input: string) {.raises: [].} =
       if count > 0:
         checkPicks(file, count, [count - 1, 0, count - 1])
         checkPicks(file, count, [count div 2])
-        checkTurns(file, [count - 1, 0, count - 1])
+        checkTurns(file, count, [count - 1, 0, count - 1])
 
 when isMainModule:
   when defined(fuzzSeeds):

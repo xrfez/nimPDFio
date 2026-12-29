@@ -58,7 +58,7 @@ type
     leaves: seq[PageLeaf]
     numbers: Table[PdfRef, int] ## Where each page that is an object stands first.
 
-  TreeKind = enum
+  TreeKind* = enum ## What the reader takes an entry of the page tree for.
     tkNeither
     tkPage
     tkNode
@@ -98,7 +98,7 @@ proc hasKids[Source](r: var Source, dict: PdfDict): bool =
   let kids = r.lookUp(dict.getOrDefault("Kids")).value
   result = kids.kind == pkArray and kids.arrayVal.len > 0
 
-proc treeKind[Source](r: var Source, value: PdfObject, num: int32): TreeKind =
+proc treeKind*[Source](r: var Source, value: PdfObject, num: int32): TreeKind =
   ## Tells pages from nodes by their keys, as `/Type` can be missing or wrong.
   mixin lookUp, addNote
   result = tkNeither
