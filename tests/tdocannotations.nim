@@ -27,24 +27,42 @@
 ## removed plain link lacks no look (annotwalk.nim:250): boxes
 ## removed only a link (annotwalk.nim:249): looks
 ## removed link without /AP (annotwalk.nim:249): linkWithoutALook
-## removed areas are an array (annotations.nim:66): listInCircles
-## removed areas in eights (annotations.nim:69): areasWrong
-## removed number of an area (annotations.nim:77): areasWrong
-## removed fault of such a number (annotations.nim:81): areasWrong
-## removed areas of a link in its box (annotations.nim:89): areasOutside
-## removed only of a link (annotations.nim:89): areasOutside
-## removed box to compare with (annotations.nim:85): areasWithoutABox
-## removed areas of another kind (annotations.nim:93): areasWrong
-## removed count of the list (annotations.nim:127): listCounted
-## removed count anew for each page (annotations.nim:114): countedAnewForEachPage
+## removed areas are an array (annotations.nim:67): listInCircles
+## removed areas in eights (annotations.nim:70): areasWrong
+## removed number of an area (annotations.nim:78): areasWrong
+## removed fault of such a number (annotations.nim:82): areasWrong
+## removed areas of a link in its box (annotations.nim:90): areasOutside
+## removed only of a link (annotations.nim:90): areasOutside
+## removed box to compare with (annotations.nim:86): areasWithoutABox
+## removed areas of another kind (annotations.nim:94): areasWrong
+## removed count of the list (annotations.nim:128): listCounted
+## removed count anew for each page (annotations.nim:115): countedAnewForEachPage
 ## removed lists stay counted (targets.nim:183): namedPlacesStayCounted
 ## removed inline dictionary (annotwalk.nim:133): inlineCounts
 ## removed list already counted (annotwalk.nim:132): arrayCountsOnce
 ## removed only an entry with no number (annotwalk.nim:132): countedTwice
+## removed text is a string (annotations.nim:119): listInCircles
+## removed mended text is told (annotations.nim:121): textsWrong
+## removed no text is told (annotations.nim:124): textsWrong
+## removed absent text is no fault (annotations.nim:124): entryIsThePage
+## removed no author of a form field (annotations.nim:183): authors
+## removed colour is an array (annotations.nim:135): listInCircles
+## removed colour of 0, 1, 3 or 4 (annotations.nim:135): colorsWrong
+## removed numbers from 0 to 1 (annotations.nim:137): colorsWrong
+## removed no numbers, no colour (annotations.nim:139): colors
+## removed no array is told (annotations.nim:149): colorsWrong
+## removed absent colour is no fault (annotations.nim:149): entryIsThePage
+## removed contents counted (annotations.nim:189): textsCounted
+## removed author counted (annotations.nim:189): textsCounted
+## removed date text counted (annotations.nim:189): textsCounted
+## removed a text that is no date (info.nim:118): dates
+## removed empty text is no wrong date and wrong date is noted (info.nim:123): tdocinfo
+## removed both counts of a text, looked up and decoded: oneTextForMany
 
-import std/[assertions, options, strutils]
+import std/[assertions, options, random, strutils, unicode]
 import nimPDFio/[geometry, limits, objects, reader]
-import nimPDFio/doc/[annotations, annotwalk, pages, targets]
+import nimPDFio/doc/[annotations, annotwalk, info, pages, targets]
+import nimPDFio/paint/color
 import ./fuzz/[fdocannotations, fdocpages]
 
 const
@@ -484,8 +502,9 @@ block arrayCountsOnce:
     "the inline dictionary was counted again: " & $arrayLeast & " against " & $onceLeast
 
 block countedTwice:
-  # The same dictionary named twice counts twice, once each time it is looked up.
-  let fat = "<</Subtype/Stamp/Contents(" & "x".repeat(80_000) & ")>>"
+  # The same dictionary named twice counts twice, once each time it is looked up. What
+  # is bulky in it is nothing that the listing copies.
+  let fat = "<</Subtype/Stamp/NM(" & "x".repeat(80_000) & ")>>"
   let once = fileWith("/Annots[5 0 R]", fat)
   let twice = fileWith("/Annots[5 0 R 5 0 R]", fat)
   let onceLeast = leastBytes(once)
@@ -503,6 +522,147 @@ block listCounted:
   let empty = fileWith("/Annots[" & "<<>>".repeat(100_000) & "]")
   doAssert limitAfter(empty, 10_000_000, 1) == "maxTargetBytes"
   doAssert limitAfter(empty, 100_000_000, 1) == ""
+
+# Text, author, date and colour
+
+func utf16(text: string): string =
+  ## The hex string of an ASCII text in UTF-16BE.
+  result = "<FEFF"
+  for c in text:
+    result.add "00" & toHex(ord(c), 2)
+  result.add ">"
+
+proc written(entry: string, objects: varargs[string]): Annotation =
+  ## The only annotation of a page, a sound stamp with `entry`.
+  result = one(Stamp & "/AP<</N 5 0 R>>" & entry, @[Look] & @objects)
+
+proc isMended(entry: string, objects: varargs[string]): bool =
+  anTextWrong in written(entry, objects).faults
+
+block textsAsWritten:
+  for (entry, text) in {
+    "/Contents" & utf16("a b"): "a b",
+    "/Contents(\xEF\xBB\xBFgr\xC3\xBC\xC3\x9F)": "gr\u00FC\u00DF",
+    "/Contents(gr\xFC\xDF\\200)": "gr\u00FC\u00DF\u2022",
+    "/Contents(a\\rb\\r\\nc\\nd)": "a\rb\r\nc\nd",
+    "/Contents 6 0 R": "far",
+    "/Contents 99 0 R": "",
+    "": "",
+  }:
+    let found = written(entry, "(far)")
+    doAssert found.contents == text, entry & " gave " & found.contents.escape
+    doAssert found.faults == Sound, entry
+    doAssert validateUtf8(found.contents) == -1
+
+block textsWrong:
+  # Half a pair in UTF-16 is mended, the rest of the text stays.
+  let mended = written("/Contents<FEFF0061D800>")
+  doAssert mended.contents == "a\uFFFD" and mended.faults == {anTextWrong}
+  for entry in ["/Contents/name", "/Contents 7", "/Contents 5 0 R", "/T 7", "/M 7"]:
+    let found = written(entry)
+    doAssert found.faults == {anTextWrong}, entry
+    doAssert found.contents == "" and found.author == "" and found.modified.text == ""
+
+block authors:
+  doAssert written("/T(Ann)").author == "Ann"
+  for kind in ["Link", "Popup"]:
+    let found = one("/Subtype/" & kind & Box & "/Border[0 0 0]/T(Ann)")
+    doAssert found.author == "Ann" and found.faults == Sound, kind
+  # The /T of a form field is the name of the field, also when it is no text.
+  for name in ["(name)", "7"]:
+    let field = one("/Subtype/Widget" & Box & "/AP<</N 5 0 R>>/T " & name, Look)
+    doAssert field.author == "" and field.faults == Sound, name
+
+block dates:
+  let full = written("/M(D:20240315101112+02'00')").modified
+  doAssert full.text == "D:20240315101112+02'00'"
+  doAssert full.date.get.year == 2024 and full.date.get.offsetMinutes == some(120)
+  let iso = written("/M(2024-05-01)")
+  doAssert iso.modified.date.get.month == 5 and iso.faults == Sound
+  let loose = written("/M(yesterday)")
+  doAssert loose.modified.text == "yesterday" and loose.modified.date.isNone
+  doAssert loose.faults == Sound
+  doAssert written("/M 99 0 R").faults == Sound
+  doAssert isMended("/M<FEFFD800>")
+
+func rgb(red, green, blue: float64): Option[Rgb] =
+  some(Rgb(red: red, green: green, blue: blue))
+
+proc painted(space: ColorSpace, numbers: varargs[float64]): Option[Rgb] =
+  var color = Rgb()
+  doAssert space.toRgb(numbers, color)
+  result = some(color)
+
+block colors:
+  for (entry, color) in {
+    "": none(Rgb),
+    "/C[]": none(Rgb),
+    "/C 99 0 R": none(Rgb),
+    "/C[0.5]": rgb(0.5, 0.5, 0.5),
+    "/C[1 0 0.25]": rgb(1, 0, 0.25),
+    "/C[6 0 R 0 0]": rgb(1, 0, 0),
+    "/C[0 1 1 0]": painted(DeviceCmyk, 0.0, 1.0, 1.0, 0.0),
+  }:
+    let found = written(entry, "1")
+    doAssert found.color == color, entry & " gave " & $found.color
+    doAssert found.faults == Sound, entry
+
+block colorsWrong:
+  for entry in [
+    "/C[0 1]", "/C[0 0 0 0 0]", "/C[2]", "/C[0 -0.1 0]", "/C[0 /a 0]", "/C/red", "/C 1"
+  ]:
+    let found = written(entry)
+    doAssert found.color.isNone and found.faults == {anColorWrong}, entry
+
+block longColorIsNotRead:
+  # Each of its numbers is a reference to a large object, which reading would count.
+  let pdf = fileWith(
+    "/Annots[<<" & Stamp & "/C[" & "5 0 R ".repeat(100) & "]>>]",
+    "(" & "x".repeat(100_000) & ")",
+  )
+  doAssert limitAfter(pdf, 1_000_000, 1) == ""
+
+block textsCounted:
+  # A decoded text is a new string, kept in the list beside what was looked up for it.
+  for key in ["Contents", "T", "M"]:
+    let pdf = fileWith(
+      "/Annots[<<" & Stamp & "/" & key & " 5 0 R>>]", "(" & "x".repeat(100_000) & ")"
+    )
+    doAssert leastBytes(pdf) > 200_000, key
+
+block oneTextForMany:
+  # 10,000 annotations that each name one text of 1 MB would hold 10 GB.
+  let pdf = fileWith(
+    "/Annots[" & "<</Subtype/Text/Contents 5 0 R>>".repeat(10_000) & "]",
+    "(" & "x".repeat(1_000_000) & ")",
+  )
+  doAssert limitAfter(pdf, 20_000_000, 1) == "maxTargetBytes"
+
+block randomPages:
+  # No Defect, and what is told stays usable.
+  const Values = [
+    "(a)", "<FEFF00>", "<FFFE61>", "(\xEF\xBB\xBF\xC3)", "(D:2024)", "(D:99999999)",
+    "7", "-1.5", "/n", "null", "[]", "[0]", "[0 1]", "[1 0 1]", "[0 0 0 1]",
+    "[5 0 R 6 0 R 99 0 R]", "[[0]]", "5 0 R", "6 0 R", "7 0 R", "<<>>", "true",
+  ]
+  var random = initRand(20240315)
+  var faulty = 0
+  for page in 1 .. 1000:
+    var list = ""
+    for _ in 0 ..< random.rand(5):
+      list.add "<<" & random.sample(["", "/Subtype/Widget", "/Subtype/Text", Stamp])
+      for key in ["Contents", "T", "M", "C"]:
+        if random.rand(1) == 0:
+          list.add "/" & key & " " & random.sample(Values)
+      list.add ">>"
+    var r = openPdf(fileWith("/Annots[" & list & "]", "5 0 R", Look, "(\xFE\xFF\xD8)"))
+    let pages = r.readPages
+    var names = PdfNames()
+    for item in r.annotations(pages, names, r.page(pages, 0)):
+      checkAnnotation(item)
+      if anTextWrong in item.faults or anColorWrong in item.faults:
+        inc faulty
+  doAssert faulty > 100, "the pages are too tame: " & $faulty
 
 block seedsOfFuzzing:
   # The checks of the fuzz target hold for its seeds, whole and cut anywhere.

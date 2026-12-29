@@ -438,6 +438,15 @@ Annotation = object
   flags*: set[AnnotationFlag] ## Empty when the file's `/F` is no whole number, which is no fault.
   target*: Target            ## Where a click leads. `tgNone` without faults is nowhere.
   appearance*: AppearanceState ## Tells of the look alone: `box` and `flags` can still keep it from showing.
+  contents*: string ## What is written in it (`/Contents`), in valid UTF-8, with the line ends of the
+                    ## file: CR, LF or CR LF.
+  author*: string ## Who made it (`/T`), in valid UTF-8. Empty for a form field (`akWidget`), where
+                  ## `/T` is the name of the field.
+  modified*: DocumentDate ## When it was last changed (`/M`). The format allows any text, so one without a
+                          ## `date` is no fault.
+  color*: Option[Rgb] ## `/C`, converted from grey, RGB or CMYK. None when the file gives no colour, as
+                      ## with an empty `/C`, and when `/C` is anything else than 1, 3 or 4 numbers from 0
+                      ## to 1 (`anColorWrong`).
   faults*: set[AnnotationFault] ## What was wrong with it. Empty for a sound one. What is wrong with `target` is in
                                 ## the faults of that.
 ```
@@ -451,7 +460,7 @@ proc annotations(r: var PdfReader; pages: PdfPages; names: var PdfNames;
                  page: PdfPage): seq[Annotation]
 ```
 
-Lists the annotations of a page in the order in which they are painted, hidden ones too. `pages`, `names` and `page` must belong to the same reader. Use one `names` for all pages of a file, so that its named places are read once. What is wrong with an annotation is told by its `faults`, and the usable rest is there all the same. An entry of `/Annots` that is no dictionary, or cannot be read, is left out with the note `nkAnnotationList`, and so is an `/Annots` that is no array. One that is listed twice is there twice. Raises `PdfLimitError` when the list with all that was looked up for it exceeds `maxTargetBytes`, or when that is so for its targets together with the named places of the file. An annotation in the page counts like one behind a reference. A referenced list is not counted again, and one listed twice is counted twice. Each call starts that count anew. Raises `PdfSyntaxError` when a target needs the catalog and the file has none, and `PdfUnsupportedError` like `lookUp`.
+Lists the annotations of a page in the order in which they are painted, hidden ones too. `pages`, `names` and `page` must belong to the same reader. Use one `names` for all pages of a file, so that its named places are read once. What is wrong with an annotation is told by its `faults`, and the usable rest is there all the same. An entry of `/Annots` that is no dictionary, or cannot be read, is left out with the note `nkAnnotationList`, and so is an `/Annots` that is no array. One that is listed twice is there twice. Raises `PdfLimitError` when the list with its texts and all that was looked up for it exceeds `maxTargetBytes`, or when that is so for its targets together with the named places of the file. An annotation in the page counts like one behind a reference. A referenced list is not counted again, and one listed twice is counted twice. Each call starts that count anew. Raises `PdfSyntaxError` when a target needs the catalog and the file has none, and `PdfUnsupportedError` like `lookUp`.
 
 Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError.
 
@@ -464,7 +473,8 @@ AnnotationFault = enum
   anBoxWrong = "its place on the page is missing or is not four numbers",
   anKindMissing = "the file does not say of what kind it is",
   anAreasWrong = "the areas in its box are not wholly usable",
-  anStateWrong = "the file gives no usable picture of how it looks"
+  anStateWrong = "the file gives no usable picture of how it looks", anTextWrong = "what is written in it, its author or its date is not readable text",
+  anColorWrong = "its colour is not one, three or four numbers from 0 to 1"
 ```
 
 What was wrong with an annotation. The text says it to a user.

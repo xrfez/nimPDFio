@@ -109,13 +109,19 @@ proc textOf(r: var PdfReader, entry: Entry, fault: PdfNoteKind): string =
   elif entry.isWritten:
     r.addNote(fault, entry.num)
 
-proc dateOf(r: var PdfReader, entry: Entry): DocumentDate =
-  result = DocumentDate(text: r.textOf(entry, nkInfoText))
+func toDocumentDate*(text: sink string): DocumentDate =
+  ## The date that `text` states, with its parts where `parsePdfDate` can read it.
+  result = DocumentDate(text: text)
   if result.text.len > 0:
     try:
       result.date = some(parsePdfDate(result.text))
     except PdfSyntaxError:
-      r.addNote(nkInfoDate, entry.num)
+      discard # The format allows any text.
+
+proc dateOf(r: var PdfReader, entry: Entry): DocumentDate =
+  result = r.textOf(entry, nkInfoText).toDocumentDate
+  if result.text.len > 0 and result.date.isNone:
+    r.addNote(nkInfoDate, entry.num)
 
 func parseVersion(text: string): Option[PdfVersion] =
   ## Every version so far is a digit, a point and a digit.

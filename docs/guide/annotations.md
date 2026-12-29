@@ -111,10 +111,77 @@ no box: https://example.org/
 | `box` | Its place on the page in the page's own units, the same coordinates as the numbers of `cropBox`: not counted from the corner of the crop box, and before `rotation` and `userUnit`. [Where an annotation is on the screen](#where-an-annotation-is-on-the-screen) makes pixels of it. |
 | `areas` | The parts of the box where a link reacts, or the text that a highlight marks. A link over two lines has two. Empty means the whole box. |
 | `flags` | What the file asks for, such as `afHidden`. Hidden ones are in the list too. |
+| `contents` | What is written in it, such as the comment of a note. The line ends are those of the file: CR, LF or CR LF. |
+| `author` | Who made it. Empty for a form field, where the same entry of the file is the field's name. |
+| `modified` | When it was last changed: its `text`, and in `date` its parts where the text is a date. |
+| `color` | Its colour as red, green and blue, converted from grey or CMYK where the file has that. None when it names none, as with an empty `/C`, and when `/C` is anything else than 1, 3 or 4 numbers from 0 to 1 (`anColorWrong`). |
 | `target` | Where a click leads, told as for [a bookmark](bookmarks.md#where-a-bookmark-leads). |
 | `appearance` | `asPainted` when the file has a picture of it, `asOff` for the empty state of a tick box, else `asNone`. |
 | `id`, `dict` | The object, and all its entries as written. |
 | `faults` | What was wrong with it. |
+
+Other entries stay in `dict` as written: the subject (`/Subj`), the formatted form of the
+text (`/RC`, which is XML, while `contents` has the plain text) and the date of creation
+(`/CreationDate`).
+
+This lists the comments of a file, with who wrote what on which page:
+
+```nim
+import std/options
+import nimPDFio
+import nimPDFio/textstring
+
+func dict(entries: varargs[(string, PdfObject)]): PdfObject =
+  toPdf(initPdfDict(@entries))
+
+func name(text: string): PdfObject =
+  toPdf(PdfName(text))
+
+proc comment(author, text, date: string): PdfObject =
+  dict(
+    {
+      "Subtype": name("Text"),
+      "Rect": toPdf(@[toPdf(20), toPdf(20), toPdf(40), toPdf(40)]),
+      "T": toPdf(encodeTextString(author)),
+      "Contents": toPdf(encodeTextString(text)),
+      "M": toPdf(date),
+    }
+  )
+
+var w = initPdfWriter()
+let tree = w.reserve()
+var kids: seq[PdfObject]
+for comments in [
+  @[comment("Ann", "Please move the legend.", "D:20240315101500Z")],
+  @[comment("Zoë", "Scale bar is missing.", "yesterday")],
+]:
+  kids.add toPdf(
+    w.add(
+      dict({"Type": name("Page"), "Parent": toPdf(tree), "Annots": toPdf(comments)})
+    )
+  )
+w.put(tree, dict({"Type": name("Pages"), "Kids": toPdf(kids), "Count": toPdf(2)}))
+w.finish(w.add(dict({"Type": name("Catalog"), "Pages": toPdf(tree)})))
+
+var r = openPdf(w.take())
+let pages = r.readPages
+var names = PdfNames()
+for i in 0 ..< pages.pageCount:
+  for item in r.annotations(pages, names, r.page(pages, i)):
+    if item.contents.len > 0:
+      var shownDate = item.modified.text
+      if item.modified.date.isSome:
+        let date = item.modified.date.get
+        shownDate = $date.year & "-" & $date.month & "-" & $date.day
+      echo "page ", i + 1, ", ", item.author, " (", shownDate, "): ", item.contents
+```
+
+It prints:
+
+```text
+page 1, Ann (2024-3-15): Please move the legend.
+page 2, Zoë (yesterday): Scale bar is missing.
+```
 
 `drawList` paints the annotations that have a look of their own over the content of the page,
 and `picture` shows them with it:
@@ -234,10 +301,13 @@ its `faults` say what is wrong, and the rest of it is usable.
 | `anKindMissing` | The kind is `akOther`, and `subtype` is empty. |
 | `anAreasWrong` | Areas that lack a number are left out. When an area of a link is not in its box, all of them are, and the whole box counts. |
 | `anStateWrong` | The file has no picture of it, or none for its state. No other one is taken for it. A popup, a link without a border and a box without an area need none. |
+| `anTextWrong` | `contents`, `author` or the text of `modified` is mended, or empty when the file has something other than a text there. |
+| `anColorWrong` | `color` is none: the file has no array of one, three or four numbers from 0 to 1. An empty array means no colour and is no fault. |
 
 What stands in the list and is no annotation at all is left out. The reader's `notes` then
 have `nkAnnotationList`, with the number of the object, or else of the list or the page.
 
-`annotations` raises `PdfLimitError` when one page takes more than `maxTargetBytes`. An
+`annotations` raises `PdfLimitError` when one page takes more than `maxTargetBytes`, its
+texts included. An
 annotation written in the page counts like one behind a reference. By default there is
 room for hundreds of thousands of annotations.
