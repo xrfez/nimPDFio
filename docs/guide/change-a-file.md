@@ -186,7 +186,7 @@ file from pictures of the pages.
 | Error | When |
 |---|---|
 | `PdfValueError` | `selectPages` or `turnPages` names no page, or one that is not there: `no page 4 (from 0) among 4 PDF pages`. Or a change leaves the file without a catalog. |
-| `PdfUnsupportedError` | The file is protected, with a password or without one. It opens with `editPdf(openPdf(data, password = "..."))`, but `losses` and `wholeFile` refuse it. |
+| `PdfUnsupportedError` | The file is protected, with a password or without one. It opens with `editPdf(openPdf(data, password = "..."))`, but `losses` and `wholeFile` refuse it. Or `selectPages` would have to change a catalog that is written in the trailer, for the pages or their labels: a rare fault of the program that made the file. |
 | `PdfLossError` | Saving would lose something, as told above. |
 | `PdfSyntaxError`, `PdfLimitError` | As for [reading](../limits.md#the-errors). |
 
