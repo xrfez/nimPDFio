@@ -102,7 +102,7 @@ It prints `page 1, 42.22 to the right, 57.5 up`.
   `FindRules(matchCase: true, wholeWords: true)` is stricter.
 - Dashes and quotes of a kind count as the same, so `BH-12` typed on a keyboard finds it set
   with an en dash. A hyphen, an en dash, an em dash and a minus count as `-`. Straight and
-  curly quotes count as one another, and primes do too. `FindRules(matchSigns: true)` tells
+  curly quotes count as one another, and a prime as in 5′ or 6″ counts as the quote like it. `FindRules(matchSigns: true)` tells
   them apart.
 - A blank stands for any gap, a line end too. A word that a hyphen parts at a line end is
   found with the hyphen and without. An empty text and one of blanks alone find nothing.

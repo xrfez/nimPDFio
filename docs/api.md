@@ -1444,9 +1444,11 @@ Every place of `what` in the page, in the order of its text. None overlaps anoth
 
 A blank in `what` stands for any gap between words, a tab and a line end too, also at its start and end: `line ` does not find the last word of the page. An empty `what` finds nothing, nor does one of blanks alone or one that is no UTF-8.
 
-Letter case does not count, by the pairs of `std/unicode`: `ς` finds `Σ`, but `ss` does not find `ß`. A ligature from U+FB00 to U+FB06 is the same as its letters, and U+00AD never counts, and at a line end the word goes on behind it. A word parted by `-` or U+2010 at a line end is found with the hyphen and without: `exam-ple` and `example`.
+Letter case does not count, by the pairs of `std/unicode`: `ς` finds `Σ`, but `ss` does not find `ß`. A ligature from U+FB00 to U+FB06 is the same as its letters.
 
-Unless `matchSigns`, dashes and quotes of a kind count as the same: `-` and U+2010 to U+2014 and U+2212; `'` and U+2018 to U+201B and U+2032; `"` and U+201C to U+201F and U+2033.
+A soft hyphen (U+00AD) never counts, and a word goes on behind one at a line end. A word parted there by `-` or a true hyphen (U+2010) is found with the hyphen and without: `exam-ple` and `example`.
+
+Unless `matchSigns`, dashes and quotes of a kind count as the same: `-` with the hyphens and dashes U+2010 to U+2014 and the minus U+2212; `'` with the curly single quotes U+2018 to U+201B and the prime U+2032; `"` with the curly double quotes U+201C to U+201F and the double prime U+2033.
 
 Vertical writing is given one letter a line, so its words are found only with blanks between the letters.
 
