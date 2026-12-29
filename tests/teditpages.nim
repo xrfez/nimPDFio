@@ -902,7 +902,8 @@ proc present(tool: string): bool =
 
 proc randomTree(rng: var Rand): tuple[pdf: string, count: int] =
   ## Nodes and pages with and without a `/Rotate`, some behind a reference, some pages
-  ## written inside the tree and some listed again.
+  ## written inside the tree and some listed again. Every node has an empty `/Resources`
+  ## that its pages inherit: qpdf 12 repairs a page that has none, its own or above it.
   const Values = ["0", "90", "180", "270", "450", "-90", "500 0 R"]
   var bodies: seq[Body] = @[(1, "<</Type/Catalog/Pages 2 0 R>>"), (500, "270")]
   var next = 3
@@ -944,7 +945,7 @@ proc randomTree(rng: var Rand): tuple[pdf: string, count: int] =
           inc next
     bodies.add (
       num,
-      "<</Type/Pages/MediaBox[0 0 200 60]" & parent & rng.turn & "/Count " &
+      "<</Type/Pages/MediaBox[0 0 200 60]/Resources<<>>" & parent & rng.turn & "/Count " &
         $(count - before) & "/Kids[" & kids & "]>>",
     )
 

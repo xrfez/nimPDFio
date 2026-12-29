@@ -27,7 +27,8 @@ privateAccess(PdfEdit)
 
 func labelled(count: int, labels: string, objects: varargs[string]): string =
   ## A file of `count` pages. `labels` are entries of the catalog, object 1, and the first
-  ## of `objects` is number 3. The pages stand behind them.
+  ## of `objects` is number 3. The pages stand behind them. The tree has an empty
+  ## `/Resources` that the pages inherit: qpdf 12 repairs a page that has none.
   let first = 3 + objects.len
   var kids = newStringOfCap(count * 10)
   for i in 0 ..< count:
@@ -35,7 +36,8 @@ func labelled(count: int, labels: string, objects: varargs[string]): string =
   fileOf(
     @[
       "<</Type/Catalog/Pages 2 0 R" & labels & ">>",
-      "<</Type/Pages/MediaBox[0 0 9 9]/Count " & $count & "/Kids[" & kids & "]>>",
+      "<</Type/Pages/MediaBox[0 0 9 9]/Resources<<>>/Count " & $count & "/Kids[" & kids &
+        "]>>",
     ] & @objects & newSeqWith(count, "<</Type/Page/Parent 2 0 R>>")
   )
 
@@ -239,13 +241,14 @@ block takenBack:
   doAssert "maxTargetBytes" in refused(PdfLimitError, e.selectPages([2, 0]))
   doAssert e.changed.len == 0 and e.pageCount == 3
   # The new tree finds no room when the pages are changed already. There is room for the
-  # prefix, and none for the tree behind it.
-  for room in [6, 7]:
+  # prefix, and none for the tree behind it. The inherited /Resources, copied into the
+  # pages, is one object of its own.
+  for room in [6, 7, 8]:
     e = editPdf(pdf, PdfLimits(maxObjects: room))
     doAssert "maxObjects" in refused(PdfLimitError, e.selectPages([2, 0]))
     doAssert e.changed.len == 0 and e.pageCount == 3
     doAssert e.save.labels == pdf.labels
-  e = editPdf(pdf, PdfLimits(maxObjects: 8))
+  e = editPdf(pdf, PdfLimits(maxObjects: 9))
   e.selectPages([2, 0])
 
 block many:
