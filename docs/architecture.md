@@ -99,6 +99,7 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5, SHA-1 and SHA-2 from
 - `src/nimPDFio/write/fontface.nim` reads TrueType font files and measures text in them.
 - `src/nimPDFio/write/fontobjects.nim` describes the letters used of a font file as PDF font objects.
 - `src/nimPDFio/stdfonts.nim` measures and encodes text for the 14 standard fonts.
+- `src/nimPDFio/write/infowrite.nim`: the `/Info` dictionary and the XMP packet of a written file.
 - `src/nimPDFio/write/image.nim` describes pictures as PDF image objects and names them by handles.
 - `src/nimPDFio/write/layer.nim` describes layers as optional content groups, names them by handles and orders their list.
 - `src/nimPDFio/content.nim` builds the drawing operators of a page.

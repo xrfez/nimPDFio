@@ -14,6 +14,7 @@ For people and for coding agents. Start here, read the one page your task needs.
 | write a report or an invoice: text, tables and pictures that fill pages by themselves | [guide/write-a-report.md](guide/write-a-report.md) |
 | place each line of a multi-page table yourself | [guide/write-a-table.md](guide/write-a-table.md) |
 | put pictures on a page | [guide/write-images.md](guide/write-images.md) |
+| say in a new file who made it, what it is about and its language | [guide/say-what-a-file-is.md](guide/say-what-a-file-is.md) |
 | write layers that a viewer can switch | [guide/write-layers.md](guide/write-layers.md) |
 | draw a plot: lines, shapes, colours, clipping | [guide/write-shapes.md](guide/write-shapes.md) |
 | write text in a TrueType font | [guide/write-text-in-a-font.md](guide/write-text-in-a-font.md) |
