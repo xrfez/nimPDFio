@@ -2076,7 +2076,7 @@ An image of a file, and where one page paints it.
 ```text
 ImageNoteKind = enum
   inInline = "images that stand in the content itself or have an impossible size, not listed",
-  inPattern = "things painted with a pattern, whose images are not listed", inSkipped = "forms left out and streams of content that cannot be unpacked, which may hold images"
+  inPattern = "things painted with a pattern, which may hold images", inSkipped = "forms and streams of content that cannot be unpacked, which may hold images"
 ```
 
 What a list of images lacks. `$` gives words for a user.
@@ -2111,9 +2111,9 @@ proc images(r: var PdfReader; page: PdfPage; stop: PdfStop = nil): ImageList
 
 The images that a page paints, each once, with every place where it paints it: in its content, in its forms, and in the annotations that show on the screen. An image in a layer that is switched off is there too, with `shown` false, and so is one that a clip or the edge of the page cuts away. No image is unpacked. `page` must come from the same reader.
 
-`notes` counts what may hold images that are not listed. `inSkipped` counts each form left out and each stream of content that cannot be unpacked, which may hold images or not. `drawList` tells of damaged operators and of annotations without a look. A `Do` of a wrong `/Subtype` is a damaged operator, and gives no note here.
+`notes` counts what may hold images that are not listed. `inSkipped` counts each stream of content and each form that cannot be unpacked, the look of an annotation among them, which may hold images or not. It counts nothing that hides no image: an annotation without a look for its state, or with one that has no place on the page, a form that draws itself, whose images are listed, and a damaged operator, as a `Do` of a wrong `/Subtype` is. `drawList` of `nimPDFio/draw/interpret` tells of those. A stream whose data is cut or damaged is used as far as it unpacks, and `notes` of the reader says so.
 
-No note tells of these: an image that the page names and does not paint, one whose matrix has no inverse, as when it has no width on the page, the soft mask of an image, an image object that the content of a soft mask paints, and what is in the letters of a Type 3 font. The masks and letters shape what the page shows and are no pictures on it.
+No note tells of these: an image that the page names and does not paint, an image object whose matrix has no inverse, as when it has no width on the page (one in the content itself counts as `inInline` even then), the soft mask of an image, an image object that the content of a soft mask paints, and what is in the letters of a Type 3 font. The masks and letters shape what the page shows and are no pictures on it.
 
 `page` of the result is found by the page's `id`: of a page that is listed twice it is the first, and it is -1 for one that has no object of its own.
 
@@ -2722,7 +2722,7 @@ proc text(r: var PdfReader; page: PdfPage; rules = TextRules();
 
 The words and lines of a page as a viewer shows it at first: with the layers that the file switches on, and with the text of stamps, filled form fields and other annotations that show on the screen, after that of the page. `page` must come from the same reader.
 
-A page without text, such as a scan, gives an empty `text` and no error. `notes` tells what is guessed or left out. `tnSkipped` counts each operator whose text has no usable font or that loses letters too far out for a `float32` (when the font is not in the file, only if all are lost), and each stream or form that cannot be unpacked, which may hold text or not, also in a layer that is switched off. It does not count damaged operators, a form that draws itself or an annotation without a look: the notes of `drawList` do.
+A page without text, such as a scan, gives an empty `text` and no error. `notes` tells what is guessed or left out. `tnSkipped` counts each operator whose text has no usable font or that loses letters too far out for a `float32` (when the font is not in the file, only if all are lost), and each stream or form that cannot be unpacked, the look of an annotation among them, which may hold text or not, also in a layer that is switched off. It counts nothing that hides no text: a damaged operator, a form that draws itself, and an annotation without a look for its state, or with one that has no place on the page. `drawList` of `nimPDFio/draw/interpret` tells of those. A stream whose data is cut or damaged is used as far as it unpacks, and `notes` of the reader says so. No note tells of text that a pattern paints.
 
 `page` of the result is found by the page's `id`: of a page that is listed twice it is the first, and it is -1 for one that has no object of its own.
 

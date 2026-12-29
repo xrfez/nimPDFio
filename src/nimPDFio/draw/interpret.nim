@@ -604,7 +604,11 @@ proc paintLook(
   ## it is left out, or an entry of it. One without resources of its own uses `caller`.
   let form = p.forms.form(r, look.form)
   var placed = none(Matrix)
-  if form.readable and form.box.isSome:
+  if not form.readable:
+    # Told as for `Do`: it may hold what a viewer shows. A look without a place holds
+    # nothing that one shows, and `dfAnnotation` alone tells of it.
+    p.painter.tell(dfContent)
+  elif form.box.isSome:
     placed = placement(form.matrix, form.box.get, look.box)
   result = placed.isSome
   if result:
@@ -693,7 +697,8 @@ proc drawList*(
   ## the content, each with the look that the file gives it: those that show on the screen,
   ## those that print, or none. `looksBegin` of the list tells where they start.
   ## `dfAnnotation` counts each that should show and has no usable look, or that is not
-  ## shown quite as the file has it. Damage in one never loses the page.
+  ## shown quite as the file has it. A look that cannot be unpacked counts for `dfContent`
+  ## as well, as a form does. Damage in one never loses the page.
   ##
   ## Every error is a `PdfError`, also one that `ask` of `fonts` raises, which is passed on
   ## as it is. No list is left then, and `r` can be used on.

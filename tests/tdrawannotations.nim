@@ -40,6 +40,7 @@
 ## removed entry unreadable (interpret.nim:638): packedBeyondReach
 ## removed holder of the entry (interpret.nim:635): notesNameTheObject
 ## removed look told as lacking (interpret.nim:641): looksUnusable
+## removed look that cannot be unpacked told as content (interpret.nim:610): looksUnusable
 ## removed lenient for looks (interpret.nim:703): packedBeyondReach
 ## removed only with annotations (interpret.nim:624): looksBegin
 ## removed defaults of the list (build.nim:89): looksBegin
@@ -260,13 +261,19 @@ block looksUnusable:
     form(entries = Sheet & "/Matrix[3 15 9 45 0 0]"),
     form(entries = Sheet & "/Filter/Unheard"),
   ]:
-    # The others stay, and so does the page.
+    # The others stay, and so does the page. A look that cannot be unpacked is told as
+    # content too: it may hold what a viewer shows, and one without a place shows nowhere.
     let d = page(
       entry() & entry(start = Stamp & Place & "/AP<</N 9 0 R>>") & entry(),
       [form(), look],
       Line,
     )
-    d.check([Lined, Filled, Filled], "1 annotations", look)
+    let notes =
+      if "Unheard" in look:
+        "1 unreadable content streams, 1 annotations"
+      else:
+        "1 annotations"
+    d.check([Lined, Filled, Filled], notes, look)
 
 block looksMended:
   page(entry(), [form(entries = Sheet & "/Matrix[2 0 0 2]")]).check(

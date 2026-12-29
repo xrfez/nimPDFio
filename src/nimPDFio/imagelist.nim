@@ -29,9 +29,9 @@ type
   ImageNoteKind* = enum ## What a list of images lacks. `$` gives words for a user.
     inInline =
       "images that stand in the content itself or have an impossible size, not listed"
-    inPattern = "things painted with a pattern, whose images are not listed"
+    inPattern = "things painted with a pattern, which may hold images"
     inSkipped =
-      "forms left out and streams of content that cannot be unpacked, which may hold images"
+      "forms and streams of content that cannot be unpacked, which may hold images"
 
   ImageNote* = object ## One kind of note and how often it holds.
     kind*: ImageNoteKind
@@ -97,7 +97,7 @@ func notesOf(notes: openArray[DrawNote], patterned: int): seq[ImageNote] =
       counts[inInline] += note.count
     of dfPattern:
       counts[inPattern] += note.count
-    of dfForm, dfContent:
+    of dfContent:
       counts[inSkipped] += note.count
     else:
       discard
@@ -122,16 +122,20 @@ proc images*(r: var PdfReader, page: PdfPage, stop: PdfStop = nil): ImageList =
   ## or the edge of the page cuts away. No image is unpacked. `page` must come from the
   ## same reader.
   ##
-  ## `notes` counts what may hold images that are not listed. `inSkipped` counts each form
-  ## left out and each stream of content that cannot be unpacked, which may hold images or
-  ## not. `drawList` tells of damaged operators and of annotations without a look.
-  ## A `Do` of a wrong `/Subtype` is a damaged operator, and gives no note here.
+  ## `notes` counts what may hold images that are not listed. `inSkipped` counts each
+  ## stream of content and each form that cannot be unpacked, the look of an annotation
+  ## among them, which may hold images or not. It counts nothing that hides no image: an
+  ## annotation without a look for its state, or with one that has no place on the page, a
+  ## form that draws itself, whose images are listed, and a damaged operator, as a `Do` of
+  ## a wrong `/Subtype` is. `drawList` of `nimPDFio/draw/interpret` tells of those. A
+  ## stream whose data is cut or damaged is used as far as it unpacks, and `notes` of the
+  ## reader says so.
   ##
-  ## No note tells of these: an image that the page names and does not paint, one whose
-  ## matrix has no inverse, as when it has no width on the page, the soft mask of an image,
-  ## an image object that the content of a soft mask paints, and what is in the letters of
-  ## a Type 3 font. The masks and letters shape what the page shows and are no pictures on
-  ## it.
+  ## No note tells of these: an image that the page names and does not paint, an image
+  ## object whose matrix has no inverse, as when it has no width on the page (one in the
+  ## content itself counts as `inInline` even then), the soft mask of an image, an image
+  ## object that the content of a soft mask paints, and what is in the letters of a Type 3
+  ## font. The masks and letters shape what the page shows and are no pictures on it.
   ##
   ## `page` of the result is found by the page's `id`: of a page that is listed twice it is
   ## the first, and it is -1 for one that has no object of its own.

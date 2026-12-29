@@ -12,10 +12,11 @@
 ## farOut: the bound of x and that of y
 ## inLayers: the rule of each item, and the layers of the file in both calls
 ## noImage: an impossible size counts as `inInline`; a wrong `/Subtype` gives no note
-## notListed: the counts of `dfPattern`, `dfForm` and `dfContent`, and that of a stencil
-##   in a pattern. A surplus operand and an annotation without a look give no note
-## noNote: counting `dfAnnotation` or `dfDamage` in `inSkipped` (imagelist.nim), and the
-##   words of that note. A link, a highlight and a surplus operand hold no picture
+## notListed: the counts of `dfPattern` and `dfContent`, and that of a stencil in a
+##   pattern. A surplus operand and an annotation without a look give no note
+## noNote: counting `dfForm`, `dfAnnotation` or `dfDamage` in `inSkipped` (imagelist.nim),
+##   and the words of that note. A link, a highlight, a surplus operand and a form that
+##   draws itself hide no picture
 ## pageThatFails: the next page after one that fails, and why it failed
 ## numberOfAPage: the default -1 of `ImageList`, and the number that `images` looks up
 ## stopped: `stop` for the list and for its places, and that it is raised
@@ -32,6 +33,8 @@
 ## noImages: notes with a count of 0
 ## manyPlaces: only the first 65,536 items looked at
 ## ofNoSize: the check of the matrix taken out of draw/interpret.nim
+## lookNotEntered: `dfContent` no longer told for a look that cannot be unpacked
+##   (draw/interpret.nim)
 
 import std/[assertions, math, sequtils, strutils]
 import nimPDFio
@@ -277,7 +280,6 @@ block notListed:
     ("/X Do " & Pattern & "/X Do", stream("a", Stencil), @[(inPattern, 1)]),
     (Pattern & "/X Do", stream("a", Gray & "/Width 1/Height 1"), @[]),
     ("/X Do", stream("/A Do", Broken), @[(inSkipped, 1)]),
-    ("/X Do", stream("/X Do", "/Subtype/Form/BBox[0 0 9 9]"), @[(inSkipped, 1)]),
     ("0 0 m 1 2 l S", "null", @[]), # A surplus operand on `l`.
     (
       Inline & Pattern & "0 0 9 9 re f /X Do 1 l",
@@ -302,10 +304,35 @@ block notListed:
   let page = listed(file.replace("/Contents 7 0 R", "/Contents[5 0 R 7 0 R]"))
   doAssert page.ids == @[A] and page.counted == @[(inSkipped, 1)], $page.notes
 
+block lookNotEntered:
+  # A look that cannot be unpacked may hold a picture, as a form does. Without a `/BBox`
+  # it has no place, and no viewer shows it.
+  for (look, expected) in {
+    stream("/B Do", "/Subtype/Form/BBox[0 0 9 9]/Filter/FooDecode"): @[(inSkipped, 1)],
+    stream("/B Do", "/Subtype/Form"): @[],
+  }:
+    let page = listed(
+      imagesFile(
+        [stream(SmallA)],
+        more = [look],
+        page = "/Annots[<</Subtype/Stamp/Rect[2 2 4 4]/AP<</N 5 0 R>>>>]",
+      )
+    )
+    doAssert page.ids == @[A] and page.counted == expected, look & ": " & $page.notes
+
 block noNote:
   # A link or a highlight without a look, and a surplus operand, hold no picture.
   doAssert $inSkipped ==
-    "forms left out and streams of content that cannot be unpacked, which may hold images"
+    "forms and streams of content that cannot be unpacked, which may hold images"
+  doAssert $inPattern == "things painted with a pattern, which may hold images"
+  # A form that draws itself is left out the second time, when its images are listed.
+  let itself = listed(
+    imagesFile(
+      [stream("/X Do")],
+      more = [stream(SmallB & "/X Do", "/Subtype/Form/BBox[0 0 99 99]")],
+    )
+  )
+  doAssert itself.ids == @[B] and itself.notes.len == 0, $itself
   for kind in ["Link", "Highlight"]:
     let page = listed(
       imagesFile(
