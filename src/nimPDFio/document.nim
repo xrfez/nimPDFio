@@ -149,8 +149,9 @@ proc setInfo*(
   ## `authors` holds one name an entry; blank ones are dropped. `creator` names the
   ## program that made the document. `language` is a tag such as `de-CH`: 2 or 3
   ## letters, or `x` or `i` with a subtag; each later one is 1 to 8 letters or digits,
-  ## the last at least 2, or 1 after `x`. `modified` is the date of the last change,
-  ## written in UTC. It is not compared with the date of making.
+  ## the last at least 2, or 1 after `x`; one after a one-letter subtag other than `x` has
+  ## at least 2. `modified` is the date of the last change, written in UTC. It is not
+  ## compared with the date of making.
   ##
   ## `finish` writes the fields to `/Info` and the language to the catalog. When
   ## anything beside the title was set, it writes an XMP packet that says the same.

@@ -4,7 +4,7 @@
 import std/options
 from std/unicode import Rune, `$`
 import ../[limits, objects, reader]
-import ../fonts/[cmap, codes, sfnt]
+import ../fonts/[cmap, codes]
 from ../fonts/sfntcmap import unsupported
 import ./[charmaps, cidvalues, fontparts, fontprogram]
 

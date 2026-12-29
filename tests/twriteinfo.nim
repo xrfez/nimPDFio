@@ -6,12 +6,14 @@
 ## the copy of `about` that a refused call leaves; the escape of `<`, of `&` and of a
 ## carriage return; `x-default`; `needsPacket`, once always true; the refusal of each
 ## character that XML cannot hold; the check of the tag, of UTF-8 and of the year; quoting
-## a later author that starts with `&` or `and`; the field name on a refused date; a
-## subtag after `x` or `i`; a subtag of at least 2 characters; `x` and `i` in either case;
-## the last subtag needing 2 letters unless it follows `x`; `x` as the first part, and a
-## later `x`, each letting the part after it be one letter. A one-letter subtag that
-## opens an extension or follows `x` was refused, so `en-u-co-phonebk`, `de-x-own`,
-## `de-DE-x-a` and `x-a` failed before that was allowed.
+## a later author that starts with `&`, or is the word `and` (`and` alone too, `andrea`
+## not); the field name on a refused date; a subtag after `x` or `i`; a subtag of at least
+## 2 characters; `x` and `i` in either case; the last subtag needing 2 letters unless it
+## follows `x`; the 2 letters after a one-letter subtag other than `x`, so that `en-a-b-cc`
+## and `en-u-x-a` fail; `x` as the first part, and a later `x`, each letting the part after
+## it be one letter. A one-letter subtag that opens an extension or follows `x` was
+## refused, so `en-u-co-phonebk`, `de-x-own`, `de-DE-x-a` and `x-a` failed before that was
+## allowed.
 
 import
   std/
@@ -159,7 +161,7 @@ block refusedCallsChangeNothing:
     doAssert d.refusal(field, "a\eb").startsWith("PDF " & field & ": U+001B"), field
   for tag in [
     "german", " ", "de CH", "de-", "-CH", "de_CH", "d", "de-abcdefghi", "x", "i", "X",
-    "I", "de-a", "zh-Hant-a", "en-x",
+    "I", "de-a", "zh-Hant-a", "en-x", "en-a-b-cc", "en-u-x-a",
   ]:
     doAssert d.refusal("language", tag) == "PDF language is no tag such as de-CH", tag
   var dateMessage = ""
@@ -173,7 +175,7 @@ block refusedCallsChangeNothing:
 block tags:
   for tag in [
     "de", "gsw", "de-CH", "zh-Hant-TW", "es-419", "x-own", "i-klingon", "X-private",
-    "I-klingon", "en-u-co-phonebk", "de-x-own", "de-DE-x-a", "x-a",
+    "I-klingon", "en-u-co-phonebk", "de-x-own", "de-DE-x-a", "x-a", "en-a-bb-cc",
   ]:
     var d = initPdfDocument()
     d.setInfo(language = tag)
@@ -196,8 +198,17 @@ block aLaterNameThatJoins:
   doAssert sameAuthors(info.author, packet.authors), info.author
   doAssert packet.authors == @["Ann", "& Co", "and Partners"]
 
+block andIsAWordOnly:
+  # `and` is quoted in /Info only as a word of its own: "andrea rossi" is not, "and Bo"
+  # and "and" are, since a viewer would read them as a join.
+  var d = initPdfDocument("T")
+  d.setInfo(authors = @["Ann", "andrea rossi", "and Bo", "and"])
+  var r = openPdf(d.written)
+  doAssert r.documentInfo.author == "Ann; andrea rossi; \"and Bo\"; \"and\"",
+    r.documentInfo.author
+
 block authorsComeBack:
-  # A later name that starts with `&` or `and` is quoted in /Info, or documentInfo
+  # A later name that starts with `&`, or is the word `and`, is quoted in /Info, or documentInfo
   # notes that the authors differ. 500 lists, each of 1 to 5 names.
   var rng = initRand(11)
   for n in 0 ..< 500:

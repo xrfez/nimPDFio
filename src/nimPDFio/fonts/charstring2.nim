@@ -7,7 +7,7 @@
 ## what was drawn is kept and `GlyphOutline.incomplete` is set. Hints are passed over.
 
 import std/[algorithm, math, options]
-import ../[geometry, limits]
+import ../limits
 import ./[cff, encodings, glyphdrawing, outline, sfntcmap]
 
 export GlyphOutline
