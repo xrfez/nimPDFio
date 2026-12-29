@@ -90,6 +90,18 @@ type
     isSeen: bool
     hasAccent: bool ## An accent stands on it. A second one is other text.
 
+  TextBehind = object ## A text that marks put behind their letters.
+    text: string
+    look: CodeLook
+
+  Covered = object
+    ## The letters of the mark at hand, for which one text is given in their place.
+    actual: int32 = -1 ## Index in `actuals` of the list, -1 for none.
+    frame: int32 = -1 ## Of the first letter, -1 before it.
+    at: Extent ## What the letters on the line of the first take up.
+    isSeen: bool
+    isUnpainted: bool = true
+
   Relation = enum ## What a glyph is to the one before it in the content.
     rNext ## It stands where that one ends, or up to `OverlapMost` before.
     rAccent ## One of the two is an accent on the other, or has no width.
@@ -123,6 +135,12 @@ type
       ## The last glyph of the last piece, which may be a blank. Of a letter and its accent
       ## it is the letter, as the next one stands behind that.
     looks: seq[CodeLook] ## One for each entry of the list's `glyphInfo`.
+    numbers: Table[string, int32] ## The `text` of a `CodeLook` for each text.
+    behind: seq[TextBehind]
+    behindAt: Table[int32, int]
+      ## The index in `behind` by the first character in the list, as many marks can share
+      ## a long text.
+    covered: Covered
     isCut*: bool ## Whether there is a letter that is not seen.
     counts*: array[TextNoteKind, int]
     work: int ## Letters gathered and compared, for `stop`.
@@ -312,25 +330,25 @@ func add(piece: var Piece, at: Extent) =
   piece.reach = max(piece.reach, at.stop)
   piece.blankAfter = false
 
-func addLetter(p: var Pieces, letter: Letter, text: string, show: Show) =
+func addLetter(
+    p: var Pieces, letter: Letter, text: string, frame: int32, unpainted: bool
+) =
   let
     at = letter.at
     first = p.letters.len.int32
-    relation = p.toLast(letter, show.frame)
+    relation = p.toLast(letter, frame)
     isSame = relation in {rNext, rAccent} and at.fits(p.pieces[^1].span)
   if text.len == 0:
     p.letters.addWithin(Replacement, p.maxBytes)
   else:
     p.letters.addWithin(text, p.maxBytes)
   if not isSame:
-    p.pieces.add Piece(
-      span: at, reach: at.stop, first: p.parts.len.int32, frame: show.frame
-    )
+    p.pieces.add Piece(span: at, reach: at.stop, first: p.parts.len.int32, frame: frame)
   if not isSame or p.pieces[^1].blankAfter:
     p.parts.add Part(span: at, first: first, unpainted: true)
     inc p.pieces[^1].count
   p.pieces[^1].add at
-  p.parts[^1].add(letter, text.len > 0, show.isUnpainted)
+  p.parts[^1].add(letter, text.len > 0, unpainted)
   p.parts[^1].len = p.letters.len.int32 - p.parts[^1].first
   p.setLast(letter, relation)
   p.isCut = p.isCut or not letter.isSeen
@@ -353,6 +371,26 @@ func showOf(p: Pieces, run: GlyphRun, frame: int32, window: Option[Box]): Show =
     tall: bounded(tall),
     window: initWindow(window, p.frames[frame].along, p.frames[frame].up),
   )
+
+func isSeen(show: Show, at: Extent): bool =
+  let below = at.base - CellBelow * at.tall
+  show.window.shows(at.start.float64 .. at.stop.float64, below .. below + at.tall)
+
+func cover(p: var Pieces, at: Extent, show: Show) =
+  ## Takes a glyph, a blank too, into what the text of its mark is given for. The text
+  ## stands on one line: a glyph on another one, or behind a gap that ends a line, does
+  ## not move its ends.
+  template covered(): untyped =
+    p.covered
+
+  if covered.frame < 0:
+    covered.frame = show.frame
+    covered.at = at
+  elif covered.frame == show.frame and at.fits(covered.at) and
+      not isWide(between(at.stop, covered.at.start), max(covered.at.em, at.em), CellGap):
+    covered.at.incl at
+  covered.isSeen = covered.isSeen or show.isSeen(at)
+  covered.isUnpainted = covered.isUnpainted and show.isUnpainted
 
 proc addRun(p: var Pieces, l: DrawList, show: Show, stop: PdfStop) =
   let
@@ -382,28 +420,50 @@ proc addRun(p: var Pieces, l: DrawList, show: Show, stop: PdfStop) =
         tall: show.tall,
       )
       look = p.looks[glyph.info]
-    if look.isBlank:
+    if run.actual >= 0:
+      p.cover(at, show)
+    elif look.isBlank:
       p.addBlank(Letter(at: at, look: look), show.frame)
     else:
-      let
-        below = at.base - CellBelow * at.tall
-        isSeen = show.window.shows(
-          at.start.float64 .. at.stop.float64, below .. below + at.tall
-        )
       p.addLetter(
-        Letter(at: at, look: look, isSeen: isSeen), info.facts.text.text, show
+        Letter(at: at, look: look, isSeen: show.isSeen(at)),
+        info.facts.text.text,
+        show.frame,
+        show.isUnpainted,
       )
 
-proc looksOf(l: DrawList, stop: PdfStop): seq[CodeLook] =
-  var numbers: Table[string, int32]
-  result = newSeqOfCap[CodeLook](l.glyphInfo.len)
+proc look(p: var Pieces, text: CodeText, stop: PdfStop): CodeLook =
+  let number = p.numbers.mgetOrPut(text.text, p.numbers.len.int32)
+  look(text, number, stop)
+
+proc readLooks(p: var Pieces, l: DrawList, stop: PdfStop) =
+  p.looks = newSeqOfCap[CodeLook](l.glyphInfo.len)
   for n in 0 ..< l.glyphInfo.len:
     stop.checkStop(n)
-    template text(): untyped =
-      l.glyphInfo[n].facts.text
+    p.looks.add p.look(l.glyphInfo[n].facts.text, stop)
 
-    let number = numbers.mgetOrPut(text.text, numbers.len.int32)
-    result.add look(text, number, stop)
+proc textBehind(p: var Pieces, l: DrawList, actual: int32, stop: PdfStop): int =
+  ## The index in `behind` of a text that is not empty. It is looked at once.
+  let first = l.actuals[actual].first
+  result = p.behindAt.getOrDefault(first, -1)
+  if result < 0:
+    let text = CodeText(text: substr(l.actualText(actual)), source: tsToUnicode)
+    result = p.behind.len
+    p.behind.add TextBehind(look: p.look(text, stop), text: text.text)
+    p.behindAt[first] = result
+
+proc giveCovered(p: var Pieces, l: DrawList, stop: PdfStop) =
+  ## Adds the text of the mark that ends as one letter, in place of all its letters. An
+  ## empty one takes them away, and one over no letters has no place on the page.
+  let covered = p.covered
+  if covered.frame >= 0 and l.actuals[covered.actual].len > 0:
+    let
+      n = p.textBehind(l, covered.actual, stop)
+      letter = Letter(at: covered.at, look: p.behind[n].look, isSeen: covered.isSeen)
+    if letter.look.isBlank:
+      p.addBlank(letter, covered.frame)
+    else:
+      p.addLetter(letter, p.behind[n].text, covered.frame, covered.isUnpainted)
 
 # Whole words
 
@@ -495,7 +555,7 @@ proc gather*(
   ## the words that are printed twice.
   # A word tells its bytes with an int32.
   result = Pieces(rules: rules, maxBytes: min(maxBytes, int32.high.int))
-  result.looks = l.looksOf(stop)
+  result.readLooks(l, stop)
   var
     windows = @[page.known]
       ## One for the page and one for each group around the item, whose clip is not in the
@@ -521,8 +581,12 @@ proc gather*(
               none(Box)
             else:
               windows[^1].cutBy(l, item.clip)
+        if run.actual != result.covered.actual:
+          result.giveCovered(l, stop)
+          result.covered = Covered(actual: run.actual)
         result.addRun(l, result.showOf(run, frame, window), stop)
     else:
       discard
+  result.giveCovered(l, stop)
   if not rules.keepTwice:
     result.leaveOutAgain(stop)

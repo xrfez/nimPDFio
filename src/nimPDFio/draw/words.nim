@@ -45,7 +45,8 @@ type
     text*: string
       ## UTF-8 as the file says it. A blank parts words, a tab the lines of one row, a line
       ## feed the lines of a group, an empty line the groups. A code that stands for
-      ## several characters gives them all, a blank among them too.
+      ## several characters gives them all, a blank among them too, and so does a text that
+      ## the file puts behind letters.
     words*: seq[Word] ## In the order of `text`.
     lines*: seq[PageLine] ## In the order of `text`.
     notes*: seq[TextNote] ## Each kind at most once, in the order of `TextNoteKind`.
@@ -335,6 +336,11 @@ proc pageText*(
   ##
   ## A letter that lies more than 0.2 em over the one before it starts another word, unless
   ## one of the two is an accent on the other.
+  ##
+  ## A text that the file puts behind letters, `actual` of their runs, is given once in place
+  ## of them all. It counts as one letter, from the start of the first to the end of the last.
+  ## An empty one takes them away. When they stand on several lines, or apart by a gap of an
+  ## em, only those that go on from the first say where the text stands.
   ##
   ## A word is left out when all of it lies outside `page` or outside the box around its
   ## clip. By default no page box is known, and only clips count. What a clip leaves

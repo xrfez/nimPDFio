@@ -170,6 +170,12 @@ A text that is printed twice in one place, for a shadow or a bold look, comes on
   its letter as in the file.
 - Letters set more than 0.2 em into each other come apart. An em is the size of the font.
 
+A file can say what letters read as, with `/ActualText`: for a ligature, or a sign from a font
+without a meaning. That text comes in place of all of them, once, and joins the letters beside
+it. An empty one takes them away. When they stand on several lines or in several columns, the
+text stands with those on the line of the first. A text over no letters, such as over a drawn
+initial, has no place among the words and is not given.
+
 A page whose text passes `maxTextBytes` ends the loop with `PdfLimitError`, as other limits
 do: see [errors and limits](../limits.md). A `stop` that returns true ends it with
 `PdfStoppedError`.
