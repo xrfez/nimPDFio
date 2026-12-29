@@ -36,7 +36,9 @@
 ## In both `nim.cfg` and the lock's copy, Atlas marks must be absent or form one
 ## begin/end pair in that order. `check` reports every misplaced set of marks.
 ## `regen` and `add` refuse it before writing or cloning. `add --dry` skips this check.
-## A `nim.cfg` that is missing comes back from the lock's copy.
+## A `nim.cfg` that is missing or emptied (no line with more than blanks) comes back from
+## the lock's copy, and the tool says so. Lines end in LF or CR LF: a file whose lines end
+## in CR alone is not read as lines.
 ##
 ## Paths written to `nim.cfg` and the lock always use `/`, on every OS: Nim
 ## reads `\` in a quoted `nim.cfg` string as an escape and stops parsing.
@@ -707,17 +709,20 @@ proc check(c: Ctx): bool =
 
 proc readyCfg(c: Ctx) =
   ## Refuses a damaged copy before a rewrite can drop the project's lines; then restores a
-  ## missing nim.cfg from the lock's copy.
+  ## missing or emptied nim.cfg from the lock's copy.
   let locked = c.lock["nimcfg"].getElems.mapIt(it.getStr)
   let lockFault = marksFault(locked, "atlas.lock's nimcfg")
   if lockFault.len > 0:
     fail lockFault
   discard c.cfgLines # fails on a copy without a section
-  let path = c.root / cfgName
-  if not fileExists(path):
-    writeFile(path, locked.join("\n"))
+  let cfg = c.wholeCfg
+  # A file of blanks, or of the byte-order mark an editor saves alone, has no line of the
+  # project's to keep: rewritten as it is, the lock would lose the lines it holds for it.
+  if cfg.allIt(it.strip(chars = Whitespace + {'\xEF', '\xBB', '\xBF'}).len == 0):
+    writeFile(c.root / cfgName, locked.join("\n"))
+    echo "deps: ", cfgName, " was missing or empty: it came back from the lock's copy"
   else:
-    let fault = marksFault(c.wholeCfg, cfgName)
+    let fault = marksFault(cfg, cfgName)
     if fault.len > 0:
       fail fault
 

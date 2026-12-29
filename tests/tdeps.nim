@@ -20,6 +20,10 @@
 ## damaged marks, the look before `add` clones or its skip with --dry, the look for a section,
 ## the failure or the guard of the section comparison in check, the order of the two marks, and
 ## the section's other lines in setPathLines.
+## An emptied nim.cfg (no line with more than blanks, or a byte-order mark alone) comes back
+## like a missing one, with a word: when only a missing file did, `regen` and `add` took its
+## lack of lines into the lock and `check` passed afterwards. Seen to fail without the
+## strip, without the byte-order mark's bytes, and without the word.
 ## The path regressions fail if a bare tilde ends a target, `~=` stays attached to a target,
 ## or backslashes stop delimiting names.
 ## Under AddressSanitizer, returning a slice of the stripped target leaked the original
@@ -320,6 +324,19 @@ proc main() =
         "a missing nim.cfg was not restored:\n" & o
       doAssert readFile(root / "atlas.lock") == lockText, "regen changed the lock"
 
+      # nim.cfg emptied (a write cut short, an editor's empty save): as when it is gone.
+      for emptied in ["", " \n\t\n", "\n\n", "\r\n\r\n", "\xEF\xBB\xBF", "\r\r"]:
+        writeFile(root / "nim.cfg", emptied)
+        (o, c) = run("check --root:" & quoteShell(root))
+        doAssert c == 1 and "fix: deps regen" in o,
+          "check of an emptied nim.cfg, " & emptied.escape & ":\n" & o
+        (o, c) = run("regen --root:" & quoteShell(root))
+        doAssert c == 0 and readFile(root / "nim.cfg") == whole,
+          "an emptied nim.cfg was not restored, " & emptied.escape & ":\n" & o
+        doAssert "nim.cfg was missing or empty" in o, "restored without a word:\n" & o
+        doAssert readFile(root / "atlas.lock") == lockText,
+          "regen took an emptied nim.cfg into the lock, " & emptied.escape
+
       # No end mark: what is the project's own cannot be told; nothing is written.
       let cut =
         whole.replace("############# end Atlas config section   ##########\n", "")
@@ -502,8 +519,9 @@ proc main() =
     doAssert c != 0 and "foo~ is already in the lock" in o,
       "add did not keep the trailing tilde:\n" & o
 
-    # A real add, with nim.cfg there and gone: the project's own lines stay in both files.
-    for gone in [false, true]:
+    # A real add, with nim.cfg there, gone and emptied: the project's own lines stay in both
+    # files.
+    for state in ["there", "gone", "emptied"]:
       discard check("", @[])
       let root = fx / ("p" & $n)
       let own = "--path:\"src\"\n"
@@ -517,13 +535,15 @@ proc main() =
       writeFile(root / "atlas.lock", given.pretty(2))
       (o, c) = run("regen --root:" & quoteShell(root))
       doAssert c == 0, o
-      if gone:
+      if state == "gone":
         removeFile(root / "nim.cfg")
+      elif state == "emptied":
+        writeFile(root / "nim.cfg", "")
       (o, c) = run("add " & quoteShell(repo) & " --root:" & quoteShell(root))
       doAssert c == 0, "add:\n" & o
       let cfg = readFile(root / "nim.cfg")
       doAssert cfg.startsWith(own) and "--path:\"deps/foo\"" in cfg,
-        "add, nim.cfg gone = " & $gone & ":\n" & cfg
+        "add, nim.cfg " & state & ":\n" & cfg
       doAssert cfg.count(define) == 1, "add lost the section's define:\n" & cfg
       var locked: seq[string]
       for line in parseFile(root / "atlas.lock")["nimcfg"]:
