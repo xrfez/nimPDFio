@@ -38,6 +38,7 @@
 ## differed from that with the whole font when the accent of an accented letter was left out,
 ## when a subroutine that is called became empty, and with every offset one too large.
 ## The links: mutool gave other boxes when their corners were not put in order.
+## A named place: mutool 1.27 prints `#nameddest=first` where 1.21 prints `#page=1`.
 ## Raw pages have no resources. qpdf and the blue ticket check that page.
 ## Six certificates, beside what openssl says of them: each fact that is compared failed when
 ## the reader gave another one, such as a path one longer or a key usage beside the right one.
@@ -1001,6 +1002,22 @@ proc linkFile(): string =
     "<</Root 1 0 R/Size 6>>",
   )
 
+proc mutoolLink(
+    line: string, r: var PdfReader, pages: PdfPages, names: var PdfNames
+): string =
+  ## The place mutool printed, as a page from 1 or a web address. A name is the
+  ## page that name leads to. What follows `&` is how to show the page.
+  let head = line.split('&')[0]
+  const Mark = "#nameddest="
+  let at = head.find(Mark)
+  if at >= 0:
+    let name = head[at + Mark.len .. ^1]
+    let found = r.target(pages, names, initPdfDict(@{"Dest": toPdf(name)}))
+    doAssert found.kind == tgPage and found.page.isSome, name
+    result = head[0 ..< at] & "#page=" & $(found.page.get + 1)
+  else:
+    result = head
+
 proc checkLinks(dir: string, programs: Table[string, string]) =
   ## Holds the boxes and targets of links against what other programs say of them.
   const Script = """
@@ -1062,8 +1079,8 @@ proc checkLinks(dir: string, programs: Table[string, string]) =
     var theirs: seq[string] = @[]
     for line in shown.splitLines:
       if line.len > 0 and line[0] in Digits:
-        # What follows the page's number says how to show it.
-        theirs.add line.split('&')[0]
+        # What follows `&` is how to show the page. A name is the page it leads to.
+        theirs.add mutoolLink(line, r, pages, names)
     doAssert theirs == ours, shown
 
 proc checkTrust(openssl, dir: string) =
