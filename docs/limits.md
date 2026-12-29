@@ -142,7 +142,7 @@ Any other is fixed, or a parameter of the call that takes it.
 | `maxStringBytes` | A file that keeps large data in strings |
 | `maxNumberBytes` | Numbers written with hundreds of digits |
 | `maxDictEntries` | A dictionary that lists millions of names |
-| `maxObjects` | Files with more objects |
+| `maxObjects` | Files with more objects. 2,147,483,647 is the highest number, however high it is set. |
 | `maxPrevHops` | A file saved many hundred times |
 | `maxReferenceHops` | Hardly ever: a long chain is a fault |
 | `maxFilters` | Hardly ever: files use one or two |
