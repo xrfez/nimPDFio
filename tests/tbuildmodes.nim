@@ -20,7 +20,7 @@
 ## names (docs/limits.md says so). Reading the files proves where it stands: Nim compiles an
 ## import where it stands, so an include that is a file's first statement comes before every
 ## other error. Each compiler run costs seconds, so only runs that can fail on their own are
-## made: the two refusals on the root, one on a part in a subfolder, `nim e`, and two allowed
+## made: the three refusals on the root, one on a part in a subfolder, `nim e`, and two allowed
 ## builds that each carry a backend, a platform and a memory manager (C++ with arc for
 ## Windows, Objective-C with atomicArc for macOS). The suite builds the root with orc and C.
 ## Nothing is linked here: these runs stop after code generation. The CI workflow links and
