@@ -28,6 +28,7 @@
 ##   note on a value of no use (turnedByName, turnedFromWhatIsShown); an object of its own
 ##   for a page in the tree and for one listed again (turnedWithoutObject); the changes
 ##   taken back (turnRefused); each shared object judged once (turnedSharedRotation).
+##   The undo of a `put` (putTakenBack).
 
 import
   std/[
@@ -871,6 +872,20 @@ block turnRefused:
   discard refused(PdfLimitError, e.turnPages([0], turnRight))
   doAssert e.changed.len == 0, $e.changed
   doAssert e.pageCount == 3 and e.save.words == "Word1 Word1 Word1"
+
+block putTakenBack:
+  # An object put twice, one added and then put: all as before after `endUndo`.
+  var e = editPdf(plainFile(2))
+  e.put(at(11), toPdf(1))
+  let before = e.changes
+  e.startUndo
+  e.put(at(11), toPdf(2))
+  e.put(at(12), toPdf(3))
+  e.put(at(12), toPdf(4))
+  e.put(e.add(toPdf(5)), toPdf(6))
+  e.endUndo(takeBack = true)
+  doAssert e.changes == before, $e.changes
+  doAssert e.pageCount == 1
 
 proc output(tool: string, args: varargs[string]): string =
   let (text, status) = execCmdEx(quoteShellCommand(@[tool] & @args))
