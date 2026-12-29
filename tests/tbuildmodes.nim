@@ -4,6 +4,8 @@
 ## With the JavaScript check widened to every backend, `nim objc` is refused.
 ## With the nimscript exemption removed, `nim e` gets the memory message.
 ## Without a library's path, the consumer cannot find that library's package.
+## Without `--noNimblePath` in compilerPaths the installed package is found; without
+## `--skipParentCfg` the nim.cfg above the consumer is read.
 ## Restoring mapread's math import brings back an unused import warning.
 ##
 ## The guard is promised for the root module and for each part that the README or the guide
@@ -18,16 +20,11 @@
 
 import
   std/[algorithm, assertions, os, osproc, parseutils, sequtils, strutils, tempfiles]
+import ./compilerpaths
 
 const Root = currentSourcePath().parentDir.parentDir
 const BackendError = "nimPDFio builds with C or C++, not JavaScript."
 const MemoryError = "nimPDFio needs --mm:orc, --mm:arc, or --mm:atomicArc."
-# The libraries of nim.cfg: a consumer built in the temp folder needs their paths.
-const Libraries = [
-  "deps/bearssl", "deps/checksums/src", "deps/nimcrypto", "deps/nimdeflate/src",
-  "deps/nimjpegio/src",
-]
-
 proc doorsNamed(): seq[string] =
   ## The parts that the README and the guide name, as files under src/ without `.nim`.
   ## A name is `nimPDFio/` and a path, or `nimPDFio/dir/[a, b]`; what is no file is no part,
@@ -78,13 +75,9 @@ proc doorsGuarded(): seq[string] =
 proc compile(
     source, backend: string, options: openArray[string]
 ): (string, string, int) =
-  ## Runs the compiler on the consumer with the library's paths and no configuration of a
-  ## folder above it; returns the command, its output and its exit code.
+  ## Runs the compiler on the consumer with `compilerPaths`; returns the command, its output and its exit code.
   var args = @[getCurrentCompilerExe(), backend, "--hints:off", "--parallelBuild:1"]
-  args.add @["--skipParentCfg:on", "--noNimblePath"]
-  args.add "--path:" & Root / "src"
-  for library in Libraries:
-    args.add "--path:" & Root / library
+  args.add compilerPaths()
   args.add @["--nimcache:" & source.parentDir / "cache", "--outdir:" & source.parentDir]
   args = args & @options & @[source]
   let command = quoteShellCommand(args)
@@ -112,6 +105,32 @@ proc notRefused(source, backend: string, options: openArray[string]) =
   doAssert BackendError notin output and MemoryError notin output,
     command & ":\n" & output
 
+proc checkNothingElseFound(scratch: string) =
+  ## The consumer sees neither an installed package nor a nim.cfg of a folder above it.
+  # The compiler's own nim.cfg names the packages under the home folder.
+  let home = scratch / "home"
+  let package = home / ".nimble" / "pkgs2" / "installed-1.0.0-" & '0'.repeat(40)
+  createDir(package)
+  writeFile(package / "installed.nim", "")
+  let folder = scratch / "above" / "consumer"
+  createDir(folder)
+  writeFile(folder.parentDir / "nim.cfg", "--define:readFromAbove\n")
+  let variables = ["HOME", "USERPROFILE"]
+  let before = variables.mapIt((name: it, set: existsEnv(it), value: getEnv(it)))
+  defer:
+    for variable in before:
+      if variable.set:
+        putEnv(variable.name, variable.value)
+      else:
+        delEnv(variable.name)
+  for name in variables:
+    putEnv(name, home)
+  let source = folder / "consumer.nim"
+  writeFile(source, "import installed\n")
+  check(source, "check", [], "cannot open file: installed")
+  writeFile(source, "when defined(readFromAbove):\n  {.error: \"read\".}\n")
+  check(source, "check", [])
+
 proc main() =
   doAssert doorsGuarded() == doorsNamed(),
     "guarded: " & $doorsGuarded() & "\nnamed in the README and the guide: " &
@@ -129,5 +148,6 @@ proc main() =
   notRefused(source, "e", [])
   writeFile(source, "import nimPDFio/doc/pages\n")
   check(source, "js", [], BackendError)
+  checkNothingElseFound(scratch)
 
 main()

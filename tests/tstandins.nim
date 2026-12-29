@@ -14,16 +14,13 @@ import nimPDFio/doc/[layers, pages]
 import nimPDFio/draw/[interpret, list]
 import nimPDFio/fonts/sfnt
 import nimPDFio/picture/picture
+import ./compilerpaths
 import ./fuzz/fdocpages
 
 const
   Root = currentSourcePath().parentDir.parentDir
   FontDir = Root / "src" / "nimPDFio" / "standins"
   LicenseHash = "93fed46019c38bbe566b479d22148e2e8a1e85ada614accb0211c37b2c61c19b"
-  Libraries = [
-    "deps/bearssl", "deps/checksums/src", "deps/nimcrypto", "deps/nimdeflate/src",
-    "deps/nimjpegio/src",
-  ]
   Letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
   Sample = "The quick brown fox jumps over 0123456789."
   Width = 640
@@ -252,12 +249,10 @@ proc buildSize(folder, source: string): int64 =
     "--parallelBuild:1",
     "--hints:off",
     "--warnings:off",
-    "--path:" & (Root / "src"),
     "--nimcache:" & (folder / "cache"),
     "--out:" & binary,
   ]
-  for library in Libraries:
-    args.add "--path:" & (Root / library)
+  args.add compilerPaths()
   args.add input
   let (output, status) = execCmdEx(quoteShellCommand(args), workingDir = Root)
   doAssert status == 0, output

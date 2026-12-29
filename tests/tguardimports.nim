@@ -13,7 +13,7 @@
 import
   std/[algorithm, assertions, os, osproc, sequtils, sets, strutils, tables, tempfiles]
 
-import ./childoutput
+import ./[childoutput, compilerpaths]
 
 type
   Side {.pure.} = enum
@@ -133,20 +133,15 @@ proc configPaths(root: string): seq[string] =
     if line.startsWith("--path:"):
       result.add absolutePath(line["--path:".len .. ^1].strip(chars = {'"'}), root)
 
-proc compilerOutput(projectDir: string, paths: openArray[string]): string =
+proc compilerOutput(projectDir: string, switches: openArray[string]): string =
   let cache = projectDir / "cache"
   createDir(cache)
   let child = startProcess(
     getCurrentCompilerExe(),
     workingDir = projectDir,
     args =
-      @[
-        "genDepend",
-        "--skipParentCfg",
-        "--hints:off",
-        "--warnings:off",
-        "--nimcache:" & cache,
-      ] & paths.mapIt("--path:" & it) & (projectDir / "all.nim"),
+      @["genDepend", "--hints:off", "--warnings:off", "--nimcache:" & cache] & @switches &
+      (projectDir / "all.nim"),
     options = {poStdErrToStdOut},
   )
   defer:
@@ -176,7 +171,7 @@ proc checkedDependencies(
       )
   result = graph.arrows
 
-proc dependencies(root, projectDir: string): seq[Arrow] =
+proc dependencies(root, projectDir: string, switches: openArray[string]): seq[Arrow] =
   let src = root / "src"
   var modules: seq[string]
   for file in walkDirRec(src):
@@ -189,7 +184,7 @@ proc dependencies(root, projectDir: string): seq[Arrow] =
     source.add "import " & file.replace(DirSep, '/').escape() & " as m" & $i & "\n"
   createDir(projectDir)
   writeFile(projectDir / "all.nim", source)
-  let output = compilerOutput(projectDir, configPaths(root))
+  let output = compilerOutput(projectDir, switches)
   result = checkedDependencies(projectDir, src, output, modules)
 
 proc crossing(origin, target: Side): string =
@@ -467,7 +462,10 @@ else:
 """,
   )
   # Keep all.nim away from nim.cfg so Nim cannot pick up the paths on its own.
-  let arrows = dependencies(projectDir, projectDir / "run")
+  let switches =
+    @["--skipParentCfg", "--noNimblePath"] &
+    configPaths(projectDir).mapIt("--path:" & it)
+  let arrows = dependencies(projectDir, projectDir / "run", switches)
   for name in imported:
     doAssert ("guardfixture/caller", "guardfixture/" & name) in arrows,
       "nim genDepend missed the import of " & name
@@ -483,7 +481,7 @@ proc main() =
   dotExample(tmp / "dot example")
   compilerExample(tmp / "compiler example")
   let root = currentSourcePath().parentDir.parentDir
-  let issues = violations(dependencies(root, tmp / "library"), Sides)
+  let issues = violations(dependencies(root, tmp / "library", compilerPaths()), Sides)
   doAssert issues.len == 0, "\n" & issues.join("\n")
 
 when isMainModule:
