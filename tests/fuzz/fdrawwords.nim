@@ -157,17 +157,27 @@ func isPartOf(some, all: seq[Rune]): bool =
 func without(page: PageText, kind: TextNoteKind): bool =
   not page.notes.anyIt(it.kind == kind)
 
-proc checkLimit(l: DrawList, shown: seq[bool], rules: TextRules, page: PageText) =
-  ## The limit lets just this text pass.
-  if page.text.len > 0:
+proc checkLimit(l: DrawList, shown: seq[bool], rules: TextRules, page, kept: PageText) =
+  ## The limit that lets `page` pass, the text of `rules`. `kept` is the text of the same
+  ## rules with every print kept. The letters of a print left out count too, as they are
+  ## gathered before the prints are left out: `page` passes from the length of `kept`, and
+  ## a limit below that gives `page` or the error, never another text.
+  doAssert l.pageText(shown, rules, limits = PdfLimits(maxTextBytes: kept.text.len)) ==
+    page
+  for limit in [page.text.len, (page.text.len + kept.text.len) div 2, kept.text.len - 1]:
+    try:
+      doAssert l.pageText(shown, rules, limits = PdfLimits(maxTextBytes: limit)) == page,
+        "a limit gives another text"
+    except PdfLimitError as error:
+      doAssert error.limit == "maxTextBytes"
+  if rules.keepTwice and rules.keepUnseen and kept.text.len > 0:
+    # With every print kept, the text passes at its own length and not below.
     try:
       discard
-        l.pageText(shown, rules, limits = PdfLimits(maxTextBytes: page.text.len - 1))
+        l.pageText(shown, rules, limits = PdfLimits(maxTextBytes: kept.text.len - 1))
       doAssert false, "a text longer than its limit"
     except PdfLimitError as error:
       doAssert error.limit == "maxTextBytes"
-  doAssert l.pageText(shown, rules, limits = PdfLimits(maxTextBytes: page.text.len)) ==
-    page
 
 proc checkPage*(l: DrawList, layerOn: bool) =
   ## Every letter that shows is in the text, whatever the order, when all are asked for.
@@ -192,8 +202,8 @@ proc checkPage*(l: DrawList, layerOn: bool) =
     # A letter that is seen may be raised by up to 0.6 em of 30 points.
     for word in seen.words:
       doAssert box(word.quad).touches(Middle.grown(20))
-    l.checkLimit(shown, rules, every)
-    l.checkLimit(shown, TextRules(order: order), once)
+    l.checkLimit(shown, rules, every, every)
+    l.checkLimit(shown, TextRules(order: order), once, every)
 
 proc checkPlaced*(input: string) {.raises: [].} =
   ## Checks the page of `placedLetters`, with its layer on and off.
@@ -209,6 +219,9 @@ const PlacedSeeds* = [
   "\x00\x64\x80\x00\x00\x96\x80\x00\x01\x96\x80\x00\x02\xA0\x80\x00\x01\x7D\x80\x00",
   "\x00\x64\x80\x00\x00\x00\x08\x00\x31\x96\xA8\x03\xD0\x96\x80\x00\x90\x96\x80\x00\x01\x64\x80\xE0",
   "\x05\x64\x80\x18\x0A\x64\x1C\x18\x03\x64\x1C\xC0\x05\x20\x80\x00\x0A\x20\x80\x00",
+  # Letters of a print left out count against the limit: this text passes from 6 bytes, not 5.
+  "\x05\x64\x05\x80" &
+    "\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF" & "\x18",
 ]
 
 when isMainModule:

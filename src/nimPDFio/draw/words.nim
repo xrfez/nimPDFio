@@ -344,8 +344,9 @@ proc pageText*(
   ## Text in Hebrew or Arabic is given from left to right, as it is seen, with the note
   ## `tnAsSeen`.
   ##
-  ## Raises `PdfLimitError` when `text` passes `limits.maxTextBytes`, to which unseen words
-  ## that are left out count too, and `PdfStoppedError` when `stop` says so.
+  ## Raises `PdfLimitError` when `text` passes `limits.maxTextBytes`, to which the letters of
+  ## the words that are left out count too, second prints and unseen words alike, and
+  ## `PdfStoppedError` when `stop` says so.
   stop.checkStop()
   var
     pieces = l.gather(shown, rules, page, limits.maxTextBytes, stop)

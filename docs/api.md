@@ -1921,7 +1921,8 @@ PdfLimits = object
   maxFontEntries*: int = 1000000 ## Entries read from the lists of one font.
   maxCmapEntries*: int = 262144 ## Mappings and code space ranges in one character map.
   maxCmapTextBytes*: int = 16777216 ## UTF-8 bytes of all texts in one character map.
-  maxTextBytes*: int = 16777216 ## UTF-8 bytes in the text of one page, with what stands between its words.
+  maxTextBytes*: int = 16777216 ## UTF-8 bytes in the text of one page, with what stands between its words. The
+                                ## letters of words left out count too, second prints and unseen words alike.
   maxSigners*: int = 100     ## Signers in the data of one signature.
   maxCertificates*: int = 100 ## Certificates in the data of one signature.
   maxAttributes*: int = 1000 ## Attributes of all signers in the data of one signature together.
