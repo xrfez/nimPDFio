@@ -19,9 +19,11 @@
 ##   What stays: only the pages become null, so what the rest of the file leads to is
 ##   written and no loss is named, and what nothing else leads to is not (whatStays). An
 ##   absent /Annots is no page (picked).
-##   Refusals: no pick, an index below 0 or past the end (refusals).
+##   Refusals: no pick, an index below 0 or past the end (refusals). What a refused pick
+##   had changed taken back (refusals); the catalog that the reader finds when a change
+##   makes no catalog of what /Root names (rootLeadsElsewhere, damagedFiles).
 
-import std/[assertions, importutils, sequtils, sets, strutils, tables, times]
+import std/[assertions, importutils, random, sequtils, sets, strutils, tables, times]
 import nimPDFio
 import nimPDFio/draw/[interpret, list]
 import nimPDFio/edit/edit
@@ -392,6 +394,87 @@ block refusals:
   e = editPdf(plainFile(2), PdfLimits(maxObjects: 113))
   discard refused(PdfLimitError, e.selectPages([1, 1, 1]))
   doAssert e.pageCount == 2 and e.save.words == "Word1 Word2"
+  # The third new object has no room. The two before it are taken back with their numbers,
+  # so a pick that has room is not refused afterwards.
+  e = editPdf(plainFile(2), PdfLimits(maxObjects: 115))
+  discard refused(PdfLimitError, e.selectPages([1, 1, 1, 1]))
+  doAssert e.changed.len == 0 and e.pageCount == 2
+  e.selectPages([1, 1, 0])
+  doAssert e.save.words == "Word2 Word2 Word1"
+
+proc given(e: var PdfEdit): string =
+  ## The number of pages and the saved file, or what is raised in the place of each.
+  try:
+    result = $e.pageCount & " pages\n"
+  except PdfError as error:
+    result = error.msg & "\n"
+  try:
+    result.add e.save({low(SaveLoss) .. high(SaveLoss)})
+  except PdfError as error:
+    result.add error.msg
+
+proc pickRefused(e: var PdfEdit, picks: openArray[int]): bool =
+  ## Picks pages. Tells whether that was refused, which has to leave the edit as it was.
+  let before = e.given
+  let changes = e.changed
+  result = false
+  try:
+    e.selectPages(picks)
+  except PdfError as error:
+    result = true
+    doAssert e.changed == changes, "other changes after: " & error.msg
+    doAssert e.given == before, "another file after: " & error.msg
+
+block rootLeadsElsewhere:
+  # /Root names a page, or the root of the tree, and the reader finds the catalog by its
+  # /Type. It stays the catalog when a pick puts a page or the new tree where /Root leads.
+  # `picked` cannot compare here: the walk of this file trusts /Root.
+  for root in ["12 0 R", "2 0 R"]:
+    let pdf = plainFile(3).replace("/Root 1 0 R", "/Root " & root)
+    for (picks, words) in [
+      (@[0], "Word1"), (@[2, 1], "Word3 Word2"), (@[1, 0, 0], "Word2 Word1 Word1")
+    ]:
+      var e = editPdf(pdf)
+      e.selectPages(picks)
+      doAssert e.pageCount == picks.len
+      let saved = e.save
+      doAssert saved.words == words, saved.words
+      var r = openPdf(saved)
+      doAssert r.catalog.dict["Type"] == toPdf(PdfName("Catalog"))
+      doAssert r.notes.allIt(it.what != nkRootWrong),
+        "/Root of the new file is wrong too"
+
+block damagedFiles:
+  # 2,000 files with one to three faults each, and a pick of each one that opens.
+  let sound = [fileOf(Nested), plainFile(3, "/MediaBox[0 0 200 60]")]
+  var rng = initRand(120)
+  var refusedPicks = 0
+  var kept = 0
+  for i in 0 ..< 2000:
+    var pdf = sound[i mod sound.len]
+    for fault in 0 .. rng.rand(2):
+      let at = rng.rand(pdf.high)
+      if rng.rand(3) == 0:
+        # /Root leads to another object.
+        pdf = pdf.replace("/Root 1 0 R", "/Root " & $rng.rand(1 .. 22) & " 0 R")
+      elif pdf[at] in Digits:
+        # A reference, a count or a place in the file becomes another.
+        pdf[at] = rng.sample("0123456789")
+      else:
+        pdf[at] = rng.sample("/<>[]() R")
+    try:
+      var e = editPdf(pdf)
+      var picks: seq[int] = @[]
+      for pick in 0 .. rng.rand(2):
+        picks.add rng.rand(max(e.pageCount, 1) - 1)
+      if e.pickRefused(picks):
+        inc refusedPicks
+      else:
+        inc kept
+    except PdfError:
+      discard "a file that does not open, or has no catalog"
+  echo refusedPicks, " picks of damaged files refused, ", kept, " kept"
+  doAssert refusedPicks >= 20 and kept >= 500, "the faults no longer reach the picking"
 
 const Form = "/AcroForm<</Fields[30 0 R]>>"
 

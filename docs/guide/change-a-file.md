@@ -6,8 +6,10 @@ file, and the bytes that you opened are never touched.
 ## Pick pages
 
 `selectPages` keeps the pages that you name, in that order, and removes all others. Pages
-are counted from 0, so `[2, 0]` is page 3 and then page 1. A program that reads and writes
-files passes the bytes in and puts the chunks one behind the other:
+are counted from 0, so `[2, 0]` is page 3 and then page 1. This is no way to take something
+secret out of a file: see [What stays of a removed page](#what-stays-of-a-removed-page).
+A program that reads and writes files passes the bytes in and puts the chunks one behind the
+other:
 
 ```nim fragment
 import nimPDFio

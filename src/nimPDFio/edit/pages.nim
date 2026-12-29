@@ -130,6 +130,28 @@ proc putTree(e: var PdfEdit, root: PdfRef, kids: sink seq[PdfObject]) =
     dict["Pages"] = toPdf(root)
     e.put(catalog.id, toPdf(dict))
 
+proc flatten(e: var PdfEdit, picks: openArray[int]) =
+  ## Makes the flat tree of these pages. Any step can fail, also after the first change.
+  var flat = e.startFlattening
+  let root = e.findTree(flat.old)
+  # In a damaged tree the catalog can be a page. It stays the catalog whatever is picked.
+  var kept = toHashSet([e.findRoot.id])
+  var kids = newSeqOfCap[PdfObject](picks.len)
+  var pages = newSeqOfCap[PdfDict](picks.len)
+  for pick in picks:
+    var id = flat.old.leaves[pick].id
+    if id.num == 0 or kept.containsOrIncl(id):
+      id = e.add(toPdf())
+    kids.add toPdf(id)
+    pages.add flat.flatPage(e, pick, root)
+  for leaf in flat.old.leaves:
+    # A page that is written inside the tree goes with the old `/Kids`.
+    if leaf.id.num != 0 and leaf.id notin kept:
+      e.put(leaf.id, toPdf())
+  for i, page in pages.mpairs:
+    e.put(kids[i].refVal, toPdf(move(page)))
+  e.putTree(root, kids)
+
 proc selectPages*(e: var PdfEdit, picks: openArray[int]) =
   ## Keeps these pages in this order, counted from 0 as they stand now, and removes all
   ## others. A page named once stays the object it was. Named again, or listed twice in the
@@ -153,29 +175,16 @@ proc selectPages*(e: var PdfEdit, picks: openArray[int]) =
   ## Raises `PdfValueError` for no pick or for a page that is not there, what `pageCount`
   ## raises, and `PdfLimitError` when a new object would exceed `maxObjects`. Raises
   ## `PdfUnsupportedError` when `/Pages` has to
-  ## change in a catalog that is written in the trailer. The pages are unchanged after an
-  ## error.
+  ## change in a catalog that is written in the trailer. After an error the changes are
+  ## what they were before the call, also in a damaged file where a later step fails.
   if picks.len == 0:
     raise newException(PdfValueError, "no PDF page picked")
   for pick in picks:
     e.checkIndex(pick)
-  var flat = e.startFlattening
-  let root = e.findTree(flat.old)
-  # In a damaged tree the catalog can be a page. It stays the catalog whatever is picked.
-  var kept = toHashSet([e.findRoot.id])
-  var kids = newSeqOfCap[PdfObject](picks.len)
-  var pages = newSeqOfCap[PdfDict](picks.len)
-  # `add` alone can fail, and what it made is reached by nothing before the first `put`.
-  for pick in picks:
-    var id = flat.old.leaves[pick].id
-    if id.num == 0 or kept.containsOrIncl(id):
-      id = e.add(toPdf())
-    kids.add toPdf(id)
-    pages.add flat.flatPage(e, pick, root)
-  for leaf in flat.old.leaves:
-    # A page that is written inside the tree goes with the old `/Kids`.
-    if leaf.id.num != 0 and leaf.id notin kept:
-      e.put(leaf.id, toPdf())
-  for i, page in pages.mpairs:
-    e.put(kids[i].refVal, toPdf(move(page)))
-  e.putTree(root, kids)
+  e.startUndo
+  try:
+    e.flatten(picks)
+    e.endUndo(takeBack = false)
+  except PdfError:
+    e.endUndo(takeBack = true)
+    raise

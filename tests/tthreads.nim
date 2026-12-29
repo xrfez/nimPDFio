@@ -325,7 +325,7 @@ proc changesFile(data: string, at: PdfRef): string {.anyThread.} =
   edit.selectPages([edit.pageCount - 1, 0])
   discard edit.page(0)
   discard edit.losses(saveWhole)
-  for part in edit.wholeFile({lossRemovedStays}):
+  for part in edit.wholeFile:
     discard part
   var update = initPdfUpdate(openPdf(data))
   update.put(update.reserve(), toPdf(1))

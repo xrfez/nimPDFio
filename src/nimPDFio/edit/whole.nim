@@ -3,7 +3,7 @@
 import std/[algorithm, options, sets, tables]
 from std/strutils import Digits
 import checksums/md5
-import ../[filewriter, limits, objects, reader, serialize]
+import ../[filewriter, objects, reader, serialize]
 from ../xref import hasType, headerVersion, refuse
 import ./edit
 

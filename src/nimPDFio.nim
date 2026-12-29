@@ -38,12 +38,13 @@ export
   annotations, bookmarks, catalog, filters, layers, mapposition, mapread, pagelabels
 export info except toDocumentDate
 export pages except
-  EntryState, InheritedKeys, PageLeaf, PageNode, entryState, faultOf, leaves, listPages,
-  nodes, pageDict
+  EntryState, InheritedKeys, PageLeaf, PageNode, entryState, esAbsent, esUsable,
+  esWrong, faultOf, leaves, listPages, nodes, pageDict
 export targets except startPage, textBytes
 export
   annotwalk.AnnotationFault, annotwalk.AnnotationFlag, annotwalk.AnnotationKind,
   annotwalk.AppearanceState
 export edit except
-  Stored, addNote, change, changes, findRoot, limits, lookUp, pageList, readUnchanged
+  Stored, addNote, change, changes, endUndo, findRoot, limits, lookUp, pageList,
+  readUnchanged, startUndo
 export pagepicks, whole

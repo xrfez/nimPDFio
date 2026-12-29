@@ -28,6 +28,9 @@
 - `setInfo` gives a file its author, subject, keywords, creator, language and date of
   change, in `/Info` and in an XMP packet. It raises `PdfValueError` for what the file
   cannot hold. See [the guide](docs/guide/say-what-a-file-is.md).
+- `editPdf` opens a file to change it: `selectPages` keeps the pages that you name, in that
+  order, `put` and `add` change its objects, and `wholeFile` gives the new file. See
+  [change a file](docs/guide/change-a-file.md).
 
 ### Reading
 
@@ -71,12 +74,6 @@
 - `picture` shows images packed as fax data (`CCITTFaxDecode`) or as JBIG2 (`JBIG2Decode`),
   as in scanned documents. 0.3.0 left them out. See
   [the guide](docs/guide/draw-a-page.md#the-page-as-a-picture).
-
-### Changing a file
-
-- `editPdf` opens a file to change it: `selectPages` keeps the pages that you name, in that
-  order, `put` and `add` change its objects, and `wholeFile` gives the new file. See
-  [change a file](docs/guide/change-a-file.md).
 
 ## 0.3.0
 

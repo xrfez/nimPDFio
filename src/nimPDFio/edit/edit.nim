@@ -9,6 +9,17 @@ const MaxFileNumber = 8_388_607
   ## The highest object number that the standard lets a file have (ISO 32000-1, annex C).
 
 type
+  Replaced = object ## What the changes held for an object before a `put` or an `add`.
+    at: PdfRef
+    wasChanged: bool ## False for an object that was not among the changes.
+    old: PdfObject
+
+  Undo = object ## What brings the changes back to where `startUndo` found them.
+    isOn: bool
+    replaced: seq[Replaced] ## In the order of the calls.
+    highest: int32
+    isWalked: bool
+
   PdfEdit* = object
     ## An opened file and its changes. Construct with `editPdf`.
     ## It owns the reader, and holds only the objects that were changed or made new: all
@@ -27,6 +38,7 @@ type
     isListed: bool ## False again when a change can have changed the pages.
     followed: HashSet[PdfRef]
       ## At least the objects that `pages` was read from: all that `lookUp` came by since.
+    undo: Undo
 
   Stored* = object ## An object of the file.
     value*: PdfObject ## A stream is here without its data.
@@ -37,6 +49,8 @@ type
 
   SaveLoss* = enum
     ## What saving would lose or leave behind. The text of each says it to a user.
+    ## `lossRemovedStays` belongs to a save that adds the changes behind the old bytes:
+    ## saving as a whole never names it, whatever `selectPages` removed.
     lossSignature = "a digital signature in the file breaks"
     lossUnreadable = "an object that cannot be read is replaced by null"
     lossRemovedStays = "removed content can still be read from the saved file"
@@ -140,7 +154,9 @@ proc findRoot*(e: var PdfEdit): PdfFound =
   ## reader finds, which raises when the file has none. Raises `PdfValueError` when the
   ## changes leave no catalog there, as the saved file would not open.
   result = e.lookUp(e.reader.trailer.getOrDefault("Root"))
-  if result.value.kind != pkDict or result.id notin e.changed:
+  # Where `/Root` of the file leads to something else, such as a page, the reader finds the
+  # catalog by its `/Type`. A change to that other object makes no catalog of it.
+  if result.id notin e.changed or not e.isCatalog(result.value):
     let known = e.reader.catalog
     result = PdfFound(id: known.id, value: toPdf(known.dict))
     if known.id.num != 0:
@@ -176,6 +192,35 @@ proc pageList*(e: var PdfEdit): lent PdfPages =
       e.walkPages
     e.isListed = true
   result = e.pages
+
+proc startUndo*(e: var PdfEdit) =
+  ## From here on `put` and `add` keep what they replace, until `endUndo`. A call that
+  ## makes several changes takes them all back in this way when a later one fails.
+  e.undo = Undo(isOn: true, highest: e.highest, isWalked: e.isWalked)
+
+proc endUndo*(e: var PdfEdit, takeBack: bool) =
+  ## Ends what `startUndo` began. With `takeBack` the changes, and the numbers that new
+  ## objects get, are again what they were then. What the reader has noted or corrected in
+  ## the meantime stays.
+  if takeBack:
+    for i in countdown(e.undo.replaced.high, 0):
+      let at = e.undo.replaced[i].at
+      if e.undo.replaced[i].wasChanged:
+        e.changed[at] = move(e.undo.replaced[i].old)
+      else:
+        e.changed.del(at)
+    e.highest = e.undo.highest
+    # A walk of the first `add` in the meantime is made again, as `highest` is without it.
+    e.isWalked = e.undo.isWalked
+    e.isListed = false
+  e.undo = Undo()
+
+proc keepForUndo(e: var PdfEdit, at: PdfRef) =
+  ## Moves what the changes hold for `at` to where `endUndo` finds it.
+  if e.undo.isOn:
+    var was = Replaced(at: at)
+    was.wasChanged = e.changed.pop(at, was.old)
+    e.undo.replaced.add was
 
 func isStillPage(e: PdfEdit, at: PdfRef, o: PdfObject): bool =
   ## Checks that `at` is in the list of pages and that `o` in its place leaves it there.
@@ -301,6 +346,7 @@ proc put*(e: var PdfEdit, at: PdfRef, o: sink PdfObject) =
   e.highest = max(e.highest, highestRef(o, e.lastNumber))
   if at in e.followed and not e.isStillPage(at, o):
     e.isListed = false
+  e.keepForUndo(at)
   e.changed[at] = o
 
 proc add*(e: var PdfEdit, o: sink PdfObject): PdfRef =
@@ -322,4 +368,5 @@ proc add*(e: var PdfEdit, o: sink PdfObject): PdfRef =
     raise limitError("maxObjects")
   e.highest = used + 1
   result = PdfRef(num: e.highest)
+  e.keepForUndo(result)
   e.changed[result] = o

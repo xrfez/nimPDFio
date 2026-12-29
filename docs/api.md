@@ -1438,7 +1438,7 @@ SaveLoss = enum
   lossRemovedStays = "removed content can still be read from the saved file"
 ```
 
-What saving would lose or leave behind. The text of each says it to a user.
+What saving would lose or leave behind. The text of each says it to a user. `lossRemovedStays` belongs to a save that adds the changes behind the old bytes: saving as a whole never names it, whatever `selectPages` removed.
 
 ### `PdfLossError`
 
@@ -1573,7 +1573,7 @@ The page tree becomes flat, below its old root. The resources, media box, crop b
 
 The object of a removed page becomes null, so bookmarks, links and named places that lead to it stay, and lead nowhere. Page labels are counted by position in the file: they stay too, and may now name another page. Nothing else of the file is removed. What only a removed page showed stays in the saved file wherever something else leads to it: the value of a form field, the structure tree, the title of a bookmark, an attachment, and fonts, images and forms in `/Resources` that a kept page has too. `losses` does not name it, so this is no way to take something secret out of a file.
 
-Raises `PdfValueError` for no pick or for a page that is not there, what `pageCount` raises, and `PdfLimitError` when a new object would exceed `maxObjects`. Raises `PdfUnsupportedError` when `/Pages` has to change in a catalog that is written in the trailer. The pages are unchanged after an error.
+Raises `PdfValueError` for no pick or for a page that is not there, what `pageCount` raises, and `PdfLimitError` when a new object would exceed `maxObjects`. Raises `PdfUnsupportedError` when `/Pages` has to change in a catalog that is written in the trailer. After an error the changes are what they were before the call, also in a damaged file where a later step fails.
 
 Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 
