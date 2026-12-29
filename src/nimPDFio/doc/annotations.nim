@@ -46,6 +46,7 @@ type
       ## root down, joined by dots, in valid UTF-8. A dot within a `/T` stays as written, and
       ## an empty `/T` between others leaves two dots.
       ## Empty for other kinds, and when no level has a `/T`.
+      ## With `anNameWrong` the levels above are missing: only those next to the field stand.
     faults*: set[AnnotationFault]
       ## What was wrong with it. Empty for a sound one. What is wrong with `target` is in
       ## the faults of that.
