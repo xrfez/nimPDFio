@@ -1,6 +1,7 @@
-## Picks the pages of an opened file, puts them in another order and leaves others out.
+## Picks the pages of an opened file, puts them in another order, leaves others out and
+## turns them.
 
-import std/[sets, tables]
+import std/[algorithm, math, options, sequtils, sets, tables]
 import ../objects
 import ../doc/pages
 from ../reader import PdfFound
@@ -8,6 +9,13 @@ from ../xref import refuse
 import ./edit
 
 type
+  PageTurn* = enum
+    ## How far `turnPages` turns a page, on top of how it stands. The value is the
+    ## clockwise turn in degrees.
+    turnRight = 90
+    turnOver = 180
+    turnLeft = 270
+
   Asked = tuple[key: int, at: PdfRef]
     ## An entry of `InheritedKeys` and what it refers to.
 
@@ -36,6 +44,12 @@ proc checkIndex(e: var PdfEdit, index: int) =
     raise newException(
       PdfValueError, "no page " & $index & " (from 0) among " & $count & " PDF pages"
     )
+
+proc checkPicks(e: var PdfEdit, picks: openArray[int]) =
+  if picks.len == 0:
+    raise newException(PdfValueError, "no PDF page picked")
+  for pick in picks:
+    e.checkIndex(pick)
 
 proc page*(e: var PdfEdit, index: int): PdfRef =
   ## Returns the object that page `index` is, counted from 0 as the pages stand now, for
@@ -177,13 +191,99 @@ proc selectPages*(e: var PdfEdit, picks: openArray[int]) =
   ## `PdfUnsupportedError` when `/Pages` has to
   ## change in a catalog that is written in the trailer. After an error the changes are
   ## what they were before the call, also in a damaged file where a later step fails.
-  if picks.len == 0:
-    raise newException(PdfValueError, "no PDF page picked")
-  for pick in picks:
-    e.checkIndex(pick)
+  ## What the reader noted or corrected meanwhile stays, so `losses` can name more.
+  e.checkPicks(picks)
   e.startUndo
   try:
     e.flatten(picks)
+    e.endUndo(takeBack = false)
+  except PdfError:
+    e.endUndo(takeBack = true)
+    raise
+
+proc ownRotation(
+    flat: var Flattening, e: var PdfEdit, attributes: PdfDict, num: int32
+): Option[int] =
+  ## Returns the turn that the `/Rotate` of a page or node gives, or none when it has none
+  ## that the reader can use.
+  result = none(int)
+  let value = attributes.getOrDefault("Rotate")
+  case flat.state(e, InheritedKeys.find("Rotate"), value)
+  of esUsable:
+    let found = e.lookUp(value).value
+    let degrees =
+      if found.kind == pkInt:
+        float64(found.intVal)
+      else:
+        found.realVal
+    result = some(int(degrees.floorMod(360.0)))
+  of esWrong:
+    e.addNote(faultOf("Rotate"), num)
+  of esAbsent:
+    discard
+
+proc needsOwnObjects(pages: PdfPages, picks: openArray[int]): bool =
+  ## Checks for a picked page that no object of its own stands for: one written inside the
+  ## tree, or one whose object is listed again, which would turn along.
+  var listed, again = initHashSet[PdfRef]()
+  for leaf in pages.leaves:
+    if listed.containsOrIncl(leaf.id):
+      again.incl leaf.id
+  result = false
+  for pick in picks:
+    let id = pages.leaves[pick].id
+    result = result or id.num == 0 or id in again
+
+proc turn(e: var PdfEdit, picks: seq[int], by: PageTurn) =
+  ## Writes the new `/Rotate` of these pages. `picks` are ascending and name each once.
+  ## Any step can fail, also after the first change.
+  if e.pageList.needsOwnObjects(picks):
+    e.flatten(toSeq(0 ..< e.pageCount))
+  let pages = e.pageList
+  var flat = Flattening()
+  # A node stands behind its parent, so each is judged once for all the pages below it.
+  var above = newSeq[int](pages.nodes.len)
+  for i, node in pages.nodes:
+    let own = flat.ownRotation(e, node.attributes, node.num)
+    above[i] = own.get(
+      if node.parent >= 0:
+        above[node.parent]
+      else:
+        0
+    )
+  for pick in picks:
+    let leaf = pages.leaves[pick]
+    var dict = e.pageDict(leaf)
+    let inherited =
+      if leaf.parent >= 0:
+        above[leaf.parent]
+      else:
+        0
+    let now = flat.ownRotation(e, dict, leaf.num).get(inherited)
+    dict["Rotate"] = toPdf((now + ord(by)) mod 360)
+    e.put(leaf.id, toPdf(move(dict)))
+
+proc turnPages*(e: var PdfEdit, picks: openArray[int], by: PageTurn) =
+  ## Turns these pages, counted from 0 as they stand now, on top of how a viewer shows
+  ## them: by the rules of `page` of the reader, so an inherited `/Rotate` counts and one
+  ## that is no multiple of 90 does not, though some viewers round such a one. A page
+  ## named twice is turned once.
+  ##
+  ## Only `/Rotate` of the named pages is written. Contents, boxes and annotations stay as
+  ## they are, so what was stamped on a page turns with it.
+  ##
+  ## A named page that is written inside the page tree, or that the file lists twice, needs
+  ## an object of its own first. The page tree then becomes flat as `selectPages` of all
+  ## pages makes it.
+  ##
+  ## Raises `PdfValueError` for no pick or for a page that is not there, what `pageCount`
+  ## raises, and, where the tree becomes flat, what `selectPages` raises. After an error the
+  ## changes are what they were before the call. What the reader noted or corrected
+  ## meanwhile stays.
+  e.checkPicks(picks)
+  e.startUndo
+  try:
+    e.turn(sorted(picks).deduplicate(isSorted = true), by)
     e.endUndo(takeBack = false)
   except PdfError:
     e.endUndo(takeBack = true)

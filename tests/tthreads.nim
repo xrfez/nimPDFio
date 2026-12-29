@@ -323,6 +323,7 @@ proc changesFile(data: string, at: PdfRef): string {.anyThread.} =
   discard edit.notes
   discard edit.reader.catalog
   edit.selectPages([edit.pageCount - 1, 0])
+  edit.turnPages([0], turnLeft)
   discard edit.page(0)
   discard edit.losses(saveWhole)
   for part in edit.wholeFile:
@@ -360,6 +361,7 @@ proc raisesPdfError(o: PdfObject) {.raises: [PdfError], used.} =
 
 proc raisesPdfError(e: var PdfEdit) {.raises: [PdfError], used.} =
   e.selectPages([e.pageCount - 1])
+  e.turnPages([0], turnOver)
   e.put(e.page(0), e.load(e.page(0)))
   discard e.losses(saveWhole)
   for part in e.wholeFile:

@@ -94,6 +94,38 @@ for i in 0 ..< whole.pageCount:
 
 Each round copies the bytes of the file and reads its page tree.
 
+## Turn pages
+
+`turnPages` turns the pages that you name by a quarter or a half, on top of how a viewer
+shows them: `turnRight` is 90 degrees clockwise, `turnLeft` 90 degrees the other way, and
+`turnOver` 180. An angle in the file that is no multiple of 90 is wrong and does not count,
+though some viewers round it. To name all pages, use `toSeq(0 ..< e.pageCount)` of `std/sequtils`. This
+program turns the second of two pages and prints `0 90`:
+
+```nim
+import nimPDFio
+
+var made = initPdfDocument(title = "Two pages")
+for number in 1 .. 2:
+  var c: Content
+  c.text(72, 700, sfHelvetica, 24, "Page " & $number)
+  made.addPage(PageLetter, c)
+made.finish()
+
+var e = editPdf(made.take())
+e.turnPages([1], turnRight)
+
+var saved = ""
+for part in e.wholeFile:
+  saved.add part
+var r = openPdf(saved)
+let pages = r.readPages
+echo r.page(pages, 0).rotation, " ", r.page(pages, 1).rotation
+```
+
+Only the `/Rotate` entry of a named page is written: its content, boxes and annotations stay,
+so a stamp turns with its page.
+
 ## Change an entry
 
 `load` gives a copy of an object, and `put` replaces the object with it. This program
@@ -153,11 +185,11 @@ file from pictures of the pages.
 
 | Error | When |
 |---|---|
-| `PdfValueError` | `selectPages` names no page, or one that is not there: `no page 4 (from 0) among 4 PDF pages`. Or a change leaves the file without a catalog. |
+| `PdfValueError` | `selectPages` or `turnPages` names no page, or one that is not there: `no page 4 (from 0) among 4 PDF pages`. Or a change leaves the file without a catalog. |
 | `PdfUnsupportedError` | The file is protected, with a password or without one. It opens with `editPdf(openPdf(data, password = "..."))`, but `losses` and `wholeFile` refuse it. |
 | `PdfLossError` | Saving would lose something, as told above. |
 | `PdfSyntaxError`, `PdfLimitError` | As for [reading](../limits.md#the-errors). |
 
 `e.notes` lists the damage that was worked around. An entry of the page tree that is no page,
 or that cannot be read, is not counted and not kept.
-Files cannot be merged yet, and pages cannot be rotated by a call of their own.
+Files cannot be merged yet.
