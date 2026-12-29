@@ -2,7 +2,7 @@
 
 import std/[algorithm, options, sequtils, strutils, tables, times, unicode]
 import ./[objects, filewriter, stdfonts, content, textstring]
-import ./images/png
+import ./images/[pixels, png]
 import ./write/[fontface, fontobjects, image, infowrite, layer]
 import ./fonts/[encodings, glyphnames]
 import nimDeflate/deflate

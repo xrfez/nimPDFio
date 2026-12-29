@@ -10,6 +10,7 @@ include nimPDFio/buildmode
 import nimPDFio/[objects, serialize, filewriter, document, stdfonts, content]
 import nimPDFio/write/[fontface, image, layer, report]
 import nimPDFio/paint/color
+import nimPDFio/images/pixels
 import nimPDFio/[filters, geometry, limits, mapposition, pagetext, reader]
 import nimPDFio/draw/[find, words]
 import
@@ -32,6 +33,7 @@ export layer.LayerHandle
 export report
 export infojoin.InfoPlace, infojoin.Standard, infojoin.StandardClaim
 export color.Rgb
+export pixels.Pixels, pixels.ImageFault, pixels.toPng
 export geometry.Quad
 export limits except checkStop, limitError, syntaxError
 export reader except

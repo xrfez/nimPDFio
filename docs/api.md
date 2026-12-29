@@ -2041,6 +2041,47 @@ Quad = array[4, Point]
 
 Four corners in the units of the page, in order around the edge. Around a text they go by its writing, whatever its angle: where it starts below the letters, where it ends below, ends above, starts above.
 
+## nimPDFio/images/pixels
+
+### `Pixels`
+
+```text
+Pixels = object
+  width*, height*: int       ## In pixels.
+  channels*: int             ## 1 is grey, 3 red, green and blue.
+  pixels*: string            ## `channels` bytes a pixel, rows from the top, no padding.
+  alpha*: string             ## A byte a pixel, from 0, seen through, to 255, opaque. Empty: all opaque.
+  faults*: set[ImageFault]   ## What was worked around to get the pixels.
+  missing*: int              ## How many things that belong in the picture it could not show.
+```
+
+A picture of 8 bits a channel. `width`, `height`, `channels`, `pixels` and `alpha` are what `addImage` takes. A plain value: it may be handed to another thread.
+
+### `ImageFault`
+
+```text
+ImageFault = enum
+  ifSamples = "the image\'s data is cut or damaged", ifUncertain = "parts of the image may be wrong: its data does not end as it should, and may be cut",
+  ifSize = "the image\'s data has another size than its dictionary says", ifBits = "the image has no usable /BitsPerComponent: read with 8, or fax and JBIG2 data with 1",
+  ifColourSpace = "the image\'s colour space was repaired or approximated", ifOwnColours = "the image\'s /ColorSpace does not fit: JPEG data says its colours, other data is gray", ifDecode = "the image\'s /Decode is too short or no list of numbers, and is not used",
+  ifColours = "the image has tints for which its colour space gives no colour",
+  ifMask = "the image has a mask, which is not used", ifMaskMended = "the image\'s mask was repaired or approximated, or its data is cut", ifMatte = "the image\'s colours are mixed with the /Matte of its soft mask, which stays in them"
+```
+
+What was worked around in an image. `$` gives a sentence for a user.
+
+### `toPng`
+
+```text
+func toPng(p: Pixels; level: range[0 .. 9] = 6): string
+```
+
+The bytes of a PNG file with these pixels: grey or RGB, of 8 bits, with alpha when `alpha` is not empty. `level` is that of the packing, from 0, stored, to 9. `faults` and `missing` are not written. While it runs it takes the file, two rows of the picture and under 1 MB for the packing; a file under half the size of the rows is taken twice.
+
+Raises `PdfValueError` for a width or height below 1 or above 2147483647, another number of channels, pixels of another length than the picture needs, or an alpha with bytes of another length.
+
+Raises: PdfValueError.
+
 ## nimPDFio/layerid
 
 ### `LayerId`

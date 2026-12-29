@@ -93,29 +93,3 @@ proc pngImage*(png: sink PngFile, palette: PdfRef): PdfObject =
   dict["Filter"] = toPdf(PdfName("FlateDecode"))
   dict["DecodeParms"] = toPdf(parms)
   result = toPdf(dict, move(png.packed))
-
-func holds(bytes, width, height, channels: int): bool =
-  # Divides, since the product of the three can be too large for an int.
-  let pixels = bytes div channels
-  bytes mod channels == 0 and pixels mod width == 0 and pixels div width == height
-
-proc checkPixels*(width, height, channels, pixelBytes, alphaBytes: int) =
-  ## Raises `PdfValueError` unless the bytes of pixels and of alpha are as many as
-  ## a picture of this size has. No alpha bytes at all stand for no alpha.
-  let size = $width & " x " & $height
-  if width < 1 or height < 1:
-    raise newException(PdfValueError, "PDF image has no pixels: " & size)
-  if channels notin [1, 3]:
-    raise newException(
-      PdfValueError, "PDF image channels neither 1 (grey) nor 3 (RGB): " & $channels
-    )
-  if not pixelBytes.holds(width, height, channels):
-    raise newException(
-      PdfValueError,
-      "PDF image needs " & size & " x " & $channels & " bytes of pixels, got " &
-        $pixelBytes,
-    )
-  if alphaBytes != 0 and not alphaBytes.holds(width, height, 1):
-    raise newException(
-      PdfValueError, "PDF image needs " & size & " bytes of alpha, got " & $alphaBytes
-    )

@@ -11,6 +11,9 @@
 ## then halved together. A mask of another size is a plane by itself. Rows that a mask has
 ## no data for are opaque.
 
+from ../images/pixels import ImageFault
+export ImageFault
+
 const
   MaxHalvings* = 8 ## How often an image is halved at most: 256 pixels make one cell.
   FewestPacked = 24
@@ -30,24 +33,6 @@ type
       ## In pixels. A last cell covers only the pixels that are left: with a `fullWidth` of 5
       ## and one halving, the third cell of a row is one pixel wide.
     bytes*: seq[byte] ## `channels` bytes a cell.
-
-  ImageFault* = enum
-    ## What was worked around in an image. `$` gives a sentence for a user.
-    ifSamples = "the image's data is cut or damaged"
-    ifUncertain =
-      "parts of the image may be wrong: its data does not end as it should, and may be cut"
-    ifSize = "the image's data has another size than its dictionary says"
-    ifBits =
-      "the image has no usable /BitsPerComponent: read with 8, or fax and JBIG2 data with 1"
-    ifColourSpace = "the image's colour space was repaired or approximated"
-    ifOwnColours =
-      "the image's /ColorSpace does not fit: JPEG data says its colours, other data is gray"
-    ifDecode = "the image's /Decode is too short or no list of numbers, and is not used"
-    ifColours = "the image has tints for which its colour space gives no colour"
-    ifMask = "the image has a mask, which is not used"
-    ifMaskMended = "the image's mask was repaired or approximated, or its data is cut"
-    ifMatte =
-      "the image's colours are mixed with the /Matte of its soft mask, which stays in them"
 
   ReducedImage* = object
     ## An image of a file, ready to paint. A stencil has only `alpha`, where to paint with the
