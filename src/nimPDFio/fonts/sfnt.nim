@@ -218,14 +218,19 @@ func readDirectory(data: string, start: int64): Table[string, int] =
 func cffTable*(data: string): Slice[int] =
   ## Returns where the CFF program of a font file lies in `data`, empty when it has none. Of
   ## a collection, that of the first font. Only the table directory is read, as a PDF may
-  ## hold a font file that has no other table. A "CFF2" table counts too.
+  ## hold a font file that has no other table. A "CFF2" table counts too. In a file that also
+  ## has a "glyf" table, the CFF program counts only when the file calls itself `OTTO`.
   ##
   ## Raises `PdfSyntaxError` for a damaged directory and a table that runs past the end of
   ## the file, and `PdfUnsupportedError` for the files that `parseSfnt` does not read.
-  let tables = readDirectory(data, findFont(data, 0).start)
-  result = tableRange(data, tables, "CFF ")
-  if result.len == 0:
-    result = tableRange(data, tables, "CFF2")
+  let start = findFont(data, 0).start
+  let tables = readDirectory(data, start)
+  if "glyf" in tables and not data.continuesWith("OTTO", int(start)):
+    result = 0 .. -1
+  else:
+    result = tableRange(data, tables, "CFF ")
+    if result.len == 0:
+      result = tableRange(data, tables, "CFF2")
 
 proc readHead(f: var SfntFont) =
   let head = f.requiredTable("head")

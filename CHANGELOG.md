@@ -42,14 +42,15 @@
 
 ### Drawing a page
 
-- An embedded Type 1 font, and a bare CFF font (`/FontFile3` `/Type1C`), now give their
-  letters to `drawList` and to `picture`. A composite font with such a program is still
-  left out. See [the guide](docs/guide/draw-a-page.md).
 - `drawList` stores soft masks set by `gs` and their contents, including the transform
   in force when the mask is set. See [Forms](docs/guide/draw-a-page.md#forms).
 - `picture` applies alpha and luminosity masks to fills, strokes, text, images and
   groups. `PageImages.load` includes the images used by visible masks in its held-image
   budget. See [Draw a page](docs/guide/draw-a-page.md).
+- Embedded Type 1 and CFF fonts now give their letters to `drawList` and to `picture`, also
+  a CFF program in a composite font (`/Type0`) or in an OpenType file. In a composite font
+  `/CIDToGIDMap` counts for a CFF program in an OpenType file too, unless the program is
+  keyed by CID. See [the guide](docs/guide/draw-a-page.md).
 
 ## 0.3.0
 

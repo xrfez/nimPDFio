@@ -1,6 +1,7 @@
 ## Checks what an embedded Type 1 or CFF program gives a font: its kind by its bytes, its own
-## encoding, and the glyph of each code. The programs are built here. Where Poppler and MuPDF agree on an odd font,
-## the case expects what they read; the comments say so where they differ.
+## encoding, and the glyph of each code or CID. The programs are built here. Where Poppler and
+## MuPDF agree on an odd font, the case expects what they read; the comments say so where they
+## differ.
 ##
 ## Before such programs were read, the code 41 was "A" in programsOwnEncoding, not "B".
 ##
@@ -31,13 +32,27 @@
 ##   noted (simplefont.nim, `fillGlyphs`).
 ## dingbats: names of ZapfDingbats in the search (simplefont.nim, `findGlyphs`), in the text,
 ##   and there not in TrueType (simplefont.nim, `guessTexts`).
+##
+## Before the CIDs of such programs were told, every code of a composite font had the status
+## gsUnsupported. The guards of what came then:
+## cidByCharset: a CID goes through the charset; one that it lacks is not glyph 0, so that
+##   the outline is none (fontprogram.nim, `glyphOfCid`); only a TrueType program is asked
+##   for characters (compositefont.nim, `loadGlyphs`).
+## cidIsTheGlyphNumber: only of a program by CID (fontprogram.nim, `glyphOfCid`).
+## mapBesideProgramByCid: no map for a program by CID (fontprogram.nim, `usesGlyphMap`).
+## mapBesideBareCff: none outside an OpenType file (fontprogram.nim, `usesGlyphMap`).
+## mapBesideOpenTypeByName: the map counts there (fontprogram.nim, `usesGlyphMap`).
+## damagedCharsets: damage is noted (compositefont.nim, `loadGlyphs`).
+## twoKindsOfOutlines: the version of the file (sfnt.nim, `cffTable`).
 
 import std/[assertions, options, strutils]
 import nimPDFio/[limits, objects, reader]
 import nimPDFio/text/font
 from ./fuzz/fdocpages import fileOf
-from ./fuzz/ffontcff import CffParts, be16, cffFont, cidFont, namedFont
-from ./fuzz/ffontsfnt import cmapTable, fontFile, postTable, requiredTables
+from ./fuzz/ffontcff import
+  CffParts, OpCharset, be16, cffFont, cidFont, namedFont, offset
+from ./fuzz/ffontsfnt import
+  cmapTable, fontFile, glyphFontTables, postTable, requiredTables
 import ./fuzz/ffonttype1
 
 const
@@ -317,6 +332,127 @@ block damagedParts:
     let program = whole[0].replace("/" & entry, "/X" & entry)
     let font = loaded(program, asking("/A"))
     doAssert font.status == gsFound and font.missing == noted, entry
+
+# The glyph of a CID
+
+proc composite(
+    program: string, entries = "", kind = "CIDFontType0", map = ""
+): PdfFont =
+  ## Loads a composite font with an embedded program. `entries` are those of its descendant,
+  ## which can name the stream `map` as 3 0 R.
+  let font =
+    "<</Subtype/Type0/BaseFont/Map/Encoding/Identity-H/DescendantFonts[<</Subtype/" &
+    kind & entries & "/FontDescriptor<</Flags 4/FontFile3 2 0 R>>>>]>>"
+  var r = openPdf(fileOf([font, streamOf(program), streamOf(map)]))
+  result = r.loadFont(toPdf(PdfRef(num: 1)))
+
+template leads(font: PdfFont, cids: openArray[(int, int)], noted: set[FontPart] = {}) =
+  ## Each CID has this glyph, 0 for none.
+  block:
+    let answer = font
+    for (cid, number) in cids:
+      let code = CmapCode(value: uint32(cid), size: 2, valid: true)
+      let expected =
+        if number > 0:
+          CodeGlyph(number: number, status: gsFound)
+        else:
+          CodeGlyph(status: gsNoGlyph)
+      doAssert answer.glyph(code) == expected, $cid & ": " & $answer.glyph(code)
+      # Only CID 0 shows the sign for a missing letter.
+      doAssert answer.outline(code).isSome == (number > 0 or cid == 0), $cid
+    doAssert answer.missing == noted, $answer.missing
+    doAssert answer.embedded
+
+const
+  CidKinds = ["CIDFontType0", "CIDFontType2"]
+  WithMap = "/CIDToGIDMap 3 0 R"
+  ToGlyph3 = "\0\3\0\3\0\3\0\3\0\3\0\3\0\3\0\3\0\3\0\3\0\3" ## For the CIDs 0 to 10.
+
+func byCid(charset: string): string =
+  ## A program by CID with five glyphs.
+  var parts = cidFont()
+  parts.charset = charset
+  cffFont(parts)
+
+block cidByCharset:
+  # Poppler reads the CID as the glyph number in an OpenType file, MuPDF does not.
+  let program = cffFont(cidFont())
+  for file in [program, openType(program)]:
+    for kind in CidKinds:
+      composite(file, kind = kind).leads(
+        {0: 0, 1: 0, 4: 0, 10: 1, 11: 2, 12: 3, 13: 0, 499: 0, 500: 4, 65535: 0}
+      )
+  composite(byCid("\0" & be16(7, 8, 9, 65535))).leads({65534: 0, 65535: 4, 4: 0})
+
+block cidIsTheGlyphNumber:
+  # Poppler shows the sign for a missing letter for every code of a Type 1 program.
+  for program in turned:
+    for kind in CidKinds:
+      composite(program, kind = kind).leads(
+        {0: 0, 1: 1, 2: 2, 4: 4, 5: 0, 65: 0, 65535: 0}
+      )
+
+block mapBesideProgramByCid:
+  # The charset alone tells the glyph. MuPDF goes by the map.
+  let program = cffFont(cidFont())
+  for kind in CidKinds:
+    for file in [program, openType(program)]:
+      composite(file, WithMap, kind, ToGlyph3).leads({1: 0, 10: 1, 11: 2})
+
+block mapBesideBareCff:
+  # The CID is the glyph number, also in a Type 1 program. MuPDF goes by the map.
+  for kind in CidKinds:
+    for file in [type1Turned, cffTurned]:
+      composite(file, WithMap, kind, ToGlyph3).leads({1: 1, 2: 2, 4: 4})
+      composite(file, "/CIDToGIDMap 7", kind).leads({1: 1, 2: 2, 4: 4})
+
+block mapBesideOpenTypeByName:
+  # The map tells the glyph, as for TrueType.
+  let file = openType(cffTurned)
+  for kind in CidKinds:
+    composite(file, WithMap, kind, ToGlyph3).leads({0: 3, 1: 3, 4: 3, 10: 3, 11: 0})
+    # Past the end of the map the CID is the glyph number.
+    composite(file, WithMap, kind, "\0\0\0\3\0").leads({1: 3, 2: 2, 4: 4, 5: 0})
+    # The program has no glyph 99.
+    composite(file, WithMap, kind, "\0\0\0\x63").leads({1: 0, 2: 2})
+    composite(file, "/CIDToGIDMap/Identity", kind).leads({1: 1, 2: 2, 4: 4})
+    composite(file, "/CIDToGIDMap 7", kind).leads({1: 1, 2: 2, 4: 4}, {fpProgram})
+
+block charsetRanges:
+  # The ranges 10 to 12 and 11 to 12: the first glyph of a CID counts.
+  composite(byCid("\1" & be16(10) & "\2" & be16(11) & "\1")).leads(
+    {10: 1, 11: 2, 12: 3, 13: 0}
+  )
+  # A range for more glyphs than the program has.
+  composite(byCid("\2" & be16(10, 900))).leads({10: 1, 13: 4, 14: 0})
+
+block damagedCharsets:
+  # What was read before the damage counts. MuPDF and Poppler drop most such programs.
+  composite(byCid("\2" & be16(65534, 9))).leads({65534: 1, 65535: 2, 1: 0}, {fpProgram})
+  composite(byCid("\x09")).leads({0: 0, 1: 0, 10: 0}, {fpProgram})
+  # The file ends inside the charset.
+  const Place = 77777
+  var parts = cidFont()
+  parts.charset = ""
+  parts.topEnd = offset(Place) & OpCharset
+  let start = cffFont(parts)
+  let file = start.replace(offset(Place), offset(start.len))
+  composite(file & "\1" & be16(10) & "\3").leads({10: 1, 13: 4})
+  composite(file & "\1" & be16(10) & "\1").leads({10: 1, 11: 2, 12: 0}, {fpProgram})
+
+block twoKindsOfOutlines:
+  # Both viewers go by the version of a file that has a TrueType and a CFF program.
+  let table = be16(6, 12, 0, 0x41, 1, 3) # the code 41 has glyph 3
+  let outlines =
+    glyphFontTables(["", "", "", ""]) & (tag: "cmap", bytes: cmapTable([(3, 1, table)]))
+  let cid = outlines & (tag: "CFF ", bytes: cffFont(cidFont()))
+  let named = outlines & (tag: "CFF ", bytes: cffTurned)
+  for kind in CidKinds:
+    composite(fontFile(cid, "OTTO"), kind = kind).leads({1: 0, 3: 0, 10: 1, 500: 4})
+    composite(fontFile(cid), kind = kind).leads({1: 1, 3: 3, 4: 0, 10: 0})
+  const Windows = "/Encoding/WinAnsiEncoding"
+  doAssert loaded(fontFile(named, "OTTO"), Windows).glyphAt(65).number == 1
+  doAssert loaded(fontFile(named), Windows).glyphAt(65).number == 3
 
 # The kind of a program
 

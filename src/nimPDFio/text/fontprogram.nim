@@ -1,6 +1,6 @@
 ## Reads the font program that a file holds for a font: TrueType, Type 1 or CFF. Tells the
-## encoding that a program brings along, finds the glyphs of one-byte codes and gives their
-## shapes.
+## encoding that a program brings along, finds the glyphs of one-byte codes and of CIDs, and
+## gives their shapes.
 
 import std/[options, strutils, tables]
 from std/unicode import Rune, runeAt, runeLen
@@ -24,7 +24,9 @@ type
     of fkNone: discard
     of fkTrueType: font*: SfntFont
     of fkType1: type1*: Type1Font
-    of fkCff: cff*: CffFont
+    of fkCff:
+      cff*: CffFont
+      inOpenType: bool ## Whether a file with tables wraps the program.
 
   CodeNames* = array[byte, string] ## A glyph name for each code, "" where it has none.
 
@@ -69,20 +71,20 @@ func readType1(file: sink string, maxGlyphs: int): FontProgram =
     else:
       FontProgram(status: gsFound, kind: fkType1, type1: font)
 
-func readCff(file: sink string, maxGlyphs: int): FontProgram =
+func readCff(file: sink string, maxGlyphs: int, inOpenType = false): FontProgram =
   let font = parseCff(file, maxGlyphs)
   result =
     if font.isCut:
       FontProgram(status: gsDamaged)
     else:
-      FontProgram(status: gsFound, kind: fkCff, cff: font)
+      FontProgram(status: gsFound, kind: fkCff, cff: font, inOpenType: inOpenType)
 
 proc readSfnt(file: sink string, maxGlyphs: int): FontProgram =
-  ## Reads a file with tables. Of one that wraps a CFF program, only that is kept.
+  ## Reads a file with tables. Of one with a CFF program that counts, only that is kept.
   let wrapped = cffTable(file)
   result =
     if wrapped.len > 0:
-      readCff(file[wrapped], maxGlyphs)
+      readCff(file[wrapped], maxGlyphs, inOpenType = true)
     else:
       FontProgram(status: gsFound, kind: fkTrueType, font: parseSfnt(file, maxGlyphs))
 
@@ -156,7 +158,7 @@ func codeNames*(program: FontProgram): CodeNames =
 
 # Asking for a shape
 
-func glyphCount(program: FontProgram): int =
+func glyphCount*(program: FontProgram): int =
   case program.kind
   of fkNone: 0
   of fkTrueType: program.font.glyphCount
@@ -176,6 +178,29 @@ func outline*(program: FontProgram, glyph: int): Option[GlyphOutline] =
       result = some(program.type1.outline(glyph))
     of fkCff:
       result = some(program.cff.outline(glyph))
+
+func usesGlyphMap*(program: FontProgram): bool =
+  ## Whether /CIDToGIDMap of a composite font counts beside the program: beside TrueType,
+  ## and beside CFF in an OpenType file unless it is keyed by CID. For the others the common
+  ## viewers disagree, and the format gives the map to TrueType alone.
+  case program.kind
+  of fkTrueType:
+    true
+  of fkCff:
+    program.inOpenType and not program.cff.isCid
+  of fkNone, fkType1:
+    false
+
+func glyphOfCid*(program: FontProgram, cid: int): int =
+  ## The glyph of a character of a composite font, when no /CIDToGIDMap tells it. A CFF
+  ## program by CID has it in its charset, -1 when that lacks the CID. In any other program
+  ## the CID is the glyph number, also one past the end.
+  result = cid
+  if program.kind == fkCff:
+    if program.cff.isCid:
+      result = program.cff.glyphOfCid(cid)
+      if result == 0 and cid != 0:
+        result = -1 # glyph 0 is that of CID 0 alone
 
 # Asking a Type 1 or CFF program by names
 

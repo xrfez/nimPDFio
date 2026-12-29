@@ -297,13 +297,16 @@ for item in page.items:
   above it. A text that nothing is painted of, such as one in mode 3 over a scanned page,
   has an empty `box`, so that `pick` passes over it. Go through `items` to search a page.
 - `outline` is -1 when the font has no shape that can be read: a font that is not in the
-  file, a Type 3 font, and a Type 1 or CFF program in a composite font. A simple font with
-  an embedded Type 1 program, or a bare CFF program, has its outline. The text is there
-  all the same. No font of the computer takes its place, but you can
+  file, one whose program is damaged or of a newer kind (CFF2), and a Type 3 font. So it is
+  for a code of a composite font (`/Type0`) whose glyph the program does not have. The text
+  is there all the same. No font of the computer takes the place of a font, but you can
   [hand one over](#fonts-that-the-file-lacks).
-- Of a damaged glyph the outline holds what could be read, and `incomplete` is set. For a
-  code without a glyph it is the font's own sign for a missing letter, as in other programs,
-  and `substituted` is set. No note counts either.
+- In a composite font `/CIDToGIDMap` says which glyph a code has when the program is
+  TrueType, or CFF in an OpenType file. It does not count for a bare CFF program, nor for a
+  CFF program that is keyed by CID, whose own table tells the glyph.
+- Of a damaged glyph the outline holds what could be read, and `incomplete` is set. For any
+  other code without a glyph it is the font's own sign for a missing letter, as in other
+  programs, and `substituted` is set. No note counts either.
 - The font, its size, the spacings and the mode follow `q` and `Q`. The place of the text
   does not, and a form has one of its own.
 - A font is read once for a page, however many names and forms choose it. The entry `/Font`
@@ -437,12 +440,15 @@ for font in drawing.list.fonts:
 Whichever way the fonts come:
 
 - The font stands in where the file has no program for a font, or one that cannot be read
-  here: damaged, or a Type 1 or CFF program in a composite font. A simple embedded Type 1
-  or bare CFF program is drawn. Of a TrueType program that is cut off, the letters that it
-  still has are drawn, and the font gives the others. A Type 1 or CFF program that ends
-  before the last of its glyphs counts as damaged, so the font gives all its letters. It
-  never replaces the drawings of a Type 3 font, nor a letter that a sound program just
-  does not have.
+  here: damaged, or CFF2. Of a TrueType program that is cut off, the letters that it still
+  has are drawn, and the font gives the others. That needs whole tables that lead to the
+  letters. In most fonts one of them, `loca`, stands behind the letters in `glyf`, so that
+  it is cut off too, and the font gives all letters. A Type 1 or CFF program that ends
+  before the last of its glyphs counts as damaged, so the font gives all its letters. Of a
+  CFF program that is cut off behind its glyphs, in the subroutines that they share, the
+  letters that can still be drawn are drawn, and the font gives the others. It never
+  replaces the drawings of a Type 3 font, nor a letter that a sound program just does not
+  have.
 - The letter is found by the text of the code. A code without a text, with one of several
   characters, or with a character that the font lacks stays without a shape. `unshaped` of
   the font counts such codes, with or without a font handed over.

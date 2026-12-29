@@ -22,6 +22,7 @@
 ## code of two ranges twice, yielding a range whose codes are all behind it, a surrogate, a code
 ## past U+10FFFF or a character without a glyph fails there, and so do an unread format that
 ## counts as no characters and codes asked for behind the last glyph.
+## While `cffTable` did not look for a glyf table, or not at the version, cffTables failed.
 
 import std/[assertions, options, random, strutils]
 from std/unicode import Rune
@@ -349,6 +350,12 @@ block cffTables:
   }:
     for file in [fontFile(tables, "OTTO"), collection([tables, requiredTables()])]:
       doAssert file[cffTable(file)] == bytes, bytes
+  # Next to TrueType outlines the version tells which ones count, as in Poppler and MuPDF.
+  let two = both & (tag: "glyf", bytes: "outlines")
+  for (version, bytes) in {"OTTO": "plain", TrueType: "", "true": ""}:
+    let file = fontFile(two, version)
+    doAssert file[cffTable(file)] == bytes, version
+  doAssert cffTable(collection([two, both])).len == 0
   let file = fontFile(both[1 .. 1], "OTTO")
   for damaged in [file[0 ..< file.len - 4], file[0 .. 20], "", "OTTO", "nonsense"]:
     doAssertRaises PdfSyntaxError:

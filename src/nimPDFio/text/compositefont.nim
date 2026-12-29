@@ -19,8 +19,11 @@ type CompositeFont* = object
   verticals: CidValues[3] ## Advance, origin x, origin y.
   program: FontProgram
   glyphMap: seq[byte]
-    ## Two bytes for each CID, its glyph. A CID past the end is its own glyph number.
-  characters: seq[int32] ## The character of each glyph, see `glyphCharacters`.
+    ## Two bytes for each CID, its glyph. For a CID past the end the program tells it.
+    ## Empty for a program that `usesGlyphMap` denies.
+  characters: seq[int32]
+    ## The character of each glyph, see `glyphCharacters`. Empty unless the program is
+    ## TrueType.
 
 const Em = 1000.0 ## Units of a width in one em.
 
@@ -90,13 +93,12 @@ proc loadGlyphs(
     dict, descriptor: PdfDict,
 ) =
   font.program = r.loadProgram(state, descriptor)
-  if font.program.kind in {fkType1, fkCff}:
-    font.program.status = gsUnsupported # What a CID means in them is not told here.
-  if font.program.status == gsFound:
+  if font.program.kind == fkTrueType:
     font.characters = font.program.font.glyphCharacters
     state.spendValues(font.characters.len)
+  if font.program.usesGlyphMap:
     r.loadGlyphMap(state, font, dict)
-  else:
+  if font.program.status != gsFound or not font.program.glyphsSound:
     state.missing.incl fpProgram
 
 proc loadComposite*(
@@ -153,20 +155,21 @@ func verticalMetrics*(font: CompositeFont, code: CmapCode): VerticalMetrics =
       )
 
 func glyphNumber(font: CompositeFont, code: CmapCode): int =
-  ## The glyph that the file asks for, also one past the end of the program.
+  ## The glyph that the file asks for, also one past the end of the program. -1 for a CID
+  ## that the program's charset lacks.
   let cid = font.cid(code)
   result =
     if 2 * cid + 1 < font.glyphMap.len:
       int(font.glyphMap[2 * cid]) shl 8 or int(font.glyphMap[2 * cid + 1])
     else:
-      cid
+      font.program.glyphOfCid(cid)
 
 func glyph*(font: CompositeFont, code: CmapCode): CodeGlyph =
   if font.program.status != gsFound:
     result = CodeGlyph(status: font.program.status)
   else:
     let number = font.glyphNumber(code)
-    if number in 1 ..< font.program.font.glyphCount:
+    if number in 1 ..< font.program.glyphCount:
       result = CodeGlyph(number: number, status: gsFound)
 
 func outline*(font: CompositeFont, code: CmapCode): Option[GlyphOutline] =
