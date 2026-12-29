@@ -68,7 +68,8 @@ proc addSubsection*(dst: var string, first, count: int) =
   dst.add $first & " " & $count & "\n"
 
 proc addRow*(dst: var string, offset: int64, gen = 0'u16, state = 'n') =
-  ## Appends the row of one object: in use (`n`) or free (`f`).
+  ## Appends the row of one object: in use (`n`) or free (`f`). `offset` of a free one is
+  ## the number of the next free object, or 0 for the last.
   dst.add align($offset, 10, '0')
   dst.add ' '
   dst.add align($gen, 5, '0')

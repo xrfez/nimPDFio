@@ -9,6 +9,9 @@
 ##   places unless rebuilt (twoUpdates); the number and the generation of the object found
 ##   at an entry, and where it starts (correctedByALoad); objects in object streams
 ##   (correctedWithoutTheirTypes); what is no stream (placeOfAStream).
+##   xref.nim: a chain of free objects that is a circle, which never ended, that leaves the
+##   range of numbers or goes to a number in no table, and object 0 in use
+##   (chainOfFreeObjects). tupdate.nim has the chain that leads to an object in use.
 ## againstQpdf required the last object qpdf listed to equal our highest number. The list
 ## qpdf 12.3.2 gives for the hybrid file, objects 1 and 2, failed that check.
 ## lost and shifted had no page, so qpdf 12.3.2 refused to rebuild them: "unable to find
@@ -195,6 +198,26 @@ block freeEntriesAtTheEnd:
   pdf.addClassic([1, 2], "/Size 9", "7 2\n" & line(0, 'f', 1) & line(0, 'f', 1))
   pdf.finish()
   openPdf(pdf.text).fileEnd.asRead(pdf, ptClassic, 8)
+
+block chainOfFreeObjects:
+  # Object 0 leads to 7, that to 8, and that to the object named here.
+  for (last, first) in [
+    (0, 7'i32), (7, 0), (8, 0), (2, 0), (5, 0), (9, 0), (9_999_999_999, 0)
+  ]:
+    var pdf = twoObjects()
+    pdf.addClassic([1, 2], "/Size 9", "7 2\n" & line(8, 'f', 1) & line(last, 'f', 1))
+    pdf.finish()
+    pdf.text = pdf.text.replace(line(0, 'f', 65535), line(7, 'f', 65535))
+    let found = openPdf(pdf.text).fileEnd
+    doAssert found.firstFree == first, $last & " gave " & $found.firstFree
+  # Without free objects, and where object 0 is called one in use.
+  var pdf = classicFile()
+  doAssert openPdf(pdf.text).fileEnd.firstFree == 0
+  pdf = twoObjects()
+  pdf.addClassic([1, 2], "/Size 9", "7 1\n" & line(0, 'f', 1))
+  pdf.finish()
+  pdf.text = pdf.text.replace(line(0, 'f', 65535), line(7, 'n', 65535))
+  doAssert openPdf(pdf.text).fileEnd.firstFree == 0
 
 block noEntryAtAll:
   let pdf = Head & "xref\n0 0\ntrailer\n<<>>\nstartxref\n9\n%%EOF\n"

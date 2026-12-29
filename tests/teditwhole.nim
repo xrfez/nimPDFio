@@ -12,6 +12,8 @@
 ##   of a stream (changedAndNew), null (usedAsTheyAre); a circle of links, its note,
 ##   links already followed (links); notes of another kind and of other objects
 ##   (unreadable); the second walk (correctedOnTheWay).
+##   Objects that `delete` of an update took out before: with that call doing nothing
+##   deletedByAnUpdate fails.
 ##   Before the first chunk: a protected file (protected), values that cannot be written
 ##   (cannotBeWritten), losses refused and accepted (unreadable).
 ##   Writing: references to nothing (usedAsTheyAre), changed streams (changedAndNew), no
@@ -31,7 +33,7 @@ import
     tables, tempfiles, times,
   ]
 import nimPDFio/[limits, objects, reader, xref]
-import nimPDFio/edit/[edit, whole]
+import nimPDFio/edit/[edit, update, whole]
 import nimPDFio/read/protection
 
 privateAccess(PdfEdit)
@@ -811,6 +813,31 @@ block signed:
     )
   )
 
+block deletedByAnUpdate:
+  # The object is gone, and what referred to it is null.
+  proc deleting(old: string, at: PdfRef): string =
+    var u = initPdfUpdate(openPdf(old))
+    u.delete(at)
+    u.finish()
+    old & u.take()
+
+  let pdf = deleting(deleting(fileOf(Base), Four), Eight)
+  var e = editPdf(pdf)
+  doAssert e.losses(saveWhole) == {}
+  let saved = e.save
+  doAssert e.compared(saved).len == 6 and openPdf(saved).refs.len == 6
+  doAssert "First" notin saved and "Second" in saved and saved.count("null") == 1
+  doAssert "Info" notin openPdf(saved).trailer
+  readOutside(saved, @["Second"])
+  # What a signature covers is deleted, and the signature is still there to be lost.
+  let signedBy = "<</Type/Sig/ByteRange[0 10 20 30]/Contents<00>>>"
+  let signed =
+    fileOf(Base.with((1, "<</Type/Catalog/Pages 2 0 R/F 9 0 R>>"), (9, signedBy)))
+  discard deleting(signed, Four).refuses(lossSignature)
+  var unsigned = editPdf(deleting(signed, PdfRef(num: 9)))
+  doAssert unsigned.losses(saveWhole) == {}
+  doAssert "/F null" in unsigned.save
+
 block sharedAndCircular:
   var bodies = Base.with((1, "<</Type/Catalog/Pages 2 0 R/All 9 0 R>>"))
   bodies.add (9, "[" & "10 0 R ".repeat(1000) & "]")
@@ -877,11 +904,25 @@ block catalogs:
   var e = editPdf(fileOf([(1, "(no catalog)")], trailer = ""))
   e.failsAtOnce(PdfSyntaxError)
   # A changed catalog counts, also in place of none.
-  e.put(One, toPdf(initPdfDict(@[("Lang", toPdf("en"))])))
+  e.put(
+    One, toPdf(initPdfDict(@{"Type": toPdf(PdfName("Catalog")), "Lang": toPdf("en")}))
+  )
   doAssert "/Lang(en)" in e.save
+  # What the changes leave must be one by the reader's rules, or the saved file would not
+  # open: /Type /Catalog, or pages.
+  for value in [
+    toPdf(),
+    toPdf(1),
+    toPdf(PdfDict()),
+    toPdf(initPdfDict(@{"Lang": toPdf("en")})),
+    toPdf(initPdfDict(@{"Pages": toPdf(1)})),
+  ]:
+    e = editPdf(fileOf(Base))
+    e.put(One, value)
+    e.failsAtOnce(PdfValueError)
   e = editPdf(fileOf(Base))
-  e.put(One, toPdf())
-  e.failsAtOnce(PdfSyntaxError)
+  e.put(One, toPdf(initPdfDict(@{"Pages": toPdf(PdfRef(num: 2))})))
+  readOutside(e.save)
   # /Root leads elsewhere: the reader finds the catalog.
   e = editPdf(fileOf(Base, root = "/Root 7 0 R"))
   readOutside(e.save)

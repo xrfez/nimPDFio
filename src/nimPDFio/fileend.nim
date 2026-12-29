@@ -39,6 +39,9 @@ type
     highestNum*: int32
       ## The highest object number in the tables, free ones included. `/Size` can say
       ## another, and has no part in it.
+    firstFree*: int32
+      ## The free object that the entry of object 0 leads to. From there each leads to the
+      ## next, and the last to 0. 0 when the file has none, or no such chain.
     trailer*: PdfDict
       ## The newest trailer, with the entries that describe its table, such as `/XRefStm`
       ## or `/W`.

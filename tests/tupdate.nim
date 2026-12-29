@@ -1,6 +1,7 @@
-## Changes written behind a file with a classic table, read by this library and by qpdf,
-## Poppler and MuPDF. A program that is absent is skipped, except on Linux with CI set.
-## Before `PdfUpdate` existed nothing could do it, and this file did not compile.
+## Changes and deletions written behind a file with a classic table, read by this library
+## and by qpdf, Poppler and MuPDF. A program that is absent is skipped, except on Linux
+## with CI set. Before `PdfUpdate` and its `delete` existed nothing could do it, and this
+## file did not compile.
 ##
 ## Each check was removed alone, and the case named beside it failed:
 ##   update.nim, opening: the refusal of a rebuilt file (rebuilt), of a stream table
@@ -19,12 +20,33 @@
 ##   early left out of the MD5 (identity), and the trailer (informationDictionary).
 ##   filelines.nim: bytes of a refused value (putTwice); unwritten objects (states);
 ##   offsets past ten digits (offsetPastTenDigits).
+##   update.nim, deleting: an object that is not there (highestNumber), one deleted before,
+##   also under the highest generation (deletedTwice, highestGeneration); the catalog
+##   (deletionRefused); the next generation (bytesOfADeletion), but none after 65535, and
+##   that a deletion alone is a change (highestGeneration); that taking back a reserved
+##   number is none (madeThenDeleted); /Info leaves the trailer (bytesOfADeletion), and no
+##   other object takes it along (informationDeleted); a free entry for an object made or
+##   written here (putThenDeleted); the chain of free objects goes on into the older one
+##   and starts at object 0 (bytesOfADeletion), which has no row without a deletion
+##   (bytesOfAnUpdate).
+##   update.nim, the catalog: only the object that `/Root` names is refused, also after a
+##   `put` (deletionRefused), and what lies behind it is freed like any other object
+##   (onlyWhatRootNames).
+##   xref.nim: a chain in a circle, which never ended, or into what is not free or in no
+##   table (noChainToJoin).
+## A copy of the stream on its way in `write` failed streamCopiedOnce.
 ## With a /Prev that skips an update, `read` finds the older text or title (twentyTimes).
 ## With the checks of `read` taken out as well, qpdf, Poppler and MuPDF each showed it too.
 
-import std/[assertions, importutils, os, osproc, sequtils, strutils, tables, tempfiles]
+import
+  std/[
+    algorithm, assertions, importutils, os, osproc, sequtils, strutils, tables,
+    tempfiles,
+  ]
 import nimPDFio
 import nimPDFio/reader
+import nimPDFio/xref
+import nimPDFio/doc/[catalog, pages]
 import nimPDFio/edit/update
 
 type
@@ -38,6 +60,12 @@ type
     name, pdf, text, title: string
     claimsMore: bool ## Its /Size is higher than its objects need, as in the old file.
 
+  Cut = object ## A file with deleted objects, for the programs that check it.
+    name, pdf: string
+    texts: seq[string] ## What its pages show, one text for each.
+    title: string ## Empty when the file has no information dictionary.
+    isUsed: bool ## A page still refers to contents that were deleted.
+
 const
   Catalog = "<</Type/Catalog/Pages 2 0 R>>"
   Tree = "<</Type/Pages/Kids[3 0 R]/Count 1>>"
@@ -48,7 +76,9 @@ const
   Info = PdfRef(num: 5)
   Sized = "/Size 6/Root 1 0 R/Info 5 0 R"
 
-var made: seq[Changed] = @[]
+var
+  made: seq[Changed] = @[]
+  cut: seq[Cut] = @[]
 
 func shown(text: string): string =
   "BT /F 12 Tf 9 9 Td (" & text & ") Tj ET"
@@ -122,6 +152,10 @@ func newTrailer(pdf: string): string =
   ## The last trailer, as written.
   let first = pdf.rfind("trailer\n") + "trailer\n".len
   pdf[first ..< pdf.find("\nstartxref", first)]
+
+proc loaded(pdf: string, at: PdfRef): PdfObject =
+  var r = openPdf(pdf)
+  r.load(at)
 
 proc size(pdf: string): int64 =
   openPdf(pdf).trailer["Size"].intVal
@@ -279,6 +313,8 @@ block highestNumber:
   var beyond = initPdfUpdate(openPdf(file.text))
   refused(PdfValueError, "8388607 is higher than 8388606"):
     beyond.put(PdfRef(num: Top + 1), toPdf(2))
+  refused(PdfValueError, "8388607 is higher than 8388606"):
+    beyond.delete(PdfRef(num: Top + 1))
   beyond.finish()
   doAssert beyond.take() == ""
   let last = oldFile(rows = $high(int32) & " 1\n" & line(0, 'f')).text
@@ -559,6 +595,367 @@ block twentyTimes:
       # The other programs get the last two: one shows an earlier title, one a text.
       made.setLen(made.high)
 
+func withFree(head: int, rows: string): Pdf =
+  ## `oldFile` with these rows for the objects 8 and 9, and object 0 leading to `head`.
+  result = oldFile(rows = "8 2\n" & rows)
+  result.text = result.text.replace(line(0, 'f', 65535), line(head, 'f', 65535))
+
+func twoFree(): Pdf =
+  ## 0 leads to 8, that to 9, and that back to 0.
+  withFree(8, line(9, 'f', 1) & line(0, 'f', 1))
+
+proc freeChain(pdf: string): seq[int] =
+  ## The free objects in the order of their chain, which must hold each of them.
+  let table = readXref(pdf)
+  result = @[]
+  var next = table.entryOf(0).offset
+  while next != 0:
+    let entry = table.entryOf(int32(next))
+    doAssert not entry.inUse and int(next) notin result, $next & " after " & $result
+    result.add int(next)
+    next = entry.offset
+  doAssert result.sorted ==
+    table.entries.filterIt(not it.inUse and it.num > 0).mapIt(int(it.num)),
+    "a free object is not in the chain " & $result
+
+proc deleting(old: string, ats: varargs[PdfRef]): string =
+  ## The file without these objects.
+  var u = initPdfUpdate(openPdf(old))
+  for at in ats:
+    u.delete(at)
+  u.finish()
+  result = old & u.take()
+  var r = openPdf(result)
+  for at in ats:
+    doAssert at notin r.refs and r.load(at) == toPdf(), $at & " is still there"
+    doAssert r.load(PdfRef(num: at.num, gen: at.gen + 1)) == toPdf()
+  doAssert not r.fileEnd.rebuilt
+
+func rooted(root: string, more: varargs[(int, string)]): Pdf =
+  ## `oldFile` with these objects as well, and this `/Root`.
+  result = fiveObjects()
+  var nums = @[1, 2, 3, 4, 5]
+  for (num, body) in more:
+    result.add(num, body)
+    nums.add num
+  result.addTable(result.rowsOf(nums), "/Size 6/Root " & root & "/Info 5 0 R")
+  result.finish()
+
+proc catalogOf(pdf: string): PdfRef =
+  var r = openPdf(pdf)
+  r.catalog.id
+
+block onlyWhatRootNames:
+  # `delete` refuses the object that the trailer names and looks no further: what lies
+  # behind it goes like any other object, as a `put` can take the catalog away as well.
+  const
+    One = PdfRef(num: 1)
+    Six = PdfRef(num: 6)
+  let old = rooted("6 0 R", (6, "1 0 R")).text
+  var u = initPdfUpdate(openPdf(old))
+  refused(PdfValueError, "PDF object 6 0 is the catalog"):
+    u.delete(Six)
+  u.finish()
+  doAssert u.take() == "", "a refused deletion changed something"
+  let without = deleting(old, One)
+  doAssert freeChain(without) == [1]
+  doAssertRaises PdfSyntaxError:
+    discard without.catalogOf
+
+block catalogInTheTrailer:
+  let old = rooted(Catalog, (6, Catalog)).text
+  doAssert old.catalogOf == PdfRef()
+  doAssert deleting(old, PdfRef(num: 1), PdfRef(num: 6)).catalogOf == PdfRef()
+
+block otherRootsOfAFile:
+  # The page tree, /Info and /ID behind references: a file without them still opens.
+  let old = rooted(
+      "1 0 R/ID 9 0 R/Old true",
+      (1, "<</Type/Catalog/Pages 6 0 R>>"),
+      (6, "2 0 R"),
+      (7, "5 0 R"),
+      (9, "[(first)(second)]"),
+    ).text
+    .replace("/Info 5 0 R", "/Info 7 0 R")
+  for (num, pages) in [(2, 0), (6, 0), (5, 1), (7, 1), (9, 1)]:
+    let pdf = deleting(old, PdfRef(num: int32(num)))
+    var r = openPdf(pdf)
+    doAssert r.catalog.id == PdfRef(num: 1)
+    doAssert r.readPages.pageCount == pages, $num
+    doAssert ("Info" in r.trailer) == (num != 7)
+
+block signedObject:
+  # The bytes that a signature covers stay, whatever is deleted.
+  let old = rooted(
+    "1 0 R",
+    (6, "<</FT/Sig/V 7 0 R>>"),
+    (7, "<</Type/Sig/ByteRange[0 9 20 9]/Contents<00>>>"),
+  ).text
+  for at in [Contents, PdfRef(num: 7)]:
+    let pdf = deleting(old, at)
+    doAssert pdf.startsWith(old)
+    doAssert pdf.catalogOf == PdfRef(num: 1)
+
+block bytesOfADeletion:
+  # The two rows of the older free objects are not repeated.
+  let old = twoFree()
+  var u = initPdfUpdate(openPdf(old.text))
+  u.delete(Info)
+  u.put(PdfRef(num: 2), toPdf(8))
+  u.delete(Contents)
+  u.finish()
+  let update = u.take()
+  doAssert update ==
+    "2 0 obj\n8\nendobj\nxref\n0 1\n" & line(4, 'f', 65535) & "2 1\n" &
+    line(old.text.len) & "4 2\n" & line(5, 'f', 1) & line(8, 'f', 1) &
+    "trailer\n<</Root 1 0 R/Size 10/Prev " & $old.table & ">>\nstartxref\n" &
+    $(old.text.len + 17) & "\n%%EOF\n", update
+  doAssert freeChain(old.text & update) == [4, 5, 8, 9]
+
+block deletionRefused:
+  # Nothing is changed by any of them.
+  var u = initPdfUpdate(openPdf(twoFree().text))
+  for at in [
+    PdfRef(num: 7),
+    PdfRef(num: 8),
+    PdfRef(num: 8, gen: 1),
+    PdfRef(num: 4, gen: 1),
+    PdfRef(num: 10),
+    PdfRef(),
+    PdfRef(num: -1),
+  ]:
+    refused(PdfValueError, "no PDF object " & $at.num & " " & $at.gen & " to delete"):
+      u.delete(at)
+  refused(PdfValueError, "PDF object 1 0 is the catalog"):
+    u.delete(PdfRef(num: 1))
+  u.put(PdfRef(num: 1), toPdf(1))
+  refused(PdfValueError, "PDF object 1 0 is the catalog"):
+    u.delete(PdfRef(num: 1))
+  u = initPdfUpdate(openPdf(twoFree().text))
+  refused(PdfValueError, "catalog"):
+    u.delete(PdfRef(num: 1))
+  u.finish()
+  doAssert u.take() == ""
+
+block deletedTwice:
+  # Under its new generation it is not there either.
+  var u = initPdfUpdate(openPdf(oldFile().text))
+  u.delete(Contents)
+  for at in [Contents, PdfRef(num: 4, gen: 1)]:
+    refused(PdfValueError, "no PDF object 4 " & $at.gen & " to delete"):
+      u.delete(at)
+    refused(PdfValueError, "no PDF object 4 " & $at.gen & " to replace"):
+      u.put(at, toPdf(1))
+  doAssert u.add(toPdf(1)) == PdfRef(num: 6), "a deleted number was given out"
+
+block putThenDeleted:
+  let old = oldFile().text
+  for isTaken in [false, true]:
+    var u = initPdfUpdate(openPdf(old))
+    var pdf = old
+    u.put(Info, titled("Middle"))
+    if isTaken:
+      pdf.add u.take()
+    u.delete(Info)
+    refused(PdfValueError, "no PDF object 5 0"):
+      u.put(Info, titled("Final"))
+    refused(PdfValueError, "unknown PDF trailer reference"):
+      u.finish(Info)
+    u.finish()
+    pdf.add u.take()
+    doAssert freeChain(pdf) == [5]
+    doAssert pdf.loaded(Info) == toPdf()
+    cut.add Cut(name: "put, then deleted", pdf: pdf, texts: @["Old"])
+
+block highestGeneration:
+  const Last = PdfRef(num: 6, gen: 65535)
+  var old = fiveObjects()
+  old.add(6, "(six)", gen = 65535)
+  old.addTable(
+    old.rowsOf([1, 2, 3, 4, 5]) & "6 1\n" & line(old.offsets[6], gen = 65535),
+    "/Size 7/Root 1 0 R/Info 5 0 R",
+  )
+  old.finish()
+  var u = initPdfUpdate(openPdf(old.text))
+  u.delete(Last)
+  refused(PdfValueError, "no PDF object 6 65535 to delete"):
+    u.delete(Last)
+  refused(PdfValueError, "no PDF object 6 65535 to replace"):
+    u.put(Last, toPdf(1))
+  u.finish()
+  let update = u.take()
+  doAssert "6 1\n" & line(0, 'f', 65535) in update, update
+  doAssert (old.text & update).loaded(Last) == toPdf()
+  cut.add Cut(
+    name: "generation 65535", pdf: old.text & update, texts: @["Old"], title: "Draft"
+  )
+
+block madeThenDeleted:
+  # The highest number, one between others, and one that was only reserved.
+  let old = oldFile().text
+  for doomed in [@[6], @[8], @[6, 7, 8]]:
+    var u = initPdfUpdate(openPdf(old))
+    doAssert u.add(toPdf("six")).num == 6
+    doAssert u.reserve().num == 7
+    doAssert u.add(toPdf("eight")).num == 8
+    for num in doomed:
+      u.delete(PdfRef(num: int32(num)))
+    if 7 notin doomed:
+      u.put(PdfRef(num: 7), toPdf("seven"))
+    doAssert u.reserve().num == 9
+    u.delete(PdfRef(num: 9))
+    u.finish()
+    let pdf = old & u.take()
+    doAssert freeChain(pdf) == doomed & @[9]
+    doAssert pdf.size == 10
+    let alive = openPdf(pdf).refs.mapIt(int(it.num))
+    doAssert alive == toSeq(1 .. 8).filterIt(it notin doomed), $alive
+    cut.add Cut(
+      name: "made, then deleted " & $doomed, pdf: pdf, texts: @["Old"], title: "Draft"
+    )
+  # Nothing was written, so nothing is.
+  var u = initPdfUpdate(openPdf(old))
+  u.delete(u.reserve())
+  doAssert u.take() == ""
+  u.finish()
+  doAssert u.take() == ""
+
+block informationDeleted:
+  let old = oldFile().text
+  let pdf = deleting(old, Info)
+  doAssert "Info" notin openPdf(pdf).trailer
+  doAssert "Info" in openPdf(deleting(old, Contents)).trailer
+  cut.add Cut(name: "no information", pdf: pdf, texts: @["Old"])
+  # A new one can take its place.
+  var u = initPdfUpdate(openPdf(old))
+  u.delete(Info)
+  u.finish(u.add(titled("Final")))
+  read("other information", old & u.take(), "Old")
+
+block stillReferredTo:
+  let pdf = deleting(oldFile().text, Contents)
+  var r = openPdf(pdf)
+  doAssert r.load(r.firstPage["Contents"].refVal) == toPdf()
+  cut.add Cut(name: "no contents", pdf: pdf, title: "Draft", isUsed: true)
+
+block behindADeletion:
+  # The first update changes other objects, and the second deletes one more.
+  let first = deleting(twoFree().text, Info)
+  doAssert freeChain(first) == [5, 8, 9]
+  var u = initPdfUpdate(openPdf(first))
+  doAssert u.add(titled("Final")).num == 10
+  refused(PdfValueError, "no PDF object 5 0"):
+    u.put(Info, toPdf(1))
+  u.put(Contents, toPdf(PdfDict(), shown("New")))
+  u.finish(PdfRef(num: 10))
+  let update = u.take()
+  doAssert "f \n" notin update, "a free object was repeated"
+  let second = first & update
+  doAssert freeChain(second) == [5, 8, 9]
+  read("behind a deletion", second)
+  let third = deleting(second, PdfRef(num: 10))
+  doAssert freeChain(third) == [10, 5, 8, 9]
+  doAssert third.loaded(Info) == toPdf()
+  cut.add Cut(name: "deleted again", pdf: third, texts: @["New"])
+
+block noChainToJoin:
+  # What the file has is left alone, and the new objects make a chain of their own.
+  for (head, rows) in [
+    (1, line(0, 'f', 1) & line(0, 'f', 1)), # In use.
+    (7, line(0, 'f', 1) & line(0, 'f', 1)), # In no table.
+    (2_000_000_000, line(0, 'f', 1) & line(0, 'f', 1)),
+    (9_999_999_999, line(0, 'f', 1) & line(0, 'f', 1)),
+    (8, line(9, 'f', 1) & line(8, 'f', 1)), # A circle.
+    (8, line(9, 'f', 1) & line(5, 'f', 1)), # Into the object that is deleted.
+  ]:
+    let old = withFree(head, rows).text
+    let pdf = deleting(old, Contents, Info)
+    doAssert pdf[old.len .. ^1].startsWith(
+      "xref\n0 1\n" & line(4, 'f', 65535) & "4 2\n" & line(5, 'f', 1) & line(0, 'f', 1)
+    ), pdf[old.len .. ^1]
+
+block hiddenOrPacked:
+  # An object that only the stream of a hybrid file has, and one in an object stream.
+  var hybrid = fiveObjects()
+  hybrid.addStream(6, [5])
+  let hidden = hybrid.table
+  hybrid.addTable(
+    hybrid.rowsOf([1, 2, 3, 4, 6]) & "5 1\n" & line(0, 'f'),
+    "/Size 7/Root 1 0 R/Info 5 0 R/XRefStm " & $hidden,
+  )
+  hybrid.finish()
+  doAssert hybrid.text.loaded(Info).kind == pkDict
+  cut.add Cut(name: "hidden", pdf: deleting(hybrid.text, Info), texts: @["Old"])
+  var packed = streamFile()
+  packed.add(7, streamOf("/Type/ObjStm/N 1/First 4", "8 0 (eight)"))
+  let first = packed.table
+  packed.table = packed.text.len
+  func placed(offset: int): string =
+    "\1" & char(offset shr 8) & char(offset and 0xFF) & "\0"
+
+  packed.add(
+    9,
+    streamOf(
+      "/Type/XRef/W[1 2 1]/Size 10/Root 1 0 R/Info 5 0 R/Index[7 3]/Prev " & $first,
+      placed(packed.offsets[7]) & "\2\0\7\0" & placed(packed.table),
+    ),
+  )
+  let second = packed.table
+  packed.addTable("0 1\n" & line(0, 'f', 65535), "/Size 10/Root 1 0 R/Prev " & $second)
+  packed.finish()
+  const Eight = PdfRef(num: 8)
+  doAssert packed.text.loaded(Eight) == toPdf("eight")
+  cut.add Cut(name: "packed", pdf: deleting(packed.text, Eight), texts: @["Old"])
+
+block aPageByHand:
+  # Its object and its contents are freed, and the page tree is written without it.
+  var doc = initPdfDocument(title = "Draft")
+  for text in ["One", "Two", "Three"]:
+    var c: Content
+    c.text(9, 9, sfHelvetica, 12, text)
+    doc.addPage(PageSize(width: 200, height: 200), c)
+  doc.finish()
+  let old = doc.take()
+  for gone in 0 .. 2:
+    var r = openPdf(old)
+    let root = r.load(r.trailer["Root"].refVal).dictVal["Pages"].refVal
+    var tree = r.load(root).dictVal
+    var kids = tree["Kids"].arrayVal
+    let page = kids[gone].refVal
+    let contents = r.load(page).dictVal["Contents"].refVal
+    kids.delete(gone)
+    tree["Kids"] = toPdf(kids)
+    tree["Count"] = toPdf(kids.len)
+    var u = initPdfUpdate(r)
+    u.delete(page)
+    u.delete(contents)
+    u.put(root, toPdf(tree))
+    u.finish()
+    var texts = @["One", "Two", "Three"]
+    texts.delete(gone)
+    let pdf = old & u.take()
+    doAssert freeChain(pdf) == sorted([int(page.num), int(contents.num)])
+    cut.add Cut(
+      name: "page " & $gone & " deleted", pdf: pdf, texts: texts, title: "Draft"
+    )
+
+when declared(getMaxMem):
+  block streamCopiedOnce:
+    # Each stream is larger than all that is free, so that a second copy shows as growth.
+    let old = oldFile().text
+    for (isNew, size) in [(false, 16 shl 20), (true, 80 shl 20)]:
+      var u = initPdfUpdate(openPdf(old))
+      let stream = toPdf(PdfDict(), repeat('x', size))
+      let before = getTotalMem()
+      doAssert getFreeMem() < size
+      if isNew:
+        discard u.add(stream)
+      else:
+        u.put(Contents, stream)
+      let grown = getMaxMem() - before
+      doAssert grown < size div 4 * 5, "a stream was copied twice: " & $grown
+      doAssert u.take().len > size
+
 block states:
   template defect(words: string, body: untyped) =
     refused(AssertionDefect, words):
@@ -571,6 +968,8 @@ block states:
     u.put(Info, toPdf(1))
   defect("not initialized"):
     discard u.add(toPdf(1))
+  defect("not initialized"):
+    u.delete(Info)
   defect("not initialized"):
     discard u.take()
   defect("not initialized"):
@@ -589,6 +988,8 @@ block states:
     u.put(Info, toPdf(1))
   defect("already finished"):
     discard u.add(toPdf(1))
+  defect("already finished"):
+    u.delete(Info)
   defect("already finished"):
     u.finish()
 
@@ -622,6 +1023,27 @@ proc checkByQpdf(qpdf, path: string, file: Changed) =
       "reported number of objects" in output, file.name & ": " & output
   else:
     doAssert status == 0, file.name & ": " & output
+
+proc checkCut(qpdf, pdfinfo, pdftotext, mutool, path: string, file: Cut) =
+  ## The pages that are left show what they did, and nothing is wrong with the file.
+  let pages = if file.isUsed: 1 else: file.texts.len
+  if qpdf.len > 0:
+    let checked = answer(qpdf, "--check", path)
+    doAssert "WARNING" notin checked, file.name & ": " & checked
+    doAssert answer(qpdf, "--show-npages", path).strip == $pages, file.name
+  if pdfinfo.len > 0:
+    let lines = answer(pdfinfo, path).splitLines
+    doAssert lines.countIt(it.splitWhitespace == ["Pages:", $pages]) == 1, file.name
+    let titles = lines.filterIt(it.startsWith("Title:")).mapIt(it.splitWhitespace[1])
+    doAssert titles == [file.title].filterIt(it.len > 0), file.name & $titles
+  if pdftotext.len > 0:
+    let shown = answer(pdftotext, path, "-").splitWhitespace
+    # Poppler finds the deleted contents again when a page asks for them.
+    doAssert shown == file.texts or file.isUsed, file.name & " in Poppler: " & $shown
+  if mutool.len > 0:
+    let words = answer(mutool, "draw", "-q", "-F", "txt", path).splitWhitespace
+    let shown = words.filterIt(it in ["Old", "New", "One", "Two", "Three"])
+    doAssert shown == file.texts, file.name & " in mutool: " & $words
 
 proc checkOutside(dir: string) =
   ## A wrong /Prev shows the old page without a word, so the new text and title count.
@@ -658,6 +1080,9 @@ proc checkOutside(dir: string) =
         file.name & " in mutool"
       doAssert "/Title(" & file.title & ")" in answer(mutool, "info", path),
         file.name & " in mutool"
+  for file in cut:
+    writeFile(path, file.pdf)
+    checkCut(qpdf, pdfinfo, pdftotext, mutool, path, file)
 
 block outside:
   let dir = createTempDir("update-", "")

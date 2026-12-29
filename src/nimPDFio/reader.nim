@@ -184,22 +184,24 @@ func fileEnd*(r: PdfReader): PdfFileEnd =
   ## Tells what an update behind this file has to go on from.
   ## A wrong entry is found only when an object is loaded through it, as `load` says. So
   ## `rebuilt`, `places` and `highestNum` can change with a call of `load`.
-  ## Copies the trailer. For a file whose tables were rebuilt it also reads the header of
-  ## every object, and leaves out of `places` those that `load` does not find.
+  ## Copies the trailer and follows the chain of free objects. For a file whose tables were
+  ## rebuilt it also reads the header of every object, and leaves out of `places` those
+  ## that `load` does not find.
   result = PdfFileEnd(
     kind: r.table.kind,
     length: r.data.len,
     base: r.table.base,
     tablePosition: r.table.start,
     highestNum: r.table.highestNum,
+    firstFree: r.table.firstFree,
     trailer: r.table.trailer,
     rebuilt: r.rebuilt,
   )
   if r.rebuilt:
     result.places = r.reachablePlaces
 
-func entryOf(r: PdfReader, at: PdfRef): XrefEntry =
-  ## Returns a free entry when the reference names no object.
+func entryOf*(r: PdfReader, at: PdfRef): XrefEntry =
+  ## Tells where an object lies. Returns a free entry when the reference names no object.
   # Opening an object stream can ask for its /Length, /N or /Filter. These cannot lie in an
   # object stream themselves, whichever it is: a circle of them would never end, and what
   # an object gives would depend on where the circle was entered. Nor can what /Encrypt

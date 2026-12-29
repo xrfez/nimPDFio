@@ -1423,6 +1423,8 @@ PdfFileEnd = object
                       ## there is a wrong one. -1 when the tables could not be read at opening.
   highestNum*: int32 ## The highest object number in the tables, free ones included. `/Size` can say
                      ## another, and has no part in it.
+  firstFree*: int32 ## The free object that the entry of object 0 leads to. From there each leads to the
+                    ## next, and the last to 0. 0 when the file has none, or no such chain.
   trailer*: PdfDict ## The newest trailer, with the entries that describe its table, such as `/XRefStm`
                     ## or `/W`.
   rebuilt*: bool ## The tables of the file are wrong or missing, and the reader made or corrected its
@@ -2251,7 +2253,7 @@ Raises nothing.
 func fileEnd(r: PdfReader): PdfFileEnd
 ```
 
-Tells what an update behind this file has to go on from. A wrong entry is found only when an object is loaded through it, as `load` says. So `rebuilt`, `places` and `highestNum` can change with a call of `load`. Copies the trailer. For a file whose tables were rebuilt it also reads the header of every object, and leaves out of `places` those that `load` does not find.
+Tells what an update behind this file has to go on from. A wrong entry is found only when an object is loaded through it, as `load` says. So `rebuilt`, `places` and `highestNum` can change with a call of `load`. Copies the trailer and follows the chain of free objects. For a file whose tables were rebuilt it also reads the header of every object, and leaves out of `places` those that `load` does not find.
 
 Raises nothing.
 

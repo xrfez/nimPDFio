@@ -557,6 +557,28 @@ func entryOf*(table: XrefTable, num: int32): XrefEntry =
   else:
     result = XrefEntry()
 
+func firstFree*(table: XrefTable): int32 =
+  ## Returns the number that the entry of object 0 leads to, where the chain of free
+  ## objects starts. 0 when none is free, and when the chain goes in a circle or leads to
+  ## anything but free objects: then nothing can be linked to it.
+  let start = table.entryOf(0)
+  var
+    next = start.offset
+    hops = 0
+    isChain = not start.inUse
+  while isChain and next != 0:
+    isChain = hops < table.entries.len and next in 1'i64 .. int64(table.highestNum)
+    if isChain:
+      let entry = table.entryOf(int32(next))
+      isChain = entry.num == next and not entry.inUse
+      next = entry.offset
+      inc hops
+  result =
+    if isChain:
+      int32(start.offset)
+    else:
+      0
+
 proc putFirst*(table: var XrefTable, entries: seq[XrefEntry]) =
   ## Adds entries that count before those the table has for the same objects.
   var all = newSeqOfCap[XrefEntry](entries.len + table.entries.len)
