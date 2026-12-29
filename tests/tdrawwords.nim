@@ -232,7 +232,8 @@ block over:
   gives at(20, 50, "(A)") & at(80, 20, "(-)") & at(24.2, 50, "(V)"), "AV\n\n-"
 
 block printedTwice:
-  gives at(20, 50, "(ab)") & at(20.2, 50, "(ab)"), "ab\tab"
+  # More of it is in tdrawwordsseen.nim.
+  gives at(20, 50, "(ab)") & at(20.2, 50, "(ab)"), "ab"
 
 # Angles
 
@@ -467,8 +468,9 @@ block everyStepAsks:
   # The codes, and the letters that one of them stands for.
   doAssert scattered(one, infos = Many).asks == Ends + 10
   doAssert scattered(one, text = "a".repeat(Many)).asks == Ends + 10
-  # The letters of a run, which are all one word.
-  doAssert scattered(same).asks == Ends + 10
+  # The letters of a run, which all print the first one again. They are read, compared as
+  # words, each with the first, and dropped.
+  doAssert scattered(same).asks == Ends + 4 * 10 - 1
   # Items that are no text.
   doAssert listOf("ET " & "0 0 9 9 re f ".repeat(Many) & "BT").asks == Ends + 10
 
@@ -481,8 +483,8 @@ block everyStepAsks:
   numbers.sort do(a, b: int) -> int:
     inc compared
     cmp(a, b)
-  # Letters, places, rows, lines, words, and once more all words.
-  let steps = 6 * 10 + 2 * (compared div 256)
+  # Letters read, words compared, places, rows, lines, words, and once more all words.
+  let steps = 7 * 10 + 2 * (compared div 256)
   doAssert scattered(down(Many)).asks(toPosition) == Ends + steps
   # The order of the content takes two more.
   doAssert scattered(down(Many)).asks == Ends + steps + 2 * 10

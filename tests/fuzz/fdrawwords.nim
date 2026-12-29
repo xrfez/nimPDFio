@@ -3,7 +3,7 @@
 ## Build and run it with `nim fuzz fdrawwords`.
 ## Fuzz settings: release, max_len=4096, timeout=5
 
-import std/[algorithm, math, strutils, unicode]
+import std/[algorithm, math, sequtils, strutils, unicode]
 import nimPDFio/[geometry, limits, objects]
 import nimPDFio/draw/[build, list, words]
 
@@ -132,37 +132,68 @@ func tiled(page: PageText): string =
       inc word
   doAssert word == page.words.len
 
+proc checkTiled(page: PageText) =
+  ## Words and lines tile the text, and every number is one.
+  doAssert page.tiled == page.text
+  for word in page.words:
+    doAssert word.size >= 0
+    for corner in word.quad:
+      doAssert corner.isFinite
+  for line in page.lines:
+    doAssert line.angle >= 0 and line.angle < 360
+    for corner in line.quad:
+      doAssert corner.isFinite
+  for note in page.notes:
+    doAssert note.count > 0
+
+func isPartOf(some, all: seq[Rune]): bool =
+  ## Whether each character of one sorted text is there in the other, as often.
+  var n = 0
+  for rune in all:
+    if n < some.len and some[n] == rune:
+      inc n
+  result = n == some.len
+
+func without(page: PageText, kind: TextNoteKind): bool =
+  not page.notes.anyIt(it.kind == kind)
+
+proc checkLimit(l: DrawList, shown: seq[bool], rules: TextRules, page: PageText) =
+  ## The limit lets just this text pass.
+  if page.text.len > 0:
+    try:
+      discard
+        l.pageText(shown, rules, limits = PdfLimits(maxTextBytes: page.text.len - 1))
+      doAssert false, "a text longer than its limit"
+    except PdfLimitError as error:
+      doAssert error.limit == "maxTextBytes"
+  doAssert l.pageText(shown, rules, limits = PdfLimits(maxTextBytes: page.text.len)) ==
+    page
+
 proc checkPage*(l: DrawList, layerOn: bool) =
-  ## Every letter that shows is in the text once, whatever the order, and words and lines
-  ## tile it.
+  ## Every letter that shows is in the text, whatever the order, when all are asked for.
+  ## Without the second prints and what lies off the page, the text has no letter more.
+  const Middle = Box(x0: 20, y0: 45, x1: 60, y1: 55)
   let
     shown = l.shown([layerOn])
-    letters = l.lettersOf(shown)
+    letters = l.lettersOf(shown).sorted
   for order in TextOrder:
-    let page = l.pageText(shown, TextRules(order: order))
-    doAssert page.tiled == page.text
-    doAssert page.text.sorted == letters.sorted
-    for word in page.words:
-      doAssert word.size >= 0
-      for corner in word.quad:
-        doAssert corner.isFinite
-    for line in page.lines:
-      doAssert line.angle >= 0 and line.angle < 360
-      for corner in line.quad:
-        doAssert corner.isFinite
-    for note in page.notes:
-      doAssert note.count > 0
-    if letters.len > 0:
-      try:
-        discard l.pageText(
-          shown, TextRules(order: order), PdfLimits(maxTextBytes: page.text.len - 1)
-        )
-        doAssert false, "a text longer than its limit"
-      except PdfLimitError as error:
-        doAssert error.limit == "maxTextBytes"
-    doAssert l.pageText(
-      shown, TextRules(order: order), PdfLimits(maxTextBytes: page.text.len)
-    ) == page
+    let
+      rules = TextRules(order: order, keepTwice: true, keepUnseen: true)
+      every = l.pageText(shown, rules, Middle)
+      once = l.pageText(shown, TextRules(order: order))
+      seen = l.pageText(shown, TextRules(order: order), Middle)
+    for page in [every, once, seen]:
+      page.checkTiled
+    doAssert every.text.sorted == letters
+    doAssert once.text.sorted.isPartOf(letters)
+    doAssert seen.text.sorted.isPartOf(once.text.sorted)
+    doAssert (once == every) == once.without(tnTwice)
+    doAssert (seen == once) == seen.without(tnUnseen)
+    # A letter that is seen may be raised by up to 0.6 em of 30 points.
+    for word in seen.words:
+      doAssert box(word.quad).touches(Middle.grown(20))
+    l.checkLimit(shown, rules, every)
+    l.checkLimit(shown, TextRules(order: order), once)
 
 proc checkPlaced*(input: string) {.raises: [].} =
   ## Checks the page of `placedLetters`, with its layer on and off.
