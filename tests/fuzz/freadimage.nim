@@ -8,7 +8,7 @@ import std/[assertions, bitops, strutils]
 import nimDeflate/deflate
 import nimPDFio/[limits, objects, reader]
 import nimPDFio/draw/[list, readimage]
-import ./[fccitt, fdocpages]
+import ./[fccitt, fdocpages, fjbig2]
 
 const
   Separator = "\n\xFF\n"
@@ -168,7 +168,7 @@ func imageSeeds*(): seq[string] =
   const
     Data = Separator & "\x00\x40\x80\xC0\xFF\x20\x60\xA0\xE0\x10\x50\x90"
     Masked = "/ColorSpace/DeviceGray/BitsPerComponent 8/SMask 5 0 R" & Data & Separator
-  @[
+  result = @[
     "\x01\x00\x03\x04/ColorSpace/DeviceGray/BitsPerComponent 8" & Data,
     "\x01\x01\x02\x02/ColorSpace/DeviceRGB/BitsPerComponent 8/Decode[1 0 1 0 1 0]" & Data,
     "\x02\x00\x03\x01/ColorSpace/DeviceCMYK/BitsPerComponent 8/Mask[1 2]" & Data,
@@ -200,6 +200,12 @@ func imageSeeds*(): seq[string] =
     "\x01\x00\x18\x0A/BitsPerComponent 1/Filter/CCITTFaxDecode/DecodeParms<</K -1/Columns 24>>" &
       Separator & Faxes[0].data,
   ]
+  # Pages of 16 by 8, each after its globals and a byte with their length.
+  for scan in jbig2Seeds():
+    let letters = 1 + ord(scan[0])
+    result.add "\x01\x00\x10\x08/BitsPerComponent 1/Filter/JBIG2Decode" &
+      "/DecodeParms<</JBIG2Globals 5 0 R>>" & Separator & scan[letters .. ^1] & Separator &
+      Separator & scan[1 ..< letters]
 
 when isMainModule:
   when defined(fuzzSeeds):
