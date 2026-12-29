@@ -213,7 +213,7 @@ picture lacks, such as inline pictures and letters that no font gives a shape.
 | The colours differ from the page's | CMYK and spot colours become RGB, and a colour profile is not applied, also one that stays behind in a JPEG. | Compare with a viewer that ignores profiles, or manage the colours yourself. |
 | The file looks turned, mirrored, whole or bare where the page does not | The file holds the picture as stored. The page places it, may cut part away, and may write text or draw lines over it. | The corners tell the placing. For what the page shows, take a picture of the page. |
 | A saved JPEG opens turned on its side | A viewer may follow the Exif data in a JPEG, which a page does not. | Read the picture with `pixels`, which does not turn it, or remove the Exif data. |
-| A saved JPEG is cut or gray at the bottom | Its bytes come unchecked, and `faults` stays empty. | `pixels` raises `PdfError` when it cannot read a row, and may record a cut in `faults`. The reader stays usable. `picture` skips one that cannot be read and does not raise. |
+| A saved JPEG is cut or gray at the bottom | Its bytes come unchecked, and `faults` stays empty. | Read it with `pixels`: `faults` tells of a cut, and a `PdfError` that no row can be read. A changed byte can go untold. `toPng` saves what is left. `thumbnail` paints what is left and does not raise. |
 | The program runs out of memory | Pictures are large when unpacked: 20 million pixels of RGB are 60 MB, and reading one takes up to 170 MB, more with a mask. | Save each and let it go before the next. Do not keep a `seq[Pixels]`. |
 
 `imageFile` and `pixels` raise a `PdfError` for a picture that cannot be given, and the

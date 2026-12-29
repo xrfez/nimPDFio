@@ -8,7 +8,8 @@
   `partItems`. To drop a mask, use the parent of the innermost `ckMask` link.
   The `DrawBuilder.removeMask` procedure is gone. See [Forms](docs/guide/draw-a-page.md#forms).
 - A stand-in font callback that recurses past eight calls now raises `PdfError`; 0.3.0 set
-  no such bound. See [Text](docs/guide/draw-a-page.md#text).
+  no such bound. See
+  [fonts that the file lacks](docs/guide/draw-a-page.md#fonts-that-the-file-lacks).
 - When the lists of named places alone pass `maxTargetBytes`, a later `target` that
   needs no name still works. Before, every later lookup raised. See
   [where a bookmark leads](docs/guide/bookmarks.md#where-a-bookmark-leads).
@@ -98,9 +99,8 @@
 
 ### Examples
 
-- Run a two-page invoice, a rainfall chart, a layered park map, a PDF inspector or a
-  program that prints and searches the text of a PDF, or a program that saves the pictures
-  of a PDF.
+- Run a two-page invoice, a rainfall chart, a layered park map, a PDF inspector, or a
+  program that prints and searches the text of a PDF or saves its pictures.
   See the [standalone examples](docs/index.md#standalone-examples).
 
 ### Drawing a page
