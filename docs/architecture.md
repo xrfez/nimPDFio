@@ -75,6 +75,7 @@ or names a file that is gone.
 - `src/nimPDFio/images/jbig2generic.nim` decodes the generic regions of JBIG2 pictures.
 - `src/nimPDFio/images/jbig2symbols.nim` decodes the symbol dictionaries of JBIG2 pictures and keeps their symbols.
 - `src/nimPDFio/images/jbig2text.nim` decodes the text regions of JBIG2 pictures, which put those symbols on the page.
+- `src/nimPDFio/images/jbig2segments.nim` reads the segments of JBIG2 pictures and their headers.
 - `src/nimPDFio/images/jbig2.nim` walks the segments of JBIG2 pictures and makes their page.
 - `src/nimPDFio/images/png.nim` takes PNG files apart and unpacks their pixels.
 - `src/nimPDFio/draw/list.nim` defines a page as a list of drawing items in paint order.

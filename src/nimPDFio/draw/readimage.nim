@@ -333,7 +333,9 @@ proc readImage*(
   ## otherwise or after it was dropped, takes nothing of the limit. A soft mask counts
   ## for each image that names it, as each of them unpacks it. What the colour space of
   ## either took of `maxColourBytes`, above all the unpacked table of a
-  ## palette, counts with it.
+  ## palette, counts with it. JBIG2 data counts a byte more for every 8 pixels that its
+  ## decoder worked through, shown or not, also when the image is then refused; those of
+  ## symbol dictionaries count for the image that they were decoded for.
   ## Nothing of an image stays in the reader, which only takes the notes and keeps a colour
   ## space that a reference leads to, as `readSpace` says.
   ##

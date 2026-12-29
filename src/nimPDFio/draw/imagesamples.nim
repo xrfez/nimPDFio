@@ -51,14 +51,14 @@ type
     bytes: int
 
   ImageCount* = object
-    ## What the images of one page have unpacked to, held against `maxImageBytes`. Start one
-    ## for each page, and hand it to every `readImage` of that page for as long as the page
-    ## is shown.
+    ## What the images of one page have unpacked to, with the pixels that JBIG2 data kept its
+    ## decoder busy for, held against `maxImageBytes`. Start one for each page, and hand it
+    ## to every `readImage` of that page for as long as the page is shown.
     ##
     ## The pages of a scanned book share symbol dictionaries, so the last ones that were
     ## decoded are held here for the next image of the same reader that names them.
-    sizes: Table[Counted, int] ## The unpacked bytes of each part that was read.
-    bytes: int64 ## Their sum, and what refused parts had unpacked.
+    sizes: Table[Counted, int] ## What each part that was read counts.
+    bytes: int64 ## Their sum, and what refused parts had cost.
     globals: SharedGlobals
 
 func imageError*(message: string): ref PdfSyntaxError =
@@ -68,7 +68,7 @@ func imageError*(message: string): ref PdfSyntaxError =
 # What the images of a page unpack to
 
 func bytes*(count: ImageCount): int64 {.inline.} =
-  ## The unpacked bytes counted so far, those of refused images included.
+  ## What was counted so far, for refused images too.
   count.bytes
 
 func globalsBytes*(count: ImageCount): int {.inline.} =
@@ -377,16 +377,30 @@ func maxPixels(limits: PdfLimits): int =
   ## not as a bit: a few bytes of data can keep the decoder busy for each pixel that it may.
   max(0, limits.maxDecodedStreamBytes)
 
+func workBytes(pixels: int64): int =
+  ## What pixels that the JBIG2 decoder worked through count as. An image pays for them beside
+  ## its rows: few bytes can ask for very many that never show.
+  int((pixels + 7) div 8)
+
 template countingRefusal(
-    count: var ImageCount, part: Counted, limits: PdfLimits, decoded: untyped
+    count: var ImageCount,
+    part: Counted,
+    limits: PdfLimits,
+    pixels: int64,
+    decoded: untyped,
 ): untyped =
-  ## What the JBIG2 decoder gives. When it stops at its limit, that much work was done, which
-  ## counts.
+  ## What the JBIG2 decoder gives. When it raises, the `pixels` that it told count. At its
+  ## limit they are only a part of the work, so no less than the limit counts.
   try:
     decoded
   except PdfLimitError:
-    count.addRefused(part, limits.maxPixels)
+    count.addRefused(part, max(limits.maxPixels, pixels.workBytes))
     raise limitError("maxDecodedStreamBytes")
+  except PdfError:
+    # Refused by its headers alone, it keeps the count of its packed data.
+    if pixels > 0:
+      count.addRefused(part, pixels.workBytes)
+    raise
 
 proc holdGlobals(
     res: Resources,
@@ -408,13 +422,14 @@ proc holdGlobals(
   if not result and entry.kind != pkNull:
     let found = res.follow(r, entry)
     if found.kind == pkStream and r.imageFilterOf(found.streamDict).isNone:
+      var pixels = 0'i64
       let
         part: Counted = (owner, ipGlobals)
         data = r.unpacked(entry.refVal, part, 0, count).data
-        globals =
-          count.countingRefusal(part, r.limits, readGlobals(data, r.limits.maxPixels))
+        globals = count.countingRefusal(part, r.limits, pixels):
+          readGlobals(data, r.limits.maxPixels, pixels)
         bytes = globals.bytes
-      count.add(part, bytes, r.limits)
+      count.add(part, bytes + pixels.workBytes, r.limits)
       count.globals = SharedGlobals(
         id: entry.refVal, opening: r.opening, value: globals, bytes: bytes
       )
@@ -438,12 +453,13 @@ proc decodeJbig2(
     stream = r.unpacked(source.id, part, 0, count)
     globals = stream.imageParms.getOrDefault("JBIG2Globals")
     isShared = res.holdGlobals(r, globals, source.id, owner, count)
-  var picture = count.countingRefusal(part, r.limits):
+  var pixels = 0'i64
+  var picture = count.countingRefusal(part, r.limits, pixels):
     if isShared:
-      jbig2Decode(stream.data, r.limits.maxPixels, count.globals.value)
+      jbig2Decode(stream.data, r.limits.maxPixels, count.globals.value, pixels)
     else:
-      jbig2Decode(stream.data, r.limits.maxPixels)
-  count.add(part, picture.image.samples.len, r.limits)
+      jbig2Decode(stream.data, r.limits.maxPixels, Jbig2Globals(), pixels)
+  count.add(part, picture.image.samples.len + pixels.workBytes, r.limits)
   result = move(picture.image)
   if result.height != source.height:
     faults.incl ifSize
