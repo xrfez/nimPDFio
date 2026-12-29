@@ -408,8 +408,8 @@ block longCode:
     discard l.pageText([true])
   let few = listOf("/L 10 Tf " & at(20, 50, "<00010001>"))
   doAssert few.pageText([true]).text.len == 2 * LongLetters
-  # The call ends at the letter that is too much, not after the last one. `stop` is asked
-  # at the start and ten times while the word is read, but not again as it is added.
+  # The call ends at the letter that is too much, not after the last one: before `stop`
+  # is asked a second time.
   for font in ["/C", "/M"]:
     let l = listOf(font & " 10 Tf " & at(20, 50, "(" & 'E'.repeat(2560) & ")"))
     var asked = 0
@@ -417,7 +417,7 @@ block longCode:
       inc asked
     limited("maxTextBytes"):
       discard l.pageText([true], limits = PdfLimits(maxTextBytes: 5), stop = ask)
-    doAssert asked == 1 + 10
+    doAssert asked == 1
 
 block limitOfText:
   # What stands between the words counts too, and the last byte still fits.
@@ -468,8 +468,9 @@ block everyStepAsks:
   # The codes, and the letters that one of them stands for.
   doAssert scattered(one, infos = Many).asks == Ends + 10
   doAssert scattered(one, text = "a".repeat(Many)).asks == Ends + 10
-  # The letters of a run, which all print the first one again.
-  doAssert scattered(same).asks == Ends + 10
+  # The letters of a run, which all print the first one again. They are read, compared as
+  # words, each with the first, and dropped.
+  doAssert scattered(same).asks == Ends + 4 * 10 - 1
   # Items that are no text.
   doAssert listOf("ET " & "0 0 9 9 re f ".repeat(Many) & "BT").asks == Ends + 10
 
@@ -482,7 +483,7 @@ block everyStepAsks:
   numbers.sort do(a, b: int) -> int:
     inc compared
     cmp(a, b)
-  # Letters read, letters added, places, rows, lines, words, and once more all words.
+  # Letters read, words compared, places, rows, lines, words, and once more all words.
   let steps = 7 * 10 + 2 * (compared div 256)
   doAssert scattered(down(Many)).asks(toPosition) == Ends + steps
   # The order of the content takes two more.

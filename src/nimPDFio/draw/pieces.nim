@@ -4,7 +4,7 @@
 ## of a pattern, in a soft mask or in the drawing of a Type 3 glyph is paint, not text of
 ## the page, and is left out.
 
-import std/[fenv, math, options, strbasics, tables, unicode]
+import std/[fenv, hashes, math, options, strbasics, tables, unicode]
 import ../[geometry, limits]
 import ./[list, prints, seen]
 
@@ -50,13 +50,9 @@ const
     ## In em of the smaller: how far the baselines of a row lie apart when the sizes
     ## differ more than that.
   StepBackSlack = 0.05 ## In em. For the rounding of a zero-wide accent's place.
-  OverStart = 0.0001
-    ## In em. A letter with a width this near the last one's start lies over it. A longer
-    ## operator that starts there, as `16` over `1`, is other text. One letter there is that
-    ## letter again. Less than the thinnest letter, so the next one still follows.
-  OverlapMost = 0.2
-    ## In em. Kerned letters overlap a little. A new operator that lies further over the
-    ## last letter may start another word.
+  OverlapMost* = 0.2
+    ## In em. Kerned letters overlap a little. A letter that lies further over the last
+    ## one is other text, unless one of the two is an accent.
   CellBelow* = 0.25 ## In em. The list does not know how far a font's letters reach.
   Replacement = "\xEF\xBF\xBD" ## U+FFFD.
   FullTurn = 4 * 360 ## In quarter degrees.
@@ -76,28 +72,36 @@ type
   CodeLook = object ## What counts about a code each time it is shown.
     text: int32 ## The same number for all codes with the same text.
     isBlank, isRightToLeft, isGuessed: bool
+    isAccent: bool ## An accent by itself, which a file sets over a letter.
+    takesAccent: bool ## One letter of an alphabet. An accent on a digit is other text.
 
   Show = object ## What the letters of one operator share.
     run: GlyphRun
     frame: int32
     em, tall: float32
-    size: PrintSize
     window: Window
     isUnpainted: bool
 
-  Letter = object
+  Letter = object ## One glyph as it is shown, a blank too.
     at: Extent
-    print: Print
-    info: int32 ## Its index in the list's `glyphInfo`.
-    first: int32 ## The part with the letter that it prints again.
-    twice: int32 ## How many letters right behind it print it again.
+    look: CodeLook
     isSeen: bool
+    hasAccent: bool ## An accent stands on it. A second one is other text.
+
+  Relation = enum ## What a glyph is to the one before it in the content.
+    rNext ## It stands where that one ends, or up to `OverlapMost` before.
+    rAccent ## One of the two is an accent on the other, or has no width.
+    rAgain ## The same letter in the same place, where a second print starts.
+    rOver ## Other text that lies over it.
+    rApart ## Behind a gap of a word, or before it.
 
   Part* = object ## Letters that touch: a word, or a piece of one.
     span*: Extent
     first*, len*: int32 ## Its bytes in `letters`.
+    letters: int32 ## How many codes these are.
     noText*, guessed*, twice*: int32 ## How many of its letters the notes count.
     unpainted*, rightToLeft*, isSeen*: bool
+    isLeftOut*: bool ## It is a second print or not seen. `dropLeftOut` takes it away.
 
   Piece* = object
     ## Parts that follow each other in the content with written blanks between.
@@ -113,14 +117,13 @@ type
     letters*: string
     parts*: seq[Part]
     pieces*: seq[Piece]
-    last: Extent ## The last glyph of the last piece, which may be a blank.
+    last: Letter
+      ## The last glyph of the last piece, which may be a blank. Of a letter and its accent
+      ## it is the letter, as the next one stands behind that.
     looks: seq[CodeLook] ## One for each entry of the list's `glyphInfo`.
-    waiting: seq[Letter] ## The word at hand, up to here, whatever operators paint it.
-    held: Show ## Of the letters that wait.
-    prints: Prints
     isCut*: bool ## Whether there is a letter that is not seen.
     counts*: array[TextNoteKind, int]
-    work: int ## Letters gathered, for `stop`.
+    work: int ## Letters gathered and compared, for `stop`.
     rules*: TextRules
     maxBytes*: int
 
@@ -165,9 +168,25 @@ template addWithin*(target: var string, text: openArray[char], maxBytes: int) =
 
 # Pieces, in the order of the content
 
+func isAccent(text: string): bool =
+  ## Whether a text is one accent, as the fonts of TeX have it to be set over a letter, or
+  ## one combining mark.
+  if text.len in 1 .. 2 and text.runeLen == 1:
+    let rune = text.runeAt(0).int32
+    result =
+      rune in [0x5E'i32, 0x60, 0x7E, 0xA8, 0xAF, 0xB4, 0xB8] or
+      rune in 0x02C6'i32 .. 0x02DD'i32 or rune in 0x0300'i32 .. 0x036F'i32
+
+func isLetter(text: string): bool =
+  text.len in 1 .. 4 and text.runeLen == 1 and text.runeAt(0).isAlpha
+
 proc look(text: CodeText, number: int32, stop: PdfStop): CodeLook =
   result = CodeLook(
-    text: number, isBlank: text.text.isSpace, isGuessed: text.source == tsGuessed
+    text: number,
+    isBlank: text.text.isSpace,
+    isGuessed: text.source == tsGuessed,
+    isAccent: text.text.isAccent,
+    takesAccent: text.text.isLetter,
   )
   var n = 0
   for rune in text.text.runes:
@@ -208,50 +227,99 @@ func frameOf(
       vertical: vertical,
     )
 
-func follows(at, last: Extent, em: float32, wordGap: float64): bool =
-  ## Whether a glyph stands where the last one ends.
-  let middle = (at.start.float64 + at.stop.float64) / 2
-  # An accent lies over the last letter, or has no width. A letter with a width that
-  # starts where the last one does is other text over it, as `16` over `1`, and does not
-  # join the piece. One such letter, the same one, is still that letter again: `isSameWord`
-  # says so. What lies before the last letter goes by its place.
-  not isWide(between(last.stop, at.start), em, wordGap) and
-    middle >= last.start - StepBackSlack * em and
-    not (
-      at.stop > at.start and last.stop > last.start and
-      abs(between(last.start, at.start)) <= OverStart * em
-    )
+func hasWidth(at: Extent): bool {.inline.} =
+  at.stop > at.start
 
-func goesOn(p: Pieces, at: Extent, frame: int32): bool =
-  ## Whether a glyph goes on from the last piece.
+func middle(at: Extent): float64 {.inline.} =
+  (at.start.float64 + at.stop.float64) / 2
+
+func isAccentOn(accent, letter: Letter): bool =
+  ## Whether an accent stands on a letter that has none yet.
+  accent.look.isAccent and letter.look.takesAccent and not letter.hasAccent and
+    accent.at.middle in letter.at.start.float64 .. letter.at.stop.float64
+
+func isAgain(letter, last: Letter): bool =
+  ## Whether a letter prints the last one again.
+  func print(shown: Letter): Print =
+    let at = shown.at
+    initPrint(shown.look.text, 0, at.start, at.stop, at.base, at.em, at.tall)
+
+  letter.print.isAgain(last.print)
+
+func relation(letter, last: Letter, em: float32, wordGap: float64): Relation =
+  ## The one place that says what a glyph is to the last one. `em` is that of the larger.
+  ## Only `rNext` and `rAccent` go on with a piece, the others start one. No letter is
+  ## left out here: words are compared when all of them are whole.
+  let overlap = between(letter.at.start, last.at.stop)
+  if isWide(-overlap, em, wordGap) or
+      letter.at.middle < last.at.start - StepBackSlack * em:
+    rApart
+  elif not letter.at.hasWidth or not last.at.hasWidth or letter.isAccentOn(last) or
+      last.isAccentOn(letter):
+    # A file sets an accent before its letter, as LaTeX does, or after it.
+    rAccent
+  elif letter.isAgain(last):
+    rAgain
+  elif overlap > OverlapMost * em:
+    rOver
+  else:
+    rNext
+
+func toLast(p: Pieces, letter: Letter, frame: int32): Relation =
+  ## What a glyph is to the last one of the last piece. In vertical writing each letter
+  ## is a piece.
+  result = rApart
   if p.pieces.len > 0 and p.pieces[^1].frame == frame and not p.frames[frame].vertical:
-    result = at.follows(p.last, max(p.pieces[^1].span.em, at.em), p.rules.wordGap)
+    let em = max(p.pieces[^1].span.em, letter.at.em)
+    result = relation(letter, p.last, em, p.rules.wordGap)
 
-func addBlank(p: var Pieces, at: Extent, frame: int32) =
+func addBlank(p: var Pieces, blank: Letter, frame: int32) =
   ## A blank counts whatever its size and height. One that stands apart is just a gap.
-  if p.goesOn(at, frame):
+  if p.toLast(blank, frame) != rApart:
     p.pieces[^1].blankAfter = true
-    p.pieces[^1].reach = max(p.pieces[^1].reach, at.stop)
-    p.last = at
+    p.pieces[^1].reach = max(p.pieces[^1].reach, blank.at.stop)
+    p.last = blank
 
-func isSamePiece(p: Pieces, at: Extent, frame: int32): bool =
-  ## Whether a letter belongs to the last piece. In blanks as wide as an em other text can
-  ## stand, as in a form that is filled in, so they end a piece but not its line.
-  if p.goesOn(at, frame):
-    let span = p.pieces[^1].span
-    result =
-      isComparable(span, at) and isLevel(span, at) and
-      not isWide(between(span.stop, at.start), max(span.em, at.em), CellGap)
+func fits(at, span: Extent): bool =
+  ## Whether a letter that goes on from the last one keeps to its piece, which takes up
+  ## `span`. In blanks as wide as an em other text can stand, as in a form that is filled
+  ## in, so they end a piece but not its line.
+  isComparable(span, at) and isLevel(span, at) and
+    not isWide(between(span.stop, at.start), max(span.em, at.em), CellGap)
+
+func setLast(p: var Pieces, letter: sink Letter, relation: Relation) =
+  ## Keeps the letter that the next one is held against.
+  if relation == rAccent and (letter.look.isAccent or not letter.at.hasWidth):
+    p.last.hasAccent = p.last.hasAccent or letter.look.isAccent
+  else:
+    letter.hasAccent = relation == rAccent and p.last.look.isAccent
+    p.last = letter
+
+func add(part: var Part, letter: Letter, hasText, isUnpainted: bool) =
+  ## Counts a letter that is the next one of `part`, whose bytes are not counted here.
+  part.span.incl letter.at
+  inc part.letters
+  part.unpainted = part.unpainted and isUnpainted
+  part.isSeen = part.isSeen or letter.isSeen
+  part.rightToLeft = part.rightToLeft or letter.look.isRightToLeft
+  part.noText += int32(not hasText)
+  part.guessed += letter.look.isGuessed.int32
+
+func add(piece: var Piece, at: Extent) =
+  piece.span.incl at
+  piece.reach = max(piece.reach, at.stop)
+  piece.blankAfter = false
 
 func addLetter(p: var Pieces, letter: Letter, text: string, show: Show) =
   let
     at = letter.at
     first = p.letters.len.int32
+    relation = p.toLast(letter, show.frame)
+    isSame = relation in {rNext, rAccent} and at.fits(p.pieces[^1].span)
   if text.len == 0:
     p.letters.addWithin(Replacement, p.maxBytes)
   else:
     p.letters.addWithin(text, p.maxBytes)
-  let isSame = p.isSamePiece(at, show.frame)
   if not isSame:
     p.pieces.add Piece(
       span: at, reach: at.stop, first: p.parts.len.int32, frame: show.frame
@@ -259,89 +327,11 @@ func addLetter(p: var Pieces, letter: Letter, text: string, show: Show) =
   if not isSame or p.pieces[^1].blankAfter:
     p.parts.add Part(span: at, first: first, unpainted: true)
     inc p.pieces[^1].count
-  p.pieces[^1].span.incl at
-  p.pieces[^1].reach = max(p.pieces[^1].reach, at.stop)
-  p.pieces[^1].blankAfter = false
-  p.last = at
-  template part(): untyped =
-    p.parts[^1]
-
-  part.span.incl at
-  part.len = p.letters.len.int32 - part.first
-  part.unpainted = part.unpainted and show.isUnpainted
-  part.isSeen = part.isSeen or letter.isSeen
-  part.rightToLeft = part.rightToLeft or p.looks[letter.info].isRightToLeft
-  part.noText += int32(text.len == 0)
-  part.guessed += p.looks[letter.info].isGuessed.int32
-  part.twice += letter.twice
-
-proc isPrintedAgain(p: var Pieces, show: Show, stop: PdfStop): bool =
-  ## Whether the waiting letters print a whole word again that the text has, letter for
-  ## letter. Other text over it, as `16` over `10`, does not, though its `1` is there twice.
-  if not p.rules.keepTwice:
-    for first in p.prints.again(p.waiting[0].print, show.size, p.waiting.len):
-      var n = 1'i32
-      while n < p.waiting.len and
-          p.prints.isAgainAt(first + n, p.waiting[n].print, show.size):
-        stop.checkStop(p.work)
-        inc p.work
-        inc n
-      if n == p.waiting.len:
-        for i, letter in p.waiting.mpairs:
-          letter.first = p.prints.part(first + i.int32)
-        return true
-
-proc endWord(p: var Pieces, l: DrawList, stop: PdfStop) =
-  ## Adds the letters that wait, unless they are a second print.
-  let show = p.held
-  if p.waiting.len > 0 and p.isPrintedAgain(show, stop):
-    for letter in p.waiting:
-      # What is seen or painted once is, whichever print it was.
-      template part(): untyped =
-        p.parts[letter.first]
-
-      part.isSeen = part.isSeen or letter.isSeen
-      part.unpainted = part.unpainted and show.isUnpainted
-      part.twice += 1 + letter.twice
-  else:
-    for i, letter in p.waiting:
-      stop.checkStop(p.work)
-      inc p.work
-      p.addLetter(letter, l.glyphInfo[letter.info].facts.text.text, show)
-      if not p.rules.keepTwice:
-        let word = if i == 0: p.waiting.len else: 0
-        p.prints.add(letter.print, show.size, p.parts.high.int32, word)
-  p.waiting.setLen(0)
-
-func isSameWord(p: Pieces, letter: Letter, size: PrintSize, isNewShow: bool): bool =
-  ## Whether a letter goes on with the word that waits. The first letter of an operator
-  ## does so only behind a letter with a width, or as that letter printed again: over it,
-  ## it may start the second print of a word.
-  let (at, last) = (letter.at, p.waiting[^1].at)
-  # Over the last letter, the same letter is that one again, though it does not follow.
-  if at.stop > at.start and last.stop > last.start and
-      abs(between(last.start, at.start)) <= OverStart * at.em and
-      size.isAgain(letter.print, p.waiting[^1].print):
-    return true
-  result = at.follows(last, at.em, p.rules.wordGap)
-  if result and isNewShow and last.stop > last.start:
-    result =
-      between(last.stop, at.start) >= -OverlapMost * at.em or
-      size.isAgain(letter.print, p.waiting[^1].print)
-  elif isNewShow:
-    result = false
-
-func hold(p: var Pieces, letter: sink Letter, show: Show) =
-  ## Keeps a letter until the end of its word, unless it prints the last one again, as
-  ## when each letter of a bold word is printed twice before the next.
+  p.pieces[^1].add at
+  p.parts[^1].add(letter, text.len > 0, show.isUnpainted)
+  p.parts[^1].len = p.letters.len.int32 - p.parts[^1].first
+  p.setLast(letter, relation)
   p.isCut = p.isCut or not letter.isSeen
-  # Letters without a width stand in one place, though they follow each other.
-  if not p.rules.keepTwice and p.waiting.len > 0 and letter.at.stop > letter.at.start and
-      show.size.isAgain(letter.print, p.waiting[^1].print):
-    p.waiting[^1].isSeen = p.waiting[^1].isSeen or letter.isSeen
-    inc p.waiting[^1].twice
-  else:
-    p.waiting.add letter
 
 func showOf(p: Pieces, run: GlyphRun, frame: int32, window: Option[Box]): Show =
   let
@@ -361,19 +351,12 @@ func showOf(p: Pieces, run: GlyphRun, frame: int32, window: Option[Box]): Show =
     tall: bounded(tall),
     window: initWindow(window, p.frames[frame].along, p.frames[frame].up),
   )
-  result.size = initPrintSize(result.em, result.tall, p.frames[frame].vertical)
 
 proc addRun(p: var Pieces, l: DrawList, show: Show, stop: PdfStop) =
   let
     run = show.run
     em = hypot(run.m[0].float64, run.m[1].float64)
     frame = p.frames[show.frame]
-  if p.waiting.len > 0 and (
-    p.held.frame != show.frame or p.held.em != show.em or p.held.tall != show.tall or
-    p.held.isUnpainted != show.isUnpainted
-  ):
-    p.endWord(l, stop)
-  p.held = show
   for i in run.first ..< run.first + run.count:
     stop.checkStop(p.work)
     inc p.work
@@ -396,29 +379,18 @@ proc addRun(p: var Pieces, l: DrawList, show: Show, stop: PdfStop) =
         em: show.em,
         tall: show.tall,
       )
-      isBlank = p.looks[glyph.info].isBlank
-    if isBlank:
-      p.endWord(l, stop)
-      p.addBlank(at, show.frame)
+      look = p.looks[glyph.info]
+    if look.isBlank:
+      p.addBlank(Letter(at: at, look: look), show.frame)
     else:
       let
         below = at.base - CellBelow * at.tall
         isSeen = show.window.shows(
           at.start.float64 .. at.stop.float64, below .. below + at.tall
         )
-        print = show.size.initPrint(
-          p.looks[glyph.info].text, show.frame, at.start, at.stop, at.base
-        )
-        letter = Letter(at: at, print: print, info: glyph.info, isSeen: isSeen)
-      # `16` over `1` starts where that letter does, and has more letters. It is another
-      # word, not an accent and not that letter printed again. One letter there is.
-      if i == run.first and run.count > 1 and p.waiting.len > 0 and at.stop > at.start and
-          p.waiting[^1].at.stop > p.waiting[^1].at.start and
-          abs(between(p.waiting[^1].at.start, at.start)) <= OverStart * at.em:
-        p.endWord(l, stop)
-      if p.waiting.len > 0 and not p.isSameWord(letter, show.size, i == run.first):
-        p.endWord(l, stop)
-      p.hold(letter, show)
+      p.addLetter(
+        Letter(at: at, look: look, isSeen: isSeen), info.facts.text.text, show
+      )
 
 proc looksOf(l: DrawList, stop: PdfStop): seq[CodeLook] =
   var numbers: Table[string, int32]
@@ -431,6 +403,84 @@ proc looksOf(l: DrawList, stop: PdfStop): seq[CodeLook] =
     let number = numbers.mgetOrPut(text.text, numbers.len.int32)
     result.add look(text, number, stop)
 
+# Whole words
+
+proc saysSame(p: var Pieces, a, b: Part, stop: PdfStop): bool =
+  ## Whether two parts have the same letters.
+  result = a.len == b.len
+  var i = 0'i32
+  while result and i < a.len:
+    stop.checkStop(p.work)
+    inc p.work
+    result = p.letters[a.first + i] == p.letters[b.first + i]
+    inc i
+
+proc dropLeftOut*(p: var Pieces, stop: PdfStop) =
+  ## Makes the pieces again without the parts that are left out. What stays on the two
+  ## sides of such a part are pieces of their own, as if there had never been letters
+  ## between them.
+  var
+    pieces: seq[Piece]
+    work = 0
+  for piece in p.pieces:
+    var goesOn = false
+    for n in piece.first ..< piece.first + piece.count:
+      stop.checkStop(work)
+      inc work
+      let
+        span = p.parts[n].span
+        isFirst = not goesOn
+      goesOn = not p.parts[n].isLeftOut
+      if goesOn:
+        if isFirst:
+          pieces.add Piece(span: span, first: n, frame: piece.frame, blankAfter: true)
+        inc pieces[^1].count
+        pieces[^1].span.incl span
+        pieces[^1].reach = span.stop
+    if goesOn:
+      pieces[^1].reach = piece.reach
+      pieces[^1].blankAfter = piece.blankAfter
+  p.pieces = pieces
+
+proc leaveOutAgain(p: var Pieces, stop: PdfStop) =
+  ## Leaves out each part that prints an earlier one again. One that differs in a letter
+  ## is other text, as `16` over `10`, and stays.
+  var
+    prints = initPrints(p.parts.len)
+    isAnyAgain = false
+  for piece in p.pieces:
+    let vertical = p.frames[piece.frame].vertical
+    for n in piece.first ..< piece.first + piece.count:
+      stop.checkStop(p.work)
+      inc p.work
+      let
+        part = p.parts[n]
+        span = part.span
+        said = hash(p.letters.toOpenArray(part.first, part.first + part.len - 1))
+        print = initPrint(
+          cast[int32](said),
+          piece.frame,
+          span.start,
+          span.stop,
+          span.base,
+          span.em,
+          span.tall,
+          vertical,
+        )
+      for first in prints.again(print):
+        if p.saysSame(p.parts[first], part, stop):
+          # What is seen or painted once is, whichever print it was.
+          p.parts[first].isSeen = p.parts[first].isSeen or part.isSeen
+          p.parts[first].unpainted = p.parts[first].unpainted and part.unpainted
+          p.parts[first].twice += part.letters
+          p.parts[n].isLeftOut = true
+          isAnyAgain = true
+          break
+      if not p.parts[n].isLeftOut:
+        prints.add(print, n)
+  if isAnyAgain:
+    p.dropLeftOut(stop)
+
 proc gather*(
     l: DrawList,
     shown: openArray[bool],
@@ -439,12 +489,11 @@ proc gather*(
     maxBytes: int,
     stop: PdfStop,
 ): Pieces =
-  ## The letters of the layers that show, joined where one goes on from the last.
+  ## The letters of the layers that show, joined where one goes on from the last, without
+  ## the words that are printed twice.
   # A word tells its bytes with an int32.
   result = Pieces(rules: rules, maxBytes: min(maxBytes, int32.high.int))
   result.looks = l.looksOf(stop)
-  if not rules.keepTwice:
-    result.prints = initPrints(l.glyphs.len)
   var
     windows = @[page.known]
       ## One for the page and one for each group around the item, whose clip is not in the
@@ -473,4 +522,5 @@ proc gather*(
         result.addRun(l, result.showOf(run, frame, window), stop)
     else:
       discard
-  result.endWord(l, stop)
+  if not rules.keepTwice:
+    result.leaveOutAgain(stop)

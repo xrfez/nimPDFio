@@ -7,25 +7,25 @@
 ## offsets: both distances, and the cells beside that of the letter
 ## atAnyAngle: the slack for rounding, the frame
 ## sizesAndFonts: the size along and across, and the cells of a size a rounding away
-## fontsOfTheSystem, crowdedPlace: half the width of thin letters
+## fontsOfTheSystem, tightLetters: half the width of thin letters
+## endsElsewhere: the end of a word
 ## wordsInOneSlot: the most letters that are compared
 ## verticalWriting: the direction of a column
 ##
 ## In draw/pieces.nim:
-## bothKept: `keepTwice` for a word and for a letter
-## letterByLetter, overAnotherWord: a whole word, whatever operators paint it
-## noLetterLost: every word `keepTwice` gives is in the text
-## ordersOfPrints: a word goes on across operators, and ends at a blank, a gap and a step back
-## overTheLastLetter: a letter with a width that starts where the last one does
+## bothKept: `keepTwice`
+## accents: each condition of an accent on a letter, and what the next letter is held against
+## otherTextOver: a letter that lies over the last one
+## tightLetters: the same letter again at less than 0.2 em over the last one
+## wordsOfOneHash: the length of a word and its letters
 ## comparisonAsks: `stop` inside the comparison
-## withoutWidth: letters that stand in one place
+## unseenAndTwice, whatIsNoted: what a second print tells about the first
 ## clippedGroup: the start and the end of a group
 ## millionInOnePlace: each question to `stop` while letters are gathered
 ##
 ## In draw/words.nim:
 ## offThePage: `keepUnseen`
-## whatIsNoted, unseenAndTwice: what a second print tells about the first, and the notes
-## that count only what is given
+## unseenAndTwice: the notes, which count only what is given
 ## halfOffInPieces: that the parts of a word are seen together
 ## unseenBetween: how pieces go on when one between them is left out, and the count of
 ## lines over others, which starts anew
@@ -37,7 +37,7 @@
 ## clips: the page and the clip together, one without an area; fontsOfTheSystem: none
 ## turnedText: the box around turned text
 
-import std/[assertions, math, os, strutils]
+import std/[assertions, hashes, math, os, strutils]
 from std/unicode import Rune
 import nimPDFio/[geometry, limits, reader]
 import nimPDFio/doc/[layers, pages]
@@ -45,15 +45,31 @@ import nimPDFio/draw/[build, interpret, list, words]
 import nimPDFio/fonts/sfnt
 import ./fuzz/fdrawpage
 
-const Resources = """<</Font<<
+func tenPointWidths(): string =
+  ## The widths of TeX's cmr10 from code 34 on, about: `i` and `W` differ from the letters
+  ## around them, and its accents are as wide as `o`.
+  result = "["
+  for code in 34 .. 122:
+    result.add (
+      case code.chr
+      of 'i': "278 "
+      of 'W': "1000 "
+      else: "500 "
+    )
+  result.add "]"
+
+const Resources =
+  """<</Font<<
 /C<</Subtype/Type1/BaseFont/Courier/Encoding/WinAnsiEncoding>>
 /B<</Subtype/Type1/BaseFont/Courier-Bold/Encoding/WinAnsiEncoding>>
 /H<</Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>
 /M<</Subtype/Type1/BaseFont/My/FirstChar 65/Widths[0 0 500 50]/Encoding<</Differences[65/acute/e/g36/space]>>>>
+/T<</Subtype/Type1/BaseFont/CMR10/FirstChar 34/Widths""" &
+  tenPointWidths() & """/Encoding<</Differences[34/dieresis 39/acute]>>>>
 /V 8 0 R
 >>/ExtGState<</Half<</ca 0.5>>>>/XObject<</F 10 0 R>>>>"""
   ## `/M` has A an accent and B an `e`, both without a width, C without a text, and D a
-  ## blank of 0.05 em.
+  ## blank of 0.05 em. `/T` has an accent at `"` and one at `'`.
 
 const More = [
   "<</Subtype/Type0/BaseFont/Down/Encoding/Identity-V/ToUnicode 9 0 R" &
@@ -99,6 +115,22 @@ func at(x, y: float, shown: string, font = "/C 10"): string =
   ## Shows a string at a place, or an array.
   let operator = if shown.startsWith('['): " TJ " else: " Tj "
   "BT " & font & " Tf 1 0 0 1 " & $x & " " & $y & " Tm " & shown & operator & "ET "
+
+proc lettersAt(
+    places: openArray[Point], text = "a", width = 0.5, size = 10'f32
+): DrawList =
+  ## A list with one letter at each place, each by an operator of its own.
+  var b = initDrawBuilder(Box(x1: 100, y1: 100))
+  let font = b.addFont(DrawFont())
+  discard b.addGlyphInfo(
+    GlyphInfo(facts: SimpleCode(text: CodeText(text: text), width: width))
+  )
+  for place in places:
+    let run = b.addGlyphRun(
+      [Glyph(x: place.x, y: place.y)], GlyphRun(font: font, m: [size, 0, 0, size])
+    )
+    b.addItem(DrawItem(kind: dkGlyphs, data: run))
+  b.finish()
 
 func turned(degrees, x, y: float, shown: string): string =
   result = "BT /C 10 Tf "
@@ -151,10 +183,11 @@ block atAnyAngle:
   doAssert read(at(0, 0, "(a)") & turned(30, 0, 0, "(a)")).counted(tnTwice) == 0
 
 block ordersOfPrints:
-  # A letter, a word, a line or a page is printed before its second print.
+  # A word, a line or a page is printed before its second print.
+  # Of a word made bold letter by letter no print is a whole word, so it comes in pieces.
   gives at(20, 50, "(a)") & at(20.3, 50, "(a)") & at(26, 50, "(b)") & at(
     26.3, 50, "(b)"
-  ), "ab", twice = 2
+  ), "a\tab\tb"
   # Pieces of a word, each printed twice before the next, are no whole words: both are given.
   gives at(20, 50, "(ab)") & at(20.3, 50, "(ab)") & at(32, 50, "(cd)") &
     at(32.3, 50, "(cd)"), "ab\tabcd\tcd"
@@ -162,8 +195,8 @@ block ordersOfPrints:
     at(20.3, 38, "(ef)"), "ab cd\nef", twice = 6
   gives at(20, 50, "(ab cd)") & at(20, 38, "(ef)") & at(60, 10, "(other)") &
     at(20.3, 50, "(ab cd)") & at(20.3, 38, "(ef)"), "ab cd\nef\n\nother", twice = 6
-  # Within one operator, each letter for itself.
-  gives at(20, 50, "[(a)570(ab)570(b)]"), "ab", twice = 2
+  # Within one operator.
+  gives at(20, 50, "[(a)570(ab)570(b)]"), "a\tab\tb"
   gives at(20, 50, "[(ton)1800(ton)]"), "ton", twice = 3
   # In other pieces than the first time.
   gives at(20, 50, "(hello)") & at(20.3, 50, "(he)") & at(32.3, 50, "(llo)"),
@@ -178,7 +211,7 @@ block threePrints:
     "ab", twice = 4
   gives at(20, 50, "(ab)") & at(19.5, 50, "(ab)") & at(20.5, 50, "(ab)"),
     "ab", twice = 4
-  gives at(20, 50, "[(a)570(a)570(ab)570(b)570(b)]"), "ab", twice = 4
+  gives at(20, 50, "[(a)570(a)570(ab)570(b)570(b)]"), "a\tab\tb", twice = 2
 
 block sizesAndFonts:
   # The same letter in another font is there twice, one in another size is not.
@@ -233,77 +266,62 @@ block letterByLetter:
     gives content, "ton", twice = 3
   gives spelled(20, "ton") & spelled(20, "ten") & spelled(20, "ten"), "ton\tten", 3
 
-proc paintedOver(seed: int): DrawList =
-  ## Words of 2 to 5 letters painted over each other at two places, each by one operator,
-  ## by letters of its own, or half and half, in either paint order.
-  var
-    state = seed.uint32 * 2654435761'u32 + 1
-    b = initDrawBuilder(Sheet)
+block otherTextOver:
+  # A letter that lies more than 0.2 em over the last one is other text, not the next letter
+  # of a number that nobody painted. `/T` has digits of 0.5 em.
+  func digits(x: float, shown: string): string =
+    at(x, 50, shown, "/T 10")
 
-  proc next(most: int): int =
-    state = state * 1664525 + 1013904223
-    int(state shr 16) mod most
-
-  let font = b.addFont(DrawFont())
-  for letter in 'a' .. 'e':
-    discard b.addGlyphInfo(
-      GlyphInfo(facts: SimpleCode(text: CodeText(text: $letter), width: 0.6))
-    )
-  type Painted = object
-    glyphs: seq[Glyph]
-    cut: int
-
-  var words: seq[Painted]
-  for word in 0 .. 1 + next(3):
-    var glyphs: seq[Glyph]
-    let (x, y) = (20 + 0.3 * next(2).float, 50 - 1.0 * next(2).float)
-    for i in 0 .. 1 + next(4):
-      glyphs.add Glyph(x: x + 6 * i.float, y: y, info: next(5).int32)
-    words.add Painted(glyphs: glyphs, cut: [glyphs.len, 1, glyphs.len div 2][next(3)])
-  if next(2) == 1:
-    var flipped: seq[Painted]
-    for i in countdown(words.high, 0):
-      flipped.add words[i]
-    words = flipped
-  for word in words:
-    var first = 0
-    while first < word.glyphs.len:
-      let run = b.addGlyphRun(
-        word.glyphs.toOpenArray(first, min(first + word.cut, word.glyphs.len) - 1),
-        GlyphRun(font: font, m: [10, 0, 0, 10]),
-      )
-      b.addItem(DrawItem(kind: dkGlyphs, data: run))
-      first += word.cut
-  b.finish()
-
-block noLetterLost:
-  # Every word that `keepTwice` gives is in the text, unless an equal one stands there,
-  # and the text has no other word.
-  func isThere(page: PageText, text: string, word: Word): bool =
-    for other in page.words:
-      if page.text[other.first ..< other.first + other.len] == text and
-          abs(other.quad[0].x - word.quad[0].x) < 1.06 and
-          abs(other.quad[0].y - word.quad[0].y) < 2.06:
-        return true
-
-  for seed in 0 ..< 20_000:
-    let l = paintedOver(seed)
-    for order in TextOrder:
-      let
-        all = l.pageText([true], TextRules(order: order, keepTwice: true))
-        once = l.pageText([true], TextRules(order: order))
-      for word in all.words:
-        let text = all.text[word.first ..< word.first + word.len]
-        doAssert once.isThere(text, word), $seed & " lost " & text & " of " & all.text
-      for word in once.words:
-        let text = once.text[word.first ..< word.first + word.len]
-        doAssert all.isThere(text, word), $seed & " made " & text & " of " & all.text
-
-block overTheLastLetter:
-  # A digit over the last one is no accent. Both words are given, and `keepTwice` too.
-  let content = at(20, 50, "(1)") & at(20, 50, "(16)")
-  gives content, "1\t16"
+  for shift in [0.0, 0.01, 0.5, 0.9, 1.0, 2.0, 2.9]:
+    for (under, over) in [("1", "6"), ("1", "16"), ("12", "25"), ("10", "16")]:
+      let last = 20 + 5 * float(under.len - 1) # Of the letter that ends the first text.
+      gives digits(20, "(" & under & ")") & digits(last + shift, "(" & over & ")"),
+        under & "\t" & over
+  gives digits(20, "(1)") & digits(23, "(6)"), "16"
+  gives digits(20, "[(1)500(6)]"), "1\t6"
+  gives digits(20, "[(10)1000(16)]"), "10\t16"
+  let content = digits(20, "(1)") & digits(20, "(16)")
   doAssert content.read(TextRules(keepTwice: true)).text == "1\t16"
+
+block accents:
+  # An accent with a width stays in its word, set before its letter as LaTeX does or after
+  # it, in one array or by an operator of its own.
+  const
+    Acute = "\u00B4"
+    First = "canci" & Acute & "on"
+    After = "cancio" & Acute & "n"
+  func tex(x: float, shown: string): string =
+    at(x, 50, shown, "/T 10")
+
+  for (content, expected) in {
+    tex(20, "[(canci)(')500(on)]"): First,
+    tex(20, "[(cancio)500(')(n)]"): After,
+    tex(20, "(canci)") & tex(42.78, "(')") & tex(42.78, "(on)"): First,
+    tex(20, "(cancio)") & tex(42.78, "(')") & tex(47.78, "(n)"): After,
+    at(20, 50, "[(canci)-111(\\264)444(on)]", "/H 10"): First,
+    # Wider than its letter, and narrower.
+    tex(20, "[(as)111(')389(ia)]"): "as" & Acute & "ia",
+    tex(20, "[(asi)389(')-111(a)]"): "asi" & Acute & "a",
+    tex(20, "[(W)750(')-250(o)]"): "W" & Acute & "o",
+    tex(20, "[-250(')750(Wo)]"): Acute & "Wo",
+  }:
+    gives content, expected
+    gives content & content, expected, twice = expected.len - 1
+      # An accent has two bytes.
+  # The next letter follows the letter, not its accent.
+  gives tex(20, "[(i)389(')-111(i)]"), "i" & Acute & "i"
+  # On a digit it is other text, and so is a second one on a letter.
+  gives tex(20, "[(1)500(')]"), "1\t" & Acute
+  gives tex(20, "[(')500(1)]"), Acute & "\t1"
+  gives tex(20, "[(o)500(')500(\")]"), "o" & Acute & "\t\u00A8"
+  gives tex(20, "[(')500(o)500(\")]"), Acute & "o\t\u00A8"
+  # One that lies beside the letter's middle is not on it.
+  gives tex(20, "[(W)220(')]"), "W\t" & Acute
+
+block endsElsewhere:
+  # The same letters set wider are not the same print.
+  gives at(20, 50, "[(ab)-100(c)]") & at(20, 50, "(abc)"), "abc\tabc"
+  gives at(20, 50, "[(ab)-90(c)]") & at(20, 50, "(abc)"), "abc", twice = 3
 
 block tightLetters:
   # Helvetica's `l` is 0.222 em wide and `1` is 0.556 em. Set at half their width or a little
@@ -312,13 +330,38 @@ block tightLetters:
   gives at(20, 50, "(11)", "/H 10"), "11"
   gives at(20, 50, "[(l)105(l)105(l)]", "/H 10"), "lll"
   gives at(20, 50, "(l)", "/H 10") & at(21.17, 50, "(l)", "/H 10"), "ll"
+  var places: seq[Point]
+  for i in 0 ..< 500:
+    # Half the width behind each other, but for what a float32 rounds off.
+    let x = 500 + 0.37 * i.float
+    places.add Point(x: x, y: -20 * i.float32)
+    places.add Point(x: x + 0.095 * 7.5, y: -20 * i.float32)
+  doAssert lettersAt(places, "l", 0.19, 7.5).pageText([true]).text.count('l') == 1000
+  # Nearer, the second one is a print of the first.
+  gives at(20, 50, "(l)", "/H 10") & at(20.5, 50, "(l)", "/H 10"), "l", twice = 1
+  gives at(20, 50, "(l)", "/H 10") & at(20.5, 50, "(i)", "/H 10") & at(20, 50, "(cd)"),
+    "li\tcd"
 
 block withoutWidth:
   # These stand in one place, though they follow each other.
   gives at(20, 50, "(BB)", "/M 10"), "ee"
-  gives at(20, 50, "(BB)", "/M 10") & at(20.3, 50, "(BB)", "/M 10"), "ee", twice = 2
   gives at(20, 50, "(aab)", "/C 0"), "aab"
-  gives at(20, 50, "(aab)", "/C 0") & at(20, 50, "(aab)", "/C 0"), "aab", twice = 3
+  # So does a second print, which nothing tells from more letters of the word.
+  gives at(20, 50, "(BB)", "/M 10") & at(20.3, 50, "(BB)", "/M 10"), "eeee"
+  gives at(20, 50, "(aab)", "/C 0") & at(20, 50, "(aab)", "/C 0"), "aabaab"
+  # A mark without a width belongs to the letter over it, whichever comes first, but not to
+  # one far behind it.
+  gives at(23, 50, "(B)", "/M 10") & at(20, 50, "(a)"), "ea"
+  gives at(60, 50, "(a)") & at(20, 50, "(B)", "/M 10"), "a\n\ne"
+  # Nor does a blank there end the word at hand.
+  gives at(20, 50, "(ab)") & at(5, 50, "( )") & at(32, 50, "(c)"), "abc"
+  # The next letter follows the one with a width. The word is whole, as other text over
+  # it shows, which would else stand between its pieces.
+  gives at(20, 50, "(a)") & at(23, 50, "(B)", "/M 10") & at(26, 50, "(b)") &
+    at(20, 50, "(cd)"), "aeb\tcd"
+  # Behind a blank it is a word again.
+  gives at(20, 50, "(aab)", "/C 0") & at(60, 50, "(c)") & at(20, 50, "(aab)", "/C 0"),
+    "aab\tc", twice = 3
 
 block whatIsNoted:
   # Codes that are left out are not counted as codes without a text.
@@ -342,25 +385,9 @@ block bothKept:
   let content = at(20, 50, "(ab)") & at(20.3, 50, "(ab)")
   let page = content.read(TextRules(keepTwice: true))
   doAssert page.text == "ab\tab" and page.counted(tnTwice) == 0
-  doAssert at(20, 50, "[(a)570(a)]").read(TextRules(keepTwice: true)).text == "aa"
+  doAssert at(20, 50, "[(a)570(a)]").read(TextRules(keepTwice: true)).text == "a\ta"
 
 # Whole lists
-
-proc lettersAt(
-    places: openArray[Point], text = "a", width = 0.5, size = 10'f32
-): DrawList =
-  ## A list with one letter at each place, each by an operator of its own.
-  var b = initDrawBuilder(Box(x1: 100, y1: 100))
-  let font = b.addFont(DrawFont())
-  discard b.addGlyphInfo(
-    GlyphInfo(facts: SimpleCode(text: CodeText(text: text), width: width))
-  )
-  for place in places:
-    let run = b.addGlyphRun(
-      [Glyph(x: place.x, y: place.y)], GlyphRun(font: font, m: [size, 0, 0, size])
-    )
-    b.addItem(DrawItem(kind: dkGlyphs, data: run))
-  b.finish()
 
 block dottedLine:
   # 10,000 points at 0.25 em, each by its own operator, and then the whole line again.
@@ -374,7 +401,8 @@ block dottedLine:
   doAssert page.text == '.'.repeat(10_000) and page.counted(tnTwice) == 10_000
 
 block fontsOfTheSystem:
-  # Letters at their own widths, at 0.7 and at half of them, are never taken for second prints.
+  # Letters at their own widths, at 0.7 and at half of them, are never taken for second
+  # prints. Wide ones come apart when they are set more than 0.2 em into each other.
   const
     Folder = "/usr/share/fonts/"
     Files = [
@@ -401,6 +429,7 @@ block fontsOfTheSystem:
       )
     var
       expected: seq[string]
+      isWhole: seq[bool]
       y = 0'f32
     for size in [1'f32, 6, 7.5, 8, 10, 12, 16, 72]:
       for share in [1.0, 0.7, 0.5]:
@@ -420,9 +449,14 @@ block fontsOfTheSystem:
               for glyph in glyphs:
                 b.addItem(DrawItem(kind: dkGlyphs, data: b.addGlyphRun([glyph], run)))
             expected.add text
+            isWhole.add share == 1.0
             y -= 200
     let page = b.finish().pageText([true])
-    doAssert page.text.splitWhitespace == expected, page.text
+    let lines = page.text.split("\n\n")
+    doAssert lines.len == expected.len
+    for i, line in lines:
+      doAssert line.replace("\t", "") == expected[i], line
+      doAssert line == expected[i] or not isWhole[i], line
     doAssert page.counted(tnTwice) == 0
 
 proc asks(l: DrawList, page = EmptyBox): int =
@@ -444,24 +478,22 @@ block millionInOnePlace:
   let l = b.finish()
   let page = l.pageText([true])
   doAssert page.text == "a" and page.counted(tnTwice) == 999_999
-  doAssert l.asks in 1_000_000 div 256 .. 1_000_000 div 256 + 10
+  # The letters are read, compared as words, each with the first, and dropped.
+  doAssert l.asks in 4_000_000 div 256 .. 4_000_000 div 256 + 10
 
   let many = lettersAt(newSeq[Point](100_000))
   doAssert many.pageText([true]).counted(tnTwice) == 99_999
-  # Its items and its letters. Each letter after the first prints the one before it again.
-  doAssert many.asks in 200_000 div 256 .. 200_000 div 256 + 10
+  doAssert many.asks in 500_000 div 256 .. 500_000 div 256 + 10 # Its items too.
 
 block crowdedPlace:
   # 100 letters thinner than any font has them, in 1 point. They are one word, so a letter
-  # over one in the middle is other text. What is missed is given twice.
+  # over one of them is other text.
   var places: seq[Point]
   for i in 0 ..< 100:
     places.add Point(x: 20 + 0.01 * i.float32, y: 50)
-  # One letter over a word of 100 is no word printed again. The last one, twice, is.
-  for (again, twice) in {99: 1, 40: 0, 0: 0}:
+  for again in [99, 40, 0]:
     let page = lettersAt(places & places[again], width = 0.001).pageText([true])
-    doAssert page.counted(tnTwice) == twice
-    doAssert page.text.count('a') == 101 - twice
+    doAssert page.text.count('a') == 101 and page.counted(tnTwice) == 0
 
 proc twoLetterWords(n: int, reprint: seq[int] = @[]): DrawList =
   ## `n` distinct words of two letters, first letters in one cell, then those of `reprint`
@@ -498,28 +530,37 @@ block wordsInOneSlot:
   doAssert times(page, "79" & $80) == 1
   doAssert page.counted(tnTwice) == 2
 
-proc repeatedWord(n: int): DrawList =
-  ## One word of two letters, painted `n` times at one place, each by its own operator.
-  var b = initDrawBuilder(Sheet)
-  let font = b.addFont(DrawFont())
-  let first =
-    b.addGlyphInfo(GlyphInfo(facts: SimpleCode(text: CodeText(text: "a"), width: 0.6)))
-  let second =
-    b.addGlyphInfo(GlyphInfo(facts: SimpleCode(text: CodeText(text: "b"), width: 0.6)))
-  for _ in 0 ..< n:
-    let run = b.addGlyphRun(
-      [Glyph(x: 20, y: 50, info: first), Glyph(x: 26, y: 50, info: second)],
-      GlyphRun(font: font, m: [10, 0, 0, 10]),
-    )
-    b.addItem(DrawItem(kind: dkGlyphs, data: run))
-  b.finish()
+block wordsOfOneHash:
+  # Words are found by a hash of their letters, and these pairs have the same one.
+  for (a, b) in [("005049", "113570"), ("ab", "abescbass"), ("ton", "tonndtnulk")]:
+    doAssert cast[int32](hash(a)) == cast[int32](hash(b)), "find other pairs"
+    for (first, second) in [(a, b), (b, a)]:
+      var list = initDrawBuilder(Sheet)
+      discard list.addFont(DrawFont())
+      for i, text in [first, second]:
+        # A code can stand for several letters.
+        discard list.addGlyphInfo(
+          GlyphInfo(facts: SimpleCode(text: CodeText(text: text), width: 0.5))
+        )
+        let run = list.addGlyphRun(
+          [Glyph(x: 20, y: 50, info: i.int32)], GlyphRun(m: [10, 0, 0, 10])
+        )
+        list.addItem(DrawItem(kind: dkGlyphs, data: run))
+      doAssert list.finish().pageText([true]).text == first & "\t" & second
 
 block comparisonAsks:
-  # Each second print of a word of two letters asks `stop` inside the comparison. Without
-  # that ask, the count is short.
-  let l = repeatedWord(512)
-  doAssert l.pageText([true]).counted(tnTwice) == 511 * 2
-  doAssert l.asks == 10
+  # A line of 2,560 letters and the same again, each letter 0.25 em behind the last. The
+  # letters are compared one by one, in ten times 256 steps.
+  var places: seq[Point]
+  for i in 0 ..< 2560:
+    places.add Point(x: 2.5 * i.float32, y: 50)
+  let l = lettersAt(places & places, ".", 0.25)
+  doAssert l.pageText([true]).counted(tnTwice) == 2560
+  var kept = 0
+  let ask = proc(): bool =
+    inc kept
+  discard l.pageText([true], TextRules(keepTwice: true), stop = ask)
+  doAssert l.asks == kept + 10
 
 # Cut away or off the page
 

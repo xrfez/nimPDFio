@@ -51,9 +51,7 @@ type
     lines*: seq[TextLine] ## In the order of `text`.
     notes*: seq[TextNote] ## Each kind at most once.
 
-const
-  OverlapMost = 0.2 ## In em. Kerned letters overlap a little, other text more.
-  GroupStep = 1.5 ## In em from one baseline to the next.
+const GroupStep = 1.5 ## In em from one baseline to the next.
 
 type
   Key = object ## What pieces are sorted by, the first that differs.
@@ -208,18 +206,17 @@ iterator parts(p: Pieces, line: Line): tuple[at: int32, startsWord: bool] =
     if at >= 0:
       startsWord = p.isWordEnd(piece, p.pieces[at])
 
-proc markSeen(p: var Pieces, lines: seq[Line], stop: PdfStop) =
-  ## Of a word that is seen in part, every part counts as seen. Counts the other words.
+proc leaveOutUnseen(p: var Pieces, lines: seq[Line], stop: PdfStop) =
+  ## Leaves out the words of which no part is seen, and counts them.
   var
     word: seq[int32]
     work = 0
 
   template endWord() =
-    if word.anyIt(p.parts[it].isSeen):
-      for part in word:
-        p.parts[part].isSeen = true
-    else:
+    if not word.anyIt(p.parts[it].isSeen):
       inc p.counts[tnUnseen]
+      for part in word:
+        p.parts[part].isLeftOut = true
     word.setLen(0)
 
   for line in lines:
@@ -230,29 +227,6 @@ proc markSeen(p: var Pieces, lines: seq[Line], stop: PdfStop) =
         endWord()
       word.add part
     endWord()
-
-proc seenPieces(p: Pieces, stop: PdfStop): seq[Piece] =
-  ## The pieces without the parts that are not seen. What is left on the two sides of such
-  ## a part are pieces of their own, as if there had never been letters between them.
-  var work = 0
-  for piece in p.pieces:
-    var goesOn = false
-    for n in piece.first ..< piece.first + piece.count:
-      stop.checkStop(work)
-      inc work
-      let
-        span = p.parts[n].span
-        isFirst = not goesOn
-      goesOn = p.parts[n].isSeen
-      if goesOn:
-        if isFirst:
-          result.add Piece(span: span, first: n, frame: piece.frame, blankAfter: true)
-        inc result[^1].count
-        result[^1].span.incl span
-        result[^1].reach = span.stop
-    if goesOn:
-      result[^1].reach = piece.reach
-      result[^1].blankAfter = piece.blankAfter
 
 # The text
 
@@ -353,11 +327,13 @@ proc pageText*(
   ## large as each other. Within a line they are given by their place, whatever the order
   ## in which they were painted. Ligatures, accents and hyphens stay as the file has them.
   ##
-  ## A letter that is printed again by less than 0.1 em along the line and 0.2 em across
-  ## it, in the same size, is given once, as for a shadow or a bold look. Exactly 0.1 em
-  ## along, or exactly half the letter's width, is another letter: thin letters set tight
-  ## are two. Only a whole word is left out, whatever operators paint it: one that differs
-  ## in a letter from the one below it is other text and is given whole.
+  ## A word that is printed again in the same size, less than 0.1 em further along the line
+  ## and up to 0.2 em across it, comes once, as for a shadow or a bold look. A word that
+  ## differs in a letter from the one under it is given too, and no letter of either is
+  ## lost. When each letter is printed twice before the next, the word comes in pieces.
+  ##
+  ## A letter that lies more than 0.2 em over the one before it starts another word, unless
+  ## one of the two is an accent on the other.
   ##
   ## A word is left out when all of it lies outside `page` or outside the box around its
   ## clip. By default no page box is known, and only clips count. What a clip leaves
@@ -373,10 +349,10 @@ proc pageText*(
     pieces = l.gather(shown, rules, page, limits.maxTextBytes, stop)
     lines = pieces.joinLines(stop)
   if pieces.isCut:
-    pieces.markSeen(lines, stop)
+    pieces.leaveOutUnseen(lines, stop)
     if pieces.counts[tnUnseen] > 0:
       # Seen text is joined again, as unseen text may have stood between or over it.
-      pieces.pieces = pieces.seenPieces(stop)
+      pieces.dropLeftOut(stop)
       lines = pieces.joinLines(stop)
   let order =
     case rules.order
