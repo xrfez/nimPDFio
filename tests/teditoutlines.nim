@@ -19,12 +19,15 @@
 ##   unreadable filter too (hiddenByAFilter); its number is cut before it is added (tooDeep).
 ##   Refusals: a catalog in the trailer (catalogInTrailer); too much read, and all changes
 ##   taken back (takenBack).
+## A named place: mutool 1.27 prints `#nameddest=n1` where 1.21 prints `#page=2`;
+## `n2` typed for `n1` failed (mutoolNames).
 
 import std/[assertions, importutils, options, os, osproc]
 import std/[random, sequtils, sets, strutils, tables, tempfiles, times]
 import nimPDFio
 import nimPDFio/edit/edit
 import ./fuzz/[fdocpages, feditpages]
+import ./mutoolplaces
 
 privateAccess(PdfEdit)
 
@@ -745,6 +748,17 @@ proc output(tool: string, args: varargs[string]): string =
   doAssert status == 0, tool & ": " & text
   result = text
 
+block mutoolNames:
+  # Typed-in lines of mutool 1.21 and 1.27: the newer one prints the name of a named place.
+  var r = openPdf(
+    fileWith("/Names<</Dests<</Names[(n1)[4 0 R/Fit](n2)[5 0 R/Fit]]>>>>", "<<>>")
+  )
+  let pages = r.readPages
+  var names = PdfNames()
+  for line in ["|\t\"t1\"\t#page=2&view=Fit", "|\t\"t1\"\t#nameddest=n1"]:
+    let read = mutoolPlace(line, r, pages, names)
+    doAssert read == "|\t\"t1\"\t#page=2", read
+
 block randomOutlines:
   var rand = initRand(31)
   let hasQpdf = hasTool("qpdf")
@@ -782,12 +796,13 @@ block randomOutlines:
     if hasMutool:
       # It warns of every heading and web address, also in the old file.
       let shown = output("mutool", "show", path, "outline").splitLines
-      let lines = shown
-        .filterIt(
-          it.len > 0 and not it.startsWith("warning: unknown link uri") and
-            not it.startsWith("warning: ... repeated")
-        )
-        .mapIt(it.split('&')[0])
+      var names = PdfNames()
+      let pages = r.readPages
+      var lines: seq[string] = @[]
+      for line in shown:
+        if line.len > 0 and not line.startsWith("warning: unknown link uri") and
+            not line.startsWith("warning: ... repeated"):
+          lines.add mutoolPlace(line, r, pages, names)
       doAssert lines == after.mutoolLines, $round & " " & lines.join("\n")
     if hasPdfinfo:
       let told = output("pdfinfo", path)
