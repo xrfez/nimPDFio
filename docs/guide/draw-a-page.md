@@ -253,9 +253,14 @@ runs to completion.
   keeps them as long as its images leave room under `maxHeldBytes`. A new `PageImages` decodes
   them again. Given the list of the next page of the same file, the old one need not, but
   `maxImageBytes` and `maxTintEvaluations` then hold for all those pages together.
+- A stencil is painted in the colour of its item. Of a scan made small, a pixel is as strong
+  as the part of it that the samples paint, so thin strokes turn gray and do not vanish. Two
+  side by side show no line between them. A stencil is held with one byte a cell, where a
+  colour image takes three.
 - Images turned by a quarter and mirrored ones are painted. Those at another angle, skewed
-  ones and stencils are not yet, and `skipped[dkImage]` counts them, as it does an image that
-  was refused or not loaded.
+  ones and stencils that a pattern fills are not yet, and `skipped[dkImage]` counts them, as
+  it does an image that was refused or not loaded. A stencil packed as fax data or as JBIG2
+  is refused.
 - An image is painted whole and has the fault `ifMask` when its soft mask cannot be used, such
   as one in colour, or its colour key, such as one with too few numbers, and when it has a
   stencil mask, a stream under `/Mask`. A key with numbers too many or with fractions is used
@@ -266,7 +271,8 @@ runs to completion.
 - In a group that knocks out, each item, each letter and each group replaces what the group
   held there, and lies over what is behind the group alone. A see-through item leaves nothing
   of those before it, and one without any opacity leaves a hole. An image with a soft mask
-  does so in all of its rectangle, one with a colour key only where the key hides nothing.
+  does so in all of its rectangle, one with a colour key only where the key hides nothing,
+  and a stencil only where its samples paint.
   With `alphaIsShape`, an item takes away only as much as it covers with its own colour.
 - All 16 blend modes are painted, for areas, lines, images, groups and texts, where each
   letter blends by itself. Something blends with all that is painted below it, but in an

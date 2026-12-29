@@ -119,6 +119,9 @@
 - `picture` shows images packed as fax data (`CCITTFaxDecode`) or as JBIG2 (`JBIG2Decode`),
   as in scanned documents. 0.3.0 left them out. See
   [the guide](docs/guide/draw-a-page.md#the-page-as-a-picture).
+- `picture` paints stencil images (`/ImageMask true`) in the colour of the page, as in scans
+  in black and white. 0.3.0 left them out. See
+  [the guide](docs/guide/draw-a-page.md#the-page-as-a-picture).
 
 ## 0.3.0
 

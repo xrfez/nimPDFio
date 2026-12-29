@@ -11,7 +11,7 @@ import
     stroke,
   ]
 
-export pageimages except hasColours, isHeldFor, pageUnder
+export pageimages except isHeldFor, isPaintable, pageUnder
 
 type Picture* = object
   ## A transparent backdrop with the visible paint operations applied in order.
@@ -187,7 +187,7 @@ proc paintImage(
 ): bool =
   # Paint one image through the selected clip. False when it cannot be painted.
   result = false
-  if list.hasColours(item):
+  if list.isPaintable(item):
     let
       place = list.images[item.data]
       index = place.image
@@ -196,6 +196,8 @@ proc paintImage(
       let lay = images[index].lay(place.m, canvas.toPixels, item.alpha, softMask)
       result = lay.stance != stOther
       if lay.stance == stUpright:
+        if list.sources[index].isStencil:
+          canvas.painter.rgb = list.paints[item.paint].rgb
         canvas.clips.paint(
           canvas.coverage,
           list,
@@ -429,7 +431,8 @@ proc picture*(
   ## In a group with `knockout` each item, each letter and each group in it replaces what was
   ## painted before it in the group, as far as it reaches, and lies over what is behind the
   ## group alone. Its opacity and soft mask do not count for how far it
-  ## reaches, unless it has `alphaIsShape`. What a colour key hides is never part of an image.
+  ## reaches, unless it has `alphaIsShape`. What a colour key hides and
+  ## what a stencil leaves open is never part of an image.
   ## All 16 blend modes are painted, those of groups too. An item blends with all that is
   ## painted below it, but in an isolated group only with what that holds. Where there is
   ## nothing it shows its own colour, as over an empty page. Colours are blended as red, green
@@ -474,9 +477,11 @@ proc picture*(
   ## an image that is enlarged shows blocks. An opaque image takes every pixel it touches whole, by
   ## the rule of an upright rectangle that clips, so images side by side show no joint. With
   ## an opacity, a soft mask or a colour key it takes the pixels whose centre it covers, and
-  ## shows through the mean of its mask there. None is thinner than one column or row. Rows
-  ## that the file has no data for stay open. Images that were not read, stencils,
-  ## and images that are skewed, at any angle but a quarter turn, or more than 2^33 pixels
+  ## shows through the mean of its mask there. So does a stencil: it is painted in the one
+  ## colour of its item, in each pixel as strongly as the part of it that the samples paint.
+  ## None is thinner than one column or row. Rows that the file has no data for stay open.
+  ## Images that were not read, stencils that a pattern fills, and images that are skewed,
+  ## at any angle but a quarter turn, or more than 2^33 pixels
   ## from the page's origin are counted in `skipped`. One without area counts nothing. An
   ## image whose own mask is not used is painted whole: `images` tells of it in `faults`.
   ## Beyond 2^30 pixels from the page's origin, rounding can make lines disappear.

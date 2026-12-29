@@ -5,7 +5,8 @@
 ## are taken off, so that a tile is always equal to its part of the whole picture.
 ##
 ## A row of the image is worked out as premultiplied RGBA before it is laid over the picture.
-## Where its alpha is 255 all over, the bytes are those of the image without a mask.
+## Where its alpha is 255 all over, the bytes are those of the image without a mask. A
+## stencil has only an alpha, and its one colour is that of the painter.
 from std/algorithm import fill
 import ../geometry, ../paint/planes
 import ./[blending, composite, coverage, curves]
@@ -44,6 +45,7 @@ type
     means: seq[uint16] ## Of these cells under a row of pixels, in 1/256 of a byte.
 
   ImagePainter* = object ## Work space for the images of one picture.
+    rgb*: array[3, byte] ## The colour of the next stencil.
     colour, alpha: Layer
     sums: seq[uint32] ## Of the cells under a row of pixels, each times its weight.
     shares: seq[uint16] ## Of a row of cells: the colours times their alpha, in 1/256.
@@ -62,6 +64,17 @@ const
   Full = 1'i64 shl FullBits
   SumBits = FullBits + 8 ## Of a sum of means, each times its weight, below a whole byte.
   HalfSum = 1'u64 shl (SumBits - 1)
+
+func isStencil(image: ReducedImage): bool {.inline.} =
+  image.colour.channels == 0
+
+func mainPlane*(image: ReducedImage): lent Plane {.inline.} =
+  ## The plane that has the size of the image and its `rows`: of a stencil that is `alpha`.
+  # As one `if` expression this would copy the plane, and lend the copy.
+  if image.isStencil:
+    result = image.alpha
+  else:
+    result = image.colour
 
 # Where an image lies
 
@@ -105,10 +118,11 @@ func take(side: var Side, isOpaque: bool) =
 func lay*(
     image: ReducedImage, place, toPixels: Matrix, alpha: float64, softMask = false
 ): ImageLay =
-  ## Finds the pixels of an image that has colours. `place` puts the unit square on the page.
-  ## With a soft mask or a colour key an image is never opaque, whatever that leaves out.
+  ## Finds the pixels of an image. `place` puts the unit square on the page. With a soft mask
+  ## or a colour key an image is never opaque, whatever that leaves out, nor is a stencil.
   let
-    plane = image.colour
+    width = image.mainPlane.fullWidth
+    height = image.mainPlane.fullHeight
     corner = toPixels.linear(Vec(x: place[4], y: place[5])) # The lower left one.
     right = toPixels.linear(Vec(x: place[0], y: place[1])) # Along a row of the image.
     up = toPixels.linear(Vec(x: place[2], y: place[3]))
@@ -133,15 +147,11 @@ func lay*(
     if max(leans) <= max(Speck / Pixel, Tilt * min(sides)):
       result.stance = stUpright
       if result.isTurned:
-        result.across =
-          initSide(top.x, corner.x, toPixels[4], plane.fullHeight, image.rows)
-        result.down =
-          initSide(corner.y, other.y, toPixels[5], plane.fullWidth, plane.fullWidth)
+        result.across = initSide(top.x, corner.x, toPixels[4], height, image.rows)
+        result.down = initSide(corner.y, other.y, toPixels[5], width, width)
       else:
-        result.across =
-          initSide(corner.x, other.x, toPixels[4], plane.fullWidth, plane.fullWidth)
-        result.down =
-          initSide(top.y, corner.y, toPixels[5], plane.fullHeight, image.rows)
+        result.across = initSide(corner.x, other.x, toPixels[4], width, width)
+        result.down = initSide(top.y, corner.y, toPixels[5], height, image.rows)
       result.across.take(result.isOpaque)
       result.down.take(result.isOpaque)
 
@@ -267,6 +277,11 @@ func setLine(
         byte((sums[min(channel, channels - 1)] + HalfSum) shr SumBits)
     line[4 * x + 3] = 255
 
+func premultiplied(sum, opacity: uint64): byte {.inline.} =
+  ## A colour times its opacity, rounded once.
+  # Both in 1/65536 of a byte, so that the product fits.
+  byte(((sum shr 16) * (opacity shr 16) + 255 * HalfSum) div (255'u64 shl SumBits))
+
 func setLineThrough(
     line: var openArray[byte],
     means, alphaMeans: openArray[uint16],
@@ -291,10 +306,24 @@ func setLineThrough(
         if isByAlpha:
           byte((sum + HalfSum) shr SumBits)
         else:
-          # Both in 1/65536 of a byte, so that the product fits.
-          byte(
-            ((sum shr 16) * (opacity shr 16) + 255 * HalfSum) div (255'u64 shl SumBits)
-          )
+          premultiplied(sum, opacity)
+    line[4 * x + 3] = byte((opacity + HalfSum) shr SumBits)
+
+func setLine(
+    line: var openArray[byte],
+    rgb: array[3, byte],
+    alphaMeans: openArray[uint16],
+    alphaSpans: Spans,
+    alphaFirst: int,
+) =
+  ## The same for a stencil: one colour, as opaque as the means of its alpha.
+  doAssert line.len == 4 * alphaSpans.cells.len
+  for x in 0 ..< alphaSpans.cells.len:
+    var opacities: array[1, uint64]
+    opacities.addUnder(alphaMeans, alphaSpans, alphaFirst, x, 1)
+    let opacity = opacities[0]
+    for channel in 0 .. 2:
+      line[4 * x + channel] = premultiplied(rgb[channel].uint64 shl SumBits, opacity)
     line[4 * x + 3] = byte((opacity + HalfSum) shr SumBits)
 
 {.pop.}
@@ -512,6 +541,16 @@ proc setRow(painter: var ImagePainter, image: ReducedImage, isTurned: bool, row:
         painter.colour.means, painter.colour.across, painter.colour.first, channels
       )
 
+proc setStencilRow(
+    painter: var ImagePainter, image: ReducedImage, isTurned: bool, row: int
+) =
+  ## The same for a stencil.
+  inc painter.worked
+  painter.setMeans(painter.alpha, image.alpha, isTurned, row)
+  painter.line.setLine(
+    painter.rgb, painter.alpha.means, painter.alpha.across, painter.alpha.first
+  )
+
 # Onto the picture
 
 func levels(alpha: float64): array[256, byte] =
@@ -644,10 +683,13 @@ proc paint*(
     part = lay.pixels.intersection(area) # Without rows when it is empty.
     levels = alpha.levels
     size = 4 * part.width
-  painter.colour.set(image.colour, image.colour, lay, part)
-  let hasAlpha = image.alpha.bytes.len > 0
+    hasAlpha = image.alpha.bytes.len > 0
+    isStencil = image.isStencil
+    alphaIsShape = image.alphaIsShape or isStencil
+  # Of a stencil this is laid as its alpha is, so both tell the same rows alike.
+  painter.colour.set(image.mainPlane, image.mainPlane, lay, part)
   if hasAlpha:
-    painter.alpha.set(image.alpha, image.colour, lay, part)
+    painter.alpha.set(image.alpha, image.mainPlane, lay, part)
   let isPlain = mixer.isPlain(lay.isOpaque)
   painter.line.setLen(size)
   painter.shapes.setLen(0)
@@ -656,7 +698,10 @@ proc paint*(
       painter.colour.down.repeats(row) and
       (not hasAlpha or painter.alpha.down.repeats(row))
     ):
-      painter.setRow(image, lay.isTurned, row)
+      if isStencil:
+        painter.setStencilRow(image, lay.isTurned, row)
+      else:
+        painter.setRow(image, lay.isTurned, row)
     let
       y = part.top + row
       first = (y - target.top) * target.width + part.left - target.left
@@ -671,12 +716,12 @@ proc paint*(
     else:
       if row == 0 or mask.len > 0:
         painter.setLevels(part.width, clip, levels)
-      if mixer.needsShapes and (row == 0 or mask.len > 0 or image.alphaIsShape):
+      if mixer.needsShapes and (row == 0 or mask.len > 0 or alphaIsShape):
         if softMask:
           let stop = start + (if shapeMask.len > 0: part.width else: 0) - 1
           painter.setShapes(
-            part.width, image.alphaIsShape, shapeMask.toOpenArray(start, stop)
+            part.width, alphaIsShape, shapeMask.toOpenArray(start, stop)
           )
         else:
-          painter.setShapes(part.width, image.alphaIsShape, clip)
+          painter.setShapes(part.width, alphaIsShape, clip)
       mixer.mix(rgba, first, painter.line, painter.levels, painter.shapes)

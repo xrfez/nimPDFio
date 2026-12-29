@@ -429,7 +429,7 @@ block notPainted:
   doAssert skipped(good, Whole, isRead = false) == 1, "never loaded"
   var stencil = sample.source
   stencil.isStencil = true
-  doAssert skipped(good, Whole, stencil) == 1, "a stencil"
+  doAssert skipped(good, Whole, stencil) == 1, "a stencil without a colour"
   doAssert skipped(fileOf(["<</Type/Catalog>>", "null"]), Whole) == 1, "refused"
   doAssert skipped(good, Whole, blend = bmMultiply) == 0, "blended"
   doAssert skipped(good, Whole, clip = ckText) == 1, "under a clip of text"
