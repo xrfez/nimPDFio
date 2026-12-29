@@ -136,7 +136,6 @@ func replaceWith(field: var string, text: string) =
 
 proc setInfo*(
     d: var PdfDocument,
-    title = "",
     authors: seq[string] = @[],
     subject = "",
     keywords = "",
@@ -145,26 +144,25 @@ proc setInfo*(
     modified = default(DateTime),
 ) =
   ## Says what the file is about, at any time before `finish`. What is left out, or
-  ## empty, stays as it was, so a later call changes only what it names. `title`
-  ## takes the place of the one given at the start. `authors` holds one name an entry;
-  ## blank ones are dropped. `creator` names the program that made the document.
-  ## `language` is a tag such as `de-CH`, and `modified` the date of the last change,
-  ## written in UTC. It is not compared with the date of making.
+  ## empty, stays as it was, so a later call changes only what it names. The title is
+  ## the one given to `initPdfDocument` or `initReport`; the packet carries it.
+  ## `authors` holds one name an entry; blank ones are dropped. `creator` names the
+  ## program that made the document. `language` is a tag such as `de-CH`: `x` or `i`,
+  ## in either case, needs a subtag, and a subtag of one letter is refused. `modified`
+  ## is the date of the last change, written in UTC. It is not compared with the date
+  ## of making.
   ##
   ## `finish` writes the fields to `/Info` and the language to the catalog. When
   ## anything beside the title was set, it writes an XMP packet that says the same.
-  ## The `/Info` written at the start, with the old title, then stays in the file's
-  ## bytes, unused.
   ##
   ## Raises `PdfValueError`, naming the field, and changes nothing, for text that is
   ## not UTF-8 or holds U+001B; with a packet to write, also for U+0000 to U+0008,
   ## U+000B, U+000C, U+000E to U+001F, U+FFFE and U+FFFF, which XML cannot hold; for a
-  ## `language` that is no tag (the language itself has 2 or 3 letters, or is `x` or
-  ## `i`); and for a `modified` whose year in UTC is outside 0 to 9999. A call after
-  ## `finish` is a programming error.
+  ## `language` that is no tag (2 or 3 letters, or `x` or `i` followed by a subtag of
+  ## 2 to 8 letters or digits); and for a `modified` whose year in UTC is outside 0
+  ## to 9999. A call after `finish` is a programming error.
   d.writer.requireOpen()
   var about = d.about
-  about.title.replaceWith(title)
   about.subject.replaceWith(subject)
   about.keywords.replaceWith(keywords)
   about.creator.replaceWith(creator)

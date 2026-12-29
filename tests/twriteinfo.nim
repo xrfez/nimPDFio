@@ -5,14 +5,16 @@
 ## Each of these was removed alone and made this file fail: the `pdfDate` of `modified`;
 ## the copy of `about` that a refused call leaves; the escape of `<`, of `&` and of a
 ## carriage return; `x-default`; `needsPacket`, once always true; the refusal of each
-## character that XML cannot hold; the check of the tag, of UTF-8 and of the year.
+## character that XML cannot hold; the check of the tag, of UTF-8 and of the year; quoting
+## a later author that starts with `&` or `and`; the field name on a refused date; a
+## subtag after `x` or `i`; a subtag of at least 2 characters; `x` and `i` in either case.
 
 import
   std/
     [assertions, options, os, osproc, random, sha1, strutils, tempfiles, times, unicode]
 import nimPDFio
 import nimPDFio/textstring
-import nimPDFio/doc/xmp
+import nimPDFio/doc/[infojoin, xmp]
 
 let
   made = dateTime(2024, mMar, 15, 10, 20, 30, zone = utc())
@@ -58,9 +60,8 @@ proc checkFields(
       $field
 
 block everyFieldComesBack:
-  var d = initPdfDocument("Old", made)
+  var d = initPdfDocument("Plan", made)
   d.setInfo(
-    title = "Plan",
     authors = @["Ann Lee", "", "  ", "Bo Ek"],
     subject = "Roads",
     keywords = "map, road",
@@ -104,16 +105,10 @@ block aFileOfBeforeDoesNotChange:
         else:
           initPdfDocument(title)
       if isCalled:
-        d.setInfo(title = title, authors = @[" "], modified = default(DateTime))
+        d.setInfo(authors = @[" "], modified = default(DateTime))
       d.addPage(PageA4, "0 0 m 1 1 l S")
       d.finish()
       doAssert $secureHash(d.take()) == hash, title & " " & $date & " " & $isCalled
-
-block aTitleAloneHasNoPacket:
-  var d = initPdfDocument("Old")
-  d.setInfo(title = "New \x01")
-  let (info, _, raw) = d.written.readBack
-  doAssert info.title == "New \x01" and raw == ""
 
 block oddText:
   for text in [
@@ -124,10 +119,8 @@ block oddText:
     "x".repeat(100_000),
     "é".repeat(100_000),
   ]:
-    var d = initPdfDocument()
-    d.setInfo(
-      title = text, authors = @[text], subject = text, keywords = text, creator = text
-    )
+    var d = initPdfDocument(text)
+    d.setInfo(authors = @[text], subject = text, keywords = text, creator = text)
     let (info, packet, _) = d.written.readBack
     checkFields(info, packet, text, text, text, text, text)
 
@@ -135,8 +128,6 @@ proc refusal(d: var PdfDocument, field, text: string): string =
   result = ""
   try:
     case field
-    of "title":
-      d.setInfo(title = text, subject = "s")
     of "author":
       d.setInfo(authors = @["fine", text])
     of "subject":
@@ -146,7 +137,7 @@ proc refusal(d: var PdfDocument, field, text: string): string =
     of "creator":
       d.setInfo(creator = text)
     else:
-      d.setInfo(title = "T", language = text)
+      d.setInfo(language = text)
   except PdfValueError as e:
     result = e.msg
 
@@ -154,7 +145,7 @@ block refusedCallsChangeNothing:
   var plain = initPdfDocument("Kept")
   let expected = plain.written
   var d = initPdfDocument("Kept")
-  for field in ["title", "author", "subject", "keywords", "creator"]:
+  for field in ["author", "subject", "keywords", "creator"]:
     for code in [0, 1, 8, 11, 12, 14, 31, 0xfffe, 0xffff]:
       let message = d.refusal(field, "a" & $Rune(code))
       doAssert message == "PDF " & field & ": U+" & toHex(code, 4) & " cannot be in XMP",
@@ -162,33 +153,86 @@ block refusedCallsChangeNothing:
     doAssert d.refusal(field, "a\xff").startsWith("PDF " & field & ": invalid UTF-8"),
       field
     doAssert d.refusal(field, "a\eb").startsWith("PDF " & field & ": U+001B"), field
-  for tag in ["german", " ", "de CH", "de-", "-CH", "de_CH", "d", "de-abcdefghi"]:
+  for tag in [
+    "german", " ", "de CH", "de-", "-CH", "de_CH", "d", "de-abcdefghi", "x", "i", "X",
+    "I", "de-a", "zh-Hant-a", "x-a",
+  ]:
     doAssert d.refusal("language", tag) == "PDF language is no tag such as de-CH", tag
-  doAssertRaises(PdfValueError):
+  var dateMessage = ""
+  try:
     d.setInfo(subject = "s", modified = dateTime(10000, mJan, 1, zone = utc()))
+  except PdfValueError as e:
+    dateMessage = e.msg
+  doAssert dateMessage == "PDF modified: PDF date out of range: year 10000", dateMessage
   doAssert d.written == expected
 
 block tags:
-  for tag in ["de", "gsw", "de-CH", "zh-Hant-TW", "es-419", "x-own", "i-klingon"]:
+  for tag in [
+    "de", "gsw", "de-CH", "zh-Hant-TW", "es-419", "x-own", "i-klingon", "X-private",
+    "I-klingon",
+  ]:
     var d = initPdfDocument()
     d.setInfo(language = tag)
     doAssert d.written.readBack.info.language == tag
 
+proc randomName(rng: var Rand): string =
+  const Core = ["a", "Z", "&", "and", ";", ",", "\"", "'", "Co", "and Partners", "& Co"]
+  result = Core[rng.rand(Core.high)]
+  for i in 0 ..< rng.rand(3):
+    result.add Core[rng.rand(Core.high)]
+  result = " ".repeat(rng.rand(3)) & result & " ".repeat(rng.rand(3))
+
+block aLaterNameThatJoins:
+  var d = initPdfDocument("T")
+  d.setInfo(authors = @["Ann", "& Co", "and Partners"])
+  var r = openPdf(d.written)
+  let info = r.documentInfo
+  let packet = parseXmp(r.xmpPacket)
+  doAssert r.notes.len == 0, $r.notes
+  doAssert sameAuthors(info.author, packet.authors), info.author
+  doAssert packet.authors == @["Ann", "& Co", "and Partners"]
+
+block authorsComeBack:
+  # A later name that starts with `&` or `and` is quoted in /Info, or documentInfo
+  # notes that the authors differ. 500 lists, each of 1 to 5 names.
+  var rng = initRand(11)
+  for n in 0 ..< 500:
+    var names: seq[string] = @[]
+    for i in 0 ..< rng.rand(1 .. 5):
+      names.add rng.randomName
+    var d = initPdfDocument("T")
+    d.setInfo(authors = names)
+    var r = openPdf(d.written)
+    let info = r.documentInfo
+    let packet = parseXmp(r.xmpPacket)
+    doAssert r.notes.len == 0, $names & " " & $r.notes
+    doAssert sameAuthors(info.author, packet.authors), $names & " -> " & info.author
+    var kept: seq[string] = @[]
+    for name in names:
+      if not name.isEmptyOrWhitespace:
+        kept.add name
+    doAssert packet.authors == kept, $packet.authors & " vs " & $kept
+    doAssert info.origins[ifAuthor] == ipInfo
+
 block theTitleOfTheStartMustFitThePacket:
   var d = initPdfDocument("a\x01")
-  doAssertRaises(PdfValueError):
+  var message = ""
+  try:
     d.setInfo(creator = "c")
-  d.setInfo(title = "b", creator = "c")
-  doAssert d.written.readBack.info.title == "b"
+  except PdfValueError as e:
+    message = e.msg
+  doAssert message == "PDF title: U+0001 cannot be in XMP", message
+  var plain = initPdfDocument("a\x01")
+  doAssert d.written == plain.written
 
 block setTwice:
-  var d = initPdfDocument()
-  d.setInfo(title = "one", authors = @["A", "B"], keywords = "k")
+  var d = initPdfDocument("Kept")
+  d.setInfo(authors = @["A", "B"], keywords = "k")
   d.addPage(PageA4, "")
-  d.setInfo(title = "two", authors = @["C"], modified = made)
+  d.setInfo(authors = @["C"], modified = made)
   d.setInfo()
   let (info, packet, _) = d.written.readBack
-  checkFields(info, packet, "two", "C", "", "k", "")
+  checkFields(info, packet, "Kept", "C", "", "k", "")
   doAssert info.created.text == "" and packet.created.text == ""
   doAssert info.modified.text == "D:20240315102030Z"
 
@@ -203,7 +247,7 @@ block afterFinish:
   var d = initPdfDocument()
   discard d.written
   doAssertRaises(AssertionDefect):
-    d.setInfo(title = "late")
+    d.setInfo(subject = "late")
 
 block report:
   var r = initReport(PageA4, "Sheet")
@@ -256,9 +300,8 @@ block otherPrograms:
   let dir = createTempDir("twriteinfo", "")
   defer:
     removeDir(dir)
-  var d = initPdfDocument()
+  var d = initPdfDocument("Plan é€")
   d.setInfo(
-    title = "Plan é€",
     authors = @["Ann", "Bo"],
     subject = "Roads <&>",
     keywords = "map",
@@ -291,9 +334,8 @@ block otherPrograms:
       var texts: seq[string]
       for j in 0 ..< 6:
         texts.add rng.randomText
-      var d = initPdfDocument()
+      var d = initPdfDocument(texts[0])
       d.setInfo(
-        title = texts[0],
         authors = @[texts[1], texts[2]],
         subject = texts[3],
         keywords = texts[4],

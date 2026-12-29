@@ -30,17 +30,19 @@ iterator texts(fields: InfoFields): (string, string) =
   yield ("creator", fields.creator)
 
 func isLanguageTag(tag: string): bool =
-  ## The shape of a tag such as `de-CH`. The language is one of 2 or 3 letters, or `x`
-  ## or `i`: a name such as `german` is no tag, though BCP 47 would leave room for it.
-  result = true
-  var isFirst = true
-  for part in tag.split('-'):
-    if isFirst:
-      result =
-        part.allCharsInSet(Letters) and (part.len in 2 .. 3 or part in ["x", "i"])
-      isFirst = false
-    else:
-      result = result and part.len in 1 .. 8 and part.allCharsInSet(Letters + Digits)
+  ## The shape of a tag such as `de-CH`. The language is 2 or 3 letters, or `x` or `i`
+  ## in either case followed by a subtag. A subtag is 2 to 8 letters or digits: one
+  ## letter, as in `de-a`, is no tag. A name such as `german` is no tag, though BCP 47
+  ## would leave room for it.
+  let parts = tag.split('-')
+  result = parts.len > 0 and parts[0].len > 0 and parts[0].allCharsInSet(Letters)
+  if result:
+    let head = parts[0]
+    let privateUse = head.len == 1 and head[0].toLowerAscii in {'x', 'i'}
+    result = head.len in 2 .. 3 or (privateUse and parts.len > 1)
+    for i in 1 ..< parts.len:
+      let part = parts[i]
+      result = result and part.len in 2 .. 8 and part.allCharsInSet(Letters + Digits)
 
 func check*(fields: InfoFields) =
   ## Raises `PdfValueError`, naming the field, for what the file cannot hold.
@@ -58,16 +60,37 @@ func check*(fields: InfoFields) =
           )
   if fields.language.len > 0 and not fields.language.isLanguageTag:
     raise newException(PdfValueError, "PDF language is no tag such as de-CH")
-  for date in [fields.created, fields.modified]:
+  for (name, date) in [("created", fields.created), ("modified", fields.modified)]:
     if date.isSome:
-      discard formatPdfDate(date.get)
+      try:
+        discard formatPdfDate(date.get)
+      except PdfValueError as e:
+        raise newException(PdfValueError, "PDF " & name & ": " & e.msg)
+
+const AuthorBlanks = Whitespace + {'\0'}
+
+func infoAuthors(authors: openArray[string]): string =
+  ## Several authors in one text. A later name that starts with `&` or `and` is
+  ## quoted, so a join is not read as cutting that name.
+  var parts: seq[string] = @[]
+  var seen = 0
+  for author in authors:
+    let name = author.strip(chars = AuthorBlanks)
+    if name.len > 0:
+      if seen > 0 and (name.startsWith("&") or name.startsWith("and")):
+        parts.add "\"" & name & "\""
+      else:
+        parts.add author
+      inc seen
+  result = parts.join("; ")
 
 func infoDict*(fields: InfoFields): PdfDict =
-  ## The `/Info` dictionary. Several authors stand in one text, with semicolons.
+  ## The `/Info` dictionary. Several authors stand in one text, with semicolons. A
+  ## later name that starts with `&` or `and` is quoted, so it is read as one name.
   result = PdfDict()
   for (key, text) in {
     "Title": fields.title,
-    "Author": fields.authors.join("; "),
+    "Author": infoAuthors(fields.authors),
     "Subject": fields.subject,
     "Keywords": fields.keywords,
     "Creator": fields.creator,

@@ -27,15 +27,17 @@ echo info.title, " by ", info.author, ", in ", info.language
 ```
 
 What is left out, or empty, stays as it was, so a second call changes only what it names.
-`title` takes the place of the one given to `initPdfDocument`.
+The title is the one given to `initPdfDocument` or `initReport`.
 
 The file says these things twice, the same in both places: in its `/Info` dictionary,
 which viewers show, and in an XMP packet, which archives read. In `/Info` several authors
-stand in one text with semicolons between them; the packet lists them one by one. The
+stand in one text with semicolons between them; a later name that starts with `&` or
+`and` is quoted, so it is read as one name. The packet lists them one by one. The
 language is the catalog's `/Lang` and also stands in the packet. A file of which no more
 than the title and the date of making is said has no packet.
 
 `PdfValueError` names the field that the file cannot hold, and the call then changes
 nothing: text that is not UTF-8 or holds U+001B, and, when there is a packet, U+0000 and
 the other control characters except tab and line ends, U+FFFE and U+FFFF. `language` has
-to look like a tag such as `de`, `de-CH` or `zh-Hant`: `german` does not.
+to look like a tag such as `de`, `de-CH` or `zh-Hant`. `x` or `i`, in either case, needs
+a subtag. A subtag of one letter, and a name such as `german`, do not.
