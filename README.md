@@ -5,9 +5,10 @@ password. It takes pages out of a file, puts them in another order and saves the
 new file. It reads pages, layers, text and where a map lies in the world. It is written
 in Nim: one import, no C PDF library to install. It mends many damaged files and lists
 what it worked around in `notes`. It gives the text of each page and finds a word in a
-file. It does not yet merge files or render a whole page. The suite
-checks written PDFs with qpdf, Poppler and MuPDF ([interoperability
-tests](tests/toutside.nim)).
+file. It paints a page as a picture, but [not yet everything on
+it](docs/guide/draw-a-page.md#the-page-as-a-picture). It does not yet merge
+files. The suite checks written PDFs with qpdf, Poppler and MuPDF
+([interoperability tests](tests/toutside.nim)).
 
 ![Rainfall report with a line plot and ruled table. April through July totals are 24, 41, 32 and 58 mm.](docs/images/rainfall-report.png)
 
@@ -78,6 +79,7 @@ nim depsSync && nim c -r squares.nim
 | Add images or fonts | Place PNG and JPEG images or embed a TrueType font. | [Images](docs/guide/write-images.md), [Fonts](docs/guide/write-text-in-a-font.md) |
 | Write layers | Give a layer to the document, then draw on it. Viewers can let users switch unlocked layers. | [Layers](docs/guide/write-layers.md) |
 | Inspect a PDF | Read page sizes and rotation, document metadata, objects and streams. | [Pages](docs/guide/pages.md), [Reading](docs/guide/reading.md) |
+| Get the pictures | Save them as files, tell where each stands, or make a small picture of a page. | [Pictures](docs/guide/images.md) |
 | Get the text | Read the text of each page, or find a word and where it stands. | [Text](docs/guide/text.md) |
 | Open a PDF with a password | Pass the password to `openPdf(data, password = "...")`. | [Files with a password](docs/guide/reading.md#files-with-a-password) |
 | Pick pages, or split a file | Keep the pages you name, in that order, and save them as a new file. | [Change a file](docs/guide/change-a-file.md) |
@@ -92,8 +94,7 @@ when the last trailer does not lead to the `/Encrypt` dictionary. It also refuse
 damaged files with compressed objects or cross-reference streams. Incremental writing
 and saving a changed file refuse protected PDFs. The writer refuses text that runs right
 to left or joins its letters, and fonts with CFF outlines. Files cannot yet be merged or
-stamped, and no call renders a whole page. See [errors
-and limits](docs/limits.md).
+stamped. See [errors and limits](docs/limits.md).
 
 ## Documentation and tests
 

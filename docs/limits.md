@@ -187,6 +187,9 @@ The message is what the compiler or the library says. "Nothing" means that it ru
 | Wrong | Message | Right |
 |---|---|---|
 | `openPdf("report.pdf")` | `no PDF header in the first 1024 bytes: openPdf takes a file's bytes, as from readFile(path), not its name at byte 0` | `openPdf(readFile("report.pdf"))`. `newFontFace`, `addPng` and `addJpeg` take the bytes too. |
+| `r.thumbnail(page, 200)` with `import nimPDFio` alone | `attempting to call undeclared routine: 'thumbnail'` | `import nimPDFio/picture/thumbnail` too: see [a small picture of each page](guide/images.md#a-small-picture-of-each-page). |
+| `writeFile("picture.jpg", r.imageFile(image).bytes)` | Nothing. The bytes may be those of a PNG or JPEG 2000 file. | End the name with `$file.kind`: see [save every picture](guide/images.md#save-every-picture). |
+| `use.quad[0]` as the top left corner of a picture | Nothing. It is the bottom left one. | `use.quad[3]`: see [where a picture stands](guide/images.md#where-a-picture-stands-and-how-sharp-it-is). |
 | `let r = openPdf(data)` | `undeclared field: 'readPages' for type reader.PdfReader` | `var r = openPdf(data)`, and `r: var PdfReader` as a parameter. Reading changes the reader. |
 | `var other = r` | `'=copy' is not available for type <PdfReader>; requires a copy because it's not the last read of 'r'` | `var other = move(r)`, or pass `r` on as `var`. |
 | `r.trailer["Root"].dictVal` | `field 'dictVal' is not accessible for type 'PdfObject' using 'kind = pkRef'` | `r.catalog.dict` finds the catalog even if `/Root` is missing. A PDF value may be a reference. |
@@ -224,4 +227,8 @@ var r = openPdf(doc.take())
 doAssert "Pages" in r.catalog.dict
 var other = move(r)
 doAssert other.readPages.pageCount == 1
+for image in other.images(other.page(other.readPages, 0)).images:
+  let file = other.imageFile(image)
+  doAssert "picture." & $file.kind == "picture.png"
+  doAssert image.uses[0].quad[3].y > image.uses[0].quad[0].y
 ```
