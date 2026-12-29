@@ -2095,7 +2095,7 @@ PdfLimits = object
                                        ## of inks that differs from the one before. A long function counts as one more for
                                        ## each 32 steps. The images count apart from the content.
   maxImageBytes*: int64 = 4294967296 ## Unpacked data of all images of one page, each counted once, and a byte for every 8
-                                     ## pixels that JBIG2 data had decoded.
+                                     ## pixels that JBIG2 data had decoded or put on its text regions.
   maxPoolLen*: int = 20000000 ## Entries in one list of a page's drawing, such as its points.
   maxLayers*: int = 100000   ## Layers of one file.
   maxLayerDepth*: int = 64 ## Nesting of the layer panel and of visibility expressions. The search for layers
@@ -2647,7 +2647,7 @@ A stream after its byte filters.
 PdfReader = object
 ```
 
-An open file that owns its bytes and cache. Construct with `openPdf`. A reader can be moved or borrowed by a proc. It cannot be copied. A move keeps the number `openPdf` gave it, also onto another thread.
+An open file that owns its bytes and cache. Construct with `openPdf`. A reader can be moved or borrowed by a proc. It cannot be copied.
 
 ### `PdfFound`
 

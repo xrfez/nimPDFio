@@ -54,7 +54,7 @@
 ## A refused image forgotten whole, its data: `sameImageAgain`, `paletteRefused`; its
 ## colours: `sameImageAgain`; when the count refuses it: `coloursThatDoNotFit`.
 
-import std/[assertions, options, os, random, sequtils, strutils]
+import std/[assertions, importutils, options, os, random, sequtils, strutils]
 import nimDeflate/deflate
 import nimPDFio/[limits, objects, reader]
 import nimPDFio/doc/pages
@@ -1152,12 +1152,17 @@ block scansOfManyPixels:
   # 512 million pixels off the page: only the 69 bytes themselves.
   let off = small & endless(1 shl 20, 512, y = -512)
   doAssert off.len == 69 and off.counted(2) == @[69'i64, 69]
-  # On a page of unknown height they are decoded, and then it is refused. It counts so each
-  # time, until the page is full.
+  # Nor on a page of unknown height, which is then refused: nothing tells its height.
   let
-    tall = info(16, 0xFFFF_FFFF) & endless(1024, 256, y = -256)
-    cost = int64(tall.len + 1024 * 256 div 8)
     unknown = "page of unknown height"
+    above = info(16, 0xFFFF_FFFF) & endless(1024, 256, y = -256)
+  doAssert above.counted(2, refusal = unknown) == @[above.len.int64, above.len]
+  # The letters of the page are decoded, and then it is refused. It counts so each time,
+  # until the page is full.
+  let
+    large = Letter(width: 512, height: 512, pixels: blank(512, 512, 0))
+    tall = info(16, 0xFFFF_FFFF) & dictionary(1, [large])
+    cost = int64(tall.len + 512 * 512 div 8)
   doAssert tall.counted(3, refusal = unknown) == @[cost, 2 * cost, 3 * cost]
   var r = openPdf(imageFile(jbig2(""), tall, []), PdfLimits(maxImageBytes: 3 * cost))
   var count = ImageCount()
@@ -1656,13 +1661,20 @@ block softMaskPastALimit:
       )
       file = fileOf(["<</Type/Catalog>>", jpeg, image, image])
     var count = ImageCount()
+    privateAccess(PdfReader)
+    var opened = 0'u64
     for asked in ["first", "again"]:
       var r = openPdf(file, Limits)
+      # A count starts anew for another reader: both pass for the first.
+      if asked == "first":
+        opened = r.opening
+      r.opening = opened
       let whole = r.readImage(imageAt(3), 0, count)
       doAssert whole.faults == {ifMask} and whole.colour.bytes == bytes(noise(100))
       doAssert (r.notes.len > 0) == (asked == "first"), asked
     # No other image fits from then on.
     var r = openPdf(file, Limits)
+    r.opening = opened
     limited("maxImageBytes"):
       discard r.readImage(imageAt(4), 0, count)
   block countedFull:
@@ -1962,8 +1974,14 @@ block coloursThatDoNotFit:
     file = fileOf(["<</Type/Catalog>>", cut, paletteOver(2, "\x00")])
     limits = PdfLimits(maxImageBytes: 1000)
   var count = ImageCount()
+  privateAccess(PdfReader)
+  var opened = 0'u64
   for asked in ["first", "again"]:
     var r = openPdf(file, limits)
+    # A count starts anew for another reader: both pass for the first.
+    if asked == "first":
+      opened = r.opening
+    r.opening = opened
     limited("maxImageBytes"):
       discard r.readImage(imageAt(3, 1), 0, count)
     doAssert (r.notes.len > 0) == (asked == "first"), asked

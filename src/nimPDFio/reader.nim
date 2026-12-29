@@ -20,8 +20,7 @@ type
 
   PdfReader* = object
     ## An open file that owns its bytes and cache. Construct with `openPdf`.
-    ## A reader can be moved or borrowed by a proc. It cannot be copied. A move keeps
-    ## the number `openPdf` gave it, also onto another thread.
+    ## A reader can be moved or borrowed by a proc. It cannot be copied.
     data: string
     limits: PdfLimits
     table: XrefTable
@@ -44,7 +43,9 @@ type
     spaces: SpaceCache
       ## Colour spaces a reference leads to. Shares `maxCachedBytes` with the rest.
     noted: OrderedSet[PdfNote] ## A set, as an object can be parsed more than once.
-    opening: uint64 ## Which call of `openPdf` made it, counted from 1.
+    opening: uint64
+      ## Which call of `openPdf` made it, counted from 1. A move keeps it, also onto another
+      ## thread.
 
   PdfFound* = object ## What `lookUp` found.
     id*: PdfRef ## The last reference followed. Its number is 0 for a direct value.

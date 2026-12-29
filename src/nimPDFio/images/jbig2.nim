@@ -174,12 +174,11 @@ func topOnPage(region: Region): int64 =
   result = if region.y + region.height > top: top else: NoRow
 
 func misses(page: Page, region: Region): bool =
-  ## No pixel of the region is on the page, whatever its data holds. Not told of a page whose
-  ## height is not known yet.
-  let isBeside =
+  ## No pixel of the region is on the page, whatever its data holds. `Unknown` as a height is
+  ## past every row that a region can start at.
+  result =
     min(region.x + region.width, page.width) <= max(region.x, 0) or
     min(region.y + region.height, page.height) <= max(region.y, 0)
-  result = page.height != Unknown and isBeside
 
 proc distrust(walk: var Walk, top: int64, status: DecodeStatus) =
   ## Notes a region that is not all right from row `top` of the page on.
@@ -192,9 +191,8 @@ proc leaveOut(walk: var Walk, top: int64, status: DecodeStatus) =
   walk.distrust(top, status)
   walk.page.hasGap = true
 
-proc makeRoom(walk: var Walk, region: Region, maxPixels: Natural): int64 =
-  ## Checks the size of a region before it is decoded. Tells how many rows the page has for it.
-  walk.allowance.countPixels(region.width, region.height)
+proc rowsFor(walk: var Walk, region: Region, maxPixels: Natural): int64 =
+  ## How many rows the page has for a region. An unknown height takes its last row from it.
   result = walk.page.height
   if result == Unknown:
     result = region.y + region.height
@@ -243,21 +241,25 @@ proc takeGeneric(
   let isPlaced = header.start <= dataEnd
   # Of an intermediate region nothing is drawn: all that could use one is refused. Of one off
   # the page nothing is said either, sound or not: the page lacks no pixel by it.
-  if not (segment.isIntermediate or isPlaced and walk.page.misses(region)):
+  let isOff = isPlaced and walk.page.misses(region)
+  # One that is off a page of unknown height may still tell that height.
+  if not (segment.isIntermediate or isOff and walk.page.height != Unknown):
     let top = if isPlaced: region.topOnPage else: 0'i64
     if header.start >= dataEnd:
       walk.leaveOut(top, dsCut)
     elif not (region.hasOperator and header.coding.isPossible):
       walk.leaveOut(top, dsDamaged)
     else:
-      let pageRows = walk.makeRoom(region, maxPixels)
-      let decoded = decodeGeneric(
-        src.toOpenArray(int(header.start), int(dataEnd) - 1),
-        int(region.width),
-        int(region.height),
-        header.coding,
-      )
-      walk.put(region, decoded.bitmap, decoded.isWhole, decoded.shownRows, pageRows)
+      let pageRows = walk.rowsFor(region, maxPixels)
+      if not isOff:
+        walk.allowance.countPixels(region.width, region.height)
+        let decoded = decodeGeneric(
+          src.toOpenArray(int(header.start), int(dataEnd) - 1),
+          int(region.width),
+          int(region.height),
+          header.coding,
+        )
+        walk.put(region, decoded.bitmap, decoded.isWhole, decoded.shownRows, pageRows)
 
 proc takeText(
     walk: var Walk,
@@ -273,7 +275,8 @@ proc takeText(
   let dataEnd = min(stop, src.len)
   # As for a generic region.
   let isPlaced = header.start <= dataEnd
-  if not (segment.isIntermediate or isPlaced and walk.page.misses(region)):
+  let isOff = isPlaced and walk.page.misses(region)
+  if not (segment.isIntermediate or isOff and walk.page.height != Unknown):
     let top = if isPlaced: region.topOnPage else: 0'i64
     let symbols =
       gather(walk.symbols, globals, src.referencesOf(segment), walk.allowance)
@@ -285,21 +288,23 @@ proc takeText(
       walk.faults.incl jfSegmentMissing
       walk.leaveOut(top, dsDamaged)
     else:
-      let pageRows = walk.makeRoom(region, maxPixels)
-      let decoded = decodeText(
-        src.toOpenArray(int(header.start), int(dataEnd) - 1),
-        int(region.width),
-        int(region.height),
-        header.coding,
-        symbols.get,
-        walk.symbols,
-        globals,
-        walk.allowance,
-      )
-      if decoded.lacksSymbols:
-        walk.faults.incl jfInstanceLeftOut
-        walk.distrust(top, dsDamaged)
-      walk.put(region, decoded.bitmap, decoded.isWhole, decoded.shownRows, pageRows)
+      let pageRows = walk.rowsFor(region, maxPixels)
+      if not isOff:
+        walk.allowance.countPixels(region.width, region.height)
+        let decoded = decodeText(
+          src.toOpenArray(int(header.start), int(dataEnd) - 1),
+          int(region.width),
+          int(region.height),
+          header.coding,
+          symbols.get,
+          walk.symbols,
+          globals,
+          walk.allowance,
+        )
+        if decoded.lacksSymbols:
+          walk.faults.incl jfInstanceLeftOut
+          walk.distrust(top, dsDamaged)
+        walk.put(region, decoded.bitmap, decoded.isWhole, decoded.shownRows, pageRows)
 
 proc takeDictionary(
     walk: var Walk,
@@ -537,7 +542,10 @@ proc jbig2Decode*(
   ## where it leaves the page. It is drawn whatever its page number is, unless there is a
   ## second page or the page had ended before. One that has no pixel on a page whose height
   ## the page information tells is not decoded, and no fault tells of it: whatever its data
-  ## holds, the page lacks nothing.
+  ## holds, the page lacks nothing. Of a height that the page information does not tell, one
+  ## with no column on the page, or with its last row above row 0, is not decoded either; its
+  ## last row still counts for the height, and a header that asks for what the standard does
+  ## not have, or data that is missing, is still told.
   ##
   ## The status is `dsCut` when the data ends inside a segment, or a region's decoder did not
   ## stop at the marker FF AC, and `dsDamaged` when the header of a segment or of a region makes

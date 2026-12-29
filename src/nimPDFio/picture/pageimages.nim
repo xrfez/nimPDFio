@@ -251,7 +251,7 @@ func extraFor(
 
 proc forgetOtherReader(images: var PageImages, r: PdfReader) =
   ## Lets go of what was held for another reader, whose numbers mean nothing here. A default
-  ## has 0, which no reader has, so the first reader is not skipped and loses nothing.
+  ## has 0, which no opened reader has.
   if images.opening != r.opening:
     images = PageImages(opening: r.opening)
 
@@ -441,8 +441,8 @@ proc load*(
   ## The symbol dictionaries that JBIG2 images name under `/JBIG2Globals` are decoded once for
   ## the images that follow one another with the same ones. The last are held for the next
   ## `load` of the same reader, also one with the list of another page of the same file, as
-  ## long as the images
-  ## leave room for them under `maxHeldBytes`. No image is held coarser for their sake.
+  ## long as the images leave room for them under `maxHeldBytes`. No image is held coarser
+  ## for their sake.
   ##
   ## The workspace for reading one image is outside this limit. The read can hold the
   ## packed data, one unpacked image and mask (each up to `maxDecodedStreamBytes`), and the

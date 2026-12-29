@@ -6,8 +6,9 @@
 ## image again. openedTwice: a file opened again shows the same, held as the new reader's;
 ## that it is read again is what twoFiles shows, as no reader is told from one of its bytes.
 ## Removed alone, each fails this file: `forgetOtherReader`, and `openPdf` giving no mark,
-## paint the second file with the image of the first; `holdGlobals` without the mark decodes
-## the second file with the letters of the first; storing no mark decodes those letters again.
+## paint the second file with the image of the first; `readImage` without `startFor` decodes
+## the second file with the letters of the first and keeps the count of its images, as
+## twoCounts shows; `startFor` starting anew each time decodes the letters of one file again.
 import std/[assertions, importutils, strutils]
 import nimPDFio/[geometry, objects, reader]
 import nimPDFio/draw/[build, list, readimage]
@@ -57,12 +58,12 @@ proc shownBy(images: var PageImages, r: var PdfReader, page: DrawList): seq[byte
   images.load(r, page, page.shown([]), view)
   result = page.picture(images, page.shown([]), view, view.width * view.height).rgba
 
-func plain(fill: char): string =
+func plain(fill: char, side = Side): string =
   fileOf(
     [
       "<</Type/Catalog>>",
       streamObject(
-        "/ColorSpace/DeviceGray/BitsPerComponent 8", fill.repeat(Side * Side)
+        "/ColorSpace/DeviceGray/BitsPerComponent 8", fill.repeat(side * side)
       ),
     ]
   )
@@ -125,6 +126,21 @@ block twoBooks:
   alone = PageImages()
   doAssert images.shownBy(second, pageTwo) == alone.shownBy(second, pageTwo),
     "load paints the second file with the page of the first"
+
+block twoCounts:
+  # The same image number in both files, the second image the smaller.
+  var
+    first = openPdf(plain('\x20'))
+    second = openPdf(plain('\x20', Side div 2))
+    count, fresh: ImageCount
+  func imageAt(side: int): DrawImage =
+    DrawImage(id: PdfRef(num: 2), width: int32(side), height: int32(side))
+
+  discard first.readImage(imageAt(Side), 0, count)
+  discard second.readImage(imageAt(Side div 2), 0, count)
+  discard second.readImage(imageAt(Side div 2), 0, fresh)
+  doAssert count.bytes == fresh.bytes,
+    "the count of the first file stays: " & $count.bytes & " bytes"
 
 block openedTwice:
   privateAccess(PageImages)

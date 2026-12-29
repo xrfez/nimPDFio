@@ -292,6 +292,7 @@ proc read(
     r: var PdfReader, image: DrawImage, asked: Fineness, count: var ImageCount
 ): ReducedImage =
   ## Counts what the functions of the colours took, also when the image is refused.
+  count.startFor(r)
   let tints = count.tintBudget(image.id, r.limits)
   var isRead = false
   try:
@@ -344,18 +345,18 @@ proc readImage*(
   ## JBIG2 data that does not end as it should may be cut or whole, which cannot be told. Its
   ## rows are used, with `ifUncertain`. Of data with more than one page the first counts, with
   ## `ifSamples`. `count` holds the symbol dictionaries under `/JBIG2Globals` that were used
-  ## last, for the next image of this reader that names them, and decodes those of another
-  ## reader anew, whatever their number; `globalsBytes` says how much that takes, and
+  ## last, for the next image that names them; `globalsBytes` says how much that takes, and
   ## `dropGlobals` lets go of them. What they take counts for the image they were decoded for.
   ##
   ## `count` adds up what the images of one page unpack to: start an `ImageCount` for each
-  ## page. An image counts the first time that it is read, so that reading it again, halved
-  ## otherwise or after it was dropped, takes nothing of the limit. A soft mask counts
-  ## for each image that names it, as each of them unpacks it. What the colour space of
-  ## either took of `maxColourBytes`, above all the unpacked table of a
-  ## palette, counts with it. JBIG2 data counts a byte more for every 8 pixels that its
-  ## decoder worked through, shown or not, also when the image is then refused; those of
-  ## symbol dictionaries count for the image that they were decoded for.
+  ## page. Given another reader, `count` starts anew: what it counted and held is let go
+  ## of, as the same numbers mean other images there. An image counts the first time that
+  ## it is read, so that reading it again, halved otherwise or after it was dropped, takes
+  ## nothing of the limit. A soft mask counts for each image that names it, as each of them
+  ## unpacks it. What the colour space of either took of `maxColourBytes`, above all the
+  ## unpacked table of a palette, counts with it. JBIG2 data counts a byte more for every 8
+  ## pixels that its decoder worked through, shown or not, also when the image is then
+  ## refused; those of symbol dictionaries count for the image that they were decoded for.
   ## `count` holds the calls of functions for the colours of the images against
   ## `maxTintEvaluations` in the same way: the entries of a palette and the pixels, each
   ## image once, with its mask.
