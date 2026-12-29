@@ -5,51 +5,48 @@ import ../[geometry, objects, reader, textstring]
 import ../paint/color
 import ./[annotwalk, fieldnames, info, nametree, pages, targets]
 
-type
-  Quad* = array[4, Point]
-    ## A four-sided area in the page's units. The corners stand in order around the edge,
-    ## whichever order the file has.
-
-  Annotation* = object ## One thing that stands on a page. Construct with `annotations`.
-    id*: PdfRef ## Its number is 0 when it is written in the list itself.
-    dict*: PdfDict ## Its entries as written, also those that have no field here.
-    kind*: AnnotationKind
-    subtype*: string
-      ## The name that the file gives the kind, also when that is `akOther`. Empty when
-      ## it gives none (`anKindMissing`).
-    box*: Option[PdfBox]
-      ## In the page's units, like `cropBox`. None when the file gives no usable one
-      ## (`anBoxWrong`), and without that fault when the box has no area, as an invisible
-      ## signature has.
-    areas*: seq[Quad]
-      ## Where in the box a link reacts, or which text is marked. Empty means all of it.
-    flags*: set[AnnotationFlag]
-      ## Empty when the file's `/F` is no whole number, which is no fault.
-    target*: Target ## Where a click leads. `tgNone` without faults is nowhere.
-    appearance*: AppearanceState
-      ## Tells of the look alone: `box` and `flags` can still keep it from showing.
-    contents*: string
-      ## What is written in it (`/Contents`), in valid UTF-8, with the line ends of the
-      ## file: CR, LF or CR LF.
-    author*: string
-      ## Who made it (`/T`), in valid UTF-8. Empty for a form field (`akWidget`), where
-      ## `/T` is the name of the field.
-    modified*: DocumentDate
-      ## When it was last changed (`/M`). The format allows any text, so one without a
-      ## `date` is no fault.
-    color*: Option[Rgb]
-      ## `/C`, converted from grey, RGB or CMYK. None when the file gives no colour, as
-      ## with an empty `/C`, and when `/C` is anything else than 1, 3 or 4 numbers from 0
-      ## to 1 (`anColorWrong`).
-    field*: string
-      ## The full name of the form field, for `akWidget`: the `/T` of each level from the
-      ## root down, joined by dots, in valid UTF-8. A dot within a `/T` stays as written, and
-      ## an empty `/T` between others leaves two dots.
-      ## Empty for other kinds, and when no level has a `/T`.
-      ## With `anNameWrong` the levels above are missing: only those next to the field stand.
-    faults*: set[AnnotationFault]
-      ## What was wrong with it. Empty for a sound one. What is wrong with `target` is in
-      ## the faults of that.
+type Annotation* = object
+  ## One thing that stands on a page. Construct with `annotations`.
+  id*: PdfRef ## Its number is 0 when it is written in the list itself.
+  dict*: PdfDict ## Its entries as written, also those that have no field here.
+  kind*: AnnotationKind
+  subtype*: string
+    ## The name that the file gives the kind, also when that is `akOther`. Empty when
+    ## it gives none (`anKindMissing`).
+  box*: Option[PdfBox]
+    ## In the page's units, like `cropBox`. None when the file gives no usable one
+    ## (`anBoxWrong`), and without that fault when the box has no area, as an invisible
+    ## signature has.
+  areas*: seq[Quad]
+    ## Where in the box a link reacts, or which text is marked. Empty means all of it.
+    ## The corners stand in order around the edge, whichever order the file has.
+  flags*: set[AnnotationFlag]
+    ## Empty when the file's `/F` is no whole number, which is no fault.
+  target*: Target ## Where a click leads. `tgNone` without faults is nowhere.
+  appearance*: AppearanceState
+    ## Tells of the look alone: `box` and `flags` can still keep it from showing.
+  contents*: string
+    ## What is written in it (`/Contents`), in valid UTF-8, with the line ends of the
+    ## file: CR, LF or CR LF.
+  author*: string
+    ## Who made it (`/T`), in valid UTF-8. Empty for a form field (`akWidget`), where
+    ## `/T` is the name of the field.
+  modified*: DocumentDate
+    ## When it was last changed (`/M`). The format allows any text, so one without a
+    ## `date` is no fault.
+  color*: Option[Rgb]
+    ## `/C`, converted from grey, RGB or CMYK. None when the file gives no colour, as
+    ## with an empty `/C`, and when `/C` is anything else than 1, 3 or 4 numbers from 0
+    ## to 1 (`anColorWrong`).
+  field*: string
+    ## The full name of the form field, for `akWidget`: the `/T` of each level from the
+    ## root down, joined by dots, in valid UTF-8. A dot within a `/T` stays as written, and
+    ## an empty `/T` between others leaves two dots.
+    ## Empty for other kinds, and when no level has a `/T`.
+    ## With `anNameWrong` the levels above are missing: only those next to the field stand.
+  faults*: set[AnnotationFault]
+    ## What was wrong with it. Empty for a sound one. What is wrong with `target` is in
+    ## the faults of that.
 
 func inOrder(corners: Quad): Quad =
   ## Puts the corners in order around the edge, from the first one on. The standard asks for

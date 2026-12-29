@@ -414,14 +414,6 @@ Raises: PdfValueError.
 
 ## nimPDFio/doc/annotations
 
-### `Quad`
-
-```text
-Quad = array[4, Point]
-```
-
-A four-sided area in the page's units. The corners stand in order around the edge, whichever order the file has.
-
 ### `Annotation`
 
 ```text
@@ -434,7 +426,8 @@ Annotation = object
   box*: Option[PdfBox] ## In the page's units, like `cropBox`. None when the file gives no usable one
                        ## (`anBoxWrong`), and without that fault when the box has no area, as an invisible
                        ## signature has.
-  areas*: seq[Quad]          ## Where in the box a link reacts, or which text is marked. Empty means all of it.
+  areas*: seq[Quad] ## Where in the box a link reacts, or which text is marked. Empty means all of it.
+                    ## The corners stand in order around the edge, whichever order the file has.
   flags*: set[AnnotationFlag] ## Empty when the file's `/F` is no whole number, which is no fault.
   target*: Target            ## Where a click leads. `tgNone` without faults is nowhere.
   appearance*: AppearanceState ## Tells of the look alone: `box` and `flags` can still keep it from showing.
@@ -1850,6 +1843,14 @@ Point = object
 ```
 
 A point in page coordinates.
+
+### `Quad`
+
+```text
+Quad = array[4, Point]
+```
+
+Four corners in the units of the page, in order around the edge. Around a text they go by its writing, whatever its angle: where it starts below the letters, where it ends below, ends above, starts above.
 
 ## nimPDFio/layerid
 

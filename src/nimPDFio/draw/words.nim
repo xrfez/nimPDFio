@@ -14,10 +14,6 @@ import ./[list, pieces]
 export TextOrder, TextRules, TextNoteKind
 
 type
-  Quad* = array[4, Point]
-    ## Four corners in page points, in the order of the writing whatever its angle: where
-    ## the text starts below the letters, where it ends below, ends above, starts above.
-
   TextNote* = object ## One kind of note and how often it holds.
     kind*: TextNoteKind
     count*: int
