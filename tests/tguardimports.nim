@@ -485,7 +485,7 @@ proc main() =
   compilerExample(tmp / "compiler example")
   let root = currentSourcePath().parentDir.parentDir
   let issues = violations(
-    dependencies(root, tmp / "library", compilerPaths(features = ["signatures"])), Sides
+    dependencies(root, tmp / "library", compilerPaths(signatures = true)), Sides
   )
   doAssert issues.len == 0, "\n" & issues.join("\n")
 

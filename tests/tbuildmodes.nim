@@ -7,8 +7,8 @@
 ## Without `--noNimblePath` in compilerPaths the installed package is found; without
 ## `--skipParentCfg` the nim.cfg above the consumer is read. With the path of a feature's
 ## package given unasked, the consumer that imports bearssl compiles; with it left out when
-## asked, the same consumer is refused. Without keeping a package a plain `requires` names,
-## that package is left out when a feature names it too.
+## asked, the same consumer is refused. With a path of the lock in neither list of
+## compilerpaths, or a path in them that the lock lacks, checkLockPaths fails.
 ## Restoring mapread's math import brings back an unused import warning.
 ##
 ## The guard is promised for the root module and for each part that the README or the guide
@@ -22,9 +22,9 @@
 ## runs a test with C++ and one with arc.
 
 import
-  std/[algorithm, assertions, os, osproc, parseutils, sequtils, strutils, tempfiles]
+  std/
+    [algorithm, assertions, json, os, osproc, parseutils, sequtils, strutils, tempfiles]
 import ./compilerpaths
-import ../tools/deps
 
 const Root = currentSourcePath().parentDir.parentDir
 const BackendError = "nimPDFio builds with C or C++, not JavaScript."
@@ -109,18 +109,15 @@ proc notRefused(source, backend: string, options: openArray[string]) =
   doAssert BackendError notin output and MemoryError notin output,
     command & ":\n" & output
 
-proc checkPlainAndFeature() =
-  ## A package a plain `requires` names stays, also when an unasked feature names it too.
-  let reqs = @[
-    Requirement(text: "https://github.com/status-im/nim-bearssl >= 0.3.1", feature: ""),
-    Requirement(
-      text: "https://github.com/status-im/nim-bearssl >= 0.3.1", feature: "signatures"
-    ),
-    Requirement(text: "https://github.com/a/onlyfeature >= 1", feature: "signatures"),
-  ]
-  let left = packagesLeftOut(reqs, [])
-  doAssert "nim-bearssl" notin left, "a plain requires was left out: " & $left
-  doAssert "onlyfeature" in left, "a feature-only package stayed: " & $left
+proc checkLockPaths() =
+  ## A package that joins or leaves the lock is put in, or taken from, one of the two lists.
+  var locked: seq[string]
+  for line in parseFile(Root / "atlas.lock")["nimcfg"]:
+    let text = line.getStr
+    if text.startsWith("--path:\"deps/"):
+      locked.add text["--path:".len .. ^1].strip(chars = {'"'})
+  doAssert sorted(@InstalledPaths & @SignaturesPaths) == sorted(locked),
+    "compilerpaths' two lists are not the paths of atlas.lock: " & $locked
 
 proc checkFeaturePackage(scratch: string) =
   ## A feature's package is found only by a consumer that asks for the feature.
@@ -132,7 +129,7 @@ proc checkFeaturePackage(scratch: string) =
   let plain = execCmdEx(quoteShellCommand(args & compilerPaths() & source))
   doAssert plain.exitCode != 0 and "cannot open file: bearssl" in plain.output,
     "without the feature:\n" & plain.output
-  let paths = compilerPaths(features = ["signatures"])
+  let paths = compilerPaths(signatures = true)
   let asked = execCmdEx(quoteShellCommand(args & paths & source))
   doAssert asked.exitCode == 0, "with the feature:\n" & asked.output
 
@@ -180,7 +177,7 @@ proc main() =
   writeFile(source, "import nimPDFio/doc/pages\n")
   check(source, "js", [], BackendError)
   checkNothingElseFound(scratch)
-  checkPlainAndFeature()
+  checkLockPaths()
   checkFeaturePackage(scratch)
 
 main()

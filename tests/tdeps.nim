@@ -11,9 +11,8 @@
 ## Seen to fail: without those both-ways words in check; without the outside-section comparison
 ## in check (check passes); without pinning the whole file in regen or in add (the lock's copy
 ## is the section alone).
-## A lock whose copy has no section: without writeCfg's return, each regen adds the lock's
-## lines to nim.cfg again; without check's test for the section, check fails after regen.
-## Without the return only for a nim.cfg that is there, `regen` does not write a missing one.
+## A lock whose copy has no section: without the refusal, each regen adds the lock's lines to
+## nim.cfg again.
 ## The path regressions fail if a bare tilde ends a target, `~=` stays attached to a target,
 ## or backslashes stop delimiting names.
 ## Under AddressSanitizer, returning a slice of the stripped target leaked the original
@@ -202,20 +201,17 @@ proc testFailedFetch(tool: Tool, p: Package, root: string) =
   tool.checkNames(root, "-" & p.code & " csrc")
 
 proc testUnmarkedCfg(tool: Tool, root: string) =
-  ## `regen` with a lock whose copy of nim.cfg has no Atlas section.
+  ## A lock whose copy of nim.cfg has no Atlas section is refused; both files stay.
   createDir(root)
   let cfg = "--define:ours\n"
+  let lock = $ %*{"items": {}, "nimcfg": cfg.splitLines}
   writeFile(root / "nim.cfg", cfg)
-  writeFile(root / "atlas.lock", $ %*{"items": {}, "nimcfg": cfg.splitLines})
-  for turn in 1 .. 2:
-    let (o, c) = tool("regen", root)
-    doAssert c == 0 and readFile(root / "nim.cfg") == cfg,
-      "regen " & $turn & " changed nim.cfg:\n" & readFile(root / "nim.cfg") & o
-  var (o, c) = tool("check", root)
-  doAssert c == 0, "check after regen:\n" & o
-  removeFile(root / "nim.cfg")
-  (o, c) = tool("regen", root)
-  doAssert c == 0 and readFile(root / "nim.cfg") == cfg, "nim.cfg not written:\n" & o
+  writeFile(root / "atlas.lock", lock)
+  for command in ["regen", "check"]:
+    let (o, c) = tool(command, root)
+    doAssert c == 1 and "has no Atlas section" in o, command & ":\n" & o
+    doAssert readFile(root / "nim.cfg") == cfg and readFile(root / "atlas.lock") == lock,
+      command & " wrote a file"
 
 proc main() =
   let fx = getTempDir() / "nimPDFio-tdeps-" & $getCurrentProcessId()
