@@ -13,7 +13,7 @@
 ## An example naming os, dirs, files or paths is also checked with `nim check --os:windows`, which
 ## fails for a program that walkFiles on Windows could make raise OSError beyond its `try`.
 ## Checking only import lines misses the wrapped import in windows_check.
-## Giving every running example the same slot makes example_queue compile the wrong program.
+## Giving every running example the same slot makes fragment_compiled_not_run fail.
 ## Waiting for a whole group to finish makes example_queue miss the last example's signal.
 ## Stopping at the first short read makes child_output lose the rest of a diagnostic.
 ## Without the leading blank lines, the compiler reports the temporary file's line.
