@@ -24,7 +24,9 @@ proc checkFind*(input: string) {.raises: [].} =
   if input.len > 2:
     let
       rules = FindRules(
-        matchCase: (input[0].ord and 1) != 0, wholeWords: (input[0].ord and 2) != 0
+        matchCase: (input[0].ord and 1) != 0,
+        wholeWords: (input[0].ord and 2) != 0,
+        matchSigns: (input[0].ord and 4) != 0,
       )
       split = 2 + input[1].ord mod (input.len - 2)
       (what, page) = (input.substr(2, split - 1), input.substr(split))

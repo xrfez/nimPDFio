@@ -4,10 +4,11 @@
 ## those operations went past the requested stop. Removing polls from the curve, stroke
 ## or letter loops reduced the number of checks made during the same work.
 ## With the code poll in placeString removed, one Tj of 200,000 letters returned a list
-## instead of raising PdfStoppedError. With the poll or the
-## count of members in placeMembers removed, a TJ of numbers or empty strings asked 3
-## times, not about 780. With the number poll in readNumbers removed, one dash array of
-## 200,000 numbers returned a list.
+## instead of raising PdfStoppedError. A TJ of numbers or empty strings expects the
+## member poll and the skip before the array, about 1560 calls. With the number poll
+## in readNumbers removed, one dash array of 200,000 numbers returned a list. With
+## the question in skipOperand left off for an array, drawSkippedArray asked only the
+## calls that were already there.
 
 ## Omitting the operator polls in mask forms or either stop-aware pass over their
 ## items makes the soft-mask regression return before the requested poll.
@@ -27,6 +28,15 @@ proc stopAfter(calls: int): PdfStop =
     doAssert getThreadId() == caller
     dec left
     left <= 0
+
+proc countStops(bytes: string): int =
+  var calls = 0
+  let counter = proc(): bool {.gcsafe, raises: [].} =
+    inc calls
+    false
+  var r = openPdf(bytes)
+  discard r.drawList(r.page(r.readPages, 0), stop = counter)
+  result = calls
 
 proc checkDraw(bytes: string, calls: int, message: string) =
   var r = openPdf(bytes)
@@ -54,6 +64,12 @@ block drawStreams:
 block drawPageOperators:
   let content = "0 g\n".repeat(1_000_000) & "0 0 4 4 re f"
   checkDraw(pageFile([content]), 3, "drawList did not stop among page operators")
+  # One operator with a long dictionary: without the scanner's `stop` it is read in one go.
+  checkDraw(
+    pageFile(["/T <<" & "/A 1 ".repeat(100_000) & ">> BDC EMC"]),
+    100,
+    "drawList did not stop in a long dictionary",
+  )
   checkDraw(pageFile([content]), 5, "drawList did not keep checking page operators")
 
 block drawFormOperators:
@@ -94,7 +110,8 @@ block drawOneTextArray:
 
 block drawArrayMembers:
   # Numbers and empty strings show no code, so they are counted themselves: after 255
-  # letters every one of them would ask, and after one letter none would.
+  # letters every one of them would ask, and after one letter none would. The skip
+  # before the array is read asks as many again.
   for letters in [1, 255]:
     for member in ["1 ", "()"]:
       let content =
@@ -106,7 +123,8 @@ block drawArrayMembers:
         false
       var r = openPdf(pageFile([content]))
       discard r.drawList(r.page(r.readPages, 0), stop = counter)
-      doAssert calls in 700 .. 900, "a TJ of " & member & "asked " & $calls & " times"
+      doAssert calls in 1_400 .. 1_800,
+        "a TJ of " & member & "asked " & $calls & " times"
 
 block drawOneDash:
   let content = "[" & "1 ".repeat(200_000) & "] 0 d"
@@ -114,6 +132,17 @@ block drawOneDash:
   checkDraw(
     pageFile([content]), 8, "drawList did not keep checking inside one dash array"
   )
+
+block drawSkippedArray:
+  # The pass over an array asks every 256 tokens, a dictionary inside one too,
+  # and so does the pass that runs before the array is read. Removed, the two
+  # before q ask a handful of times, and the dash array only what readNumbers asks.
+  let numbers = countStops(pageFile(["[" & "1 ".repeat(1_000_000) & "] q"]))
+  doAssert numbers > 1_000, "an array of numbers before q asked " & $numbers
+  let nested = countStops(pageFile(["[<<" & "/A 1 ".repeat(1_000_000) & ">>] q"]))
+  doAssert nested > 1_000, "a dictionary in an array asked " & $nested
+  let dash = countStops(pageFile(["[" & "1 ".repeat(1_000_000) & "] 0 d"]))
+  doAssert dash > 6_000, "the skip before a dash array asked " & $dash
 
 block drawTextPolls:
   let content = "BT /T5 12 Tf [" & "(A)".repeat(200_000) & "] TJ ET"

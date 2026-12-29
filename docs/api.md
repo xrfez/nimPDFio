@@ -1418,6 +1418,7 @@ FindRules = object
   matchCase*: bool           ## `Depth` does not find `DEPTH`.
   wholeWords*: bool ## `line` does not find `lines`. Letters, digits from 0 to 9, accents and U+FFFD make
                     ## a word, so `known` finds a part of `well-known`.
+  matchSigns*: bool          ## `-` does not find an en dash, nor `'` a curly quote.
 ```
 
 What counts as the same text. The default finds the most.
@@ -1443,7 +1444,11 @@ Every place of `what` in the page, in the order of its text. None overlaps anoth
 
 A blank in `what` stands for any gap between words, a tab and a line end too, also at its start and end: `line ` does not find the last word of the page. An empty `what` finds nothing, nor does one of blanks alone or one that is no UTF-8.
 
-Letter case does not count, by the pairs of `std/unicode`: `ς` finds `Σ`, but `ss` does not find `ß`. A ligature from U+FB00 to U+FB06 is the same as its letters, and U+2010 the same as `-`. U+00AD never counts, and at a line end the word goes on behind it. A word parted by a hyphen at a line end is found with the hyphen and without: `exam-ple` and `example`.
+Letter case does not count, by the pairs of `std/unicode`: `ς` finds `Σ`, but `ss` does not find `ß`. A ligature from U+FB00 to U+FB06 is the same as its letters.
+
+A soft hyphen (U+00AD) never counts, and a word goes on behind one at a line end. A word parted there by `-` or a true hyphen (U+2010) is found with the hyphen and without: `exam-ple` and `example`.
+
+Unless `matchSigns`, dashes and quotes of a kind count as the same: `-` with the hyphens and dashes U+2010 to U+2014 and the minus U+2212; `'` with the curly single quotes U+2018 to U+201B and the prime U+2032; `"` with the curly double quotes U+201C to U+201F and the double prime U+2033.
 
 Vertical writing is given one letter a line, so its words are found only with blanks between the letters.
 
@@ -2582,7 +2587,7 @@ proc text(r: var PdfReader; page: PdfPage; rules = TextRules();
 
 The words and lines of a page as a viewer shows it at first: with the layers that the file switches on, and with the text of stamps, filled form fields and other annotations that show on the screen, after that of the page. `page` must come from the same reader.
 
-A page without text, such as a scan, gives an empty `text` and no error. `notes` tells what is guessed or left out. `tnSkipped` counts each operator whose text has no usable font or whose letters all lie too far out for a `float32`, and each stream or form that cannot be unpacked, which may hold text or not, also in a layer that is switched off. It does not count damaged operators, a form that draws itself or an annotation without a look: the notes of `drawList` do.
+A page without text, such as a scan, gives an empty `text` and no error. `notes` tells what is guessed or left out. `tnSkipped` counts each operator whose text has no usable font or that loses letters too far out for a `float32` (when the font is not in the file, only if all are lost), and each stream or form that cannot be unpacked, which may hold text or not, also in a layer that is switched off. It does not count damaged operators, a form that draws itself or an annotation without a look: the notes of `drawList` do.
 
 `page` of the result is found by the page's `id`: of a page that is listed twice it is the first, and it is -1 for one that has no object of its own.
 

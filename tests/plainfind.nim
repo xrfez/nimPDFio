@@ -10,7 +10,7 @@ type
   Unit = object ## One letter, one hyphen or one run of blanks.
     letter: string
     first, stop: int
-    endsLine, isAfterSoft: bool
+    endsLine, isAfterSoft, isDash, isHyphen: bool
 
   Place* = tuple[first, stop: int] ## The bytes of a match, `stop` not included.
 
@@ -18,10 +18,29 @@ const
   Alphabet* = [
     "a", "b", "f", "i", "-", " ", "\n", "\n\n", "\t", "\u00AD", "A", "\uFB01", "\uFB03",
     "\uFFFD", "\u2010", "s", "\u017F", "\uFB05", "t", "\u03C2", "\u03A3", "\u00DF",
-    "\u1E9E", "\u0130", ".", "7",
+    "\u1E9E", "\u0130", ".", "7", "\u2011", "\u2013", "\u2212", "'", "\u2019", "\"",
+    "\u201C",
   ] ## What the texts for the plain search are made of.
-  Letters =
-    [("\uFB01", "f i"), ("\uFB03", "f f i"), ("\uFB05", "\u017F t"), ("\u2010", "-")]
+  Letters = [("\uFB01", "f i"), ("\uFB03", "f f i"), ("\uFB05", "\u017F t")]
+  Dashes* = ["-", "\u2010", "\u2011", "\u2012", "\u2013", "\u2014", "\u2212"]
+  PlainSigns = [
+    ("\u2010", "-"),
+    ("\u2011", "-"),
+    ("\u2012", "-"),
+    ("\u2013", "-"),
+    ("\u2014", "-"),
+    ("\u2212", "-"),
+    ("\u2018", "'"),
+    ("\u2019", "'"),
+    ("\u201A", "'"),
+    ("\u201B", "'"),
+    ("\u2032", "'"),
+    ("\u201C", "\""),
+    ("\u201D", "\""),
+    ("\u201E", "\""),
+    ("\u201F", "\""),
+    ("\u2033", "\""),
+  ]
   SmallLetters = [
     ("A", "a"),
     ("\u017F", "s"),
@@ -41,7 +60,7 @@ func instead(table: openArray[(string, string)], letter: string): string =
     if a == letter:
       result = b
 
-func units(text: string, matchCase: bool): seq[Unit] =
+func units(text: string, rules: FindRules): seq[Unit] =
   var at = 0
   for rune in text.runes:
     let
@@ -57,14 +76,17 @@ func units(text: string, matchCase: bool): seq[Unit] =
         result.add Unit(letter: " ", first: at, stop: stop, endsLine: letter == "\n")
     else:
       for part in Letters.instead(letter).split(' '):
+        var alike = part
+        if not rules.matchSigns:
+          alike = PlainSigns.instead(alike)
+        if not rules.matchCase:
+          alike = SmallLetters.instead(alike)
         result.add Unit(
-          letter:
-            if matchCase:
-              part
-            else:
-              SmallLetters.instead(part),
+          letter: alike,
           first: at,
           stop: stop,
+          isDash: letter in Dashes,
+          isHyphen: letter in ["-", "\u2010"],
         )
     at = stop
 
@@ -84,15 +106,13 @@ func withoutSoftHyphens(units: seq[Unit], hyphensAlone: bool): seq[Unit] =
         merged.add unit
         merged[^1].isAfterSoft = isAfterOne
       isAfterOne = false
-  let gaps =
-    if hyphensAlone:
-      @[" "]
-    else:
-      @[" ", "-"]
+  func isGap(unit: Unit): bool =
+    unit.letter == " " or unit.isDash and not hyphensAlone
+
   for i, unit in merged:
     let goesOn =
       unit.isAfterSoft and unit.endsLine and i > 0 and i < merged.high and
-      merged[i - 1].letter notin gaps and merged[i + 1].letter notin gaps
+      not merged[i - 1].isGap and not merged[i + 1].isGap
     if not goesOn:
       result.add unit
 
@@ -102,9 +122,8 @@ func readings(units: seq[Unit]): seq[seq[Unit]] =
   var i = 0
   while i < units.len:
     let isParted =
-      i > 0 and i + 2 < units.len and units[i].letter == "-" and
-      units[i - 1].letter notin ["-", " "] and units[i + 1].endsLine and
-      units[i + 2].letter != "-"
+      i > 0 and i + 2 < units.len and units[i].isHyphen and not units[i - 1].isDash and
+      units[i - 1].letter != " " and units[i + 1].endsLine and not units[i + 2].isDash
     if isParted:
       result =
         result.mapIt(it & units[i] & units[i + 1]) & result.mapIt(it & units[i]) & result
@@ -118,11 +137,11 @@ func plainFind*(text, what: string, rules: FindRules): seq[Place] =
   ## What `findText` has to find, for texts of `Alphabet`.
   let
     hyphensAlone =
-      what.runes.toSeq.allIt($it in ["-", "\u2010", "\u00AD"] or it.isWhiteSpace)
-    needle = what.units(rules.matchCase).withoutSoftHyphens(hyphensAlone)
+      what.runes.toSeq.allIt($it in Dashes or $it == "\u00AD" or it.isWhiteSpace)
+    needle = what.units(rules).withoutSoftHyphens(hyphensAlone)
   var places: seq[Place]
   if needle.anyIt(it.letter != " "):
-    for page in text.units(rules.matchCase).withoutSoftHyphens(hyphensAlone).readings:
+    for page in text.units(rules).withoutSoftHyphens(hyphensAlone).readings:
       for at in 0 .. page.len - needle.len:
         let last = at + needle.high
         var fits = true

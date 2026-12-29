@@ -16,6 +16,7 @@ type
     wholeWords*: bool
       ## `line` does not find `lines`. Letters, digits from 0 to 9, accents and U+FFFD make
       ## a word, so `known` finds a part of `well-known`.
+    matchSigns*: bool ## `-` does not find an en dash, nor `'` a curly quote.
 
   TextMatch* = object ## One place where the text stands.
     page*: int = -1
@@ -50,7 +51,7 @@ type
 const
   Blank = Rune(' ')
   Hyphen = Rune('-')
-  TrueHyphen = Rune(0x2010)
+  TrueHyphenBytes = "\u2010"
   SoftHyphen = Rune(0xAD)
   SoftHyphenBytes = "\u00AD"
   Unknown = Rune(0xFFFD)
@@ -82,6 +83,24 @@ func smallLetter(rune: Rune): Rune {.inline.} =
     # By way of the capital, as `ς` and `σ` share only that.
     rune.toUpper.toLower
 
+func isDash(rune: Rune): bool {.inline.} =
+  rune == Hyphen or rune.int in 0x2010 .. 0x2014 or rune.int == 0x2212
+
+func plainQuote(rune: Rune): Rune {.inline.} =
+  ## The quote of a keyboard that stands for one of print; any other character as it is.
+  case rune.int
+  of 0x2018 .. 0x201B, 0x2032:
+    Rune('\'')
+  of 0x201C .. 0x201F, 0x2033:
+    Rune('"')
+  else:
+    rune
+
+func isHyphenAt(text: string, first: int32): bool {.inline.} =
+  ## Whether a hyphen stands here, `-` or U+2010: writers set no other dash at a line end
+  ## for a word that goes on.
+  text[first] == '-' or text.continuesWith(TrueHyphenBytes, first)
+
 func addSolid(f: var Folded, text: string, c: Char) =
   ## Adds a solid character as a key. What stands before it is known only now.
   var firm = 0'i32
@@ -98,14 +117,16 @@ func addSolid(f: var Folded, text: string, c: Char) =
       else:
         f.keys.add Key(at: f.chars.high.int32, firm: firm)
     elif gap > 0:
-      # Two of them, the last with a line end, are a hyphen and a blank.
-      firm += int32(not (gap == 2 and hasLineEnd))
+      # Two of them, the last with a line end, are a dash and a blank.
+      firm += int32(
+        not (gap == 2 and hasLineEnd and text.isHyphenAt(f.chars[^2].first))
+      )
   f.keys.add Key(at: f.chars.len.int32, firm: firm)
   f.chars.add c
 
-func folded(text: string, matchCase, hyphensAreSolid: bool): Folded =
+func folded(text: string, rules: FindRules, hyphensAreSolid: bool): Folded =
   func fold(rune: Rune): Rune =
-    if matchCase: rune else: rune.smallLetter
+    if rules.matchCase: rune else: rune.smallLetter
 
   # No character has fewer bytes than letters.
   result = Folded(chars: newSeqOfCap[Char](text.len), keys: newSeqOfCap[Key](text.len))
@@ -119,19 +140,21 @@ func folded(text: string, matchCase, hyphensAreSolid: bool): Folded =
         result.chars[^1].stop = i.int32
       else:
         result.chars.add Char(rune: Blank, first: first, stop: i.int32)
-    elif rune in [Hyphen, TrueHyphen]:
-      let hyphen = Char(rune: Hyphen, first: first, stop: i.int32)
+    elif rune.isDash:
+      let dash =
+        Char(rune: if rules.matchSigns: rune else: Hyphen, first: first, stop: i.int32)
       if hyphensAreSolid:
-        result.addSolid(text, hyphen)
+        result.addSolid(text, dash)
       else:
-        result.chars.add hyphen
+        result.chars.add dash
     elif rune.int in Ligatures.low .. Ligatures.high:
       # A name of its own: Nim 2.4.4 crashes in `runes` of an element of a constant.
       let letters = Ligatures[rune.int]
       for letter in letters.runes:
         result.addSolid(text, Char(rune: fold(letter), first: first, stop: i.int32))
     elif rune != SoftHyphen:
-      result.addSolid(text, Char(rune: fold(rune), first: first, stop: i.int32))
+      let sign = if rules.matchSigns: rune else: rune.plainQuote
+      result.addSolid(text, Char(rune: fold(sign), first: first, stop: i.int32))
 
 func runeOf(f: Folded, key: int): Rune {.inline.} =
   f.chars[f.keys[key].at].rune
@@ -141,18 +164,18 @@ func gapBefore(f: Folded, key: int): int {.inline.} =
   f.keys[key].at - f.keys[key - 1].at - 1
 
 func isLineEnd(f: Folded, key: int): bool {.inline.} =
-  ## Whether a hyphen at a line end stands before the key: `-` and a blank, which can also
-  ## be read as `-` alone or as nothing.
+  ## Whether a hyphen at a line end stands before the key: a hyphen and a blank, which can
+  ## also be read as the hyphen alone or as nothing.
   key > 0 and f.gapBefore(key) > 0 and f.keys[key].firm == f.keys[key - 1].firm
 
-func toNeedle(what: string, matchCase: bool): Needle =
+func toNeedle(what: string, rules: FindRules): Needle =
   ## Has no keys when `what` is empty, all blank or no UTF-8.
   result = Needle()
   if validateUtf8(what) < 0:
-    result.text = what.folded(matchCase, hyphensAreSolid = false)
+    result.text = what.folded(rules, hyphensAreSolid = false)
     if result.text.keys.len == 0:
       result.hyphensAreSolid = true
-      result.text = what.folded(matchCase, hyphensAreSolid = true)
+      result.text = what.folded(rules, hyphensAreSolid = true)
   var border = 0'i32
   for key in 0 ..< result.text.keys.len:
     if key > 0:
@@ -189,7 +212,13 @@ func gapFits(page: Folded, at: int, needle: Folded, key: int): bool =
           needle.chars[needle.keys[key].at - n].rune:
         return false
   else:
-    result = size <= 1 and page.isLineEnd(at) # One alone is a hyphen: a blank is a key.
+    # One alone is a dash, as a blank is a key: it has to be the hyphen of the page.
+    result =
+      size <= 1 and page.isLineEnd(at) and (
+        size == 0 or
+        page.chars[page.keys[at].at - 2].rune ==
+        needle.chars[needle.keys[key].at - 1].rune
+      )
 
 func gapsFit(page: Folded, place: int, needle: Needle, misfit: var int): bool =
   ## Whether the page has the gaps of the needle and no others. `misfit` is the key of the
@@ -217,7 +246,8 @@ func startAt(page: Folded, place: int, needle: Folded): int =
   let
     lead = needle.keys[0].at.int
     at = page.keys[place].at.int
-  if lead == 1 and needle.chars[0].rune == Hyphen and page.isLineEnd(place):
+  if lead == 1 and page.isLineEnd(place) and
+      page.chars[at - 2].rune == needle.chars[0].rune:
     result = at - 2
   else:
     result = at - lead
@@ -317,10 +347,16 @@ func findText*(t: PageText, what: string, rules = FindRules()): seq[TextMatch] =
   ## finds nothing, nor does one of blanks alone or one that is no UTF-8.
   ##
   ## Letter case does not count, by the pairs of `std/unicode`: `ς` finds `Σ`, but `ss`
-  ## does not find `ß`. A ligature from U+FB00 to U+FB06 is the same as its letters, and
-  ## U+2010 the same as `-`. U+00AD never counts, and at a line end the word goes on behind
-  ## it. A word parted by a hyphen at a line end is found with the hyphen and without:
-  ## `exam-ple` and `example`.
+  ## does not find `ß`. A ligature from U+FB00 to U+FB06 is the same as its letters.
+  ##
+  ## A soft hyphen (U+00AD) never counts, and a word goes on behind one at a line end. A
+  ## word parted there by `-` or a true hyphen (U+2010) is found with the hyphen and
+  ## without: `exam-ple` and `example`.
+  ##
+  ## Unless `matchSigns`, dashes and quotes of a kind count as the same: `-` with the
+  ## hyphens and dashes U+2010 to U+2014 and the minus U+2212; `'` with the curly single
+  ## quotes U+2018 to U+201B and the prime U+2032; `"` with the curly double quotes U+201C
+  ## to U+201F and the double prime U+2033.
   ##
   ## Vertical writing is given one letter a line, so its words are found only with blanks
   ## between the letters.
@@ -328,9 +364,9 @@ func findText*(t: PageText, what: string, rules = FindRules()): seq[TextMatch] =
   ## Takes time in step with the length of the page, whatever the length of `what`. Only a
   ## `what` with many hyphens can take longer, on a page that repeats most of it.
   result = @[]
-  let needle = what.toNeedle(rules.matchCase)
+  let needle = what.toNeedle(rules)
   if needle.text.keys.len > 0:
-    let page = t.text.folded(rules.matchCase, needle.hyphensAreSolid)
+    let page = t.text.folded(rules, needle.hyphensAreSolid)
     var
       behind = 0'i32 ## Where the last match ends.
       word, misfit = 0

@@ -100,6 +100,10 @@ It prints `page 1, 42.22 to the right, 57.5 up`.
   start above. They turn with the text.
 - Capitals and small letters count as the same, and `line` finds `lines` too.
   `FindRules(matchCase: true, wholeWords: true)` is stricter.
+- Dashes and quotes of a kind count as the same, so `BH-12` typed on a keyboard finds it set
+  with an en dash. A hyphen, an en dash, an em dash and a minus count as `-`. Straight and
+  curly quotes count as one another, and a prime as in 5′ or 6″ counts as the quote like it. `FindRules(matchSigns: true)` tells
+  them apart.
 - A blank stands for any gap, a line end too. A word that a hyphen parts at a line end is
   found with the hyphen and without. An empty text and one of blanks alone find nothing.
 
@@ -155,7 +159,7 @@ place of each cell, to tell its column.
 |---|---|---|
 | No text, and `failed` is empty | The page is a scan: a picture of letters, not letters. | The library does not recognise letters in pictures. |
 | U+FFFD (�) in place of letters, or wrong letters | The file says how a letter looks but not which one it is. Notes: `tnNoText` and `tnGuessed`. | Nothing in the file helps. A viewer copies the same. |
-| A word is missing that a viewer shows | Its font cannot be read, its letters all lie too far out for a `float32`, or a part of the page's content cannot be unpacked. The note `tnSkipped` counts each, also in a layer that is switched off. | Nothing gives the word. The `notes` of `drawList` say more, also of damaged operators and of stamps and form fields without a look, which `tnSkipped` leaves out. See [what is missing](draw-a-page.md#what-is-missing). |
+| A word is missing that a viewer shows | Its font cannot be read, letters of it lie too far out for a `float32` (when the font is not in the file, only all of them count), or a part of the page's content cannot be unpacked. The note `tnSkipped` counts each, also in a layer that is switched off. | Nothing gives the word. The `notes` of `drawList` say more, also of damaged operators and of stamps and form fields without a look, which `tnSkipped` leaves out. See [what is missing](draw-a-page.md#what-is-missing). |
 | A word is missing that you know is in the file | It lies off the page, is cut away (`tnUnseen`) or is in a layer that is off. | `TextRules(keepUnseen: true)` for the first two, and [a drawing list](#from-a-drawing-list) for the layers. |
 | Text that no viewer shows | It is there but not painted (`tnUnpainted`), as behind a scan whose letters another program recognised. | `unpainted` of a word tells. |
 | Two columns run into each other | With `toPosition` each row goes across the page. | Take the default, `toContent`, which keeps the order of the file. |
