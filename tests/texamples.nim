@@ -7,15 +7,21 @@
 ## the invoice reports text drawing notes. Printing the stand-in note does the same.
 ## Without the src path, compiling an example fails with "cannot open file: nimPDFio"
 ## where nim.cfg has lost that line.
+## Under wine, `readAll` in `run` makes child_output lose what follows the first short read; in
+## `capture` it leaves the program that prints much waiting, until the tester's time limit.
+## Reading the programs in turn, without a process beside each, holds that program up on Linux
+## too. Ending those processes early makes failed_start miss the slow program.
 
-import std/[assertions, base64, os, osproc, streams, strutils, tempfiles]
+import std/[assertions, base64, os, osproc, streams, strutils, tempfiles, times]
 import nimPDFio
 import nimPDFio/draw/[interpret, list]
+import ./childoutput
 from ./fuzz/fdocpages import fileOf
 
 const
   Root = currentSourcePath().parentDir.parentDir
   Writers = ["invoice", "chart", "map_layers"]
+  Much = 1_000_000 # bytes, far more than a pipe holds
 
 type
   Command = object
@@ -26,24 +32,40 @@ type
     text: string
     code: int
 
-proc run(commands: openArray[Command]): seq[Output] =
-  # Start each batch first, then drain each merged pipe to EOF before waiting on that child.
-  let jobs = parseInt(getEnv("NIM_TEST_JOBS", "4")).clamp(1, 4)
+proc capture(): int =
+  # Runs beside each program and empties its pipe, so that none waits for its turn to be read.
+  let child = startProcess(
+    paramStr(2), args = commandLineParams()[2 .. ^1], options = {poStdErrToStdOut}
+  )
+  defer:
+    child.close()
+  stdout.write child.outputStream.readToEnd()
+  result = child.waitForExit()
+
+proc run(
+    commands: openArray[Command],
+    jobs = parseInt(getEnv("NIM_TEST_JOBS", "4")).clamp(1, 4),
+): seq[Output] =
+  # Start each batch first, then read what each `capture` hands on before waiting on it.
   for first in countup(0, commands.high, jobs):
     var children: seq[Process]
     try:
       for i in first ..< min(first + jobs, commands.len):
         let command = commands[i]
         children.add startProcess(
-          command.program, command.folder, command.args, options = {poStdErrToStdOut}
+          getAppFilename(),
+          command.folder,
+          @["--capture", command.program] & command.args,
+          options = {poStdErrToStdOut},
         )
       for child in children:
-        let text = child.outputStream.readAll()
+        let text = child.outputStream.readToEnd()
         result.add Output(text: text, code: child.waitForExit())
     finally:
       for child in children:
         if child.running:
-          child.terminate()
+          # Not `terminate`: that would leave the program that it reads running.
+          discard child.outputStream.readToEnd()
           discard child.waitForExit()
         child.close()
 
@@ -386,6 +408,74 @@ proc checkWriters(folder: string): tuple[paths: array[3, string], invoice: strin
     let output = command.args[0]
     doAssert failures[i].code == 1 and failures[i].text.strip == "Cannot write " & output,
       "A failed write should give one line: " & failures[i].text
+
+proc printPieces() =
+  # The pauses give a pipe on Windows short reads. The program beside this one must get all its
+  # output out while this one still runs.
+  for piece in ["first\n", "second\n", "third\n"]:
+    stdout.write piece
+    stdout.flushFile()
+    sleep 50
+  let deadline = epochTime() + 60
+  while not fileExists("printed") and epochTime() < deadline:
+    sleep 10
+  if not fileExists("printed"):
+    echo "The other program was held up"
+
+proc printMuch() =
+  let piece = repeat('x', 1000) # no whole number of them fills the buffer of a reader
+  for _ in 1 .. Much div piece.len:
+    stdout.write piece
+    stdout.flushFile()
+  writeFile("printed", "")
+
+proc endSlowly() =
+  sleep 500
+  writeFile("ended", "")
+
+if paramCount() > 0:
+  case paramStr(1)
+  of "--capture":
+    quit capture()
+  of "--print-pieces":
+    printPieces()
+  of "--print-much":
+    printMuch()
+  of "--end-slowly":
+    endSlowly()
+  else:
+    quit "Unknown argument: " & paramStr(1)
+  quit()
+
+block child_output:
+  let folder = createTempDir("pdf output ", "")
+  defer:
+    removeDir(folder)
+  let outputs = run(
+    [
+      Command(program: getAppFilename(), folder: folder, args: @["--print-pieces"]),
+      Command(program: getAppFilename(), folder: folder, args: @["--print-much"]),
+    ],
+    jobs = 2,
+  )
+  doAssert outputs[1].text.len == Much,
+    "Only " & $outputs[1].text.len & " bytes of " & $Much & " were read"
+  doAssert outputs[0].text == "first\nsecond\nthird\n",
+    "Pieces were lost or held up: " & outputs[0].text
+
+block failed_start:
+  let folder = createTempDir("pdf output ", "")
+  defer:
+    removeDir(folder)
+  doAssertRaises OSError:
+    discard run(
+      [
+        Command(program: getAppFilename(), folder: folder, args: @["--end-slowly"]),
+        Command(program: getAppFilename(), folder: folder / "missing"),
+      ],
+      jobs = 2,
+    )
+  doAssert fileExists(folder / "ended"), "A program was left running"
 
 let folder = createTempDir("pdf examples ", "")
 try:
