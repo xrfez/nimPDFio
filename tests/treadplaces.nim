@@ -1,4 +1,5 @@
-## Where a value stands in the bytes of a file: `valuePlace`.
+## Where a value stands in the bytes of a file, `valuePlace`, and where each version of the
+## file ends, `versionEnds`.
 ##
 ## Each check was removed alone, and the case named beside it failed:
 ##   an object in an object stream (objectStream); a stream (whatHasNoPlace); a null
@@ -7,15 +8,24 @@
 ##   the last of two equal keys (repeatedKey); the bounds, the digits, the length and the
 ##   emptiness of an index (nestedAndInArrays); a reference followed (byReference); `stop`
 ##   in an array and in a dictionary (stops).
+##   Of `versionEnds`: a table made or corrected by a scan (mendedVersions); the second table
+##   of a linearized file, that it stands behind the first, that the first has no end of its
+##   own, that a table is named by the `startxref` behind it, that a version starts behind
+##   the one before (orderOfTheTables); the end of a stream by its /Length, `endobj`,
+##   `startxref`, `%%EOF`, and an error in what stands there (whatIsNotCertain); /Prev 0
+##   (prevZero); the header's position added (junkBeforeTheVersions); the line end
+##   (versionsOfEachKind); `stop` (stopsInATable).
 
 import std/[assertions, options, random, sequtils, strutils]
 import nimPDFio/[limits, objects, parser, reader]
 import nimPDFio/read/places
+import ./cryptsamples
 
 type Pdf = object ## A file in the making.
   text: string
   offsets: seq[tuple[num, offset: int]] ## Objects that no table lists yet.
   table: int ## The offset of the newest table, 0 before the first.
+  ends: seq[int] ## Behind each `%%EOF` that ends a version.
 
 const
   Head = "%PDF-1.5\n"
@@ -64,8 +74,9 @@ func addStreamTable(
   )
   pdf.offsets = @[]
 
-func finish(pdf: var Pdf, start = pdf.table) =
-  pdf.text.add "startxref\n" & $start & "\n%%EOF\n"
+func finish(pdf: var Pdf, start = $pdf.table, lineEnd = "\n") =
+  pdf.text.add "startxref\n" & start & "\n%%EOF" & lineEnd
+  pdf.ends.add pdf.text.len
 
 func twoObjects(): Pdf =
   result = Pdf(text: Head)
@@ -230,9 +241,24 @@ block mendedFile:
   check(wrong, ["Contents"], "<01>")
 
 block protectedFile:
-  # The slice is what stands in the file, whatever a key would make of it.
-  let file = fileOf("<</ByteRange[0 1 2 3]/Contents<0102>>>")
-  check(file, ["ByteRange", "3"], "3")
+  # The place holds what stands in the file, which only `load` decrypts. The /Contents of a
+  # signature is never encrypted.
+  const Info = PdfRef(num: 2)
+  let id = "<" & FileId.toHex & ">"
+  for sample in Samples:
+    let title = "<" & sample.title.toHex & ">"
+    var pdf = Pdf(text: Head)
+    pdf.add(1, Catalog)
+    pdf.add(2, "<</Title" & title & "/V<</ByteRange[0 1]/Contents<0102>>>>>")
+    pdf.addTable("/Encrypt " & sample.encrypt & "/ID[" & id & id & "]")
+    pdf.finish()
+    var r = openPdf(pdf.text, password = "user")
+    doAssert r.isProtected, sample.name
+    let info = r.load(Info).dictVal
+    doAssert info["Title"] == toPdf(Title), sample.name
+    doAssert r.textAt(["Title"], Info) == title, sample.name
+    doAssert info["V"].dictVal["Contents"] == toPdf("\1\2"), sample.name
+    doAssert r.textAt(["V", "Contents"], Info) == "<0102>", sample.name
 
 block longString:
   let digits = "4F".repeat(1_000_000)
@@ -299,6 +325,205 @@ block randomDictionaries:
     places += r.agrees(@[], r.load(Sig))
   doAssert places > 15_000, $places
 
+func addHybrid(pdf: var Pdf, num: int) =
+  ## Adds a classic table and the stream `num` that it names beside /Prev.
+  let prev = pdf.prevEntry
+  let objects = pdf.offsets
+  pdf.addStreamTable(num, prev = "")
+  let stream = "/XRefStm " & $pdf.table
+  pdf.offsets = objects
+  pdf.addTable(stream, prev)
+
+type TableKind = enum
+  Classic
+  Stream
+  Hybrid
+
+func addVersion(pdf: var Pdf, kind: TableKind, lineEnd = "\n") =
+  ## Writes object 3 anew, and a table of this kind.
+  let num = 10 + pdf.ends.len
+  pdf.add(3, "<</Contents<0" & $pdf.ends.len & ">>>")
+  case kind
+  of Classic:
+    pdf.addTable()
+  of Stream:
+    pdf.addStreamTable(num)
+  of Hybrid:
+    pdf.addHybrid(num)
+  pdf.finish(lineEnd = lineEnd)
+
+func versions(kinds: varargs[TableKind]): Pdf =
+  result = twoObjects()
+  for kind in kinds:
+    result.addVersion(kind)
+
+proc checkEnds(file: string, expected: seq[int]) =
+  let found = openPdf(file).versionEnds
+  doAssert found == expected, $found & " instead of " & $expected
+
+proc checkEnds(pdf: Pdf) =
+  checkEnds(pdf.text, pdf.ends)
+
+block versionsOfEachKind:
+  for kind in TableKind:
+    checkEnds(versions(kind))
+    checkEnds(versions(kind, kind))
+    checkEnds(versions(kind, kind, kind, kind, kind))
+  let mixed = versions(Classic, Stream, Hybrid, Stream, Classic)
+  doAssert mixed.ends.len == 5
+  checkEnds(mixed)
+  # Each end is the end of the file as it was then.
+  for i, stop in mixed.ends:
+    checkEnds(mixed.text[0 ..< stop], mixed.ends[0 .. i])
+
+block bytesBehindTheLastEnd:
+  let pdf = versions(Classic, Stream)
+  for junk in [" ", "\n", "\0\0", "%%EOF\n", "9 0 obj\n(late)\nendobj\n"]:
+    checkEnds(pdf.text & junk, pdf.ends)
+  # A `startxref` that leads back to the older version hides the newer one.
+  let back = pdf.text.find("xref\n0 1")
+  checkEnds(pdf.text & "startxref\n" & $back & "\n%%EOF\n", pdf.ends[0 .. 0])
+
+block lineEnds:
+  for lineEnd in ["", "\r", "\r\n", "\n"]:
+    for kind in TableKind:
+      var pdf = twoObjects()
+      pdf.addVersion(Classic, lineEnd)
+      checkEnds(pdf)
+      pdf.addVersion(kind, lineEnd)
+      checkEnds(pdf)
+  # One line end only.
+  let pdf = versions(Classic)
+  checkEnds(pdf.text & "\n", pdf.ends)
+
+block endMarksElsewhere:
+  # In a stream, a string, a comment before `startxref`, and in the data of a table.
+  const Mark = "\nendstream\nendobj\nstartxref\n9\n%%EOF\n"
+  var pdf = twoObjects()
+  pdf.add(4, "<</Length " & $Mark.len & ">>\nstream\n" & Mark & "\nendstream")
+  pdf.add(5, "(" & Mark & ")")
+  pdf.addTable()
+  pdf.text.add "%startxref 9 %%EOF\n"
+  pdf.finish()
+  pdf.addStreamTable(6, packed = Mark & " ".repeat(4 - Mark.len mod 4))
+  pdf.finish()
+  checkEnds(pdf)
+
+block prevZero:
+  var pdf = twoObjects()
+  pdf.addTable("/Prev 0")
+  pdf.finish()
+  checkEnds(pdf)
+
+const
+  First = "@@@@1" ## Stands for the place of the first of two tables.
+  Second = "@@@@2"
+  None = "0"
+
+func twoTables(firstMore, secondMore, firstNames, secondNames, last: string): string =
+  ## Two tables with these trailer entries, and what the `startxref` behind each says. An
+  ## empty `firstNames` leaves out the first one.
+  ## The file ends with one that says `last`, unless that stands there already.
+  var pdf = twoObjects()
+  pdf.addTable(firstMore)
+  let first = pdf.table
+  if firstNames.len > 0:
+    pdf.finish(firstNames)
+  pdf.addTable(secondMore, prev = "")
+  pdf.finish(secondNames)
+  if last != secondNames:
+    pdf.finish(last)
+  result = pdf.text.multiReplace(
+    {First: align($first, First.len, '0'), Second: align($pdf.table, Second.len, '0')}
+  )
+
+block orderOfTheTables:
+  func ends(text: string): seq[int] =
+    ## Behind each line `%%EOF`.
+    result = @[]
+    var at = text.find("%%EOF\n")
+    while at >= 0:
+      result.add at + 6
+      at = text.find("%%EOF\n", at + 6)
+
+  let usual = twoTables("", "/Prev " & First, First, Second, Second)
+  checkEnds(usual, usual.ends)
+  let linearized = twoTables("/Prev " & Second, "", None, First, First)
+  checkEnds(linearized, linearized.ends[1 .. 1])
+  # qpdf 11 writes none behind a first table that is a stream.
+  let untold = twoTables("/Prev " & Second, "", "", First, First)
+  checkEnds(untold, untold.ends)
+  for text in [
+    # /Prev leads forward, and each table ends a version of its own, or the second names none.
+    twoTables("/Prev " & Second, "", First, Second, First),
+    twoTables("/Prev " & Second, "", None, None, First),
+    # Linearized, but the first table has an end of its own as well.
+    twoTables("/Prev " & Second, "", First, First, First),
+    # In a circle: of two, the same linearized, and of one.
+    twoTables("/Prev " & Second, "/Prev " & First, First, Second, Second),
+    twoTables("/Prev " & Second, "/Prev " & First, None, First, First),
+    twoTables("", "/Prev " & Second, First, Second, Second),
+    # The newer table names none, and the older one names it.
+    twoTables("", "/Prev " & First, Second, None, Second),
+    # The older one names none.
+    twoTables("", "/Prev " & First, None, Second, Second),
+    twoTables("", "/Prev " & First, "", Second, Second),
+  ]:
+    doAssert openPdf(text).notes.allIt(it.what in {nkPrevLoop, nkFileEnd})
+    checkEnds(text, @[])
+
+block updatesOfALinearizedFile:
+  let text = twoTables("/Prev " & Second, "", None, First, First)
+  var pdf = Pdf(text: text, table: text.find("xref\n0 1"), ends: @[text.len])
+  pdf.addVersion(Classic)
+  checkEnds(pdf)
+  pdf.addVersion(Stream)
+  checkEnds(pdf)
+
+block junkBeforeTheVersions:
+  let pdf = versions(Classic, Stream)
+  checkEnds("junk\n" & pdf.text, pdf.ends.mapIt(it + 5))
+
+func changed(text: string, start: int, old, new: string): string =
+  ## Replaces the first `old` from `start` on.
+  let at = text.find(old, start)
+  doAssert at >= 0, old
+  result = text[0 ..< at] & new & text.substr(at + old.len)
+
+block whatIsNotCertain:
+  # Each part that must stand behind the table of an older version is changed in turn.
+  let pdf = versions(Stream, Classic)
+  let table = pdf.text.find("10 0 obj")
+  for (old, new) in {
+    "startxref": "startxrfe",
+    "startxref": "(more) startxref",
+    "startxref\n": "startxref (",
+    "startxref\n" & $table: "startxref\n" & $(table + 1),
+    "startxref\n" & $table: "startxref\n99999",
+    "startxref\n" & $table: "startxref\n" & $table & ".0",
+    "startxref\n": "startxref\n" & '0'.repeat(600), # Beyond `maxNumberBytes`.
+    "%%EOF": "%_EOF",
+    "%%EOF": "%\n%%EOF",
+    # A stream whose end was searched for, and one without its `endobj`.
+    "/Length ": "/Length 9",
+    "endobj": "endjbo",
+  }:
+    let text = pdf.text.changed(table, old, new)
+    # The newest table has moved, if the length changed.
+    let moved = text.len - pdf.text.len
+    let last = text.rfind("startxref\n") + "startxref\n".len
+    checkEnds(text[0 ..< last] & $(pdf.table + moved) & "\n%%EOF\n", @[])
+
+block mendedVersions:
+  let pdf = versions(Classic, Classic)
+  checkEnds(pdf.text.replace("startxref\n" & $pdf.table, "startxref\n7"), @[])
+  # Here the table is corrected by the first `load` of the misplaced object.
+  let place = pdf.text.rfind("3 0 obj")
+  var r = openPdf(pdf.text.replace(line(place), line(place + 4)))
+  doAssert r.versionEnds == pdf.ends
+  discard r.load(Sig)
+  doAssert r.fileEnd.rebuilt and r.versionEnds.len == 0
+
 proc stopAfter(calls: int): PdfStop =
   ## Says stop at the call behind this many.
   var left = calls
@@ -314,6 +539,17 @@ block stops:
     doAssertRaises PdfStoppedError:
       discard r.valuePlace(at, [path], stopAfter(1))
     doAssert r.valuePlace(at, [path]).isSome
+
+block stopsInATable:
+  var pdf = twoObjects()
+  for num in 3 .. 90:
+    pdf.add(num, "1")
+  pdf.addTable()
+  pdf.finish()
+  let r = openPdf(pdf.text)
+  doAssert r.versionEnds(stopAfter(1)) == pdf.ends
+  doAssertRaises PdfStoppedError:
+    discard r.versionEnds(stopAfter(0))
 
 block limitsOnTheWay:
   # `lookUp` raises for a chain of references that is too long.
@@ -345,7 +581,8 @@ proc damaged(rng: var Rand, file: string): string =
         result.setLen(at + 1)
 
 block damagedFiles:
-  # Whatever the damage, a place holds what `load` gives, and nothing but a PdfError is raised.
+  # Whatever the damage, a place holds what `load` gives, a file cut at the end of a version
+  # has the ends up to there, and nothing but a PdfError is raised.
   var rng = initRand(77)
   var classic = twoObjects()
   classic.add(3, "<</V 4 0 R/A[1<02>(three)]/Contents<01>/Contents<02>>>")
@@ -360,15 +597,19 @@ block damagedFiles:
   streams.add(4, "<</Contents<0A0B>>>")
   streams.addStreamTable(6)
   streams.finish()
-  var places = 0
+  var places, ends = 0
   for round in 1 .. 5000:
     let file = rng.damaged(if round mod 2 == 0: classic.text else: streams.text)
     try:
       var r = openPdf(file)
+      let stops = r.versionEnds
+      for i, stop in stops:
+        checkEnds(file[0 ..< stop], stops[0 .. i])
+      ends += stops.len
       if not r.isProtected:
         let value = r.lookUp(toPdf(Sig)).value
         if value.kind != pkStream:
           places += r.agrees(@[], value)
     except PdfError:
       discard
-  doAssert places > 10_000, $places
+  doAssert places > 10_000 and ends > 1000, $places & " " & $ends
