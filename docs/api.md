@@ -444,8 +444,9 @@ Annotation = object
                   ## `/T` is the name of the field.
   modified*: DocumentDate ## When it was last changed (`/M`). The format allows any text, so one without a
                           ## `date` is no fault.
-  color*: Option[Rgb] ## `/C`, converted from grey, RGB or CMYK. None when the file gives no colour,
-                      ## and also when `/C` is not 1, 3 or 4 numbers from 0 to 1 (`anColorWrong`).
+  color*: Option[Rgb] ## `/C`, converted from grey, RGB or CMYK. None when the file gives no colour, as
+                      ## with an empty `/C`, and when `/C` is anything else than 1, 3 or 4 numbers from 0
+                      ## to 1 (`anColorWrong`).
   faults*: set[AnnotationFault] ## What was wrong with it. Empty for a sound one. What is wrong with `target` is in
                                 ## the faults of that.
 ```

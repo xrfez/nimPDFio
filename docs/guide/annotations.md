@@ -114,7 +114,7 @@ no box: https://example.org/
 | `contents` | What is written in it, such as the comment of a note. The line ends are those of the file: CR, LF or CR LF. |
 | `author` | Who made it. Empty for a form field, where the same entry of the file is the field's name. |
 | `modified` | When it was last changed: its `text`, and in `date` its parts where the text is a date. |
-| `color` | Its colour as red, green and blue, converted from grey or CMYK where the file has that. None when it names none, and also when `/C` is not 1, 3 or 4 numbers from 0 to 1 (`anColorWrong`). |
+| `color` | Its colour as red, green and blue, converted from grey or CMYK where the file has that. None when it names none, as with an empty `/C`, and when `/C` is anything else than 1, 3 or 4 numbers from 0 to 1 (`anColorWrong`). |
 | `target` | Where a click leads, told as for [a bookmark](bookmarks.md#where-a-bookmark-leads). |
 | `appearance` | `asPainted` when the file has a picture of it, `asOff` for the empty state of a tick box, else `asNone`. |
 | `id`, `dict` | The object, and all its entries as written. |
