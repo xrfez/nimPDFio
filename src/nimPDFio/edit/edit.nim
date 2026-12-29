@@ -339,6 +339,11 @@ proc keepPart*(e: var PdfEdit, part: PdfRef) =
   ## Takes back what `removePage` said of an object that a page of the file shows too.
   e.leftBehind.excl part
 
+proc leaveBehind*(e: var PdfEdit, part: PdfRef) =
+  ## Marks an object that a removed annotation belongs to, so a save names it when the
+  ## object stays reachable.
+  e.leftBehind.incl part
+
 func isLeftBehind*(e: PdfEdit, at: PdfRef): bool =
   ## Checks for an object that only removed pages showed.
   at in e.leftBehind

@@ -3,6 +3,7 @@
 import std/[sets, tables]
 import ../objects
 import ../doc/pages
+from ../limits import limitError
 from ../reader import PdfFound
 from ../xref import refuse
 import ./edit
@@ -113,16 +114,72 @@ proc shownBy(e: var PdfEdit, page: PdfDict, seen: var HashSet[PdfRef]): seq[PdfR
       else:
         result.add found.id # The number 0 of an absent entry matches no object.
 
+proc parentsOf(
+    e: var PdfEdit, annot: PdfObject, seen: var HashSet[PdfRef]
+): seq[PdfRef] =
+  ## What `annot` names as `/Parent`, and what that names. A circle ends. Past
+  ## `maxReferenceHops` a field could stay reachable and unnamed, so the call is refused.
+  result = @[]
+  var current = annot
+  var hops = 0
+  let limit = e.limits.maxReferenceHops
+  while true:
+    let found = e.lookUp(current)
+    if found.value.kind != pkDict:
+      break
+    let parent = found.value.dictVal.getOrDefault("Parent")
+    if parent.kind != pkRef:
+      break
+    if seen.containsOrIncl(parent.refVal):
+      break
+    if hops >= limit:
+      raise limitError("maxReferenceHops")
+    inc hops
+    result.add parent.refVal
+    current = toPdf(parent.refVal)
+
+proc parentsOfRemoved(
+    e: var PdfEdit, old: PdfPages, kept, keptParts: HashSet[PdfRef]
+): seq[PdfRef] =
+  ## What the annotations of removed pages belong to. One a kept page shows is still shown.
+  ## An array that is an object is read for the first removed page that has it.
+  result = @[]
+  var seen = initHashSet[PdfRef]()
+  var read = initHashSet[PdfRef]()
+  for leaf in old.leaves:
+    if leaf.id.num != 0 and leaf.id notin kept:
+      let value = e.pageDict(leaf).getOrDefault("Annots")
+      if value.kind != pkRef or not read.containsOrIncl(value.refVal):
+        let annots = e.lookUp(value)
+        if annots.value.kind == pkArray:
+          for item in annots.value.arrayVal:
+            if item.kind == pkRef:
+              if item.refVal notin keptParts:
+                result.add e.parentsOf(item, seen)
+            else:
+              result.add e.parentsOf(item, seen)
+        elif annots.id.num != 0 and annots.id notin keptParts:
+          result.add e.parentsOf(toPdf(annots.id), seen)
+
 proc removeOthers(
     e: var PdfEdit, old: PdfPages, kept: HashSet[PdfRef], pages: openArray[PdfDict]
 ) =
   ## Removes the pages that are not in `kept`. `pages` are the ones that stay.
+  ## Parents are collected first, so a chain past the bound leaves the pages as they were.
   var seen = initHashSet[PdfRef]()
+  var keptParts = initHashSet[PdfRef]()
+  for page in pages:
+    for part in e.shownBy(page, seen):
+      keptParts.incl part
+  let parents = e.parentsOfRemoved(old, kept, keptParts)
+  seen.clear()
   for leaf in old.leaves:
     # A page that was listed twice is null the second time, and shows nothing more.
     if leaf.id.num != 0 and leaf.id notin kept:
       let parts = e.shownBy(e.pageDict(leaf), seen)
       e.removePage(leaf.id, parts)
+  for part in parents:
+    e.leaveBehind(part)
   seen.clear()
   for page in pages:
     for part in e.shownBy(page, seen):
@@ -176,13 +233,16 @@ proc selectPages*(e: var PdfEdit, picks: openArray[int]) =
   ## they stay too, and may now name another page.
   ## When something else than a page still leads to what a removed page showed, such as the
   ## value of a form field, the structure tree or an article thread, saving names
-  ## `lossRemovedStays`. It does not name fonts and images that a removed page used from
-  ## resources that a kept page has too: they stay in the file.
+  ## `lossRemovedStays`. A field that a removed annotation names only as `/Parent` counts
+  ## the same way, also when the field does not name the annotation. The chain of parents
+  ## stops at a circle and at `maxReferenceHops`. It does not name fonts and images that a
+  ## removed page used from resources that a kept page has too: they stay in the file.
   ##
   ## Raises `PdfValueError` for no pick or for a page that is not there, what `pageCount`
-  ## raises, and `PdfLimitError` when a new object would exceed `maxObjects`. Raises
-  ## `PdfUnsupportedError` when `/Pages` has to change in a catalog that is written in the
-  ## trailer. The pages are unchanged after an error.
+  ## raises, and `PdfLimitError` when a new object would exceed `maxObjects` or a chain of
+  ## parents passes `maxReferenceHops`. Raises `PdfUnsupportedError` when `/Pages` has to
+  ## change in a catalog that is written in the trailer. The pages are unchanged after an
+  ## error.
   if picks.len == 0:
     raise newException(PdfValueError, "no PDF page picked")
   for pick in picks:

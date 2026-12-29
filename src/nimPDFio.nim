@@ -45,6 +45,6 @@ export
   annotwalk.AnnotationFault, annotwalk.AnnotationFlag, annotwalk.AnnotationKind,
   annotwalk.AppearanceState
 export edit except
-  Stored, addNote, change, changes, findRoot, isLeftBehind, keepPart, limits, lookUp,
-  pageList, readUnchanged, removePage, tellsOfRemoved
+  Stored, addNote, change, changes, findRoot, isLeftBehind, keepPart, leaveBehind,
+  limits, lookUp, pageList, readUnchanged, removePage, tellsOfRemoved
 export pagepicks, whole

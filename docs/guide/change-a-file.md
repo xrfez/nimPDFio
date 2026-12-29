@@ -119,8 +119,8 @@ echo r.documentInfo.title
 
 `e.reader` is the file as it was opened, without the changes. In a file from somebody else
 `/Info` can be missing or stand in the trailer itself: ask with `getOrDefault`, and check the
-`kind` before you use `refVal`. `add` makes a new object. It is written only when something
-that is written refers to it.
+`kind` before you use `refVal`. A file without `/Info` ends the program above with an error.
+`add` makes a new object. It is written only when something that is written refers to it.
 
 ## What saving can lose
 
