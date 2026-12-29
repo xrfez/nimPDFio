@@ -47,7 +47,10 @@
 ## `scansOfOneBook`, of regions, of one refused behind them, more than the limit when more was
 ## done, and nothing more for one refused at once: `scansOfManyPixels`.
 ## The calls of functions: one count for the pixels, `tintsOfAPhotograph`, for the images of a
-## page, each once, also when it is refused, and for a mask: `tintsOfManyImages`.
+## page, each once, also when it is refused, and for a mask: `tintsOfManyImages`; beside the
+## pixels of JBIG2 data, neither count taken for the other: `scanInAHeavyInk`. It failed
+## without the pixels in what the data counts, without the tints of a refused image, and with
+## the data of an image forgotten that is refused for its tints.
 ## A refused image forgotten whole, its data: `sameImageAgain`, `paletteRefused`; its
 ## colours: `sameImageAgain`; when the count refuses it: `coloursThatDoNotFit`.
 
@@ -55,7 +58,7 @@ import std/[assertions, options, os, random, sequtils, strutils]
 import nimDeflate/deflate
 import nimPDFio/[limits, objects, reader]
 import nimPDFio/doc/pages
-import nimPDFio/draw/[interpret, list, readimage]
+import nimPDFio/draw/[imagesamples, interpret, list, readimage]
 import nimPDFio/images/[ccitt, dct, jbig2, raw]
 import nimPDFio/paint/[color, images]
 import ./[faxencoder, timagejbig2text]
@@ -2128,3 +2131,45 @@ block tintsOfManyImages:
   doAssert masked.readImage(imageAt(7, 2), 0, both).faults == {ifMask}
   limited("maxTintEvaluations"):
     discard masked.readImage(imageAt(3, 2), 0, both)
+
+block scanInAHeavyInk:
+  # A page with JBIG2 data in a spot colour whose function is heavy pays for both, once.
+  const
+    Rolls = "{" & "7 ".repeat(97) & "97 1 roll ".repeat(900) & "}"
+    Ink = Bit & "/ColorSpace[/Separation/S/DeviceRGB 3 0 R]"
+    Pixels = ScanWidth * ScanHeight div 8 # What those that were decoded count.
+    Calls = 2 # One for paper and one for ink.
+  proc page(
+      limits: PdfLimits, refusal = "", entries = jbig2("", Ink), data = drawn
+  ): seq[(int64, int)] =
+    ## The bytes and the tints that the page has counted each time the image is asked for.
+    let function = streamObject("/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1]", Rolls)
+    var r = openPdf(imageFile(entries, data, [function]), limits)
+    var count = ImageCount()
+    result = @[]
+    for _ in 1 .. 3:
+      let image = DrawImage(id: Image, width: ScanWidth, height: ScanHeight)
+      if refusal == "":
+        doAssert r.readImage(image, 0, count).rows == ScanHeight
+      else:
+        limited(refusal):
+          discard r.readImage(image, 0, count)
+      let left = count.tintBudget(PdfRef(num: 99), limits).most
+      result.add (count.bytes, limits.maxTintEvaluations - left)
+
+  let
+    shown = page(PdfLimits())
+    (bytes, tints) = shown[0]
+    aCall = tints div Calls
+    # As many rows that no decoder made, in the same ink.
+    plain = page(PdfLimits(), entries = Ink, data = "\x0F".repeat(8 * ScanHeight))
+  doAssert shown == repeat((bytes, tints), 3), $shown
+  doAssert plain == repeat((bytes - Pixels, tints), 3), $plain & $shown
+  doAssert aCall > 900 * 97 div 32 and tints == Calls * aCall, $shown
+  doAssert page(PdfLimits(maxImageBytes: bytes, maxTintEvaluations: tints)) == shown
+  # Refused for the last tint: the pixels were decoded, and one call made.
+  doAssert page(PdfLimits(maxTintEvaluations: tints - 1), "maxTintEvaluations") ==
+    repeat((bytes, tints - aCall), 3)
+  # Refused for its pixels: no function was called.
+  let few = page(PdfLimits(maxImageBytes: Pixels), "maxImageBytes")
+  doAssert few == repeat((few[0][0], 0), 3) and few[0][0] > Pixels, $few
