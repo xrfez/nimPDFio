@@ -77,7 +77,8 @@ proc valuePlace*(
 ): Option[Slice[int]] =
   ## Returns where a value stands in `bytes`: exactly its own, so a string with its `<` and
   ## `>` or its brackets, and no blank or comment around it. `parseObject` reads from there
-  ## the value that `load` gives, but in a protected file still encrypted.
+  ## the value that `load` gives, but in a protected file still encrypted. The `/Contents`
+  ## beside a `/ByteRange`, a signature, is never encrypted.
   ##
   ## `path` leads from the object `at` to the value. Each step is a key without its slash,
   ## or in an array an index from 0 in decimal digits: `["Kids", "0", "V", "Contents"]`.
