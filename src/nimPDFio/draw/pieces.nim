@@ -38,6 +38,8 @@ type
     tnOverprint = "lines over other text, given apart"
     tnAsSeen = "lines of right-to-left letters, given in the order seen"
     tnVertical = "letters of vertical writing, one a line"
+    tnSkipped =
+      "texts or streams that could not be read, left out, also in a layer that is switched off"
 
 const
   CellGap* = 1.0 ## In em. A gap this wide ends a line.

@@ -124,6 +124,7 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5, SHA-1 and SHA-2 from
 - `src/nimPDFio/read/decrypt.nim` opens protected files by their encryption dictionary and decrypts their strings and streams.
 - `src/nimPDFio/read/protection.nim` joins `decrypt` to the reader: what it takes from an open file, and what a protected file leaves clear.
 - `src/nimPDFio/repair.nim` rebuilds the table of a damaged file from its objects.
+- `src/nimPDFio/pagetext.nim`: the text of a page of an opened file, and a search through all pages.
 - `src/nimPDFio/streamdata.nim` finds where the data of a stream starts and ends.
 - `src/nimPDFio/filters.nim` unpacks the streams of a file, found by their references.
 - `src/nimPDFio/doc/catalog.nim` finds the document catalog.

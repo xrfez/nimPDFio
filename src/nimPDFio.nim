@@ -1,4 +1,4 @@
-## Writes PDF files page by page, and opens PDF files to read their objects, pages,
+## Writes PDF files page by page, and opens PDF files to read their text, objects, pages,
 ## page labels, bookmarks, annotations, layers, map positions, streams and what they say
 ## about themselves, or to change them. Works on bytes held in memory and opens no file.
 ##
@@ -10,7 +10,8 @@ include nimPDFio/buildmode
 import nimPDFio/[objects, serialize, filewriter, document, stdfonts, content]
 import nimPDFio/write/[fontface, image, layer, report]
 import nimPDFio/paint/color
-import nimPDFio/[filters, limits, mapposition, reader]
+import nimPDFio/[filters, geometry, limits, mapposition, pagetext, reader]
+import nimPDFio/draw/[find, words]
 import
   nimPDFio/doc/[
     annotations, annotwalk, bookmarks, catalog, info, infojoin, layers, mapread,
@@ -31,11 +32,13 @@ export layer.LayerHandle
 export report
 export infojoin.InfoPlace, infojoin.Standard, infojoin.StandardClaim
 export color.Rgb
+export geometry.Quad
 export limits except checkStop, limitError, syntaxError
 export reader except
   addNote, entryOf, isProtected, keepSpace, memoryBytes, opening, peek, spaces
 export
-  annotations, bookmarks, catalog, filters, layers, mapposition, mapread, pagelabels
+  annotations, bookmarks, catalog, filters, layers, mapposition, mapread, pagelabels,
+  pagetext
 export info except toDocumentDate
 export pages except
   EntryState, InheritedKeys, PageLeaf, PageNode, entryState, esAbsent, esUsable,
@@ -44,6 +47,7 @@ export targets except startPage, textBytes
 export
   annotwalk.AnnotationFault, annotwalk.AnnotationFlag, annotwalk.AnnotationKind,
   annotwalk.AppearanceState
+export find, words
 export edit except
   Stored, addNote, change, changes, endUndo, findRoot, limits, lookUp, pageList,
   readUnchanged, startUndo

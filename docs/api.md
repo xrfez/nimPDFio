@@ -414,14 +414,6 @@ Raises: PdfValueError.
 
 ## nimPDFio/doc/annotations
 
-### `Quad`
-
-```text
-Quad = array[4, Point]
-```
-
-A four-sided area in the page's units. The corners stand in order around the edge, whichever order the file has.
-
 ### `Annotation`
 
 ```text
@@ -434,7 +426,8 @@ Annotation = object
   box*: Option[PdfBox] ## In the page's units, like `cropBox`. None when the file gives no usable one
                        ## (`anBoxWrong`), and without that fault when the box has no area, as an invisible
                        ## signature has.
-  areas*: seq[Quad]          ## Where in the box a link reacts, or which text is marked. Empty means all of it.
+  areas*: seq[Quad] ## Where in the box a link reacts, or which text is marked. Empty means all of it.
+                    ## The corners stand in order around the edge, whichever order the file has.
   flags*: set[AnnotationFlag] ## Empty when the file's `/F` is no whole number, which is no fault.
   target*: Target            ## Where a click leads. `tgNone` without faults is nowhere.
   appearance*: AppearanceState ## Tells of the look alone: `box` and `flags` can still keep it from showing.
@@ -1416,6 +1409,173 @@ Writes the font files that pages use, each once with only the letters shown, the
 
 Raises: PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 
+## nimPDFio/draw/find
+
+### `FindRules`
+
+```text
+FindRules = object
+  matchCase*: bool           ## `Depth` does not find `DEPTH`.
+  wholeWords*: bool ## `line` does not find `lines`. Letters, digits from 0 to 9, accents and U+FFFD make
+                    ## a word, so `known` finds a part of `well-known`.
+```
+
+What counts as the same text. The default finds the most.
+
+### `TextMatch`
+
+```text
+TextMatch = object
+  page*: int                 ## That of the `PageText`, counted from 0.
+  first*, len*: int32        ## Its bytes in `PageText.text`. A ligature that it touches is in it whole.
+  quads*: seq[Quad]          ## One for each line it stands on, around the whole words that it touches there.
+```
+
+One place where the text stands.
+
+### `findText`
+
+```text
+func findText(t: PageText; what: string; rules = FindRules()): seq[TextMatch]
+```
+
+Every place of `what` in the page, in the order of its text. None overlaps another: `aa` stands twice in `aaaa`.
+
+A blank in `what` stands for any gap between words, a tab and a line end too, also at its start and end: `line ` does not find the last word of the page. An empty `what` finds nothing, nor does one of blanks alone or one that is no UTF-8.
+
+Letter case does not count, by the pairs of `std/unicode`: `ς` finds `Σ`, but `ss` does not find `ß`. A ligature from U+FB00 to U+FB06 is the same as its letters, and U+2010 the same as `-`. U+00AD never counts, and at a line end the word goes on behind it. A word parted by a hyphen at a line end is found with the hyphen and without: `exam-ple` and `example`.
+
+Vertical writing is given one letter a line, so its words are found only with blanks between the letters.
+
+Takes time in step with the length of the page, whatever the length of `what`. Only a `what` with many hyphens can take longer, on a page that repeats most of it.
+
+Raises nothing.
+
+## nimPDFio/draw/pieces
+
+### `TextOrder`
+
+```text
+TextOrder = enum
+  toContent, ## As the file wrote them, by the first letter of each: columns stay whole when the
+              ## file wrote them so.
+  toPosition ## Rows from the top, each from its start: a table comes out row by row. Each angle
+             ## has rows of its own, and vertical writing keeps the order of the content.
+```
+
+In which order the lines of a page are given. A file does not say in which one they are to be read.
+
+### `TextRules`
+
+```text
+TextRules = object
+  order*: TextOrder
+  wordGap*: float32 = 0.15   ## A gap of this many em parts two words where no blank stands.
+  keepTwice*: bool           ## Gives text that is printed twice in one place twice.
+  keepUnseen*: bool          ## Gives words too that a clip cuts away or that lie off the page.
+```
+
+How letters become words and lines. The default suits most pages.
+
+### `TextNoteKind`
+
+```text
+TextNoteKind = enum
+  tnNoText = "codes without a text, given as U+FFFD",
+  tnGuessed = "letters whose text the file does not say",
+  tnTwice = "letters printed twice, given once",
+  tnUnseen = "words cut away or off the page, left out",
+  tnUnpainted = "words that are not painted, kept",
+  tnTurned = "lines at an angle, each for itself",
+  tnOverprint = "lines over other text, given apart",
+  tnAsSeen = "lines of right-to-left letters, given in the order seen",
+  tnVertical = "letters of vertical writing, one a line", tnSkipped = "texts or streams that could not be read, left out, also in a layer that is switched off"
+```
+
+What the text of a page lacks or gives otherwise. `$` names it.
+
+## nimPDFio/draw/words
+
+### `TextNote`
+
+```text
+TextNote = object
+  kind*: TextNoteKind
+  count*: int
+```
+
+One kind of note and how often it holds.
+
+### `Word`
+
+```text
+Word = object
+  first*, len*: int32        ## Its bytes in `text`.
+  line*: int32               ## Index in `lines`.
+  quad*: Quad ## From the start of its first letter to the end of its last, and from 0.25 em below
+              ## the baseline of its largest letter to 0.75 em above it.
+  size*: float32             ## The em of its largest letter in points, measured across the line.
+  unpainted*: bool           ## All its letters have Tr 3 or 7, as over a scanned page.
+```
+
+One word of `PageText.text`.
+
+### `PageLine`
+
+```text
+PageLine = object
+  first*, count*: int32      ## Its words in `words`.
+  row*: int32                ## Lines of one row share a baseline: the cells of a table's row.
+  group*: int32              ## Lines that follow each other, each at most 1.5 em below the one before.
+  angle*: float32 ## Degrees counterclockwise from 0 to below 360, to a quarter of one. 0 runs to the
+                  ## right of the unturned page.
+  quad*: Quad
+```
+
+Words on one baseline with no gap of an em or more. A blank that the file writes is no gap, however wide.
+
+### `PageText`
+
+```text
+PageText = object
+  page*: int ## Counted from 0, as in `page(r, pages, i)`. `pageText` leaves it 0, as a drawing
+             ## list does not say which page it is of.
+  text*: string ## UTF-8 as the file says it. A blank parts words, a tab the lines of one row, a line
+                ## feed the lines of a group, an empty line the groups. A code that stands for
+                ## several characters gives them all, a blank among them too.
+  words*: seq[Word]          ## In the order of `text`.
+  lines*: seq[PageLine]      ## In the order of `text`.
+  notes*: seq[TextNote]      ## Each kind at most once, in the order of `TextNoteKind`.
+  failed*: string            ## Why the page could not be read, empty when it could. Only `pageTexts` sets it.
+```
+
+The text of one page. Nothing in it refers to the reader or the list.
+
+### `pageText`
+
+```text
+proc pageText(l: DrawList; shown: openArray[bool]; rules = TextRules();
+              page = EmptyBox; limits = PdfLimits(); stop: PdfStop = nil): PageText
+```
+
+The words and lines of a drawing list for one choice of layers, `l.shown(layerOn)`.
+
+A word ends at a blank, or at a gap of `wordGap` behind a letter's own end. Letters keep to their baseline when they are raised by up to 0.6 em and at most twice as large as each other. Within a line they are given by their place, whatever the order in which they were painted. Ligatures, accents and hyphens stay as the file has them.
+
+A word that is printed again in the same size, less than 0.1 em further along the line and up to 0.2 em across it, comes once, as for a shadow or a bold look. A word that differs in a letter from the one under it is given too, and no letter of either is lost. When each letter is printed twice before the next, the word comes in pieces.
+
+A letter that lies more than 0.2 em over the one before it starts another word, unless one of the two is an accent on the other.
+
+A word is left out when all of it lies outside `page` or outside the box around its clip. By default no page box is known, and only clips count. What a clip leaves visible within its box is not looked at, nor what is painted over a word.
+
+Text in Hebrew or Arabic is given from left to right, as it is seen, with the note `tnAsSeen`.
+
+Text that could not be read is not in the list, and no note tells of it here. The notes of `drawList` do, and so does `text` of a reader, with `tnSkipped`.
+
+Raises `PdfLimitError` when `text` passes `limits.maxTextBytes`, to which the letters of the words that are left out count too, second prints and unseen words alike, and `PdfStoppedError` when `stop` says so.
+
+Raises: PdfLimitError, PdfStoppedError.
+
 ## nimPDFio/edit/edit
 
 ### `PdfEdit`
@@ -1850,6 +2010,14 @@ Point = object
 ```
 
 A point in page coordinates.
+
+### `Quad`
+
+```text
+Quad = array[4, Point]
+```
+
+Four corners in the units of the page, in order around the edge. Around a text they go by its writing, whatever its angle: where it starts below the letters, where it ends below, ends above, starts above.
 
 ## nimPDFio/layerid
 
@@ -2384,6 +2552,52 @@ func `==`(a, b: PdfObject): bool
 Compares kind and content recursively, including dictionary key order.
 
 Raises nothing.
+
+## nimPDFio/pagetext
+
+### `text`
+
+```text
+proc text(r: var PdfReader; page: PdfPage; rules = TextRules();
+          stop: PdfStop = nil): PageText
+```
+
+The words and lines of a page as a viewer shows it at first: with the layers that the file switches on, and with the text of stamps, filled form fields and other annotations that show on the screen, after that of the page. `page` must come from the same reader.
+
+A page without text, such as a scan, gives an empty `text` and no error. `notes` tells what is guessed or left out. `tnSkipped` counts each operator whose text has no usable font, and each stream or form that cannot be unpacked, which may hold text or not, also in a layer that is switched off. It does not count damaged operators, a form that draws itself or an annotation without a look: the notes of `drawList` do.
+
+`page` of the result is found by the page's `id`: of a page that is listed twice it is the first, and it is 0 for one that has no object of its own.
+
+Looks through all pages of the file for its layers each time. `pageTexts` does so once.
+
+Every error is a `PdfError`: `PdfLimitError` when the text passes `maxTextBytes` or the page another limit, and `PdfStoppedError` when `stop` returns true.
+
+Raises: PdfError, PdfLimitError, PdfStoppedError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
+
+### `pageTexts`
+
+```text
+iterator pageTexts(r: var PdfReader; rules = TextRules(); stop: PdfStop = nil): PageText
+```
+
+The text of each page in turn, as `text` gives it, holding one page at a time.
+
+A page that cannot be read comes without text and says why in `failed`, and the next one follows. A passed limit and a `stop` that returns true end the loop with `PdfLimitError` and `PdfStoppedError`. `stop` is not asked while the pages and layers of the file are listed, before the first page.
+
+Raises: PdfError, PdfLimitError, PdfStoppedError, PdfSyntaxError, PdfUnsupportedError.
+
+### `findText`
+
+```text
+proc findText(r: var PdfReader; what: string; find = FindRules();
+              rules = TextRules(); stop: PdfStop = nil): seq[TextMatch]
+```
+
+Every place of `what` in the file, page by page. Reads all pages: to find several texts, go through `pageTexts` once and search each page.
+
+A page that cannot be read has no places, and nothing here tells of it. `failed` of `pageTexts` does. Raises like `pageTexts`.
+
+Raises: PdfError, PdfLimitError, PdfStoppedError, PdfSyntaxError, PdfUnsupportedError.
 
 ## nimPDFio/paint/color
 

@@ -10,6 +10,7 @@ For people and for coding agents. Start here, read the one page your task needs.
 | read a map’s position | [guide/map-position.md](guide/map-position.md) |
 | count the pages, read their size and what stands on them | [guide/pages.md](guide/pages.md) |
 | tell the number that a viewer shows for each page, such as iv or A-3 | [guide/pages.md](guide/pages.md#the-labels-of-the-pages) |
+| get the text of a file, find a word and where it stands, or read the rows of a table | [guide/text.md](guide/text.md) |
 | get the lines, areas, texts and images of a page, to draw it yourself | [guide/draw-a-page.md](guide/draw-a-page.md) |
 | take pages out of a file, put them in another order, split a file, or change an entry | [guide/change-a-file.md](guide/change-a-file.md) |
 | write a report or an invoice: text, tables and pictures that fill pages by themselves | [guide/write-a-report.md](guide/write-a-report.md) |
@@ -40,6 +41,7 @@ and stop when the file is there already.
 | [invoice.nim](../examples/invoice.nim) | Lays out a two-page invoice with item amounts, tax and page totals. | [Invoice](images/example-invoice.png) |
 | [chart.nim](../examples/chart.nim) | Draws two weekly rainfall series with axes and a legend. | [Rainfall chart](images/example-chart.png) |
 | [map_layers.nim](../examples/map_layers.nim) | Draws a park map on three layers and reads back which are visible. | [Park map](images/example-map-layers.png) |
+| [text.nim](../examples/text.nim) | Prints the text of a PDF, or the places of a word in it. Pass `FILE [TEXT]`. | |
 | [inspect.nim](../examples/inspect.nim) | Prints metadata, pages, layers, bookmarks, map positions, missing font programs and damage notes. Pass `FILE [password]`. | |
 
 The test suite compiles each Nim example and runs the blocks marked `nim`.

@@ -27,6 +27,11 @@ type
     ## Closed bounds in page coordinates. An inverted pair of edges denotes an empty box.
     x0*, y0*, x1*, y1*: float32
 
+  Quad* = array[4, Point]
+    ## Four corners in the units of the page, in order around the edge. Around a text they
+    ## go by its writing, whatever its angle: where it starts below the letters, where it
+    ## ends below, ends above, starts above.
+
 const
   IdentityMatrix*: Matrix = [1.0, 0, 0, 1, 0, 0]
     ## The transform that leaves points unchanged.

@@ -18,6 +18,7 @@ type
       ## a word, so `known` finds a part of `well-known`.
 
   TextMatch* = object ## One place where the text stands.
+    page*: int ## That of the `PageText`, counted from 0.
     first*, len*: int32
       ## Its bytes in `PageText.text`. A ligature that it touches is in it whole.
     quads*: seq[Quad]
@@ -345,6 +346,9 @@ func findText*(t: PageText, what: string, rules = FindRules()): seq[TextMatch] =
               stop = page.chars[last].stop
             if first >= behind and (not rules.wholeWords or page.isWhole(start, last)):
               result.add TextMatch(
-                first: first, len: stop - first, quads: t.quadsOf(first, stop, word)
+                page: t.page,
+                first: first,
+                len: stop - first,
+                quads: t.quadsOf(first, stop, word),
               )
               behind = stop

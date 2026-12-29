@@ -4,8 +4,8 @@ nimPDFio writes PDF reports with layers and reads PDFs, including files protecte
 password. It takes pages out of a file, puts them in another order and saves them as a
 new file. It reads pages, layers, text and where a map lies in the world. It is written
 in Nim: one import, no C PDF library to install. It mends many damaged files and lists
-what it worked around in `notes`. A page's text comes as items of its drawing list. It
-does not yet return a page's plain text, merge files, or render a whole page. The suite
+what it worked around in `notes`. It gives the text of each page and finds a word in a
+file. It does not yet merge files or render a whole page. The suite
 checks written PDFs with qpdf, Poppler and MuPDF ([interoperability
 tests](tests/toutside.nim)).
 
@@ -78,6 +78,7 @@ nim depsSync && nim c -r squares.nim
 | Add images or fonts | Place PNG and JPEG images or embed a TrueType font. | [Images](docs/guide/write-images.md), [Fonts](docs/guide/write-text-in-a-font.md) |
 | Write layers | Give a layer to the document, then draw on it. Viewers can let users switch unlocked layers. | [Layers](docs/guide/write-layers.md) |
 | Inspect a PDF | Read page sizes and rotation, document metadata, objects and streams. | [Pages](docs/guide/pages.md), [Reading](docs/guide/reading.md) |
+| Get the text | Read the text of each page, or find a word and where it stands. | [Text](docs/guide/text.md) |
 | Open a PDF with a password | Pass the password to `openPdf(data, password = "...")`. | [Files with a password](docs/guide/reading.md#files-with-a-password) |
 | Pick pages, or split a file | Keep the pages you name, in that order, and save them as a new file. | [Change a file](docs/guide/change-a-file.md) |
 | Inspect map layers | Read layer visibility and where a map lies in the world. | [Layers](docs/guide/list-the-layers.md), [Map position](docs/guide/map-position.md) |
@@ -91,7 +92,7 @@ when the last trailer does not lead to the `/Encrypt` dictionary. It also refuse
 damaged files with compressed objects or cross-reference streams. Incremental writing
 and saving a changed file refuse protected PDFs. The writer refuses text that runs right
 to left or joins its letters, and fonts with CFF outlines. Files cannot yet be merged or
-stamped, and no call returns a page's plain text or renders a whole page. See [errors
+stamped, and no call renders a whole page. See [errors
 and limits](docs/limits.md).
 
 ## Documentation and tests

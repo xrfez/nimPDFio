@@ -58,6 +58,8 @@
 ## removed a text that is no date (info.nim:118): dates
 ## removed empty text is no wrong date and wrong date is noted (info.nim:123): tdocinfo
 ## removed both counts of a text, looked up and decoded: oneTextForMany
+## With a `Quad` of its own in annotations.nim, beside that of geometry.nim, this file and
+## tdrawwords no longer compile: "ambiguous identifier".
 
 import std/[assertions, options, random, strutils, unicode]
 import nimPDFio/[geometry, limits, objects, reader]

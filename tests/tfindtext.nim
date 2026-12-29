@@ -129,7 +129,7 @@ block withoutSize:
       words: @[
         Word(first: 0, len: 1, quad: quads[0]), Word(first: 2, len: 1, quad: quads[1])
       ],
-      lines: @[TextLine(count: 2, quad: quads[0])],
+      lines: @[PageLine(count: 2, quad: quads[0])],
     )
 
   func upright(x0, y0, x1, y1: float32): Quad =

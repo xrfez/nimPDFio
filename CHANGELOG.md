@@ -55,12 +55,8 @@
 - `page.toPixels` and `initPictureView(page)` give the matrix and the picture's view of a
   page as a viewer shows it, cropped and turned. See
   [the page as a picture](docs/guide/draw-a-page.md#the-page-as-a-picture).
-- `findText` of `nimPDFio/draw/find` finds a text in them, also where a line end parts it.
 - `PageImages.load` given another reader discards the images and symbol dictionaries it
   held and reads them anew. See [the guide](docs/guide/draw-a-page.md).
-- `pageText` of `nimPDFio/draw/words` gives the words and lines of a drawing list. A word
-  printed twice in one place, as for a shadow, comes once. See
-  [words and lines](docs/guide/draw-a-page.md#words-and-lines).
 - `drawList` reads the colours of paths and text in `Separation`, `DeviceN`, `CalGray`,
   `CalRGB`, `Lab` and `Indexed` by the rule of the file. A spot colour of tint 1 is its
   full ink, where 0.3.0 gave white. See [Colours](docs/guide/draw-a-page.md#colours).
@@ -69,10 +65,18 @@
   [annotations](docs/guide/annotations.md).
 - `maxTintEvaluations` of `PdfLimits` ends a page whose spot colours take too much work with
   a `PdfLimitError`. See [what it takes](docs/guide/draw-a-page.md#what-it-takes).
+- `pageTexts` gives the text of each page of a file, `text` that of one page, and
+  `findText` every place of a text, also where a line end parts it. All come with
+  `import nimPDFio`. `notes` of a page counts what could not be read. See
+  [the text of a page](docs/guide/text.md).
+- `pageText` gives the words and lines of a drawing list. A word printed twice in one
+  place, as for a shadow, comes once. See
+  [from a drawing list](docs/guide/text.md#from-a-drawing-list).
 
 ### Examples
 
-- Run a two-page invoice, a rainfall chart, a layered park map or a PDF inspector.
+- Run a two-page invoice, a rainfall chart, a layered park map, a PDF inspector or a
+  program that prints and searches the text of a PDF.
   See the [standalone examples](docs/index.md#standalone-examples).
 
 ### Drawing a page
