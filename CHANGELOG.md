@@ -31,6 +31,10 @@
   [what it refuses](docs/limits.md#write-a-file).
 - The `feature` for a font with CFF outlines that is to be embedded is now
   `an OpenType font with CFF outlines`. See [what it refuses](docs/limits.md#write-a-file).
+- `picture` paints lines less than a pixel wide stronger, so that they stay in sight on a
+  small picture: a black line a quarter of a pixel wide has an alpha of 128 where 0.3.0 gave
+  64. Set `thinLines` of the `PictureView` to `tlArea` for the picture of before. See
+  [the page as a picture](docs/guide/draw-a-page.md#the-page-as-a-picture).
 
 ### Writing
 

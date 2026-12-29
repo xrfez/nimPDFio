@@ -208,6 +208,16 @@ same images: not the whole page, and not each tile. Above, `window` is that wind
 `west` and `east` are two tiles of it, in pixels of the whole picture. `some` is from
 `std/options`.
 
+`thinLines`, the last parameter of `initPictureView` and a field of the view, says how strong
+a line less than a pixel wide looks, as most lines of a map do on a small picture of it. A
+line of width 0 is always a pixel wide, and the outlines of letters keep to `tlArea`.
+
+- `tlVisible`, the default: fainter the thinner, by the square root of the width, so that a
+  quarter of a pixel shows as a half. Fine lines stay in sight and can still be told apart.
+- `tlArea`: as strong as the area it covers. The thinnest lines vanish.
+- `tlFull`: in full colour, a pixel wide. It suits a drawing of few lines. On a map, towns
+  and steep slopes become patches.
+
 Pass `stop` to drop a tile. Drawing the list, finding the images and painting the tile
 all check it while visiting soft-mask contents. One stream, font, image or pixel sweep
 runs to completion.

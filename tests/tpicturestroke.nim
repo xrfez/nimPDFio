@@ -26,13 +26,24 @@
 ## of a corner, or of the end of an open line. So does an allowance large enough to
 ## swallow the last gap of a whole-number line far from the origin, or to change the
 ## ink of a finely digitised line.
-import std/[assertions, math, monotimes, random, times]
+##
+## Of lines under a pixel wide, each of these was broken alone, and the block named failed:
+##
+## thinStrength: the rule left out, one rule taken for another, a hairline faded
+## thinDefault: another rule put first, or left out of `initPictureView`
+## squeezedPens: the mirroring part of the pen left out, a mirrored pen taken for a turned
+##   one, a pen that rounding makes flat taken for one that cannot be used
+## thinMitres: the mitre limit kept, or lowered for the widest or the narrowest side alone
+## thinDashes: dashes measured with the widened pen
+import std/[assertions, math, monotimes, options, random, times]
 import nimPDFio/[geometry, draw/list, draw/build, picture/picture]
+from nimPDFio/doc/pages import PdfBox, PdfPage
 import nimPDFio/picture/[blending, coverage, stroke]
 
 const
   Page = Box(x0: -100, y0: -100, x1: 100, y1: 100)
-  View = PictureView(toPixels: IdentityMatrix, width: 16, height: 16)
+  View = PictureView(toPixels: IdentityMatrix, width: 16, height: 16, thinLines: tlArea)
+    ## By `tlArea` the ink of a thin line is its area, as that of a wide one is.
 
 proc stroke(b: var DrawBuilder, style: StrokeStyle, dashes: openArray[float32] = []) =
   b.addItem(
@@ -126,7 +137,8 @@ block outsideAndThin:
   doAssert hair.render(tile)[3] == 64,
     "pick includes the hairline beyond the tile boundary"
   let thin = chain(Line, StrokeStyle(width: 0.25))
-  doAssert thin.render(tile)[3] == 32, "subpixel width fades both rows"
+  doAssert thin.render(tile)[3] == 64,
+    "a quarter of a pixel shows as a half, in two rows"
   let far = chain([Point(x: -1e30, y: 8), Point(x: 1e30, y: 8)], StrokeStyle(width: 2))
   doAssert abs(far.alphaArea - 32) < 0.01, "distant endpoints span the view"
   let diagonal =
@@ -362,7 +374,7 @@ block dashFindings:
       s: Stroker
       points: seq[Vec] = @[]
     c.begin(c.under(list.items[0].box, 2))
-    s.stroke(c, list, list.items[0], IdentityMatrix, 64, 64, points)
+    s.stroke(c, list, list.items[0], IdentityMatrix, 64, 64, points, tlVisible)
     result = s.drawn
 
   for k in [1'f32, 1e5]:
@@ -411,7 +423,8 @@ block dashCount:
     b.moveTo(Point(x: 0, y: 4 * i.float32 + 2))
     b.lineTo(Point(x: 400, y: 4 * i.float32 + 2))
   b.stroke(StrokeStyle(width: 0.5), [3'f32, 2])
-  let grid = PictureView(toPixels: IdentityMatrix, width: 400, height: 400)
+  let grid =
+    PictureView(toPixels: IdentityMatrix, width: 400, height: 400, thinLines: tlArea)
   doAssert abs(b.finish().render(grid).alphaArea - 12_000) <= 120,
     "a grid of 16,000 dashes keeps its gaps"
 
@@ -672,7 +685,7 @@ proc steps(list: DrawList): int =
     rgba = newSeq[byte](4 * 64 * 64)
     mixer = Mixer()
   c.begin(c.under(list.items[0].box, 2))
-  s.stroke(c, list, list.items[0], IdentityMatrix, 64, 64, points)
+  s.stroke(c, list, list.items[0], IdentityMatrix, 64, 64, points, tlVisible)
   c.paint(false, [0'u8, 0, 0], 1, rgba, mixer)
   result = c.steps
 
@@ -1116,3 +1129,212 @@ block dashWalk:
   doAssert solid.alphaArea > 10 and
     chain(sharp, StrokeStyle(width: 6, miterLimit: 10, dashPhase: 20), [200'f32, 5]).render ==
     solid, "a dash turns a corner out of sight"
+
+func shown(rule: ThinLines, width: float): float =
+  ## How strong a line looks that is `width` pixels wide.
+  if width == 0:
+    1.0
+  elif width >= 1 or rule == tlArea:
+    width
+  elif rule == tlFull:
+    1.0
+  else:
+    sqrt(width)
+
+const
+  LineLength = 60.0
+  Loose = 0.011
+    ## Each pixel is rounded to one part in 255, and a line lies on up to three.
+
+proc inkOfLine(
+    style: StrokeStyle,
+    degrees: float,
+    rule: ThinLines,
+    scale = 1.0,
+    turn = 0.0,
+    squeeze = 1.0,
+    dashes: openArray[float32] = [],
+): float =
+  ## The ink for each pixel of length of a line that lies at an angle in the picture. The
+  ## page is turned by `turn` degrees under it, and its height is then squeezed.
+  let
+    (dir, page) = (degToRad(degrees), degToRad(turn))
+    m: Matrix = [
+      scale * cos(page),
+      scale * squeeze * sin(page),
+      -scale * sin(page),
+      scale * squeeze * cos(page),
+      50.0,
+      50.0,
+    ]
+    back = m.inverse.get
+    (x, y) = (0.5 * LineLength * cos(dir), 0.5 * LineLength * sin(dir))
+    list = chain(
+      [back.apply(50 - x, 50.3 - y), back.apply(50 + x, 50.3 + y)],
+      style,
+      dashes,
+      Box(x0: -1e6, y0: -1e6, x1: 1e6, y1: 1e6),
+    )
+    view = PictureView(toPixels: m, width: 100, height: 100, thinLines: rule)
+    drawn = picture(list, list.shown([]), view, 10_000)
+  doAssert drawn.skipped[dkStroke] == 0
+  result = drawn.rgba.alphaArea / LineLength
+
+template checkInk(ink, expected: float, what: untyped) =
+  let (got, wanted) = (ink, expected)
+  doAssert abs(got - wanted) < Loose, $what & ": " & $got & ", not " & $wanted
+
+block thinStrength:
+  const Widths = [
+    0.0, 0.01, 0.02, 0.05, 0.08, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.6, 0.7,
+    0.8, 0.9, 1, 1.5, 2,
+  ]
+  for rule in ThinLines:
+    for width in Widths:
+      for degrees in [0.0, 10, 45]:
+        checkInk(
+          inkOfLine(StrokeStyle(width: width.float32), degrees, rule),
+          rule.shown(width),
+          (rule, width, degrees),
+        )
+
+block thinScales:
+  # Only the width in pixels counts, not how the page comes to it.
+  for rule in ThinLines:
+    for scale in [0.01, 0.1, 0.5, 1, 7, 100]:
+      for turn in [0.0, 30, 90]:
+        checkInk(
+          inkOfLine(StrokeStyle(width: float32(0.3 / scale)), 10, rule, scale, turn),
+          rule.shown(0.3),
+          (rule, scale, turn),
+        )
+    # A view that squeezes the page: the line is thin although its pen is not.
+    checkInk(
+      inkOfLine(StrokeStyle(width: 2), 0, rule, squeeze = 0.1),
+      rule.shown(0.2),
+      (rule, "squeezed view"),
+    )
+
+block thinDefault:
+  let page = PdfPage(cropBox: PdfBox(right: 16, top: 16), userUnit: 1)
+  doAssert PictureView(width: 16).thinLines == tlVisible, "a view made by hand"
+  doAssert page.initPictureView.thinLines == tlVisible
+  for rule in ThinLines:
+    doAssert page.initPictureView(thinLines = rule).thinLines == rule
+
+block squeezedPens:
+  # Pens that are wide along one direction and narrow across it, seen along both.
+  for rule in ThinLines:
+    for turn in [0.0, 25, 90, 160]:
+      let (c, s) = (cos(degToRad(turn)), sin(degToRad(turn)))
+      for squeeze in [0.01, -0.01, 0.3, -1, 1]:
+        for width in [0.5, 2]:
+          let style = StrokeStyle(
+            width: width.float32,
+            pen: [c.float32, s.float32, float32(-squeeze * s), float32(squeeze * c)],
+          )
+          checkInk(
+            inkOfLine(style, turn, rule),
+            rule.shown(width * abs(squeeze)),
+            (rule, turn, squeeze, width, "narrow"),
+          )
+          checkInk(
+            inkOfLine(style, turn + 90, rule),
+            rule.shown(width),
+            (rule, turn, squeeze, width, "wide"),
+          )
+    # Widened, the narrow side of this pen is lost in the rounding of the wide one.
+    let flat = StrokeStyle(width: 1, pen: [20'f32, 0, 0, 1e-37])
+    checkInk(inkOfLine(flat, 90, rule), 20.0, (rule, "flat pen"))
+
+block thinDashes:
+  # Dashes keep their lengths on the page, however wide the pen is painted.
+  for rule in ThinLines:
+    for pattern in [[0.4'f32, 0.4], [0.7'f32, 0.5], [3'f32, 3], [5'f32, 1]]:
+      for degrees in [0.0, 10]:
+        checkInk(
+          inkOfLine(StrokeStyle(width: 0.1), degrees, rule, dashes = pattern),
+          rule.shown(0.1) * float(pattern[0] / (pattern[0] + pattern[1])),
+          (rule, pattern, degrees),
+        )
+
+block thinUnder:
+  # What lies around a line changes nothing about its strength.
+  type Around = enum
+    Alone
+    Clipped
+    HalfClear
+    Grouped
+
+  for rule in ThinLines:
+    for around in Around:
+      var
+        b = initDrawBuilder(Page)
+        clip = WholePage
+      case around
+      of Clipped:
+        b.moveTo(Point(x: 7, y: 0))
+        b.lineTo(Point(x: 16, y: 0))
+        b.lineTo(Point(x: 16, y: 16))
+        b.lineTo(Point(x: 7, y: 16))
+        b.closePath()
+        clip = b.addPathClip(WholePage, b.endPath())
+      of Grouped:
+        clip = b.beginGroup(alpha = 0.5)
+      else:
+        discard
+      b.moveTo(Line[0])
+      b.lineTo(Line[1])
+      b.addItem(
+        DrawItem(
+          kind: dkStroke,
+          data: b.endPath().int32,
+          clip: clip,
+          paint: b.addPaint(Paint(rgb: [255'u8, 255, 255])),
+          style: b.addStyle(StrokeStyle(width: 0.25)),
+          alpha: if around == HalfClear: 0.5 else: 1,
+        )
+      )
+      if around == Grouped:
+        b.endGroup()
+      var view = View
+      view.thinLines = rule
+      let ink = b.finish().render(view).alphaArea / 6
+      checkInk(
+        ink, rule.shown(0.25) * (if around == Alone: 1.0 else: 0.5), (rule, around)
+      )
+
+proc tilesAgree(list: DrawList, whole: PictureView): bool =
+  ## Whether every pixel, painted as a tile of its own, is that of the whole picture.
+  let rgba = list.render(whole)
+  result = true
+  for i in 0 ..< whole.width * whole.height:
+    var tile = whole
+    (tile.width, tile.height) = (1, 1)
+    tile.toPixels[4] -= float64(i mod whole.width)
+    tile.toPixels[5] -= float64(i div whole.width)
+    result = result and list.render(tile) == rgba[4 * i ..< 4 * i + 4]
+
+block thinMitres:
+  # Tips so sharp that those of the widened pen would reach pixels beyond the item's box, by
+  # which a tile finds it.
+  proc tips(ends: array[3, Point], limit, width: float32, squeeze = 1.0): bool =
+    ## Whether the tiles agree for every rule, in a view that squeezes the page's height.
+    let list = chain(ends, StrokeStyle(width: width, miterLimit: limit))
+    result = true
+    for rule in ThinLines:
+      let view = PictureView(
+        toPixels: [1.0, 0, 0, squeeze, 0, 8], width: 16, height: 16, thinLines: rule
+      )
+      result = result and list.tilesAgree(view)
+
+  for limit in [10'f32, 30, 100]:
+    for width in [0.05'f32, 0.1, 0.25, 0.5]:
+      let ends = [Point(x: 1, y: -0.3), Point(x: 8, y: 0), Point(x: 1, y: 0.3)]
+      doAssert ends.tips(limit, width), $(limit, width)
+  # Here the narrow side of the pen alone limits the mitre, and there the wide side.
+  let
+    upwards = [Point(x: 7.5, y: -70), Point(x: 8, y: 0), Point(x: 8.5, y: -70)]
+    across = [Point(x: 1, y: -1.8), Point(x: 8, y: 0), Point(x: 1, y: 1.8)]
+  doAssert upwards.tips(30, 0.5, squeeze = 0.1), "a tip along the narrow side"
+  doAssert across.tips(30, 0.05, squeeze = 0.02), "a tip along the wide side"

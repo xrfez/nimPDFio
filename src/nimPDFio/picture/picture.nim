@@ -43,6 +43,7 @@ type
     letters: Letters
     painter: ImagePainter
     stroker: Stroker
+    thinLines: ThinLines
     points: seq[Vec] ## Of a stroke's contours.
     toPixels: Matrix
     query: Box ## The part of the page that shows.
@@ -54,8 +55,8 @@ const MaxLayerBytes = 256 * 1024 * 1024
   ## For groups. A picture that needs more is halved.
 
 func initCanvas(list: DrawList, shown: openArray[bool], view: PictureView): Canvas =
-  # An item's box holds its pen, except for a hairline. That one has no mitres and
-  # reaches less than a pixel past its line.
+  # An item's box holds its pen, except for a hairline and for a thin line painted wider
+  # than it is. Both reach less than a pixel past the box, also with their mitres.
   let
     query = view.pageUnder(list, shown)
     coverage = initCoverage(view.width, view.height, view.toPixels)
@@ -66,6 +67,7 @@ func initCanvas(list: DrawList, shown: openArray[bool], view: PictureView): Canv
     letters: initLetters(view.toPixels, query),
     toPixels: view.toPixels,
     query: query,
+    thinLines: view.thinLines,
   )
 
 func supported(list: DrawList, item: DrawItem): bool =
@@ -213,7 +215,7 @@ proc paintPath(canvas: var Canvas, list: DrawList, item: DrawItem) =
     try:
       canvas.stroker.stroke(
         canvas.coverage, list, item, canvas.toPixels, pixels.width, pixels.height,
-        canvas.points,
+        canvas.points, canvas.thinLines,
       )
     except ValueError:
       inc canvas.skipped[item.kind]
@@ -437,8 +439,9 @@ proc picture*(
   ## when it is 0.5. In `bmHue` and `bmSaturation`, and in `bmColorDodge` and `bmColorBurn`,
   ## where a colour can jump at the least change of what it is mixed from, they can drift
   ## further.
-  ## Invalid pens or dash patterns are counted as skipped. Strokes under a pixel
-  ## wide fade to preserve their ink, and their caps and joins keep only their area.
+  ## Invalid pens or dash patterns are counted as skipped. Strokes under a pixel wide
+  ## fade as the view's `thinLines` says, by default with the square root of their width.
+  ## Their caps and joins keep only their area, and a long mitre can become a bevel.
   ## Every dash is drawn by itself, with its own two caps. Joins appear only inside a
   ## dash that turns a corner. Where the ends of two meet inside one pixel, that spot
   ## can be a little too dark. A dash without length shows its cap, and none begins
@@ -460,7 +463,8 @@ proc picture*(
   ## overlap are darker there. Each is filled by the nonzero rule and then outlined, as the
   ## mode of its text says, so the fill of the next letter covers the outline of the one
   ## before where they overlap. An outline is drawn as the stroke of a path is, with a pen
-  ## that keeps its width whatever the size and slant of the text. When only the fill or
+  ## that keeps its width whatever the size and slant of the text. Under a pixel wide it is
+  ## as strong as the area it covers, whatever `thinLines` says. When only the fill or
   ## only the outline can be painted, that one is, and the run is counted. A font's sign for
   ## a missing letter is painted. Invisible text, blanks and text squeezed flat paint
   ## nothing and are not counted.

@@ -81,6 +81,9 @@ proc thumbnail*(
   ## than the file means, such as a colour without its profile, does not count: the `notes`
   ## of `drawList` and the `faults` of `PageImages` tell of it.
   ##
+  ## Lines less than a pixel wide are painted as `tlVisible` of `ThinLines` says. For
+  ## another choice, paint the page with `picture`.
+  ##
   ## Each image of the page is read once, and nothing is kept for the next call.
   ##
   ## Every error is a `PdfError`. Raises `PdfLimitError` with the limit `maxPixels`, before

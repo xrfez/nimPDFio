@@ -3,6 +3,14 @@ import ../[geometry, limits], ../draw/list
 import ./[coverage, stretches]
 
 type
+  ThinLines* = enum
+    ## How strong a line less than a pixel wide looks. One of width 0 is always painted a
+    ## whole pixel wide.
+    tlVisible
+      ## Fainter the thinner, by the square root of its width: 1/4 of a pixel shows as 1/2.
+    tlArea ## As strong as the area it covers, so the thinnest lines vanish.
+    tlFull ## In full colour, a pixel wide. Places with many lines become patches.
+
   Pen = object
     shape, metric, inverseShape: Matrix
     radius, reach: float64
@@ -243,7 +251,58 @@ func smallerStretch(shape: Matrix, widest: float64): float64 =
       d = shape[3] / scale
     result = abs(a * d - b * c) * scale * scale / widest
 
-func initPen(style: StrokeStyle, m: Matrix, width, height: int): Pen =
+func shownWidth(rule: ThinLines, width: float64): float64 =
+  ## How many pixels wide to paint a line that is `width` pixels wide.
+  if width >= 1:
+    width
+  else:
+    case rule
+    of tlVisible:
+      sqrt(width)
+    of tlArea:
+      width
+    of tlFull:
+      1.0
+
+func widen(p: var Pen, rule: ThinLines) =
+  ## Make a pen that is under a pixel wide in some direction as wide as `rule` shows it,
+  ## where it is widest and where it is narrowest.
+  let
+    width = p.style.width.float64
+    limit = p.style.miterLimit.float64
+    most = rule.shownWidth(p.widest * width)
+    least = rule.shownWidth(p.narrowest * width)
+    s = p.shape
+    # A pen's matrix is the sum of one that turns and one that mirrors. Its widest and its
+    # narrowest stretch are the sum and the difference of theirs, so scaling each of the
+    # two sets both stretches and keeps their directions.
+    larger = (most + least) / ((p.widest + p.narrowest) * width)
+    apart = p.widest - p.narrowest
+    smaller =
+      if apart > 1e-9 * p.widest:
+        (most - least) / (apart * width)
+      else: # A round pen, where the difference is only rounding.
+        0.0
+    isMirrored = s[0] * s[3] < s[1] * s[2]
+    turning = 0.5 * (if isMirrored: smaller else: larger)
+    mirroring = 0.5 * (if isMirrored: larger else: smaller)
+    a = turning * (s[0] + s[3])
+    b = turning * (s[1] - s[2])
+    c = mirroring * (s[0] - s[3])
+    d = mirroring * (s[1] + s[2])
+  p.shape = [a + c, b + d, d - b, a - c, 0, 0]
+  # Rounding can flatten a pen that is some 1e15 times as wide as narrow. Its lines still
+  # run in the directions of the old one.
+  p.inverseShape = p.shape.inverse().get(p.inverseShape)
+  p.reach = 0.5 * most
+  # A tile picks an item by its box on the page, which holds the pen before it was widened.
+  # So a mitre may reach half a pixel further than before, or a tile would lack its tip.
+  for (before, after) in [(p.widest * width, most), (p.narrowest * width, least)]:
+    p.style.miterLimit = min(p.style.miterLimit, float32((limit * before + 1) / after))
+
+func initPen(
+    style: StrokeStyle, m: Matrix, width, height: int, thinLines: ThinLines
+): Pen =
   let
     a = style.pen
     shape = m * [a[0].float64, a[1], a[2], a[3], 0, 0]
@@ -275,6 +334,9 @@ func initPen(style: StrokeStyle, m: Matrix, width, height: int): Pen =
       result.style.join = 2
   else:
     result.reach = result.widest * result.radius
+    # By `tlArea` the pen stays as it is, to the last bit.
+    if thinLines != tlArea and result.narrowest * style.width < 1:
+      result.widen(thinLines)
   result.xReach = result.radius * hypot(result.shape[0], result.shape[2])
   result.yReach = result.radius * hypot(result.shape[1], result.shape[3])
   if result.thin:
@@ -561,14 +623,17 @@ proc begin*(
     m: Matrix,
     width, height: int,
     stop: PdfStop = nil,
+    thinLines = tlArea,
 ) =
   ## Take up the pen and the dashes of a style for a picture that shows the page through
-  ## `m`. Dashes too fine to see are drawn solid. Raise ValueError for a pen without an
-  ## inverse and for an invalid dash pattern.
+  ## `m`, with lines under a pixel wide as `thinLines` says. Dashes too fine to see are
+  ## drawn solid. Raise ValueError for a pen without an inverse and for an invalid dash
+  ## pattern. The outlines of letters keep to the default, as wider ones turn small text
+  ## into blots.
   ## Checks `stop` while preparing the dash pattern.
   s.drawn = 0
   s.ends.setLen(0)
-  s.pen = initPen(style, m, width, height)
+  s.pen = initPen(style, m, width, height, thinLines)
   if style.dashCount > 0:
     let first = style.dashFirst.int
     s.loadPattern(
@@ -620,7 +685,9 @@ proc stroke*(
     m: Matrix,
     width, height: int,
     points: var seq[Vec],
+    thinLines: ThinLines,
 ) =
-  ## Outlines of an item of kind dkStroke in its own style. Raises as `begin` does.
-  s.begin(list, list.styles[item.style], m, width, height, c.stop)
+  ## Outlines of an item of kind dkStroke in its own style, with lines under a pixel wide as
+  ## `thinLines` says. Raises as `begin` does.
+  s.begin(list, list.styles[item.style], m, width, height, c.stop, thinLines)
   s.stroke(c, list, PathId(item.data), m, Vec(), points)
