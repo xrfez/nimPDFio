@@ -18,11 +18,15 @@
 ## letterCase: `matchCase`, small letters by way of the capital
 ## wholeWords, insideALigature: each kind of character that makes a word, both ends
 ## noOverlap: how a search goes on behind a place that failed
-## damaged: broken UTF-8 in the page and in `what`
+## damaged, brokenSigns: broken UTF-8 in the page and in `what`
+## eachSign, signsInARow, signsAlone: each range of dashes and quotes, and `matchSigns` for
+## each of the two
+## dashAtALineEnd: a line end takes only `-` and U+2010; the hyphen that `what` has there is
+## the one of the page, with `matchSigns` too, and before its first letter
 ## workInStep: the three looks that come before the gaps are compared
 
 import std/[assertions, math, random, sequtils, strutils, times]
-from std/unicode import Rune, `$`
+from std/unicode import Rune, runes, `$`, `==`
 import nimPDFio/[geometry, reader]
 import nimPDFio/doc/[layers, pages]
 import nimPDFio/draw/[build, find, interpret, list, words]
@@ -220,6 +224,87 @@ block softHyphens:
   doAssert "a\u00AD b \u00AD\nc".found("a b c") == ["a\u00AD b \u00AD\nc"]
   doAssert "a-\u00AD\nb a- \u00AD\nb".found("ab") == ["a-\u00AD\nb", "a- \u00AD\nb"]
 
+# Dashes and quotes
+
+const
+  Signs = FindRules(matchSigns: true)
+  Alike = [
+    "-\u2010\u2011\u2012\u2013\u2014\u2212", "'\u2018\u2019\u201A\u201B\u2032",
+    "\"\u201C\u201D\u201E\u201F\u2033",
+  ]
+
+block eachSign:
+  for kind in Alike:
+    # A name of its own: Nim 2.4.4 crashes in `runes` of an element of a constant.
+    let signs = kind
+    for a in signs.runes:
+      for b in signs.runes:
+        let page = "BH" & $a & "12"
+        doAssert page.found("bh" & $b & "12") == [page], page.escape & " " & $b
+        doAssert page.found("bh" & $b & "12", Signs).len == ord(a == b),
+          page.escape & " " & $b
+  # Signs of different kinds, and the neighbours of those that are listed, stay apart.
+  for page in ["a'b", "a\"b", "a\u2015b", "a\u2017b", "a\u2034b"]:
+    doAssert page.found("a-b").len == 0, page.escape
+  doAssert "\u2015 \u2017 \u201C \u2034".found("'").len == 0
+  doAssert "\u2018 \u2032 \u2034".found("\"").len == 0
+
+block signsInARow:
+  doAssert "a\u2013\u2014b".found("a--b") == ["a\u2013\u2014b"]
+  doAssert "a--b".found("a\u2212\u2011b") == ["a--b"]
+  doAssert "\u201C\u2019a\u2019\u201D".found("\"'a'\"") == ["\u201C\u2019a\u2019\u201D"]
+
+block signsAlone:
+  doAssert "a\u2013b \u2212 -".found("-") == ["\u2013", "\u2212", "-"]
+  doAssert "a-b".found("\u2014") == ["-"]
+  doAssert "a\u2013b -".found("-", Signs) == ["-"]
+  doAssert "it\u2019s 'x'".found("\u2032") == ["\u2019", "'", "'"]
+
+block dashAtALineEnd:
+  # Only `-` and U+2010 are set there for a word that goes on.
+  for dash in ["\u2011", "\u2012", "\u2013", "\u2014", "\u2212"]:
+    for lineEnd in ["\n", " \n "]:
+      let page = "exam" & dash & lineEnd & "ple"
+      for what in ["example", "exam-ple", "exam" & dash & "ple"]:
+        doAssert page.found(what).len == 0, page.escape & " " & what.escape
+      doAssert page.found("exam- ple") == [page], page.escape
+      doAssert page.found("-ple").len == 0, page.escape
+  let page = "exam\u2010\nple"
+  for what in ["example", "exam\u2010ple", "\u2010ple"]:
+    doAssert page.found(what, Signs).len == 1, what.escape
+  doAssert page.found("exam-ple", Signs).len == 0
+  doAssert page.found("-ple", Signs).len == 0
+  doAssert "exam-\nple".found("exam\u2010ple", Signs).len == 0
+  doAssert "exam-\nple".found("\u2013ple") == ["-\nple"]
+  doAssert "exam-\nple".found("\u2013ple", Signs).len == 0
+
+block dashBesideOthers:
+  doAssert "a \u2013 b".found("a - b") == ["a \u2013 b"]
+  const Whole = FindRules(wholeWords: true)
+  doAssert "well\u2014known".found("known", Whole) == ["known"]
+  doAssert "\u2018known\u2019".found("'known'", Whole) == ["\u2018known\u2019"]
+  for page in ["a\u00AD\u2013b", "a\u2013\u00ADb"]:
+    doAssert page.found("a-b") == [page], page.escape
+  doAssert "a\u2010\u00AD\nb".found("ab").len == 1
+  doAssert "a\u2013\u00AD\nb".found("ab").len == 0
+
+block brokenSigns:
+  for what in ["-\xFF", "\xE2\x80", "'\xC3"]:
+    doAssert "-\uFFFD \u2013\uFFFD \u2019\uFFFD \uFFFD\uFFFD".found(what).len == 0,
+      what.escape
+
+block signBytes:
+  let matches = PageText(text: "1\u20132 1-2").findText("1-2")
+  doAssert matches.len == 2
+  doAssert (matches[0].first, matches[0].len) == (0'i32, 5'i32)
+  doAssert (matches[1].first, matches[1].len) == (6'i32, 3'i32)
+  # In WinAnsi, \226 is an en dash and \222 a closing quote.
+  let page = read(at(20, 50, "BH\\22612\\222"))
+  doAssert page.text == "BH\u201312\u2019", page.text.escape
+  let drawn = page.findText("bh-12'")
+  doAssert drawn.len == 1 and drawn[0].len == 10 and drawn[0].quads.len == 1
+  drawn[0].quads[0].near [(20.0, 47.5), (56.0, 47.5), (56.0, 57.5), (20.0, 57.5)]
+
 # Letters
 
 block letterCase:
@@ -334,7 +419,11 @@ block againstPlainSearch:
       let first = rnd.rand(page.high)
       what = page[first .. rnd.rand(first .. page.high)]
       # Without some of its hyphens and line ends.
-      what.keepItIf(it notin ["-", "\n", "\n\n", "\u2010"] or rnd.rand(2) > 0)
-    let rules = FindRules(matchCase: rnd.rand(3) == 0, wholeWords: rnd.rand(3) == 0)
+      what.keepItIf(it notin Dashes and it notin ["\n", "\n\n"] or rnd.rand(2) > 0)
+    let rules = FindRules(
+      matchCase: rnd.rand(3) == 0,
+      wholeWords: rnd.rand(3) == 0,
+      matchSigns: rnd.rand(3) == 0,
+    )
     matches += checkFound(page.join, what.join, rules)
   doAssert matches > 1000, $matches

@@ -100,8 +100,11 @@ It prints `page 1, 42.22 to the right, 57.5 up`.
   start above. They turn with the text.
 - Capitals and small letters count as the same, and `line` finds `lines` too.
   `FindRules(matchCase: true, wholeWords: true)` is stricter.
-- A blank stands for any gap, a line end too. A word that a hyphen parts at a line end is
-  found with the hyphen and without. An empty text and one of blanks alone find nothing.
+- Dashes and quotes of a kind count as the same, so `BH-12` typed on a keyboard finds it set
+  with an en dash: `-` and U+2010 to U+2014 and U+2212; `'` and U+2018 to U+201B and U+2032;
+  `"` and U+201C to U+201F and U+2033. `FindRules(matchSigns: true)` tells them apart.
+- A blank stands for any gap, a line end too. A word that `-` or U+2010 parts at a line end
+  is found with the hyphen and without. An empty text and one of blanks alone find nothing.
 
 A page that cannot be read has no places, and `findText` does not say so. `failed` of
 `pageTexts` does. To look for several words, go through `pageTexts` once and call

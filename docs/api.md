@@ -1418,6 +1418,7 @@ FindRules = object
   matchCase*: bool           ## `Depth` does not find `DEPTH`.
   wholeWords*: bool ## `line` does not find `lines`. Letters, digits from 0 to 9, accents and U+FFFD make
                     ## a word, so `known` finds a part of `well-known`.
+  matchSigns*: bool          ## `-` does not find an en dash, nor `'` a curly quote.
 ```
 
 What counts as the same text. The default finds the most.
@@ -1443,7 +1444,9 @@ Every place of `what` in the page, in the order of its text. None overlaps anoth
 
 A blank in `what` stands for any gap between words, a tab and a line end too, also at its start and end: `line ` does not find the last word of the page. An empty `what` finds nothing, nor does one of blanks alone or one that is no UTF-8.
 
-Letter case does not count, by the pairs of `std/unicode`: `ς` finds `Σ`, but `ss` does not find `ß`. A ligature from U+FB00 to U+FB06 is the same as its letters, and U+2010 the same as `-`. U+00AD never counts, and at a line end the word goes on behind it. A word parted by a hyphen at a line end is found with the hyphen and without: `exam-ple` and `example`.
+Letter case does not count, by the pairs of `std/unicode`: `ς` finds `Σ`, but `ss` does not find `ß`. A ligature from U+FB00 to U+FB06 is the same as its letters, and U+00AD never counts, and at a line end the word goes on behind it. A word parted by `-` or U+2010 at a line end is found with the hyphen and without: `exam-ple` and `example`.
+
+Dashes and quotes of a kind count as the same: `-` and U+2010 to U+2014 and U+2212; `'` and U+2018 to U+201B and U+2032; `"` and U+201C to U+201F and U+2033.
 
 Vertical writing is given one letter a line, so its words are found only with blanks between the letters.
 
