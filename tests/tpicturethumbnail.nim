@@ -13,9 +13,9 @@
 ##   questions than the three ask.
 ## - With the colours not laid on paper, `onWhite` got the bytes of `picture`.
 ## - Each count left out of `countMissing` failed its row in `missing` or `kindsLeftOut`,
-##   and so did each other note put into it but `dfStandIn`, which has no row: a thumbnail
-##   is given no such fonts. A sum for the text counted `(abc)`
-##   as 4.
+##   and so did each other note put into it, `dfStandIn` in `fontsNotInTheFile`. A sum for
+##   the text counted `(abc)` as 4.
+## - With `fonts` kept from `drawList`, `fontsNotInTheFile` lacked 2 letters, not 0.
 
 import std/[assertions, math, strutils]
 import nimPDFio/[limits, objects, reader]
@@ -23,6 +23,7 @@ import nimPDFio/doc/pages
 import nimPDFio/draw/[interpret, list]
 import nimPDFio/picture/picture
 import nimPDFio/picture/thumbnail {.all.}
+import nimPDFio/standins
 import ./fuzz/[fdrawpage, ffontsfnt]
 from ./fuzz/freadimage import streamObject
 
@@ -33,10 +34,14 @@ const
   Jpx = streamObject("/Subtype/Image/Width 2/Height 2/Filter/JPXDecode", "none")
 
 proc small(
-    file: string, width: Positive, maxPixels: Natural = 4_000_000, stop: PdfStop = nil
+    file: string,
+    width: Positive,
+    maxPixels: Natural = 4_000_000,
+    stop: PdfStop = nil,
+    fonts = StandIns(),
 ): Pixels =
   var r = openPdf(file)
-  r.thumbnail(r.page(r.readPages, 0), width, maxPixels, stop)
+  r.thumbnail(r.page(r.readPages, 0), width, fonts, maxPixels, stop)
 
 func at(p: Pixels, x, y: int): string =
   let first = 3 * (y * p.width + x)
@@ -252,6 +257,21 @@ block missing:
   lacks "/OC/Nothing BDC " & Corner & " EMC", 0
   lacks "/Self Do", 0
   lacks Corner, 0, "/Group<</S/Transparency/K true>>"
+
+block fontsNotInTheFile:
+  let file = pageFile(
+    ["BT/F 40 Tf 10 30 Td(HI)Tj ET"],
+    "<</Font<</F<</Subtype/Type1/BaseFont/Helvetica>>>>>>",
+  )
+  let without = file.small(100)
+  without.check(100, 100, missing = 2)
+  doAssert without.pixels == '\xFF'.repeat(3 * 100 * 100)
+  let with = file.small(100, fonts = liberationFonts())
+  with.check(100, 100)
+  doAssert with.at(15, 50) == "\0\0\0", "the left stem of the H"
+  # The stand-in has an A alone.
+  let onlyA = standIns(initStandIn(fontFile(triangleTables([('A'.ord, 1)]))))
+  file.small(100, fonts = onlyA).check(100, 100, missing = 2)
 
 block kindsLeftOut:
   # An area, a line or a group is seldom left out by `picture`: under masks nested too deep.

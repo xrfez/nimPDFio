@@ -54,6 +54,7 @@ proc thumbnail*(
     r: var PdfReader,
     page: PdfPage,
     width: Positive,
+    fonts = StandIns(),
     maxPixels: Natural = 4_000_000,
     stop: PdfStop = nil,
 ): Pixels =
@@ -62,11 +63,16 @@ proc thumbnail*(
   ## the layers that the file switches on, and the stamps and filled fields that show on
   ## the screen. `page` must come from the same reader.
   ##
+  ## Many files name fonts such as Helvetica or Times and do not hold them. Their text is
+  ## left out unless `fonts` gives the letters, as it does for `drawList`: pass
+  ## `liberationFonts()` of `nimPDFio/standins`, read once for all pages, or fonts of your
+  ## own.
+  ##
   ## `missing` of the result is 0 when nothing was left out. It counts:
   ## - images that cannot be read, stencils, inline images, and images at a slant,
   ## - areas, lines and texts with a pattern, and shadings,
-  ## - letters without a shape, as of a font that the file does not hold, and texts that
-  ##   should clip what follows,
+  ## - letters without a shape, as of a font that neither the file nor `fonts` holds, and
+  ##   texts that should clip what follows,
   ## - content that cannot be unpacked,
   ## - annotations without a usable look, among them links that ask for a border, and form
   ##   fields whose look may be out of date.
@@ -86,7 +92,7 @@ proc thumbnail*(
     let
       view = page.viewOf(width, maxPixels)
       layers = r.layers
-      drawing = r.drawList(page, layers, stop = stop)
+      drawing = r.drawList(page, layers, fonts, stop)
       shown = drawing.list.shown(layers.states)
     var images = PageImages()
     images.load(r, drawing.list, shown, view, stop = stop)
