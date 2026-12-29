@@ -165,9 +165,9 @@ var images: PageImages
 images.load(r, page, shown, view)
 let drawn = page.picture(images, shown, view, maxPixels = 1_000_000)
 echo drawn.rgba.len, " bytes, ", drawn.skipped[dkImage], " images missing"
-let window = initPictureView(source, 4, some(PictureTile(left: 0, top: 0, width: 80, height: 60)))
-let west = initPictureView(source, 4, some(PictureTile(left: 0, top: 0, width: 40, height: 60)))
-let east = initPictureView(source, 4, some(PictureTile(left: 40, top: 0, width: 40, height: 60)))
+let window = initPictureView(source, 4, some(PictureTile(left: 160, top: 160, width: 80, height: 60)))
+let west = initPictureView(source, 4, some(PictureTile(left: 160, top: 160, width: 40, height: 60)))
+let east = initPictureView(source, 4, some(PictureTile(left: 200, top: 160, width: 40, height: 60)))
 images.load(r, page, shown, window)
 discard page.picture(images, shown, west, maxPixels = 1_000_000)
 discard page.picture(images, shown, east, maxPixels = 1_000_000)
@@ -623,14 +623,105 @@ for states in [known.states, @[true, false], @[false, true]]:
   `EMC` in the form does not end a mark around it.
 - [List the layers of a file](list-the-layers.md) tells what an `/OC` entry can say.
 
+## Annotations
+
+What stands on a page beside its content, such as stamps, filled form fields and notes, can
+bring a look of its own: a form in its `/AP`. `drawList` paints these looks after the content,
+in the order of `/Annots`. The parameter `annotations` says which:
+
+| Value | Painted |
+|---|---|
+| `auView`, the default | What shows on the screen: all but those with the flag `afHidden` or `afNoView`. |
+| `auPrint` | What prints: those with `afPrint` and without `afHidden`. |
+| `auNone` | None, so the list has the content of the page alone. |
+
+This makes a page with a line and a stamp, and tells the two apart:
+
+```nim
+import nimPDFio
+import nimPDFio/draw/[interpret, list]
+
+func dict(entries: varargs[(string, PdfObject)]): PdfDict =
+  initPdfDict(@entries)
+
+func numbers(values: varargs[int]): PdfObject =
+  var items: seq[PdfObject]
+  for value in values:
+    items.add toPdf(value)
+  toPdf(items)
+
+var w = initPdfWriter()
+let tree = w.reserve()
+let look = w.add(
+  toPdf(
+    dict({"Subtype": toPdf(PdfName("Form")), "BBox": numbers(0, 0, 10, 10)}),
+    "1 0 0 rg 0 0 10 10 re f",
+  )
+)
+let stamp = dict(
+  {
+    "Subtype": toPdf(PdfName("Stamp")),
+    "Rect": numbers(60, 60, 90, 80),
+    "AP": toPdf(dict({"N": toPdf(look)})),
+  }
+)
+let page = w.add(
+  toPdf(
+    dict(
+      {
+        "Type": toPdf(PdfName("Page")),
+        "Parent": toPdf(tree),
+        "MediaBox": numbers(0, 0, 100, 100),
+        "Contents": toPdf(w.add(toPdf(dict(), "10 10 m 90 90 l S"))),
+        "Annots": toPdf(@[toPdf(stamp)]),
+      }
+    )
+  )
+)
+let kids = toPdf(@[toPdf(page)])
+w.put(
+  tree,
+  toPdf(dict({"Type": toPdf(PdfName("Pages")), "Kids": kids, "Count": toPdf(1)})),
+)
+w.finish(w.add(toPdf(dict({"Type": toPdf(PdfName("Catalog")), "Pages": toPdf(tree)}))))
+
+var r = openPdf(w.take())
+let source = r.page(r.readPages, 0)
+for use in [auView, auPrint]:
+  let page = r.drawList(source, annotations = use).list
+  for i, item in page.items:
+    let part = if i < page.looksBegin: "content" else: "annotation"
+    echo use, ": ", part, " in ", item.box
+```
+
+The stamp shows on the screen only, as it lacks the flag for printing.
+
+- The items from `looksBegin` on belong to annotations. When none is painted, `looksBegin`
+  lies beyond the last item. A search of the page's text finds the words of the looks as well.
+- The look is moved and scaled so that its `/BBox`, turned by its `/Matrix`, fills the `/Rect`
+  of the annotation, and is cut to it. It begins with the state of a new page, whatever the
+  content or the look before has left open.
+- Of several looks, as a tick box has, the one that `/AS` names is painted. When it is not
+  there no other takes its place, as that could show a ticked box as empty.
+- An annotation without a usable look is left out, and `dfAnnotation` counts it. None is made
+  up, not even the border of a link. Nothing is counted where nothing should show: a hidden
+  annotation, a popup, a box without an area, a link without a border, and a tick box that is
+  off and has no look for that.
+- `afInvisible` hides only what is `akOther`, a kind that has no value in `AnnotationKind`.
+- An `/OC` of the annotation and one of its look are rules like all others, and must both hold.
+- A look is painted as the file has it. A highlight that does not ask for a blend mode covers
+  its text.
+
+[`annotations`](annotations.md) lists them with their boxes, flags and targets.
+
 ## What it takes
 
 `drawList` unpacks all of the page's own content first, and each form when it is first
 drawn. Pass `stop` to end it with `PdfStoppedError` and draw again with the same reader.
 A page that passes one of these fields of `PdfLimits` raises `PdfLimitError`:
 `maxContentBytes`, `maxForms`, `maxFormDepth`, `maxStateDepth`, `maxPoolLen`,
-`maxDecodedStreamBytes`, `maxStringBytes`, `maxResourceValues`, `maxColourBytes` or
-`maxLayerDepth`. [Its fields](../api.md#pdflimits) say what each bounds, and
+`maxDecodedStreamBytes`, `maxStringBytes`, `maxResourceValues`, `maxColourBytes`,
+`maxLayerDepth` or, for what its annotations hold, `maxTargetBytes`. [Its fields](../api.md#pdflimits) say what each bounds, and
 [the limits](../limits.md#the-limits) when to raise it. The fonts of a page count together: a
 stream once for each font that names it.
 
@@ -652,11 +743,12 @@ count.
 | `dfPattern` | Each path or text painted with one | The area or line with the pattern is left out. A text stays, with a `paint` or a `stroke` of -1. |
 | `dfGroup` | Each drawing of a form whose `/Group` is damaged, and once such a `/Group` of the page, or one that asks for knockout (`/K true`) | The parts of a page do not knock each other out, as in other programs. A `/Group` without `/S /Transparency` counts as none, and an `/I` or `/K` that is neither true nor false as false. |
 | `dfLayer` | Each part, form or image marked with `/OC` that names no layer among those passed | It always shows, or as the marks around it say. |
-| `dfBlendMode` | Each time a `/BM` is set that names no known mode, or whose array has something else than a name before the first known one | What follows has the normal mode. |
+| `dfBlendMode` | Each time a `/BM` is set that names no known mode, or whose array has something else than a name before the first known one, and each annotation with a `/BM` of its own that is neither `/Normal` nor `/Compatible` | What follows has the normal mode, and so has the annotation as a whole. |
 | `dfSoftMask` | Each use of a damaged soft mask or an unknown mask name | A group that cannot be read or a dictionary without a known mask subtype clears the mask. A bad transfer uses the identity. An unknown name leaves the current mask in force. |
 | `dfColourSpace` | Each time one is set that is no device space | One component is read as grey, three as RGB and four as CMYK. Any other number gives black. A tint of 1 is therefore white. |
 | `dfDamage` | Each operator | An operator takes the operands directly before it. With more before those it is carried out, with fewer or one of another kind it is left out, a mark excepted, which still opens; each is counted. Programs that show PDFs differ in both cases. An unknown operator or a `Q` or `EMC` without its beginning is left out. A path with a coordinate too large for a `float32` is left out whole, and so is one that is never painted, or not before the form that follows it. The clip such a path was to set is left out with it. A `W` or `W*` without any path sets no clip. Text shown outside `BT` and `ET` is listed, and so is text after a `BT` within another, or without an `ET`. A `Tr` other than 0 to 7 changes nothing. What is neither a string nor a number in the array of a `TJ` is passed over alone. A wrong digit in a hex string counts as 0, and half a code at the end of a string as a code. A stroke of text that is too wide is left out alone. |
 | `dfContent` | Each stream, and each use of a form | A stream of the page that cannot be unpacked is left out. When there is no other, its error is raised. A form that cannot be unpacked is left out. |
+| `dfAnnotation` | Each [annotation](#annotations), once, that should show and cannot be painted as the file has it, each entry of `/Annots` that is none, and once an `/Annots` that is no list | Without a place, a look for its state or a look that can be unpacked, it is left out. When only an entry of its look is unusable, such as `/Matrix` or `/Resources`, the rest is painted. A note (`akText`) and one with `afNoRotate` should stay upright on a turned page, and turn with it here. A form field is painted with the look it has, also when the file says that looks may be out of date (`/NeedAppearances true`). |
 
 Passed over without a note are entries that only guide a device or a printer, such as `ri`,
 `i`, overprint and halftones. `/DefaultGray`, `/DefaultRGB` and `/DefaultCMYK` are not read:

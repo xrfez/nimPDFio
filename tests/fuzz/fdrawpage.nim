@@ -39,10 +39,12 @@ func pageFile*(
     resources = DrawResources,
     more: openArray[string] = [],
     catalog = "",
+    page = "",
 ): string =
   ## A file with one page, 100 units on each side, that is drawn by `streams`. One
   ## that starts with `<</Filter` brings its own dictionary, up to the first line end.
-  ## The objects of `more` have the numbers from `FirstMore` on.
+  ## The objects of `more` have the numbers from `FirstMore` on. `catalog` and `page` hold
+  ## further entries of the two.
   let firstStream = FirstMore + more.len
   var
     names = ""
@@ -66,7 +68,7 @@ func pageFile*(
     @[
       "<</Type/Catalog/Pages 2 0 R" & catalog & ">>",
       "<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 100 100]>>",
-      "<</Type/Page/Parent 2 0 R/Resources 4 0 R/Contents[" & names & "]>>",
+      "<</Type/Page/Parent 2 0 R/Resources 4 0 R/Contents[" & names & "]" & page & ">>",
       resources,
       "null",
       "<</Subtype/Image/Length 0>>stream\n\nendstream",

@@ -5,13 +5,16 @@ include ../buildmode
 
 import std/[hashes, options, tables]
 import ../[filters, geometry, limits, objects, reader]
-import ../doc/[layers, pages]
+import ../doc/[annotwalk, layers, nametree, pages]
 from ../fonts/std14 import Std14Font
 import ../text/standin
 import
-  ./[build, forms, list, painter, resources, scan, textpainter, textstate, visibility]
+  ./[
+    appearance, build, forms, list, painter, resources, scan, textpainter, textstate,
+    visibility,
+  ]
 
-export DrawFeature, Std14Font
+export AnnotationUse, DrawFeature, Std14Font
 export standin except GlyphOutline, outline
 
 const MaxEdge = 3.4e38 ## A page box may be larger than a float32 can say.
@@ -563,12 +566,89 @@ proc pageResources(
   if isNamed:
     forms.share(page.resourcesId, result)
 
+# The annotations
+
+proc paintLook(
+    p: var Interpreter,
+    r: var PdfReader,
+    layers: PdfLayers,
+    fonts: StandIns,
+    look: AnnotationLook,
+    holder: int32,
+    caller: var Resources,
+): bool =
+  ## Paints the look of an annotation, which object `holder` has, into its box. False when
+  ## it is left out, or an entry of it. One without resources of its own uses `caller`.
+  let form = p.forms.form(r, look.form)
+  var placed = none(Matrix)
+  if form.readable and form.box.isSome:
+    placed = placement(form.matrix, form.box.get, look.box)
+  result = placed.isSome
+  if result:
+    # What the page or the annotation before has left open must not move or cut it.
+    p.painter.startAnew()
+    var mark = LayerMark(value: look.layer, holder: holder)
+    let rule =
+      if mark.value.kind == pkNull:
+        Always
+      else:
+        p.ruleOf(r, layers, mark)
+    let marks = p.painter.marks.beginForm(p.painter.builder, rule, independent = true)
+    p.painter.transform(placed.get)
+    result = p.drawForm(r, layers, fonts, look.form, caller)
+    p.painter.marks.endForm(marks)
+    if look.blends:
+      p.painter.tell(dfBlendMode)
+
+proc drawAnnotations(
+    p: var Interpreter,
+    r: var PdfReader,
+    layers: PdfLayers,
+    fonts: StandIns,
+    page: PdfPage,
+    use: AnnotationUse,
+    caller: var Resources,
+) =
+  ## Paints what stands on the page beside its content, in the order of `/Annots`. Damage
+  ## in one annotation loses no more than that one.
+  var
+    seen = Lookups()
+    list = AnnotationList()
+  try:
+    list = r.readList(seen, page)
+  except PdfUnsupportedError:
+    list.isWrong = true
+  if list.isWrong:
+    p.painter.tell(dfAnnotation)
+  var staleFields = false
+  if list.values.len > 0:
+    p.painter.builder.beginLooks()
+    staleFields = r.hasStaleFields(seen)
+  for value in list.values.mitems:
+    p.stop.checkStop()
+    var
+      look = AnnotationLook(lacks: true)
+      holder = page.id.num
+    try:
+      let entry = r.readEntry(seen, list, move(value))
+      if entry.isSome:
+        if entry.get.id.num != 0:
+          holder = entry.get.id.num
+        look = r.readLook(seen, page, entry.get.dict, use, staleFields)
+    except PdfUnsupportedError:
+      discard # It stays one that is lacking.
+    if look.isShown and not p.paintLook(r, layers, fonts, look, holder, caller):
+      look.lacks = true
+    if look.lacks:
+      p.painter.tell(dfAnnotation)
+
 proc drawList*(
     r: var PdfReader,
     page: PdfPage,
     layers = PdfLayers(),
     fonts = StandIns(),
     stop: PdfStop = nil,
+    annotations = auView,
 ): PageDrawing =
   ## Lists the lines, areas, texts and image placements of a page in paint order,
   ## including those of its forms. Soft-mask marks are stored separately in parts.
@@ -586,10 +666,17 @@ proc drawList*(
   ## afterwards. The text, the places and the widths stay those of the file. `standIn` of a font and of a glyph info
   ## says where that was done, and `dfStandIn` counts it.
   ##
+  ## `annotations` says which stamps, form fields and other annotations are painted after
+  ## the content, each with the look that the file gives it: those that show on the screen,
+  ## those that print, or none. `looksBegin` of the list tells where they start.
+  ## `dfAnnotation` counts each that should show and has no usable look, or that is not
+  ## shown quite as the file has it. Damage in one never loses the page.
+  ##
   ## Every error is a `PdfError`, also one that `ask` of `fonts` raises, which is passed on
   ## as it is. No list is left then, and `r` can be used on.
   ## `stop`, when given, is called on this thread. If it returns true, raises
-  ## `PdfStoppedError`. The operator loop also asks it inside soft-mask forms.
+  ## `PdfStoppedError`. The operator loop also asks it inside soft-mask forms,
+  ## and it is asked at each annotation.
   ## Inside a long text or dash array it is asked every 256 codes or
   ## numbers. In a `TJ` array each member counts as well as each code.
   ## Unpacking one stream or font runs to completion.
@@ -612,6 +699,9 @@ proc drawList*(
     p.painter.tell(dfGroup)
   try:
     p.run(r, layers, fonts, resources[], content)
+    if annotations != auNone:
+      budget.isLenient = true
+      p.drawAnnotations(r, layers, fonts, page, annotations, resources[])
   except ValueError as error:
     # The builder has it for unsound rules, which are not made here.
     raise newException(PdfValueError, error.msg, error)

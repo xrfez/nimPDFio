@@ -1,4 +1,4 @@
-## With drawList's entry, stream, operator or completion polls removed one at a time,
+## With drawList's entry, stream, operator, annotation or completion polls removed one at a time,
 ## the matching block returned a list instead of raising PdfStoppedError.
 ## With polls removed from image loading, picking, painting, clip masks or halving,
 ## those operations went past the requested stop. Removing polls from the curve, stroke
@@ -68,6 +68,13 @@ block drawFormOperators:
     pageFile(["/Outer Do"], resources, [outer, inner]),
     5,
     "drawList did not keep checking inside a nested form",
+  )
+
+block drawAnnotations:
+  # Each entry asks, also when all are hidden and no operator runs.
+  let page = "/Annots[" & "<</F 2>>".repeat(2_000) & "]"
+  checkDraw(
+    pageFile([], page = page), 1_000, "drawList did not check at each annotation"
   )
 
 block drawCompletion:
