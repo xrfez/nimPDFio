@@ -132,7 +132,7 @@ For a file you trust, raise just the field it exceeds. For example,
 
 | Field | Raise it for |
 |---|---|
-| `maxDepth` | Data of a signature. Arrays and dictionaries nest 64 deep at most, however high it is set. |
+| `maxDepth` | Data of a signature, and the levels in the name of a form field. Arrays, dictionaries and those levels go 64 deep at most, however high it is set. |
 | `maxNameBytes` | Names longer than the standard allows |
 | `maxStringBytes` | A file that keeps large data in strings |
 | `maxNumberBytes` | Numbers written with hundreds of digits |

@@ -447,6 +447,10 @@ Annotation = object
   color*: Option[Rgb] ## `/C`, converted from grey, RGB or CMYK. None when the file gives no colour, as
                       ## with an empty `/C`, and when `/C` is anything else than 1, 3 or 4 numbers from 0
                       ## to 1 (`anColorWrong`).
+  field*: string ## The full name of the form field, for `akWidget`: the `/T` of each level from the
+                 ## root down, joined by dots, in valid UTF-8. A dot within a `/T` stays as written, and
+                 ## an empty `/T` between others leaves two dots.
+                 ## Empty for other kinds, and when no level has a `/T`.
   faults*: set[AnnotationFault] ## What was wrong with it. Empty for a sound one. What is wrong with `target` is in
                                 ## the faults of that.
 ```
@@ -460,7 +464,7 @@ proc annotations(r: var PdfReader; pages: PdfPages; names: var PdfNames;
                  page: PdfPage): seq[Annotation]
 ```
 
-Lists the annotations of a page in the order in which they are painted, hidden ones too. `pages`, `names` and `page` must belong to the same reader. Use one `names` for all pages of a file, so that its named places are read once. What is wrong with an annotation is told by its `faults`, and the usable rest is there all the same. An entry of `/Annots` that is no dictionary, or cannot be read, is left out with the note `nkAnnotationList`, and so is an `/Annots` that is no array. One that is listed twice is there twice. Raises `PdfLimitError` when the list with its texts and all that was looked up for it exceeds `maxTargetBytes`, or when that is so for its targets together with the named places of the file. An annotation in the page counts like one behind a reference. A referenced list is not counted again, and one listed twice is counted twice. Each call starts that count anew. Raises `PdfSyntaxError` when a target needs the catalog and the file has none, and `PdfUnsupportedError` like `lookUp`.
+Lists the annotations of a page in the order in which they are painted, hidden ones too. `pages`, `names` and `page` must belong to the same reader. Use one `names` for all pages of a file, so that its named places are read once. What is wrong with an annotation is told by its `faults`, and the usable rest is there all the same. An entry of `/Annots` that is no dictionary, or cannot be read, is left out with the note `nkAnnotationList`, and so is an `/Annots` that is no array. One that is listed twice is there twice. Raises `PdfLimitError` when the list with its texts and field names and all that was looked up for it exceeds `maxTargetBytes`, or when that is so for its targets and the named places of the file. An annotation in the page counts like one behind a reference. A referenced list is not counted again, and one listed twice is counted twice. Each call starts that count anew. Raises `PdfSyntaxError` when a target needs the catalog and the file has none, and `PdfUnsupportedError` like `lookUp`.
 
 Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError.
 
@@ -473,8 +477,9 @@ AnnotationFault = enum
   anBoxWrong = "its place on the page is missing or is not four numbers",
   anKindMissing = "the file does not say of what kind it is",
   anAreasWrong = "the areas in its box are not wholly usable",
-  anStateWrong = "the file gives no usable picture of how it looks", anTextWrong = "what is written in it, its author or its date is not readable text",
-  anColorWrong = "its colour is not one, three or four numbers from 0 to 1"
+  anStateWrong = "the file gives no usable picture of how it looks", anTextWrong = "what is written in it, its author, date or field name is not readable text",
+  anColorWrong = "its colour is not one, three or four numbers from 0 to 1",
+  anNameWrong = "the name of its field goes in a circle or has too many levels"
 ```
 
 What was wrong with an annotation. The text says it to a user.
@@ -1863,7 +1868,8 @@ Maximum supported container nesting.
 ```text
 PdfLimits = object
   maxDepth*: int = 64 ## Nesting of arrays and dictionaries, where a value above `MaxPdfDepth` counts as
-                      ## `MaxPdfDepth`, and of the values in the data of a signature.
+                      ## `MaxPdfDepth`, of the values in the data of a signature, and of the levels in the
+                      ## name of a form field.
   maxNameBytes*: int = 1024  ## Decoded bytes in one name.
   maxStringBytes*: int = 16777216 ## Decoded bytes in one string.
   maxNumberBytes*: int = 512 ## Bytes in one number token.

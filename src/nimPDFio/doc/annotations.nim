@@ -3,7 +3,7 @@
 import std/[fenv, options, sequtils]
 import ../[geometry, objects, reader, textstring]
 import ../paint/color
-import ./[annotwalk, info, nametree, pages, targets]
+import ./[annotwalk, fieldnames, info, nametree, pages, targets]
 
 type
   Quad* = array[4, Point]
@@ -41,6 +41,11 @@ type
       ## `/C`, converted from grey, RGB or CMYK. None when the file gives no colour, as
       ## with an empty `/C`, and when `/C` is anything else than 1, 3 or 4 numbers from 0
       ## to 1 (`anColorWrong`).
+    field*: string
+      ## The full name of the form field, for `akWidget`: the `/T` of each level from the
+      ## root down, joined by dots, in valid UTF-8. A dot within a `/T` stays as written, and
+      ## an empty `/T` between others leaves two dots.
+      ## Empty for other kinds, and when no level has a `/T`.
     faults*: set[AnnotationFault]
       ## What was wrong with it. Empty for a sound one. What is wrong with `target` is in
       ## the faults of that.
@@ -160,8 +165,8 @@ proc annotations*(
   ## all the same. An entry of `/Annots` that is no dictionary, or cannot be read, is left
   ## out with the note `nkAnnotationList`, and so is an `/Annots` that is no array. One that
   ## is listed twice is there twice.
-  ## Raises `PdfLimitError` when the list with its texts and all that was looked up for it
-  ## exceeds `maxTargetBytes`, or when that is so for its targets together with the named
+  ## Raises `PdfLimitError` when the list with its texts and field names and all that was
+  ## looked up for it exceeds `maxTargetBytes`, or when that is so for its targets and the named
   ## places of the file. An annotation in the page counts like one behind a reference. A
   ## referenced list is not counted again, and one listed twice is counted twice. Each call
   ## starts that count anew. Raises `PdfSyntaxError` when a target needs the catalog and the file
@@ -170,6 +175,7 @@ proc annotations*(
   var seen = Lookups()
   names.startPage()
   var entries = r.readEntries(seen, page)
+  var fields = FieldNames()
   for entry in entries.mitems:
     var item = Annotation(id: entry.id, dict: move(entry.dict))
     item.subtype = r.readSubtype(seen, item.dict, item.faults)
@@ -181,12 +187,15 @@ proc annotations*(
       r.readAppearance(seen, item.dict, item.kind, item.box, item.faults).state
     item.target = r.target(pages, names, item.dict)
     item.contents = r.readText(seen, item.dict, "Contents", item.faults)
-    if item.kind != akWidget:
+    if item.kind == akWidget:
+      item.field = fields.fieldName(r, seen, item.id, item.dict, item.faults)
+    else:
       item.author = r.readText(seen, item.dict, "T", item.faults)
     item.modified = r.readText(seen, item.dict, "M", item.faults).toDocumentDate
     item.color = r.readColor(seen, item.dict, item.faults)
     # The areas take less than the numbers that they were read from. The texts are new
     # strings, up to three times as long as the file's.
-    let texts = item.contents.len + item.author.len + item.modified.text.len
+    let texts =
+      item.contents.len + item.author.len + item.modified.text.len + item.field.len
     seen.count(r, sizeof(Annotation) + item.subtype.len + item.target.textBytes + texts)
     result.add move(item)

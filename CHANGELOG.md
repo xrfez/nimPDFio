@@ -58,7 +58,7 @@
 - `PageImages.load` given another reader discards the images and symbol dictionaries it
   held and reads them anew. See [the guide](docs/guide/draw-a-page.md).
 - `annotations` lists the links, form fields, stamps and notes of a page, each with its
-  box, flags, target, text, author, date and colour. See
+  box, flags, target, text, author, date, colour and the full name of a form field. See
   [annotations](docs/guide/annotations.md).
 - `pageText` of `nimPDFio/draw/words` gives the words and lines of a drawing list. A word
   printed twice in one place, as for a shadow, comes once. See

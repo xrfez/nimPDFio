@@ -13,7 +13,8 @@ type
     ## field, and `PdfLimitError.limit` then names that field.
     maxDepth*: int = MaxPdfDepth
       ## Nesting of arrays and dictionaries, where a value above `MaxPdfDepth` counts as
-      ## `MaxPdfDepth`, and of the values in the data of a signature.
+      ## `MaxPdfDepth`, of the values in the data of a signature, and of the levels in the
+      ## name of a form field.
     maxNameBytes*: int = 1024 ## Decoded bytes in one name.
     maxStringBytes*: int = 16 * 1024 * 1024 ## Decoded bytes in one string.
     maxNumberBytes*: int = 512 ## Bytes in one number token.
