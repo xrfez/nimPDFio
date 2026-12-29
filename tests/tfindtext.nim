@@ -26,7 +26,7 @@ from std/unicode import Rune, `$`
 import nimPDFio/[geometry, reader]
 import nimPDFio/doc/[layers, pages]
 import nimPDFio/draw/[build, find, interpret, list, words]
-import ./fuzz/fdrawpage
+import ./fuzz/[fdrawpage, ffindtext]
 import ./plainfind
 
 const
@@ -310,6 +310,13 @@ block workInStep:
   doAssert cpuTime() - started < 20 * short + 0.05
 
 # Random texts
+
+block fuzzedTexts:
+  var rnd = initRand(75)
+  for seed in FindSeeds:
+    checkFind(seed)
+  for _ in 1 .. 2000:
+    checkFind(newSeqWith(rnd.rand(40), char(rnd.rand(255))).join)
 
 block againstPlainSearch:
   var

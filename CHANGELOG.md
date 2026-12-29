@@ -38,6 +38,7 @@
 - `page.toPixels` and `initPictureView(page)` give the matrix and the picture's view of a
   page as a viewer shows it, cropped and turned. See
   [the page as a picture](docs/guide/draw-a-page.md#the-page-as-a-picture).
+- `findText` of `nimPDFio/draw/find` finds a text in them, also where a line end parts it.
 
 ### Examples
 
