@@ -161,8 +161,9 @@ block ownResources:
     ["fill 255,255,255: 0 0 m 1 1 l"], "1 damaged operators"
   )
   page("/F0 Do", [form(Set, Whole & "/Resources<<>>")], more = Red).check(
-    [Rgb],
-    "1 damaged operators", # The name is unknown, and three numbers are read as RGB.
+    # The name is unknown, so the grey of the page's start stays, which takes one number.
+    ["fill 255,255,255: 0 0 m 1 1 l"],
+    "1 colour spaces, 1 damaged operators",
   )
 
 block callerResources:

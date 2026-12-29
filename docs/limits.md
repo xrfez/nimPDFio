@@ -152,7 +152,7 @@ For a file you trust, raise just the field it exceeds. For example,
 | `maxFormDepth` | Drawings nested by a program |
 | `maxStateDepth` | A page that saves its drawing state and never restores it |
 | `maxResourceValues` | Pages with very many forms or layers |
-| `maxColourBytes` | Pages with very many spot colours |
+| `maxColourBytes` | Pages with very many spot colours or large palettes, for paths and text as for images |
 | `maxImageBytes` | Pages with very many or very large images. `readImage` adds them up in the `ImageCount` it is given: six images of 100 bytes pass a limit of 350 on one count, and none does with a count started for each page. A soft mask of 20 bytes under three such images adds 60, a colour key nothing. A JBIG2 image also counts a byte for every 8 pixels that were decoded for it or put on its text regions: a scan that is one region counts about twice its unpacked size. A picture lacks an image past the limit: `images.refusal(i)` of its `PageImages`, with `i` the index of its source, then says `PDF limit exceeded: maxImageBytes`. |
 | `maxPoolLen` | Dense maps |
 | `maxLayers` | Files with more layers |

@@ -17,6 +17,13 @@
   [Annotations](docs/guide/draw-a-page.md#annotations).
 - A `case` that names every `PdfNoteKind` needs the new `nkAnnotationList` or an `else`, and
   one that names every `ImageFault` the new `ifUncertain`.
+- `drawList` and `picture` paint paths and text in CMYK as printing inks look: `0 1 1 0 k`
+  is 237, 28, 36 where 0.3.0 gave 255, 0, 0, and black ink alone is 35, 31, 32, no longer
+  0, 0, 0. A program that compares `rgb` of a `Paint` with fixed values has to follow. See
+  [Colours](docs/guide/draw-a-page.md#colours).
+- A colour space that cannot be used leaves the colour before it in force, and
+  `dfColourSpace` counts it also when its name is unknown. 0.3.0 counted that as
+  `dfDamage` and went on in black. See [what is missing](docs/guide/draw-a-page.md#what-is-missing).
 
 ### Writing
 
@@ -56,6 +63,9 @@
 - `pageText` of `nimPDFio/draw/words` gives the words and lines of a drawing list. A word
   printed twice in one place, as for a shadow, comes once. See
   [words and lines](docs/guide/draw-a-page.md#words-and-lines).
+- `drawList` reads the colours of paths and text in `Separation`, `DeviceN`, `CalGray`,
+  `CalRGB`, `Lab` and `Indexed` by the rule of the file. A spot colour of tint 1 is its
+  full ink, where 0.3.0 gave white. See [Colours](docs/guide/draw-a-page.md#colours).
 
 ### Examples
 

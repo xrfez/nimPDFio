@@ -62,8 +62,26 @@ for note in drawing.notes:
 - Equal styles, colours and visibility rules are stored once.
 - A reader belongs to one thread at a time, while a finished list may be read by any number
   of threads at once.
-- Colours are RGB with 8 bits each. CMYK is converted as the standard says for devices without
-  a profile: red is 1 - min(1, cyan + black), and so on for the others.
+- Colours are RGB with 8 bits each, converted by the [rule of the file](#colours).
+
+## Colours
+
+`rgb` of a `Paint` is what a screen shows of the colour that the file sets for a path or a
+text. An image in the same space is converted by the same rule.
+
+- CMYK is shown as common printing inks look on paper, as in Poppler: `0 1 1 0 k` is
+  237, 28, 36, and black ink alone, `0 0 0 1 k`, is 35, 31, 32. Only all four inks
+  together give 0, 0, 0.
+- A spot colour (`Separation`) and a mix of inks (`DeviceN`) go through the function that the
+  file gives for them. `CalGray`, `CalRGB` and `Lab` go through their white point and gamma,
+  with white shown as the white of the screen, and `Indexed` takes the colour from its
+  palette.
+- A space with a colour profile (`ICCBased`) counts as grey, RGB or CMYK by its number of
+  parts. The profile is not applied, which `dfColourSpace` counts.
+- A space that is chosen starts with its first colour: black for most, the full ink for a
+  spot colour, the first entry of a palette.
+- A space that cannot be used changes nothing: the space and the colour before it stay, and
+  the numbers that follow are read in that space. `dfColourSpace` counts it.
 
 ## Images
 
@@ -779,12 +797,14 @@ drawn. Pass `stop` to end it with `PdfStoppedError` and draw again with the same
 A page that passes one of these fields of `PdfLimits` raises `PdfLimitError`:
 `maxContentBytes`, `maxForms`, `maxFormDepth`, `maxStateDepth`, `maxPoolLen`,
 `maxDecodedStreamBytes`, `maxStringBytes`, `maxResourceValues`, `maxColourBytes`,
-`maxLayerDepth` or, for what its annotations hold, `maxTargetBytes`. [Its fields](../api.md#pdflimits) say what each bounds, and
+`maxReferenceHops`, `maxLayerDepth` or, for what its annotations hold, `maxTargetBytes`.
+[Its fields](../api.md#pdflimits) say what each bounds, and
 [the limits](../limits.md#the-limits) when to raise it. The fonts of a page count together: a
 stream once for each font that names it.
 
-More than 1,024 clips within each other raise `PdfLimitError` as well. Rectangles directly
-within each other count as one.
+More than 1,024 clips within each other raise `PdfLimitError` as well, where rectangles
+directly within each other count as one. So do a mix of more than 32 inks, and more than eight spot
+colours that each stand for the next.
 
 ## What is missing
 
@@ -803,7 +823,7 @@ count.
 | `dfLayer` | Each part, form or image marked with `/OC` that names no layer among those passed | It always shows, or as the marks around it say. |
 | `dfBlendMode` | Each time a `/BM` is set that names no known mode, or whose array has something else than a name before the first known one, and each annotation with a `/BM` of its own that is neither `/Normal` nor `/Compatible` | What follows has the normal mode, and so has the annotation as a whole. |
 | `dfSoftMask` | Each use of a damaged soft mask or an unknown mask name | A group that cannot be read or a dictionary without a known mask subtype clears the mask. A bad transfer uses the identity. An unknown name leaves the current mask in force. |
-| `dfColourSpace` | Each time one is set that is no device space | One component is read as grey, three as RGB and four as CMYK. Any other number gives black. A tint of 1 is therefore white. |
+| `dfColourSpace` | Each operator, once, that chooses a colour space which cannot be used or is not shown just as the file means it, or that sets a spot colour whose function gives nothing for it or takes more work than `MaxCalculatorWork` | A space that cannot be used leaves space and colour as they were. One with a colour profile is shown without it. One with a part of no use is shown with a usual value in its place. A spot colour without a value, or whose function takes more work than `MaxCalculatorWork`, is shown as if its function gave zeros. The page goes on. An ink called `/None` should leave no mark, but does. |
 | `dfDamage` | Each operator | An operator takes the operands directly before it. With more before those it is carried out, with fewer or one of another kind it is left out, a mark excepted, which still opens; each is counted. Programs that show PDFs differ in both cases. An unknown operator or a `Q` or `EMC` without its beginning is left out. A path with a coordinate too large for a `float32` is left out whole, and so is one that is never painted, or not before the form that follows it. The clip such a path was to set is left out with it. A `W` or `W*` without any path sets no clip. Text shown outside `BT` and `ET` is listed, and so is text after a `BT` within another, or without an `ET`. A `Tr` other than 0 to 7 changes nothing. What is neither a string nor a number in the array of a `TJ` is passed over alone. A wrong digit in a hex string counts as 0, and half a code at the end of a string as a code. A stroke of text that is too wide is left out alone. |
 | `dfContent` | Each stream, and each use of a form | A stream of the page that cannot be unpacked is left out. When there is no other, its error is raised. A form that cannot be unpacked is left out. |
 | `dfAnnotation` | Each [annotation](#annotations), once, that should show and cannot be painted as the file has it, each entry of `/Annots` that is none, and once an `/Annots` that is no list | Without a place, a look for its state or a look that can be unpacked, it is left out. When only an entry of its look is unusable, such as `/Matrix` or `/Resources`, the rest is painted. A note (`akText`) and one with `afNoRotate` should stay upright on a turned page, and turn with it here. A form field is painted with the look it has, also when the file says that looks may be out of date (`/NeedAppearances true`). |

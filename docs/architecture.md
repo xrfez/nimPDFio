@@ -145,6 +145,7 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5, SHA-1 and SHA-2 from
 - `src/nimPDFio/draw/forms.nim` reads the forms that a page draws.
 - `src/nimPDFio/draw/functionreader.nim` reads a function of the file with all its parts.
 - `src/nimPDFio/draw/painter.nim` keeps the drawing state and adds what is painted to the list.
+- `src/nimPDFio/draw/colours.nim`: the colour that the content sets for areas or for lines.
 - `src/nimPDFio/draw/resources.nim` looks up the names that a page's content uses.
 - `src/nimPDFio/draw/spaces.nim` turns a colour space of the file into one to convert with.
 - `src/nimPDFio/draw/imagesamples.nim` unpacks the samples that the file holds for an image, with their layout and colours.

@@ -3,7 +3,7 @@
 ##
 ## damagedOperators: the operands an operator needs, their number and kind, surplus and
 ## unreadable ones, a segment without a point, `Q` without `q`, the ranges of width, cap,
-## join, mitre limit and dashes, unusable entries of `gs`, unknown colour spaces, unknown
+## join, mitre limit and dashes, unusable entries of `gs`, unknown
 ## operators outside `BX`, an array that an operator interrupts
 ## refusedNumbers: a finite number, the path left out whole, the refused stroke
 ## joinedStreams: strings, hex strings and inline images that end with their stream
@@ -99,8 +99,9 @@ block writerAndBuilderAgree:
       [4'f32, 2],
     )
     both = b.addShape(2, 5)
+    ink = b.addPaint(Paint(rgb: [237'u8, 28, 36]))
     red = b.addPaint(Paint(rgb: [255'u8, 0, 0]))
-  b.addItem(DrawItem(kind: dkFill, evenOdd: true, paint: red, data: both))
+  b.addItem(DrawItem(kind: dkFill, evenOdd: true, paint: ink, data: both))
   b.addItem(DrawItem(kind: dkStroke, style: style, paint: red, data: both))
   let line = b.addShape(2, 5)
   b.addItem(DrawItem(kind: dkStroke, style: style, paint: red, data: line))
@@ -259,20 +260,14 @@ proc checkColour(setting, colour: string, damage = 0) =
 block colours:
   checkColour("0.5 g", "128,128,128")
   checkColour("1 0.5 0 rg", "255,128,0")
-  checkColour("0.25 0 1 0.5 k", "64,128,0")
+  checkColour("0.25 0 1 0.5 k", "106,124,10")
   checkColour("2 -1 0 rg", "255,0,0")
   checkColour("/DeviceGray cs 1 sc", "255,255,255")
   checkColour("/DeviceRGB cs 0 1 0 sc", "0,255,0")
-  checkColour("/DeviceCMYK cs 0 1 0 0 scn", "255,0,255")
+  checkColour("/DeviceCMYK cs 0 1 0 0 scn", "236,0,140")
   checkColour("1 0 0 rg /DeviceRGB cs", "0,0,0")
   checkColour("/Same cs 0 0 1 sc", "0,0,255")
   checkColour("/Boxed cs 0 0 0 0 sc", "255,255,255")
-
-block otherColourSpaces:
-  checkColour("/Ink cs 0.2 scn", "51,51,51")
-  checkColour("/Profile cs 0 1 0 scn", "0,255,0")
-  checkColour("/Profile cs 0 1 0 0 scn", "255,0,255")
-  checkColour("1 g /Ink cs 0.2 0.3 scn", "0,0,0")
 
 block patternsPaintNothing:
   check("/Pattern cs /P0 scn 0 0 m 1 1 l B", ["stroke 0,0,0: 0 0 m 1 1 l"])
@@ -313,7 +308,7 @@ block toldOnce:
     ("/Blend gs /Plain gs /Listed gs", ""),
     ("/New gs /New gs", "2 blend modes"),
     ("/Mask gs /Plain gs", "1 soft masks"),
-    ("/Ink cs /Profile CS", "2 colour spaces"),
+    ("/Ink cs /Profile CS /None cs /Empty CS", "3 colour spaces"),
     ("/OC /L0 BDC EMC /Span /P BDC EMC /OC BMC EMC", "1 layers"),
     ("/DeviceRGB cs /Same cs /Boxed CS /Pattern cs 0 g", ""),
     ("/Pen gs /Null gs", ""),
@@ -415,9 +410,8 @@ block damagedOperators:
   for content in [
     "Q", "1 m", "(x) 2 m 1 J S", "what", "w", "/A w", "-1 w", "3 J", "1.5 j", "0 M",
     "[1 (x)] 0 d", "[-1 2] 0 d", "[0 0] 0 d", "[1 2] d", "1 0 d", "/None gs", "gs",
-    "/None cs", "/Empty cs", "1 cs", "sc", "1 0 rg", "/Pattern cs 1 scn 0 g",
-    "1 0 0 1 5 cm", "]", "9 9 l", "h", "1 1 2 2 v", "true false S", "1-2 g", "1 . g",
-    "/Away gs", "EI", "ID",
+    "1 cs", "sc", "1 0 rg", "/Pattern cs 1 scn 0 g", "1 0 0 1 5 cm", "]", "9 9 l", "h",
+    "1 1 2 2 v", "true false S", "1-2 g", "1 . g", "/Away gs", "EI", "ID",
   ]:
     let d = drawn([content & Line])
     doAssert d.text[^1] == Drawn and d.damage > 0,
@@ -618,7 +612,7 @@ block operandRule:
   fillRow("0 0 1 rg 1 0 rg", "0,0,255", 1)
   fillRow("0 0 1 rg 0.2 0.4 0.6 0.8 rg", "102,153,204", 1)
   fillRow("0 0 1 rg 0 1 1 k", "0,0,255", 1)
-  fillRow("0 0 1 rg 1 0 1 0 0 k", "255,0,255", 1)
+  fillRow("0 0 1 rg 1 0 1 0 0 k", "236,0,140", 1)
   fillRow("0.5 g sc", "128,128,128", 1)
   fillRow("0.5 g 0.2 0.8 sc", "204,204,204", 1)
   fillRow("0 0 1 rg 1 0 scn", "0,0,255", 1)
@@ -630,7 +624,7 @@ block operandRule:
   strokeRow("0 0 1 RG 1 0 RG", "0,0,255", 1)
   strokeRow("0 0 1 RG 0.2 0.4 0.6 0.8 RG", "102,153,204", 1)
   strokeRow("0 0 1 RG 0 1 1 K", "0,0,255", 1)
-  strokeRow("0 0 1 RG 1 0 1 0 0 K", "255,0,255", 1)
+  strokeRow("0 0 1 RG 1 0 1 0 0 K", "236,0,140", 1)
   strokeRow("0.5 G SC", "128,128,128", 1)
   strokeRow("0.5 G 0.2 0.8 SC", "204,204,204", 1)
   strokeRow("0 0 1 RG 1 0 SCN", "0,0,255", 1)
@@ -735,19 +729,19 @@ block operandRule:
     )
   for value in ["/DeviceRGB", Lab]:
     let key = "<</ColorSpace<</DefaultCMYK " & value & ">>>>"
-    quiet("0 1 0 0 k", key, "255,0,255")
+    quiet("0 1 0 0 k", key, "236,0,140")
     quietForm(
       "0 1 0 0 k",
       "/BBox[0 0 100 100]/Resources" & key,
       "<</XObject<</F0 8 0 R>>>>",
-      "255,0,255",
+      "236,0,140",
       "cmyk own " & value,
     )
     quietForm(
       "0 1 0 0 k",
       "/BBox[0 0 100 100]",
       "<</ColorSpace<</DefaultCMYK " & value & ">>/XObject<</F0 8 0 R>>>>",
-      "255,0,255",
+      "236,0,140",
       "cmyk caller " & value,
     )
 

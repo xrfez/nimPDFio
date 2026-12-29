@@ -20,7 +20,7 @@ const DrawResources* = """<</ExtGState<<
 /Shape<</AIS true>>/NoShape<</AIS false>>/OddShape<</AIS 1>>/NullShape<</AIS null>>
 /Away 9 0 R
 >>/ColorSpace<<
-/Ink[/Separation/Spot/DeviceCMYK<<>>]/Profile[/ICCBased 1 0 R]/Same/DeviceRGB/Boxed[/DeviceCMYK]
+/Ink[/Separation/Spot/DeviceCMYK<</FunctionType 2/Domain[0 1]/N 1/C0[0 0 0 0]/C1[0 1 1 0]>>]/Profile[/ICCBased 1 0 R]/Same/DeviceRGB/Boxed[/DeviceCMYK]
 /Hatch[/Pattern/DeviceRGB]/Empty[]
 >>/XObject<<
 /Picture 6 0 R/Drawing 7 0 R/Neither 1 0 R/F0 8 0 R/F1 9 0 R/F2 10 0 R
