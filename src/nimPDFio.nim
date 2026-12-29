@@ -1,6 +1,7 @@
 ## Writes PDF files page by page, and opens PDF files to read their text, objects, pages,
-## page labels, bookmarks, annotations, layers, map positions, streams and what they say
-## about themselves, or to change them. Works on bytes held in memory and opens no file.
+## images, page labels, bookmarks, annotations, layers, map positions, streams and what
+## they say about themselves, or to change them. Works on bytes held in memory and opens no
+## file.
 ##
 ## `openPdf` starts reading, `editPdf` starts changing a file, `initPdfDocument` starts
 ## writing, and `initReport` starts a report that lays its pages out.
@@ -11,7 +12,7 @@ import nimPDFio/[objects, serialize, filewriter, document, stdfonts, content]
 import nimPDFio/write/[fontface, image, layer, report]
 import nimPDFio/paint/color
 import nimPDFio/images/pixels
-import nimPDFio/[filters, geometry, limits, mapposition, pagetext, reader]
+import nimPDFio/[filters, geometry, imagelist, limits, mapposition, pagetext, reader]
 import nimPDFio/draw/[find, words]
 import
   nimPDFio/doc/[
@@ -38,7 +39,7 @@ export geometry.Quad
 export limits except checkStop, limitError, syntaxError
 export reader except
   addNote, entryOf, isProtected, keepSpace, memoryBytes, opening, peek, spaces
-export annotations, catalog, filters, layers, mapposition, mapread, pagetext
+export annotations, catalog, filters, imagelist, layers, mapposition, mapread, pagetext
 export bookmarks except OutlinePart, OutlineWalk, nextPart, readNumber, startOutline
 export pagelabels except
   LabelRange, LabelStyle, labelRanges, lsDecimal, lsLowerLetters, lsLowerRoman, lsNone,
