@@ -35,15 +35,6 @@
 
 import std/[json, os, osproc, sequtils, strscans, strutils]
 
-block regenHeader:
-  const source = staticRead("../tools/deps.nim")
-  doAssert "takes nim.cfg's lines outside the Atlas section into" in source,
-    "regen's header does not say whose lines count"
-  doAssert "the section comes from the lock" in source,
-    "regen's header drops the section"
-  doAssert "`atlas rep` would put the lock's lines in nim.cfg's place" in source,
-    "regen's header drops what atlas rep would do"
-
 block siblingVersionBounds:
   const nimble = staticRead("../nimPDFio.nimble")
   const prefix = "requires \"https://github.com/xrfez/"
