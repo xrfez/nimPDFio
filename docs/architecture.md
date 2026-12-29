@@ -118,6 +118,7 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5, SHA-1 and SHA-2 from
 - `src/nimPDFio/xref.nim` reads the cross-reference tables and trailers of a file.
 - `src/nimPDFio/read/xrefstream.nim` reads the rows of a table that is stored as a stream.
 - `src/nimPDFio/read/objectstream.nim` finds and parses the objects inside an object stream.
+- `src/nimPDFio/read/objectcache.nim` keeps the object streams a reader has opened.
 - `src/nimPDFio/read/unpack.nim` undoes the filters of one stream, for the reader and for `filters`.
 - `src/nimPDFio/read/decrypt.nim` opens protected files by their encryption dictionary and decrypts their strings and streams.
 - `src/nimPDFio/read/protection.nim` joins `decrypt` to the reader: what it takes from an open file, and what a protected file leaves clear.
