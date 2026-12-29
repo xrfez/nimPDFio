@@ -972,6 +972,16 @@ Returns page `i`, counted from 0. `pages` must come from the same reader. Resour
 
 Raises: PdfError, PdfLimitError, PdfUnsupportedError.
 
+### `toPixels`
+
+```text
+func toPixels(page: PdfPage; scale = 1.0): Matrix
+```
+
+Returns the matrix from the page's own coordinates, those of `cropBox` and of annotations, to pixels, `scale` pixels a point. The origin is the top left corner of the page as a viewer shows it, cut to `cropBox`, turned by `rotation` and with units of `userUnit` points, and y increases downwards. Raises `ValueError` unless `scale` times `userUnit` is finite and above 0.
+
+Raises: ValueError.
+
 ## nimPDFio/doc/targets
 
 ### `PlaceView`

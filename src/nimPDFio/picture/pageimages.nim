@@ -3,6 +3,7 @@ import std/[algorithm, math, options, sets, tables]
 import ../[geometry, limits, reader]
 import ../draw/[list, readimage]
 from ../objects import PdfError
+from ../doc/pages import PdfPage, toPixels
 from ./curves import Vec, linear
 
 export planes
@@ -12,6 +13,10 @@ type
     ## The page-to-pixel transform and the output dimensions in pixels.
     toPixels*: Matrix ## The origin is at the top left and y increases downwards.
     width*, height*: int
+
+  PictureTile* = object
+    ## A part of a picture, in pixels from the top left corner of the whole.
+    left*, top*, width*, height*: int
 
   ImageView = object
     sides: PictureSides
@@ -51,6 +56,36 @@ type
     listed: bool
     isSpent: bool ## Making room again would free nothing.
     outside: seq[tuple[visit: uint64, index: int]]
+
+func initPictureView*(
+    page: PdfPage, scale = 1.0, tile = none(PictureTile)
+): PictureView =
+  ## Returns the view of a page as a viewer shows it, `scale` pixels a point, through
+  ## `page.toPixels`. Its width and height are those of the turned crop box, rounded up to
+  ## whole pixels; what is less than a millionth of a pixel over does not count. With a
+  ## `tile` the view is that part of the whole, which may be smaller than the page and may
+  ## reach beyond it. Call `load` once with the view of the window on the screen, itself a
+  ## tile, then paint that window's tiles from the same images: not the whole page, and not
+  ## each tile. Raises `ValueError` as `toPixels` does, and when a side of the whole has
+  ## more than `int32.high` pixels.
+  let
+    m = page.toPixels(scale)
+    across = page.cropBox.right - page.cropBox.left
+    up = page.cropBox.top - page.cropBox.bottom
+    width = abs(m[0] * across + m[2] * up)
+    height = abs(m[1] * across + m[3] * up)
+  if not (width <= int32.high.float64 and height <= int32.high.float64):
+    raise newException(ValueError, "picture dimensions exceed the pixel or byte limit")
+  # The products are rounded, and that must not add a column or a row.
+  result = PictureView(
+    toPixels: m, width: int(ceil(width - 1e-6)), height: int(ceil(height - 1e-6))
+  )
+  if tile.isSome:
+    let part = tile.get
+    result.toPixels[4] -= part.left.float64
+    result.toPixels[5] -= part.top.float64
+    result.width = part.width
+    result.height = part.height
 
 func contains*(images: PageImages, index: int): bool =
   ## Whether the image of the source at `index` is held.

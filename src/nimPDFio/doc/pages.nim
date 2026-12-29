@@ -3,7 +3,7 @@
 include ../buildmode
 
 import std/[math, options, sequtils, sets, tables]
-import ../[limits, objects, reader]
+import ../[geometry, limits, objects, reader]
 import ./catalog
 
 const
@@ -441,3 +441,25 @@ proc page*(r: var PdfReader, pages: PdfPages, i: int): PdfPage =
     result.resourcesId = resources.get.id
     result.resources = move(resources.get.dict)
   result.contents = r.readContents(result.dict, num)
+
+func toPixels*(page: PdfPage, scale = 1.0): Matrix =
+  ## Returns the matrix from the page's own coordinates, those of `cropBox` and of
+  ## annotations, to pixels, `scale` pixels a point. The origin is the top left corner of
+  ## the page as a viewer shows it, cut to `cropBox`, turned by `rotation` and with units of
+  ## `userUnit` points, and y increases downwards. Raises `ValueError` unless `scale` times
+  ## `userUnit` is finite and above 0.
+  let
+    k = scale * page.userUnit
+    crop = page.cropBox
+  if not (k > 0 and k < Inf):
+    raise
+      newException(ValueError, "scale times userUnit is not finite and above 0: " & $k)
+  case page.rotation
+  of 90:
+    [0.0, k, k, 0, -k * crop.bottom, -k * crop.left]
+  of 180:
+    [-k, 0, 0, k, k * crop.right, -k * crop.bottom]
+  of 270:
+    [0.0, -k, -k, 0, k * crop.top, k * crop.right]
+  else:
+    [k, 0, 0, -k, -k * crop.left, k * crop.top]

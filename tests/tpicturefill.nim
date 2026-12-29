@@ -5,8 +5,13 @@
 ## edges to the pixels a tile
 ## shows without keeping what lies left of it, and cutting a distant edge to a clip
 ## at an angle before it is folded into the range of the pixel coordinates.
-import std/[assertions, math, random]
-import nimPDFio/[geometry, draw/list, draw/build, picture/picture]
+## removed size check (pageimages.nim:75): viewSizes failed
+## removed rounding allowance (pageimages.nim:79): viewSizes failed
+## With the left edge of a tile not taken from the matrix, tilesMakeTheView failed.
+import std/[assertions, math, options, random, sequtils]
+import nimPDFio
+import nimPDFio/[geometry, reader, doc/pages, draw/interpret]
+import nimPDFio/[draw/list, draw/build, picture/picture]
 
 const
   Page = Box(x0: -100, y0: -100, x1: 100, y1: 100)
@@ -442,3 +447,130 @@ block turnedClips:
   )
   b.fill()
   doAssert abs(b.finish().area(view) - 72) < 0.1, "half the picture lies in the clip"
+
+func dict(entries: varargs[(string, PdfObject)]): PdfObject =
+  toPdf(initPdfDict(@entries))
+
+func name(text: string): PdfObject =
+  toPdf(PdfName(text))
+
+func numbers(values: openArray[int]): PdfObject =
+  toPdf(values.mapIt(toPdf(it)))
+
+proc linkedSquare(rotation: int, crop = [50, 30, 250, 180]): string =
+  ## A file with a red square from (70, 50) to (130, 70) and a link on it.
+  var w = initPdfWriter()
+  let
+    tree = w.reserve()
+    content = w.add(toPdf(initPdfDict(@[]), "1 0 0 rg 70 50 60 20 re f"))
+    link = dict({"Subtype": name("Link"), "Rect": numbers([70, 50, 130, 70])})
+    page = w.add(
+      dict(
+        {
+          "Type": name("Page"),
+          "Parent": toPdf(tree),
+          "MediaBox": numbers([0, 0, 300, 200]),
+          "CropBox": numbers(crop),
+          "Rotate": toPdf(rotation),
+          "UserUnit": toPdf(1.5),
+          "Contents": toPdf(content),
+          "Annots": toPdf(@[link]),
+        }
+      )
+    )
+  w.put(
+    tree,
+    dict({"Type": name("Pages"), "Kids": toPdf(@[toPdf(page)]), "Count": toPdf(1)}),
+  )
+  w.finish(w.add(dict({"Type": name("Catalog"), "Pages": toPdf(tree)})))
+  w.take()
+
+block viewOfTurnedPage:
+  # 4/3 pixels a point make 2 pixels a unit. The square is 40 and 40 pixels from the left
+  # and lower edge of the crop box of 400 x 300 pixels, 120 wide and 40 high.
+  let expected = {
+    0: ([400, 300], [40, 220, 160, 260]),
+    90: ([300, 400], [40, 40, 80, 160]),
+    180: ([400, 300], [240, 40, 360, 80]),
+    270: ([300, 400], [220, 240, 260, 360]),
+  }
+  for (rotation, sought) in expected:
+    let (size, place) = sought
+    var r = openPdf(linkedSquare(rotation))
+    let pages = r.readPages
+    let page = r.page(pages, 0)
+    let list = r.drawList(page).list
+    let view = page.initPictureView(4 / 3)
+    doAssert [view.width, view.height] == size, $rotation
+    var names = PdfNames()
+    let link = r.annotations(pages, names, page)[0].box.get
+    let
+      a = view.toPixels.apply(link.left, link.bottom)
+      b = view.toPixels.apply(link.right, link.top)
+    let corners = [min(a.x, b.x), min(a.y, b.y), max(a.x, b.x), max(a.y, b.y)]
+    for i, side in corners:
+      doAssert abs(side - place[i].float32) < 1e-3, $rotation & ": " & $corners
+    let drawn = picture(list, list.shown([]), view, 200_000)
+    var found = [int.high, int.high, 0, 0]
+    for at in 0 ..< view.width * view.height:
+      if drawn.rgba[4 * at + 3] > 127:
+        let (x, y) = (at mod view.width, at div view.width)
+        found = [
+          min(found[0], x), min(found[1], y), max(found[2], x + 1), max(found[3], y + 1)
+        ]
+    doAssert found == place, $rotation & ": " & $found
+
+block tilesMakeTheView:
+  var r = openPdf(linkedSquare(90))
+  let page = r.page(r.readPages, 0)
+  let list = r.drawList(page).list
+  # 150 x 200 units at 1.05 pixels a unit: 157.5 and 210 pixels.
+  let view = page.initPictureView(0.7)
+  doAssert view.width == 158 and view.height == 210
+  let whole = picture(list, list.shown([]), view, 100_000).rgba
+  var covered = 0
+  for top in countup(0, view.height - 1, 64):
+    for left in countup(0, view.width - 1, 64):
+      let tile = PictureTile(
+        left: left,
+        top: top,
+        width: min(64, view.width - left),
+        height: min(64, view.height - top),
+      )
+      let
+        part = page.initPictureView(0.7, some(tile))
+        pixels = picture(list, list.shown([]), part, 100_000).rgba
+      for row in 0 ..< tile.height:
+        let start = 4 * ((top + row) * view.width + left)
+        doAssert pixels[4 * row * tile.width ..< 4 * (row + 1) * tile.width] ==
+          whole[start ..< start + 4 * tile.width], $tile
+        covered += tile.width
+  doAssert covered == view.width * view.height
+
+func plainPage(width: float64, userUnit = 1.0): PdfPage =
+  PdfPage(
+    cropBox: PdfBox(left: 0, bottom: 0, right: width, top: width), userUnit: userUnit
+  )
+
+block viewSizes:
+  # 432 * (150 / 72) is a hair over 900 in float64.
+  doAssert plainPage(432).initPictureView(150 / 72).width == 900
+  doAssert plainPage(10).initPictureView(0.15).width == 2
+  doAssert plainPage(0).initPictureView.width == 0
+  let huge = plainPage(200, userUnit = 75_000).initPictureView
+  doAssert huge.width == 15_000_000 and huge.height == 15_000_000
+  for scale in [1e9, 1e300, 0.0, NaN]:
+    doAssertRaises ValueError:
+      discard plainPage(200).initPictureView(scale)
+  # A tile side below 0 is stored. picture refuses it; no check is added here.
+  for tile in [PictureTile(width: -3, height: 4), PictureTile(width: 4, height: -3)]:
+    let under = plainPage(100).initPictureView(tile = some(tile))
+    doAssert under.width == tile.width and under.height == tile.height
+    doAssertRaises ValueError:
+      discard picture(default(DrawList), [], under, 1)
+
+block cropBeyondMedia:
+  var r = openPdf(linkedSquare(0, crop = [-100, -100, 900, 900]))
+  let view = r.page(r.readPages, 0).initPictureView
+  # The media box of 300 x 200 units, of 1.5 points each.
+  doAssert view.width == 450 and view.height == 300
