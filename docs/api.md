@@ -2041,6 +2041,64 @@ Quad = array[4, Point]
 
 Four corners in the units of the page, in order around the edge. Around a text they go by its writing, whatever its angle: where it starts below the letters, where it ends below, ends above, starts above.
 
+## nimPDFio/imagefile
+
+### `ImageFileKind`
+
+```text
+ImageFileKind = enum
+  ikJpeg = "jpg", ikPng = "png", ikJp2 = "jp2", ## JPEG 2000 in its file format.
+  ikJ2k = "j2k"              ## JPEG 2000 as a bare codestream, without that format around it.
+```
+
+`$` gives the usual ending of such a file's name.
+
+### `ImageFile`
+
+```text
+ImageFile = object
+  kind*: ImageFileKind
+  bytes*: string
+  faults*: set[ImageFault] ## What was worked around for a PNG. Empty for a JPEG. For JPEG 2000 `ifMask` when
+                           ## the image has a mask outside its data, which `bytes` lack.
+```
+
+An image as the bytes of a picture file.
+
+### `pixels`
+
+```text
+proc pixels(r: var PdfReader; image: PdfImage): Pixels
+```
+
+Reads an image whole, with 8 bits a channel: 16 bits are rounded. Gray stays gray, and every other colour becomes red, green and blue as the page shows it, but for a colour profile, which is not applied. `alpha` holds the soft mask or the colour key; a mask of another size is fitted to the image. A stencil gives black pixels, and as `alpha` where the page would paint. Rows that the file has no data for are seen through. `faults` tells of those and of all else that was worked around, such as a mask that is not used. `missing` stays 0.
+
+Unpacks the image each time and keeps nothing. For 5000 by 4000 pixels in RGB, 60 MB of `pixels`, a call was measured to take 170 MB at most while it ran; a mask or a predictor adds to that. Let go of each picture before the next: all those of a file seldom fit into memory.
+
+Only `id` of `image` is used, and everything else is read from the file, so `image` must come from the same reader. Another file has another object by that number: its image is given, if it is one. `maxImageBytes` holds for each call by itself.
+
+Every error is a `PdfError` and leaves the reader usable: `PdfUnsupportedError` for data that is not decoded, whose `feature` names it, `JPXDecode` for JPEG 2000 and `CCITTFaxDecode` for a stencil of fax data; `PdfSyntaxError` for an object that is no image, a size below 1, no colour space and no whole row of data; `PdfLimitError` when the image passes `maxImageBytes`, or its samples or `pixels` pass `maxDecodedStreamBytes`.
+
+Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
+
+### `imageFile`
+
+```text
+proc imageFile(r: var PdfReader; image: PdfImage; level: range[0 .. 9] = 6): ImageFile
+```
+
+Gives an image as a file to save, with `$kind` as the ending of its name.
+
+JPEG data comes as it stands in the file, `ikJpeg`, when a viewer then shows what the page shows: gray or RGB, in a colour space of as many components that is a device space or a colour profile, and with no mask, no colour key, no `/Decode` that changes anything and no `/ColorTransform` other than that of the data. The profile stays behind. In a calibrated space, `CalGray` or `CalRGB`, the image becomes a PNG file. A viewer may turn the picture as its Exif data says, which a page does not. Only the headers are read: data that is cut or damaged behind them is given as it is, with no word in `faults`.
+
+JPEG 2000 data comes as it stands too, `ikJp2` or `ikJ2k`, since it is not decoded here. Only its first bytes are checked. The size, colour space, `/Decode` and mask that the PDF gives beside it are left out.
+
+Any other image becomes a PNG file, `ikPng`, of what `pixels` gives, packed at `level`, from 0, stored, to 9. That takes longer than reading the pixels, and holds them beside the file. A program that packs on other threads calls `pixels` here and `toPng` there.
+
+Takes `image` and raises as `pixels` does. Data that comes as it stands is not unpacked, so `maxDecodedStreamBytes` alone bounds it. `PdfSyntaxError` for JPEG 2000 data that does not start as such.
+
+Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
+
 ## nimPDFio/imagelist
 
 ### `ImageUse`
@@ -2248,8 +2306,9 @@ PdfLimits = object
                                        ## for each entry of a palette and, for its images together, for each pixel of a mix
                                        ## of inks that differs from the one before. A long function counts as one more for
                                        ## each 32 steps. The images count apart from the content.
-  maxImageBytes*: int64 = 4294967296 ## Unpacked data of all images of one page, each counted once, and a byte for every 8
-                                     ## pixels that JBIG2 data had decoded or put on its text regions.
+  maxImageBytes*: int64 = 4294967296 ## Unpacked data of all images of one page, each counted once, or of the one image that
+                                     ## `pixels` or `imageFile` reads, and a byte for every 8 pixels that JBIG2 data had
+                                     ## decoded or put on its text regions.
   maxPoolLen*: int = 20000000 ## Entries in one list of a page's drawing, such as its points.
   maxLayers*: int = 100000   ## Layers of one file.
   maxLayerDepth*: int = 64 ## Nesting of the layer panel and of visibility expressions. The search for layers
