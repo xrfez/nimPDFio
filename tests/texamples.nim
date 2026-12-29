@@ -6,6 +6,9 @@
 ## Without the page handler, FooDecode stops inspection before the next page. Without stand-ins,
 ## the invoice reports text drawing notes. Printing the stand-in note does the same.
 ## Without the branch for `failed` in text.nim, its page that cannot be read is not told.
+## Without the handler around each picture, images.nim stops at the one that cannot be
+## given; without the check for `repeated`, it writes the photograph of two pages twice; and
+## without `fileExists` it replaces a file of the user's.
 ## Without compilerPaths and without a nim.cfg that names src/, compiling an example fails
 ## with "cannot open file: nimPDFio". Without the close of the input in `capture`, input_end
 ## waits until the time limit.
@@ -14,7 +17,9 @@
 ## Reading the programs in turn, without a process beside each, holds that program up on Linux
 ## too. Ending those processes early makes failed_start miss the slow program.
 
-import std/[assertions, base64, os, osproc, streams, strutils, tempfiles, times]
+import
+  std/[assertions, base64, os, osproc, sequtils, streams, strutils, tempfiles, times]
+import nimJPEGio
 import nimPDFio
 import nimPDFio/draw/[interpret, list]
 import ./[childoutput, compilerpaths]
@@ -378,6 +383,84 @@ proc checkText(folder: string, chart: string) =
   doAssert outputs[4].code == 1 and outputs[4].text.strip == "Usage: text FILE [TEXT]",
     outputs[4].text
 
+proc checkImages(folder: string) =
+  let exe = build("images", folder)
+  var photo: seq[byte]
+  doAssert encodeJpeg(newSeq[byte](16 * 8 * 3), 16, 8, photo) == jsOk
+  var jpeg = ""
+  for b in photo:
+    jpeg.add char(b)
+  proc stream(dict, data: string): string =
+    "<<" & dict & "/Length " & $data.len & ">>\nstream\n" & data & "\nendstream"
+
+  const Image = "/Type/XObject/Subtype/Image/BitsPerComponent 8/ColorSpace/DeviceGray"
+  # The first picture cannot be given; the photograph after it must be, and only once
+  # though two pages have it.
+  writeFile(
+    folder / "pictures.pdf",
+    fileOf(
+      [
+        "<</Type/Catalog/Pages 2 0 R>>",
+        "<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R]/Count 3/MediaBox[0 0 72 72]" &
+          "/Resources<</XObject<</Bad 8 0 R/Photo 9 0 R/Drawing 10 0 R>>>>>>",
+        "<</Type/Page/Parent 2 0 R/Contents 6 0 R>>",
+        "<</Type/Page/Parent 2 0 R/Contents 7 0 R>>",
+        "<</Type/Page/Parent 2 0 R/Contents 11 0 R>>",
+        stream(
+          "",
+          "/Bad Do q 36 0 0 18 9 27 cm /Photo Do Q BI /W 1 /H 1 /CS /G /BPC 8 ID x EI",
+        ),
+        stream("", "q 8 0 0 4 0 0 cm /Photo Do Q q 2 0 0 2 1 1 cm /Drawing Do Q"),
+        stream(Image & "/Width 1/Height 1/Filter/FooDecode", "x"),
+        stream(
+          "/Type/XObject/Subtype/Image/BitsPerComponent 8/ColorSpace/DeviceRGB/Width 16" &
+            "/Height 8/Filter/DCTDecode",
+          jpeg,
+        ),
+        stream(Image & "/Width 2/Height 1", "ab"),
+        fooStream(),
+      ],
+      "<</Root 1 0 R/Size 12>>",
+    ),
+  )
+  let
+    work = folder / "images output"
+    file = folder / "pictures.pdf"
+  createDir(work)
+  let first = run([Command(program: exe, folder: work, args: @[file])])[0]
+  first.reports(
+    [
+      "picture1.jpg: 16 by 8 pixels on page 1",
+      "  top left at 9.0, 45.0, 32.0 pixels an inch across",
+      "picture1.jpg: 16 by 8 pixels on page 2",
+      "  top left at 0.0, 4.0, 144.0 pixels an inch across",
+      "picture2.png: 2 by 1 pixels on page 2",
+      "  top left at 1.0, 3.0, 72.0 pixels an inch across",
+      "page 1: a picture is left out, unsupported PDF feature: FooDecode as a filter",
+      "page 1: 1 images that stand in the content itself or have an impossible size, not listed",
+      "page 3: not read: unsupported PDF feature: FooDecode as a filter",
+      "Pictures saved: 2",
+    ]
+  )
+  doAssert toSeq(walkDir(work)).len == 2, first.text
+  doAssert readFile(work / "picture1.jpg") == jpeg
+  doAssert readFile(work / "picture2.png").startsWith("\x89PNG")
+  writeFile(work / "picture1.jpg", "already here")
+  let others = run(
+    [
+      Command(program: exe, folder: work, args: @[file]),
+      Command(program: exe, folder: work, args: @["missing file.pdf"]),
+      Command(program: exe, folder: work),
+    ]
+  )
+  doAssert others[0].code == 1 and "picture1.jpg is there already" in others[0].text,
+    others[0].text
+  doAssert readFile(work / "picture1.jpg") == "already here"
+  doAssert others[1].code == 1 and
+    others[1].text.strip.startsWith("Cannot save the pictures: "), others[1].text
+  doAssert others[2].code == 1 and others[2].text.strip == "Usage: images FILE",
+    others[2].text
+
 proc checkWriters(folder: string): tuple[paths: array[3, string], invoice: string] =
   var
     defaults, custom: seq[Command]
@@ -536,6 +619,7 @@ try:
   checkRefusedPage(inspect, work)
   checkEmbedded(inspect, work)
   checkText(work, paths[1])
+  checkImages(folder)
   checkInspection(inspect, work, paths, invoice)
 finally:
   removeDir(folder)

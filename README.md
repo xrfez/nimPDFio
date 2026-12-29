@@ -78,6 +78,7 @@ nim depsSync && nim c -r squares.nim
 | Add images or fonts | Place PNG and JPEG images or embed a TrueType font. | [Images](docs/guide/write-images.md), [Fonts](docs/guide/write-text-in-a-font.md) |
 | Write layers | Give a layer to the document, then draw on it. Viewers can let users switch unlocked layers. | [Layers](docs/guide/write-layers.md) |
 | Inspect a PDF | Read page sizes and rotation, document metadata, objects and streams. | [Pages](docs/guide/pages.md), [Reading](docs/guide/reading.md) |
+| Get the pictures | Save them as files, tell where each stands, or make a small picture of a page. | [Pictures](docs/guide/images.md) |
 | Get the text | Read the text of each page, or find a word and where it stands. | [Text](docs/guide/text.md) |
 | Open a PDF with a password | Pass the password to `openPdf(data, password = "...")`. | [Files with a password](docs/guide/reading.md#files-with-a-password) |
 | Pick pages, or split a file | Keep the pages you name, in that order, and save them as a new file. | [Change a file](docs/guide/change-a-file.md) |

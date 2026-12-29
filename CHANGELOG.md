@@ -85,6 +85,14 @@
   [from a drawing list](docs/guide/text.md#from-a-drawing-list).
 - The text of a page takes what a file puts behind its letters with `/ActualText`, as behind a
   ligature, in place of them. See [what can go wrong](docs/guide/text.md#what-can-go-wrong).
+- `images` and `pageImages` list the pictures of a page, each once, with every place where
+  the page paints it. See [the pictures of a PDF](docs/guide/images.md#where-a-picture-stands-and-how-sharp-it-is).
+- `imageFile` gives a picture of a file as a JPEG, PNG or JPEG 2000 file, and `pixels` as
+  bytes. See [save every picture](docs/guide/images.md#save-every-picture).
+- `toPng` makes a PNG file of pixels, with their alpha. See
+  [pixels to work on](docs/guide/images.md#pixels-to-work-on).
+- `thumbnail`, of `nimPDFio/picture/thumbnail`, paints a small picture of a page. See
+  [a small picture of each page](docs/guide/images.md#a-small-picture-of-each-page).
 
 ### Examples
 

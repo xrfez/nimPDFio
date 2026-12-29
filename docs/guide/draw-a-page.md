@@ -89,15 +89,13 @@ The `data` of a `dkImage` item is the index of its placement in `images`. The pl
 a matrix `m`, which says where the image lies on the page, and the index `image` of its
 source in `sources`, which says what the image is. An image drawn many times has many
 placements and one source. This makes a page with an image of two pixels, reads it back,
-and prints the place, the size and what the data is:
+and prints and the place:
 
 ```nim
-import std/options
 import nimPDFio
 import nimPDFio/[geometry, reader]
 import nimPDFio/doc/pages
 import nimPDFio/draw/[interpret, list]
-import nimPDFio/images/dct
 
 var report = initPdfDocument()
 let twoPixels = report.addImage(2, 1, 3, "\xFF\x00\x00" & "\x00\x00\xFF")
@@ -115,30 +113,16 @@ for item in page.items:
     echo "top left ", place.m.apply(0, 1), ", bottom right ", place.m.apply(1, 0)
     if source.isStencil and item.paint >= 0:
       echo "a stencil in ", page.paints[item.paint].rgb
-    let stream = r.decodedForImage(source.id)
-    if stream.imageFilter == some(fkDct):
-      let info = jpegInfo(stream.data)
-      echo "a JPEG file of ", info.width, " by ", info.height, " pixels"
-    elif stream.imageFilter.isSome:
-      echo "packed with ", stream.imageFilter.get
-    else:
-      echo source.width, " by ", source.height, " pixels, ", stream.data.len,
-        " bytes of samples"
 ```
 
 - `m` maps a square with sides of 1 to the page, and the image fills that square. Its top
   row lies at y = 1 and its left column at x = 0. The upper left corner of the pixel in
   column `i` and row `j`, both counted from 0, is `m.apply(i / width, 1 - j / height)`.
-- The list holds no data of an image. `decodedForImage` reads it by the `id` of the source.
-  For a JPEG, `imageFilter` is `fkDct` and `data` is the JPEG file, still packed. When
-  `imageFilter` is none, `data` is plain samples, the top row first. How many bits and
-  which colours they are stands in the image's dictionary, `r.load(source.id).streamDict`,
-  under `/BitsPerComponent`, `/ColorSpace` and `/Decode`. `resolve` follows a value that
-  is a reference.
-  [The data of a stream](reading.md#the-data-of-a-stream) lists the other filters.
-- A `width` or `height` of 0 means that the dictionary gives no usable one. A JPEG file
-  knows its own size, and `jpegInfo` of `nimPDFio/images/dct` reads it. Plain samples do
-  not say how wide or high the image is.
+- The list holds no data of an image. `r.imageFile(PdfImage(id: source.id))` gives it as a
+  file and `r.pixels(PdfImage(id: source.id))` as pixels: see
+  [the pictures of a PDF](images.md). For the packed bytes, call `decodedForImage`:
+  [the data of a stream](reading.md#the-data-of-a-stream).
+- A `width` or `height` of 0 means that the dictionary gives no usable one.
 - `isStencil` means that the samples are no colours: each says whether its pixel is painted.
   The colour is `paints[item.paint]`. A `paint` of -1 means that the stencil is painted with
   a pattern, which the list does not hold and no note counts. For an image that is no

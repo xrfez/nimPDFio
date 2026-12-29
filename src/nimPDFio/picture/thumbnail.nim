@@ -1,5 +1,6 @@
 ## Paints a small picture of a page.
 
+include ../buildmode
 import std/math
 import ../[limits, reader]
 import ../doc/[layers, pages]

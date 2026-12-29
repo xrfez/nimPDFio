@@ -15,6 +15,7 @@ For people and for coding agents. Start here, read the one page your task needs.
 | take pages out of a file, put them in another order, split a file, or change an entry | [guide/change-a-file.md](guide/change-a-file.md) |
 | write a report or an invoice: text, tables and pictures that fill pages by themselves | [guide/write-a-report.md](guide/write-a-report.md) |
 | place each line of a multi-page table yourself | [guide/write-a-table.md](guide/write-a-table.md) |
+| save the pictures of a file, tell where each stands and how sharp it is, or make a small picture of each page | [guide/images.md](guide/images.md) |
 | put pictures on a page | [guide/write-images.md](guide/write-images.md) |
 | say in a new file who made it, what it is about and its language | [guide/say-what-a-file-is.md](guide/say-what-a-file-is.md) |
 | write layers that a viewer can switch | [guide/write-layers.md](guide/write-layers.md) |
@@ -42,6 +43,7 @@ and stop when the file is there already.
 | [chart.nim](../examples/chart.nim) | Draws two weekly rainfall series with axes and a legend. | [Rainfall chart](images/example-chart.png) |
 | [map_layers.nim](../examples/map_layers.nim) | Draws a park map on three layers and reads back which are visible. | [Park map](images/example-map-layers.png) |
 | [text.nim](../examples/text.nim) | Prints the text of a PDF, or the places of a word in it. Pass `FILE [TEXT]`. | |
+| [images.nim](../examples/images.nim) | Saves the pictures of a PDF into the current folder, each once, and prints where each stands on every page. Pass `FILE`. It stops at a file name that is taken. | |
 | [inspect.nim](../examples/inspect.nim) | Prints metadata, pages, layers, bookmarks, map positions, missing font programs and damage notes. Pass `FILE [password]`. | |
 
 The test suite compiles each Nim example and runs the blocks marked `nim`.
