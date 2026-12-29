@@ -31,11 +31,12 @@ privateAccess(PdfEdit)
 const Root = 7 ## The object that `fileWith` gives the root of the outline.
 
 func fileWith(catalog: string, objects: varargs[string]): string =
-  ## Pages 0 to 3 are objects 3 to 6. The first of `objects` is number 7.
+  ## Pages 0 to 3 are objects 3 to 6. The first of `objects` is number 7. The tree has an empty
+  ## `/Resources` that the pages inherit: qpdf 12 repairs a page that has none.
   fileOf(
     @[
       "<</Type/Catalog/Pages 2 0 R" & catalog & ">>",
-      "<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R 6 0 R]/Count 4/MediaBox[0 0 9 9]>>",
+      "<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R 6 0 R]/Count 4/MediaBox[0 0 9 9]/Resources<<>>>>",
       "<</Type/Page/Parent 2 0 R>>", "<</Type/Page/Parent 2 0 R>>",
       "<</Type/Page/Parent 2 0 R>>", "<</Type/Page/Parent 2 0 R>>",
     ] & @objects
@@ -540,17 +541,18 @@ block takenBack:
   doAssert e.changed.len == 0 and e.pageCount == 4
   # A name that takes much, so that the target passes the limit and not the walk.
   # There is no room for the bookmarks when the pages are changed already: two for the
-  # root and A, and none for B.
+  # root and A, and none for B. The inherited /Resources, copied into the pages, is one
+  # object of its own.
   let pdf = fileWith(
     "/Outlines<</First<</Title(A)" & to(0) & "/First<</Title(B)" & to(1) &
       "/Next<</Title(C)" & to(2) & ">>>>>>>>"
   )
-  for room in 6 .. 8:
+  for room in 6 .. 9:
     e = editPdf(pdf, PdfLimits(maxObjects: room))
     doAssert "maxObjects" in refused(PdfLimitError, e.selectPages([0, 1]))
     doAssert e.changed.len == 0 and e.pageCount == 4
     doAssert e.save.outline == pdf.outline
-  e = editPdf(pdf, PdfLimits(maxObjects: 9))
+  e = editPdf(pdf, PdfLimits(maxObjects: 10))
   doAssert e.selectPages([0, 1]).removed == 1
 
 block secondPick:
