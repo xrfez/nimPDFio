@@ -1,4 +1,5 @@
-## Picks pages of a file whose objects the fuzzer writes, saves it and reads it again.
+## Picks and turns pages of a file whose objects the fuzzer writes, saves it and reads it
+## again.
 ##
 ## Build and run it with `nim fuzz feditpages`.
 ## Fuzz settings: release, max_len=4096, timeout=5
@@ -34,6 +35,18 @@ proc savedWith(file: string, picks: openArray[int]): Option[string] {.raises: []
     var e = editPdf(file, Limits)
     e.selectPages(picks)
     doAssert e.pageCount == picks.len, "other pages than picked"
+    var saved = ""
+    for part in e.wholeFile(Everything):
+      saved.add part
+    result = some(saved)
+  except PdfError:
+    result = none(string)
+
+proc savedTurned(file: string, picks: openArray[int]): Option[string] {.raises: [].} =
+  ## The same with these pages turned a quarter.
+  try:
+    var e = editPdf(file, Limits)
+    e.turnPages(picks, turnRight)
     var saved = ""
     for part in e.wholeFile(Everything):
       saved.add part
@@ -78,8 +91,22 @@ proc checkPicks(file: string, count: int, picks: openArray[int]) =
           doAssert a.contents.len == b.contents.len and
             a.resources.len == b.resources.len
 
+proc checkTurns(file: string, count: int, picks: openArray[int]) =
+  let saved = file.savedTurned(picks)
+  if saved.isSome:
+    let before = file.pagesOf
+    let after = saved.get.pagesOf
+    # A table corrected on the way can bring pages to life that the reader took for null.
+    if before.len == count:
+      doAssert after.len == count, "a turn changed the number of pages"
+      for i in 0 ..< count:
+        if before[i].isSome and after[i].isSome:
+          let turn = if i in picks: 90 else: 0
+          doAssert after[i].get.rotation == (before[i].get.rotation + turn) mod 360
+          doAssert after[i].get.mediaBox == before[i].get.mediaBox
+
 proc checkEdit*(input: string) {.raises: [].} =
-  ## Only a PDF error may stop the picking, and what is saved has the pages picked.
+  ## Only a PDF error may stop a call, and what is saved has the pages picked or turned.
   {.cast(raises: []).}:
     let objects = input.split(Separator)
     for first in [0, 1]:
@@ -88,6 +115,7 @@ proc checkEdit*(input: string) {.raises: [].} =
       if count > 0:
         checkPicks(file, count, [count - 1, 0, count - 1])
         checkPicks(file, count, [count div 2])
+        checkTurns(file, count, [count - 1, 0, count - 1])
 
 when isMainModule:
   when defined(fuzzSeeds):

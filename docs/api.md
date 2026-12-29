@@ -1547,6 +1547,15 @@ Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError.
 
 ## nimPDFio/edit/pages
 
+### `PageTurn`
+
+```text
+PageTurn = enum
+  turnRight = 90, turnOver = 180, turnLeft = 270
+```
+
+How far `turnPages` turns a page, on top of how it stands. The value is the clockwise turn in degrees.
+
 ### `pageCount`
 
 ```text
@@ -1579,7 +1588,23 @@ The page tree becomes flat, below its old root. The resources, media box, crop b
 
 The object of a removed page becomes null, so bookmarks, links and named places that lead to it stay, and lead nowhere. Page labels are counted by position in the file: they stay too, and may now name another page. Nothing else of the file is removed. What only a removed page showed stays in the saved file wherever something else leads to it: the value of a form field, the structure tree, the title of a bookmark, an attachment, and fonts, images and forms in `/Resources` that a kept page has too. `losses` does not name it, so this is no way to take something secret out of a file.
 
-Raises `PdfValueError` for no pick or for a page that is not there, what `pageCount` raises, and `PdfLimitError` when a new object would exceed `maxObjects`. Raises `PdfUnsupportedError` when `/Pages` has to change in a catalog that is written in the trailer. After an error the changes are what they were before the call, also in a damaged file where a later step fails.
+Raises `PdfValueError` for no pick or for a page that is not there, what `pageCount` raises, and `PdfLimitError` when a new object would exceed `maxObjects`. Raises `PdfUnsupportedError` when `/Pages` has to change in a catalog that is written in the trailer. After an error the changes are what they were before the call, also in a damaged file where a later step fails. What the reader noted or corrected meanwhile stays, so `losses` can name more.
+
+Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
+
+### `turnPages`
+
+```text
+proc turnPages(e: var PdfEdit; picks: openArray[int]; by: PageTurn)
+```
+
+Turns these pages, counted from 0 as they stand now, on top of how a viewer shows them: by the rules of `page` of the reader, so an inherited `/Rotate` counts and one that is no multiple of 90 does not, though some viewers round such a one. A page named twice is turned once.
+
+Only `/Rotate` of the named pages is written. Contents, boxes and annotations stay as they are, so what was stamped on a page turns with it.
+
+A named page that is written inside the page tree, or that the file lists twice, needs an object of its own first. The page tree then becomes flat as `selectPages` of all pages makes it.
+
+Raises `PdfValueError` for no pick or for a page that is not there, what `pageCount` raises, and, where the tree becomes flat, what `selectPages` raises. After an error the changes are what they were before the call. What the reader noted or corrected meanwhile stays.
 
 Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 

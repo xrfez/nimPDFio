@@ -36,7 +36,8 @@
   change, in `/Info` and in an XMP packet. It raises `PdfValueError` for what the file
   cannot hold. See [the guide](docs/guide/say-what-a-file-is.md).
 - `editPdf` opens a file to change it: `selectPages` keeps the pages that you name, in that
-  order, `put` and `add` change its objects, and `wholeFile` gives the new file. See
+  order, `turnPages` turns them by a quarter or a half, `put` and `add` change its objects,
+  and `wholeFile` gives the new file. See
   [change a file](docs/guide/change-a-file.md).
 
 ### Reading

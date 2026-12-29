@@ -1,4 +1,5 @@
-## Pages of a file picked, put in another order and left out, then saved as a new file.
+## Pages of a file picked, put in another order, left out and turned, then saved as a new
+## file.
 ##
 ## `picked` saves the picks and compares each page of the new file, object by object and
 ## stream by stream, with a walk of this file's own (`pagesOf`) over the old one. Before
@@ -22,8 +23,17 @@
 ##   Refusals: no pick, an index below 0 or past the end (refusals). What a refused pick
 ##   had changed taken back (refusals); the catalog that the reader finds when a change
 ##   makes no catalog of what /Root names (rootLeadsElsewhere, damagedFiles).
+##   `turnPages`: no pick and a page that is not there (turnRefused); a page named twice
+##   turned once (turnedByName); what the page shows, from itself and from above, and the
+##   note on a value of no use (turnedByName, turnedFromWhatIsShown); an object of its own
+##   for a page in the tree and for one listed again (turnedWithoutObject); the changes
+##   taken back (turnRefused); each shared object judged once (turnedSharedRotation).
 
-import std/[assertions, importutils, random, sequtils, sets, strutils, tables, times]
+import
+  std/[
+    assertions, importutils, math, os, osproc, random, sequtils, sets, strutils, tables,
+    tempfiles, times,
+  ]
 import nimPDFio
 import nimPDFio/draw/[interpret, list]
 import nimPDFio/edit/edit
@@ -752,6 +762,274 @@ block sharedLargeValues:
   doAssert e.pageCount == 1000
   echo "shared values: ", seconds.formatFloat(ffDecimal, 1), " s"
   doAssert seconds < 5, $seconds & " s"
+
+proc turns(pdf: string): seq[int] =
+  ## How each page stands, by the reader.
+  var r = openPdf(pdf)
+  let pages = r.readPages
+  result = @[]
+  for i in 0 ..< pages.pageCount:
+    result.add r.page(pages, i).rotation
+
+proc turned(pdf: string, picks: openArray[int], by = turnRight): string =
+  var e = editPdf(pdf)
+  e.turnPages(picks, by)
+  result = e.save
+
+block turnedByName:
+  # `Nested` shows One@180 Two Three@90 One@90: from a node, its own 0, and the root twice.
+  let pdf = fileOf(Nested)
+  for (by, words) in [
+    (turnRight, "One@270 Two Three@90 One@90"),
+    (turnOver, "One Two Three@90 One@90"),
+    (turnLeft, "One@90 Two Three@90 One@90"),
+  ]:
+    var e = editPdf(pdf)
+    e.turnPages([0], by)
+    doAssert toSeq(e.changes.keys) == @[at(5)], "more than the page was changed"
+    doAssert e.save.words == words, e.save.words
+  doAssert pdf.turned([1, 1, 2, 1]).words == "One@180 Two@90 Three@180 One@90"
+  # Four turns, and all of them at once.
+  var e = editPdf(pdf)
+  for turn in 1 .. 4:
+    e.turnPages([0, 1, 2, 3], turnRight)
+  doAssert e.save.words == pdf.words
+  # After a pick the numbers are those of the new order.
+  e = editPdf(pdf)
+  e.selectPages([3, 0])
+  e.turnPages([1], turnLeft)
+  doAssert e.save.words == "One@90 One@90", e.save.words
+
+block turnedFromWhatIsShown:
+  # What the reader makes of each value, and the turn on top of it.
+  for (node, page, shown) in [
+    ("", "/Rotate 450", 90),
+    ("", "/Rotate -90", 270),
+    ("", "/Rotate 90.0", 90),
+    ("", "/Rotate 45", 0),
+    ("/Rotate 180", "/Rotate 45", 180),
+    ("/Rotate 45", "", 0),
+    ("/Rotate -270", "", 90),
+    ("/Rotate 500 0 R", "", 270),
+  ]:
+    let pdf = plainFile(1, extra = @[(500, "270")], page = page).replace(
+        "/MediaBox", node & "/MediaBox"
+      )
+    doAssert pdf.turns == @[shown], node & page & " " & $pdf.turns
+    var e = editPdf(pdf)
+    e.turnPages([0], turnRight)
+    doAssert e.save.turns == @[(shown + 90) mod 360], node & page
+    let wrong = "45" in node or "45 " in page or page.endsWith("45")
+    doAssert e.notes.anyIt(it.what == nkRotateWrong) == wrong, node & page & $e.notes
+  # A node in the middle that cannot be used leaves the one above in force.
+  let middle = fileOf(Nested).replace("/Rotate 180", "/Rotate 135")
+  doAssert middle.turned([0]).turns[0] == 180
+  # One object that two pages refer to stays as it is.
+  let shared = plainFile(2, extra = @[(500, "90")], page = "/Rotate 500 0 R")
+  var e = editPdf(shared)
+  e.turnPages([0], turnRight)
+  doAssert toSeq(e.changes.keys) == @[at(11)]
+  doAssert e.save.words == "Word1@180 Word2@90"
+
+block turnedWithoutObject:
+  # A page written inside the tree.
+  let inPlace = plainFile(2).replace(
+      "/Kids[11 0 R 12 0 R]", "/Kids[<</Type/Page/Contents 111 0 R>> 12 0 R]"
+    )
+  doAssert inPlace.words == "Word1 Word2"
+  doAssert inPlace.turned([0]).words == "Word1@90 Word2"
+  # A page listed twice is two pages, as `selectPages` has it.
+  let twice =
+    plainFile(2).replace("/Kids[11 0 R 12 0 R]", "/Kids[11 0 R 12 0 R 11 0 R]")
+  doAssert twice.turned([0]).words == "Word1@90 Word2 Word1"
+  doAssert twice.turned([2]).words == "Word1 Word2 Word1@90"
+  doAssert twice.turned([0, 2]).words == "Word1@90 Word2 Word1@90"
+  # Listed under two nodes, so that each place shows it turned in another way.
+  let apart = fileOf(
+    [
+      (1, "<</Type/Catalog/Pages 2 0 R>>"),
+      (2, "<</Type/Pages/Count 2/Kids[3 0 R 4 0 R]/MediaBox[0 0 200 60]>>"),
+      (3, "<</Type/Pages/Parent 2 0 R/Count 1/Kids[5 0 R]/Rotate 90>>"),
+      (4, "<</Type/Pages/Parent 2 0 R/Count 1/Kids[5 0 R]/Rotate 180>>"),
+      (5, "<</Type/Page/Contents 6 0 R>>"),
+      (6, shows("Both")),
+    ]
+  )
+  doAssert apart.turned([1]).words == "Both@90 Both@270"
+
+block turnRefused:
+  var e = editPdf(plainFile(2))
+  doAssert refused(PdfValueError, e.turnPages([], turnRight)) == "no PDF page picked"
+  for pick in [-1, 2]:
+    let said = "no page " & $pick & " (from 0) among 2 PDF pages"
+    doAssert refused(PdfValueError, e.turnPages([0, pick], turnRight)) == said
+  doAssert e.changed.len == 0
+  # Room for one copy and not for the next: the one that was made does not stay.
+  let thrice =
+    plainFile(3).replace("/Kids[11 0 R 12 0 R 13 0 R]", "/Kids[11 0 R 11 0 R 11 0 R]")
+  e = editPdf(thrice, PdfLimits(maxObjects: 115))
+  discard refused(PdfLimitError, e.turnPages([0], turnRight))
+  doAssert e.changed.len == 0, $e.changed
+  doAssert e.pageCount == 3 and e.save.words == "Word1 Word1 Word1"
+
+proc output(tool: string, args: varargs[string]): string =
+  let (text, status) = execCmdEx(quoteShellCommand(@[tool] & @args))
+  doAssert status == 0, tool & ": " & text
+  result = text
+
+proc present(tool: string): bool =
+  result = findExe(tool).len > 0
+  if not result:
+    doAssert not (defined(linux) and existsEnv("CI")), tool & " is absent on Linux CI"
+    echo "Skipping ", tool, " (absent)"
+
+proc randomTree(rng: var Rand): tuple[pdf: string, count: int] =
+  ## Nodes and pages with and without a `/Rotate`, some behind a reference, some pages
+  ## written inside the tree and some listed again.
+  const Values = ["0", "90", "180", "270", "450", "-90", "500 0 R"]
+  var bodies: seq[Body] = @[(1, "<</Type/Catalog/Pages 2 0 R>>"), (500, "270")]
+  var next = 3
+  var count = 0
+  var listed: seq[string] = @[]
+
+  proc turn(rng: var Rand): string =
+    if rng.rand(2) == 0:
+      "/Rotate " & rng.sample(Values)
+    else:
+      ""
+
+  proc node(rng: var Rand, num, depth: int, parent: string) =
+    var kids = ""
+    let before = count
+    for i in 0 .. rng.rand(3):
+      let kind = rng.rand(9)
+      if kind < 3 and depth < 4:
+        let child = next
+        inc next
+        rng.node(child, depth + 1, "/Parent " & $num & " 0 R")
+        kids.add $child & " 0 R "
+      elif kind == 3 and listed.len > 0:
+        kids.add rng.sample(listed)
+        inc count
+      else:
+        let own = rng.turn
+        let page = "<</Type/Page/Parent " & $num & " 0 R" & own & ">>"
+        inc count
+        if kind == 4:
+          kids.add page
+        else:
+          bodies.add (next, page)
+          kids.add $next & " 0 R "
+          # One with a `/Rotate` of its own stands the same wherever it is listed again,
+          # also for MuPDF's script, which goes up by `/Parent`.
+          if own.len > 0:
+            listed.add $next & " 0 R "
+          inc next
+    bodies.add (
+      num,
+      "<</Type/Pages/MediaBox[0 0 200 60]" & parent & rng.turn & "/Count " &
+        $(count - before) & "/Kids[" & kids & "]>>",
+    )
+
+  rng.node(2, 0, "")
+  result = (fileOf(bodies), count)
+
+proc oddlyListed(pdf: string): bool =
+  ## Checks for a page that stands inside the tree, or that is listed twice.
+  var r = openPdf(pdf)
+  let pages = r.readPages
+  let ids = toSeq(0 ..< pages.pageCount).mapIt(r.page(pages, it).id)
+  result = ids.anyIt(it.num == 0) or ids.toHashSet.len < ids.len
+
+block turnedRandomTrees:
+  var rng = initRand(58)
+  let folder = createTempDir("turned", "")
+  defer:
+    removeDir(folder)
+  let
+    path = folder / "saved.pdf"
+    script = folder / "rotate.js"
+  writeFile(
+    script,
+    """var d = new PDFDocument(scriptArgs[0]);
+for (var i = 0; i < d.countPages(); i++) {
+  var p = d.findPage(i);
+  while (p && p.get("Rotate") == null) p = p.get("Parent");
+  print(p ? p.get("Rotate").resolve().valueOf() : 0);
+}""",
+  )
+  let
+    hasQpdf = present("qpdf")
+    hasInfo = present("pdfinfo")
+    hasMutool = present("mutool")
+  var judged = 0
+  for tree in 1 .. 300:
+    let (pdf, count) = rng.randomTree
+    var picks: seq[int] = @[]
+    for i in 0 .. rng.rand(3):
+      picks.add rng.rand(count - 1)
+    let by = rng.sample([turnRight, turnOver, turnLeft])
+    var expected = pdf.turns
+    for pick in picks.toHashSet:
+      expected[pick] = (expected[pick] + ord(by)) mod 360
+    let saved = pdf.turned(picks, by)
+    doAssert saved.turns == expected, $tree & " " & pdf
+    # A page that was not named stays inside the tree, or listed twice, as the file had
+    # it. Poppler does not count the first and qpdf warns of both: those files are
+    # compared by nimPDFio alone.
+    if saved.oddlyListed:
+      continue
+    inc judged
+    writeFile(path, saved)
+    if hasQpdf:
+      let said = output("qpdf", "--check", path)
+      doAssert "WARNING" notin said, said
+    if hasInfo:
+      let said = output("pdfinfo", "-f", "1", "-l", $count, path)
+      let shown = said.splitLines
+        .filterIt(it.startsWith("Page ") and " rot:" in it)
+        .mapIt(it.splitWhitespace[^1].parseInt)
+      doAssert shown == expected, $tree & " pdfinfo " & $shown & " " & pdf
+    if hasMutool:
+      # MuPDF gives the number as it is written.
+      let shown = output("mutool", "run", script, path).splitWhitespace.mapIt(
+          floorMod(it.parseInt, 360)
+        )
+      doAssert shown == expected, $tree & " mutool " & $shown & " " & pdf
+  echo judged, " of 300 random trees judged outside"
+  doAssert judged >= 150
+
+block turnedSharedRotation:
+  # A `/Rotate` that is an array of 100,000 entries, one object for 2,000 pages: judged
+  # once. Judged for each page this takes a minute.
+  let large = "[" & "3 0 R ".repeat(100_000) & "]"
+  let pdf = plainFile(2000, extra = @[(9001, large)], page = "/Rotate 9001 0 R")
+  let start = cpuTime()
+  var e = editPdf(pdf)
+  e.turnPages(toSeq(0 ..< 2000), turnRight)
+  let seconds = cpuTime() - start
+  echo "shared rotation: ", seconds.formatFloat(ffDecimal, 1), " s"
+  doAssert seconds < 5, $seconds & " s"
+
+block turnedManyPages:
+  # One page of 100,000, then all of them.
+  const Count = 100_000
+  let pdf = plainFile(Count)
+  var start = cpuTime()
+  var e = editPdf(pdf)
+  e.turnPages([Count - 1], turnRight)
+  let one = cpuTime() - start
+  start = cpuTime()
+  e.turnPages(toSeq(0 ..< Count), turnRight)
+  let all = cpuTime() - start
+  doAssert e.changed.len == Count
+  echo Count,
+    " pages: one turned in ",
+    one.formatFloat(ffDecimal, 2),
+    " s, all in ",
+    all.formatFloat(ffDecimal, 2),
+    " s"
+  doAssert one + all < 60
 
 block manyPages:
   # Each page is asked for and put back. With a walk of the tree for each this takes hours.
