@@ -177,13 +177,21 @@ proc checkLabels(file, saved: string, count: int, picks: openArray[int]) =
       for i, pick in picks:
         doAssert after.get.texts[i] == before.get.texts[pick], "another label"
 
-proc bookmarksOf(file: string): Option[(seq[Bookmark], PdfPages)] {.raises: [].} =
+type Listed = object ## The bookmarks of a file.
+  list: seq[Bookmark]
+  pages: PdfPages
+  isWhole: bool ## Whether nothing can stand behind them that is not in the list.
+
+proc bookmarksOf(file: string): Option[Listed] {.raises: [].} =
+  const Hiding = {nkBookmarkList, nkBookmarkDepth, nkObjectUnreadable}
   try:
     var r = openPdf(file, Limits)
-    let pages = r.readPages
-    result = some((r.bookmarks(pages), pages))
+    var listed = Listed(pages: r.readPages)
+    listed.list = r.bookmarks(listed.pages)
+    listed.isWhole = not r.notes.anyIt(it.what in Hiding)
+    result = some(listed)
   except PdfError:
-    result = none((seq[Bookmark], PdfPages))
+    result = none(Listed)
 
 proc checkBookmarks(
     file, saved: string, count: int, picks: openArray[int], lost: LostBookmarks
@@ -191,10 +199,15 @@ proc checkBookmarks(
   ## Those stay that have to, and each leads where it did.
   let before = file.bookmarksOf
   let after = saved.bookmarksOf
-  if before.isSome and after.isSome and before.get[1].pageCount == count:
-    let expected = before.get[0].leftOf(before.get[1], picks)
-    doAssert after.get[0].told == expected.list.told, "other bookmarks"
-    doAssert lost == expected.lost, "bookmarks wrongly counted"
+  if before.isSome and after.isSome and before.get.pages.pageCount == count:
+    let expected = before.get.list.leftOf(before.get.pages, picks)
+    if before.get.isWhole:
+      doAssert after.get.list.told == expected.list.told, "other bookmarks"
+      doAssert lost == expected.lost, "bookmarks wrongly counted"
+    else:
+      # A chapter with something below it that cannot be read stays too.
+      doAssert after.get.list.len >= expected.list.len, "a bookmark is lost"
+      doAssert lost.removed <= expected.lost.removed, "too many bookmarks removed"
 
 proc checkPicks(file: string, count: int, picks: openArray[int]) =
   var lost = LostBookmarks()
