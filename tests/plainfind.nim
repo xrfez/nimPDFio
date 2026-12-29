@@ -161,7 +161,7 @@ func asPage*(text: string): PageText =
     else:
       if isNewLine:
         inc line
-        result.lines.add TextLine(first: result.words.len.int32)
+        result.lines.add PageLine(first: result.words.len.int32)
       if isNewLine or result.words[^1].first + result.words[^1].len < at:
         result.words.add Word(first: at.int32, line: line)
         inc result.lines[line].count

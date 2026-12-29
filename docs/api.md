@@ -1489,8 +1489,7 @@ TextNoteKind = enum
   tnTurned = "lines at an angle, each for itself",
   tnOverprint = "lines over other text, given apart",
   tnAsSeen = "lines of right-to-left letters, given in the order seen",
-  tnVertical = "letters of vertical writing, one a line",
-  tnSkipped = "texts or streams of content that could not be read, left out"
+  tnVertical = "letters of vertical writing, one a line", tnSkipped = "texts or streams that could not be read, left out, also in a layer that is switched off"
 ```
 
 What the text of a page lacks or gives otherwise. `$` names it.
@@ -1521,10 +1520,10 @@ Word = object
 
 One word of `PageText.text`.
 
-### `TextLine`
+### `PageLine`
 
 ```text
-TextLine = object
+PageLine = object
   first*, count*: int32      ## Its words in `words`.
   row*: int32                ## Lines of one row share a baseline: the cells of a table's row.
   group*: int32              ## Lines that follow each other, each at most 1.5 em below the one before.
@@ -1545,7 +1544,7 @@ PageText = object
                 ## feed the lines of a group, an empty line the groups. A code that stands for
                 ## several characters gives them all, a blank among them too.
   words*: seq[Word]          ## In the order of `text`.
-  lines*: seq[TextLine]      ## In the order of `text`.
+  lines*: seq[PageLine]      ## In the order of `text`.
   notes*: seq[TextNote]      ## Each kind at most once, in the order of `TextNoteKind`.
   failed*: string            ## Why the page could not be read, empty when it could. Only `pageTexts` sets it.
 ```
@@ -1573,7 +1572,7 @@ Text in Hebrew or Arabic is given from left to right, as it is seen, with the no
 
 Text that could not be read is not in the list, and no note tells of it here. The notes of `drawList` do, and so does `text` of a reader, with `tnSkipped`.
 
-Raises `PdfLimitError` when `text` passes `limits.maxTextBytes`, to which unseen words that are left out count too, and `PdfStoppedError` when `stop` says so.
+Raises `PdfLimitError` when `text` passes `limits.maxTextBytes`, to which the letters of the words that are left out count too, second prints and unseen words alike, and `PdfStoppedError` when `stop` says so.
 
 Raises: PdfLimitError, PdfStoppedError.
 
@@ -2565,7 +2564,7 @@ proc text(r: var PdfReader; page: PdfPage; rules = TextRules();
 
 The words and lines of a page as a viewer shows it at first: with the layers that the file switches on, and with the text of stamps, filled form fields and other annotations that show on the screen, after that of the page. `page` must come from the same reader.
 
-A page without text, such as a scan, gives an empty `text` and no error. `notes` tells what is guessed or left out. `tnSkipped` counts each operator whose text has no usable font, and each stream or form that cannot be unpacked, which may hold text or not. It does not count damaged operators, a form that draws itself or an annotation without a look: the notes of `drawList` do.
+A page without text, such as a scan, gives an empty `text` and no error. `notes` tells what is guessed or left out. `tnSkipped` counts each operator whose text has no usable font, and each stream or form that cannot be unpacked, which may hold text or not, also in a layer that is switched off. It does not count damaged operators, a form that draws itself or an annotation without a look: the notes of `drawList` do.
 
 `page` of the result is found by the page's `id`: of a page that is listed twice it is the first, and it is 0 for one that has no object of its own.
 

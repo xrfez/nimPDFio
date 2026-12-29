@@ -17,9 +17,13 @@
 ##   that it is raised
 ## limitOfText: the limits of the reader, and that a passed one is raised
 ## manyPages: one page at a time. With all of them kept, 35 MB more were held at the end.
+## writersLine: the reading line was named `TextLine`, which the writer's module already
+##   had, so a program that imports both did not compile
+## skippedInALayerThatIsOff: the count of what could not be read in a layer that is off
 
 import std/[assertions, base64, os, strutils, tempfiles]
 import nimPDFio
+import nimPDFio/write/textlayout
 from nimPDFio/draw/interpret import drawList
 from nimPDFio/draw/list import clips, shown
 from nimPDFio/draw/words import pageText
@@ -201,7 +205,9 @@ block textThatIsSkipped:
     )
     doAssert r.text(r.first).text == expected, content
     doAssert r.skippedOf == count, content & ": " & $r.skippedOf
-  doAssert $tnSkipped == "texts or streams of content that could not be read, left out"
+  doAssert $tnSkipped ==
+    "texts or streams that could not be read, left out, " &
+    "also in a layer that is switched off"
 
 block contentThatIsSkipped:
   # One of two streams of the page, and a form.
@@ -279,6 +285,41 @@ c3RhcnR4cmVmCjc4MwolJUVPRgo=
     discard openPdf(decode(Locked))
 
 const Marked = "/OC /M BDC BT /C 10 Tf 10 50 Td (hidden) Tj ET EMC " & Two
+
+block writersLine:
+  # The line a writer wraps is still `TextLine`. The reading one is `PageLine`.
+  var line: TextLine
+  doAssert line.width == 0
+
+block skippedInALayerThatIsOff:
+  # Left out of the text, and still counted: the list counts before a layer is chosen.
+  const
+    Group = "<</Type/OCG/Name(a)>>"
+    NoBase = "<</Type/Font/Subtype/Type0>>"
+    Damaged = "/Filter/FooDecode"
+    Off = "/OCProperties<</OCGs[5 0 R]/D<</OFF[5 0 R]>>>>"
+  var r = openPdf(
+    pagesFile(
+      [stream("/OC /M BDC BT /F 10 Tf 10 50 Td (hidden) Tj ET EMC " & Two)],
+      catalog = Off,
+      marks = "/M 5 0 R",
+      more = [NoBase, Group],
+    )
+      .replace("<</C 3 0 R>>", "<</C 3 0 R/F 4 0 R>>")
+  )
+  doAssert r.text(r.first).text == "one two", "font"
+  doAssert r.skippedOf == 1, "font " & $r.skippedOf
+  r = openPdf(
+    pagesFile(
+      [stream("/OC /M BDC /X Do EMC " & Two)],
+      catalog = Off,
+      marks = "/M 5 0 R",
+      more = [stream(Two, "/Subtype/Form/BBox[0 0 9 9]" & Damaged), Group],
+    )
+      .replace("<</C 3 0 R>>", "<</C 3 0 R>>/XObject<</X 4 0 R>>")
+  )
+  doAssert r.text(r.first).text == "one two", "form"
+  doAssert r.skippedOf == 1, "form " & $r.skippedOf
 
 block hiddenLayer:
   const Group = "<</Type/OCG/Name(a)>>"

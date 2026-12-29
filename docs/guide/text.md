@@ -63,8 +63,9 @@ page cannot be read. Take `pageTexts` for many pages: `text` looks through the w
 its layers each time.
 
 The text is that of the page as a viewer shows it when it opens the file. Layers that the file
-switches off are left out. Stamps, filled form fields and other annotations that show on the
-screen are part of it, after the text of the page itself.
+switches off are left out. What could not be read still counts, also in a layer that is
+switched off. Stamps, filled form fields and other annotations that show on the screen are
+part of it, after the text of the page itself.
 
 A file with a password is opened with `openPdf(data, password = "...")`. See
 [files with a password](reading.md#files-with-a-password).
@@ -151,7 +152,7 @@ place of each cell, to tell its column.
 |---|---|---|
 | No text, and `failed` is empty | The page is a scan: a picture of letters, not letters. | The library does not recognise letters in pictures. |
 | U+FFFD (�) in place of letters, or wrong letters | The file says how a letter looks but not which one it is. Notes: `tnNoText` and `tnGuessed`. | Nothing in the file helps. A viewer copies the same. |
-| A word is missing that a viewer shows | Its font cannot be read, or a part of the page's content cannot be unpacked. The note `tnSkipped` counts both. | Nothing gives the word. The `notes` of `drawList` say more, also of damaged operators and of stamps and form fields without a look, which `tnSkipped` leaves out. See [what is missing](draw-a-page.md#what-is-missing). |
+| A word is missing that a viewer shows | Its font cannot be read, or a part of the page's content cannot be unpacked. The note `tnSkipped` counts both, also in a layer that is switched off. | Nothing gives the word. The `notes` of `drawList` say more, also of damaged operators and of stamps and form fields without a look, which `tnSkipped` leaves out. See [what is missing](draw-a-page.md#what-is-missing). |
 | A word is missing that you know is in the file | It lies off the page, is cut away (`tnUnseen`) or is in a layer that is off. | `TextRules(keepUnseen: true)` for the first two, and [a drawing list](#from-a-drawing-list) for the layers. |
 | Text that no viewer shows | It is there but not painted (`tnUnpainted`), as behind a scan whose letters another program recognised. | `unpainted` of a word tells. |
 | Two columns run into each other | With `toPosition` each row goes across the page. | Take the default, `toContent`, which keeps the order of the file. |

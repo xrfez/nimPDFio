@@ -25,7 +25,7 @@ type
     size*: float32 ## The em of its largest letter in points, measured across the line.
     unpainted*: bool ## All its letters have Tr 3 or 7, as over a scanned page.
 
-  TextLine* = object
+  PageLine* = object
     ## Words on one baseline with no gap of an em or more. A blank that the file writes
     ## is no gap, however wide.
     first*, count*: int32 ## Its words in `words`.
@@ -47,7 +47,7 @@ type
       ## feed the lines of a group, an empty line the groups. A code that stands for
       ## several characters gives them all, a blank among them too.
     words*: seq[Word] ## In the order of `text`.
-    lines*: seq[TextLine] ## In the order of `text`.
+    lines*: seq[PageLine] ## In the order of `text`.
     notes*: seq[TextNote] ## Each kind at most once, in the order of `TextNoteKind`.
     failed*: string
       ## Why the page could not be read, empty when it could. Only `pageTexts` sets it.
@@ -283,7 +283,7 @@ proc write(
   result = PageText(
     text: newStringOfCap(p.letters.len + p.parts.len),
     words: newSeqOfCap[Word](p.parts.len),
-    lines: newSeqOfCap[TextLine](lines.len),
+    lines: newSeqOfCap[PageLine](lines.len),
   )
   var
     group = 0'i32
@@ -297,7 +297,7 @@ proc write(
     let first = result.words.len.int32
     result.addWords(p, line, stop, work)
     let frame = p.frames[line.frame]
-    result.lines.add TextLine(
+    result.lines.add PageLine(
       first: first,
       count: result.words.len.int32 - first,
       row: line.row,

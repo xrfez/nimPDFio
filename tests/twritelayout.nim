@@ -40,7 +40,7 @@ func bold(text: string): TextRun =
 func measure(text: string): float64 =
   Plain.textWidth(Size, text)
 
-func texts(lines: openArray[textlayout.TextLine]): seq[string] =
+func texts(lines: openArray[TextLine]): seq[string] =
   ## What stands in each line, with a bar between pieces.
   result = @[]
   for line in lines:
