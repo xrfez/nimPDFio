@@ -19,6 +19,9 @@
 ## taken from a header that is cut, and with a text region alone. Without the pixels of a
 ## region, of a pasted symbol, or those told when an error is raised, `pixelsWorkedThrough`
 ## failed.
+## With every region of a page of unknown height decoded, `offThePageOfUnknownHeight` failed
+## at its pixels, 524288 of them for the first region, and it failed with a generic or a text
+## region alone decoded, or left without its part of an unknown height.
 ##
 ## The segments of JBIG2 pictures (`nimPDFio/images/jbig2`) in the page and in the globals,
 ## and the page that is made from them. All data is put together here. What a generic region
@@ -278,9 +281,9 @@ proc worked(data: string, room = NoLimit, globals = Jbig2Globals()): int64 =
   except PdfError:
     discard
 
-func endless(width, height: int64, y = 0'i64): string =
+func endless(width, height: int64, x = 0'i64, y = 0'i64): string =
   ## A generic region whose data is the marker alone: every pixel is decoded, from no byte.
-  segment(38, regionHeader(width, height, usual(0), y = y) & "\xff\xac")
+  segment(38, regionHeader(width, height, usual(0), x, y) & "\xff\xac")
 
 block offThePage:
   let
@@ -355,14 +358,46 @@ block offThePage:
       let picture = (small & shared & data).decode
       doAssert jfRegionLeftOut in picture.faults and picture.certainRows == 0
 
-block pixelsWorkedThrough:
-  let region = endless(16, 8)
-  # Of a height that is told too late, or never, every region is decoded.
+block offThePageOfUnknownHeight:
+  let
+    letter = letters(5, [(4, 5)])
+    shared = dictionary(1, letter)
+  proc textAt(x, y: int64): string =
+    const Places = [(0, 0, 0), (0, 7, 0), (0, 3, 0), (0, 11, 0), (0, 1, 0), (0, 9, 0)]
+    let
+      layout = Layout(corner: 1, isBlack: true)
+      text = layout.textHeader(16, 8, 6, x, y) & layout.encodeText(letter, Places)
+    bytes(2, 4) & "\6\x20\1\1" & bytes(text.len, 4) & text
+
+  let letterPixels = (small & shared).worked
+  # Above row 0, or with no column in common: nothing is decoded, and no fault is told.
+  for (x, y) in [(0, -512), (-1024, 0), (16, 0)]:
+    let data = tall & endless(1024, 512, x = x, y = y) & stripeEnd(7)
+    doAssert data.worked == 0, $(x, y) & " " & $data.worked
+    data.decode.check()
+  for (x, y) in [(0, -8), (-16, 0), (16, 0)]:
+    let data = tall & shared & textAt(x, y) & stripeEnd(7)
+    doAssert data.worked == letterPixels, $(x, y) & " " & $data.worked
+    data.decode.check()
+  # Nothing else tells the height: what is above the page tells none.
   let above = tall & endless(1024, 512, y = -512)
   lacks("page of unknown height", above.decode)
-  doAssert above.worked == 1024 * 512
-  (above & stripeEnd(7)).decode.check()
-  doAssert (above & stripeEnd(7)).worked == 1024 * 512
+  doAssert above.worked == 0
+  lacks("page of unknown height", (tall & shared & textAt(0, -8)).decode)
+  # One beside the page tells it with its last row, as it did when it was decoded.
+  for data in [tall & endless(16, 8, x = 16), tall & shared & textAt(16, 0)]:
+    data.decode.check({jfHeightFromRegions})
+  passesLimit (tall & endless(16, 8, x = 16)).decode(room = 127)
+  # One pixel on the page is enough.
+  for (x, y) in [(15, 0), (-15, 0), (0, -7)]:
+    doAssert (tall & endless(16, 8, x = x, y = y) & stripeEnd(7)).worked == 128
+    doAssert (tall & shared & textAt(x, y) & stripeEnd(7)).worked > letterPixels
+
+block pixelsWorkedThrough:
+  let region = endless(16, 8)
+  # Of a height that is told too late, or never, a region that may be on the page is decoded.
+  let reaching = tall & endless(1024, 512, y = -511)
+  doAssert reaching.worked == 1024 * 512
   # Regions over each other, as many as the limit has room for.
   let many = small & region.repeat(1000)
   doAssert many.decode(room = 64_000).faults == {}

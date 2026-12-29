@@ -1152,12 +1152,17 @@ block scansOfManyPixels:
   # 512 million pixels off the page: only the 69 bytes themselves.
   let off = small & endless(1 shl 20, 512, y = -512)
   doAssert off.len == 69 and off.counted(2) == @[69'i64, 69]
-  # On a page of unknown height they are decoded, and then it is refused. It counts so each
-  # time, until the page is full.
+  # Nor on a page of unknown height, which is then refused: nothing tells its height.
   let
-    tall = info(16, 0xFFFF_FFFF) & endless(1024, 256, y = -256)
-    cost = int64(tall.len + 1024 * 256 div 8)
     unknown = "page of unknown height"
+    above = info(16, 0xFFFF_FFFF) & endless(1024, 256, y = -256)
+  doAssert above.counted(2, refusal = unknown) == @[above.len.int64, above.len]
+  # The letters of the page are decoded, and then it is refused. It counts so each time,
+  # until the page is full.
+  let
+    large = Letter(width: 512, height: 512, pixels: blank(512, 512, 0))
+    tall = info(16, 0xFFFF_FFFF) & dictionary(1, [large])
+    cost = int64(tall.len + 512 * 512 div 8)
   doAssert tall.counted(3, refusal = unknown) == @[cost, 2 * cost, 3 * cost]
   var r = openPdf(imageFile(jbig2(""), tall, []), PdfLimits(maxImageBytes: 3 * cost))
   var count = ImageCount()
