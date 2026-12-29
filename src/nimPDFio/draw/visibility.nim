@@ -3,7 +3,7 @@
 ## A part shows when all of them show.
 
 import std/[algorithm, hashes, options, sequtils, sets, tables]
-import ../[objects, reader]
+import ../[limits, objects, reader]
 import ../doc/layers
 import ./[build, list, resources]
 
@@ -123,7 +123,13 @@ proc ruleOf*(
       mark.rule = some(v.read.getOrDefault(oc.refVal))
     else:
       v.count(r, oc)
-      let rule = v.add(b, r.layerRule(layers, oc, mark.holder))
+      let rule =
+        try:
+          v.add(b, r.layerRule(layers, oc, mark.holder))
+        except PdfUnsupportedError:
+          if not v.budget.isLenient:
+            raise
+          Always
       mark.rule = some(rule)
       if oc.kind == pkRef:
         v.read[oc.refVal] = rule

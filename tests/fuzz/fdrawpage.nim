@@ -1,5 +1,5 @@
 ## Draws a page whose content the fuzzer writes, whole and cut into two streams, and paints
-## a small picture of it.
+## a small picture of it. The annotations on the page are the fuzzer's as well.
 ##
 ## Build and run it with `nim fuzz fdrawpage`.
 ## Fuzz settings: release, max_len=4096, timeout=5
@@ -39,10 +39,12 @@ func pageFile*(
     resources = DrawResources,
     more: openArray[string] = [],
     catalog = "",
+    page = "",
 ): string =
   ## A file with one page, 100 units on each side, that is drawn by `streams`. One
   ## that starts with `<</Filter` brings its own dictionary, up to the first line end.
-  ## The objects of `more` have the numbers from `FirstMore` on.
+  ## The objects of `more` have the numbers from `FirstMore` on. `catalog` and `page` hold
+  ## further entries of the two.
   let firstStream = FirstMore + more.len
   var
     names = ""
@@ -66,7 +68,7 @@ func pageFile*(
     @[
       "<</Type/Catalog/Pages 2 0 R" & catalog & ">>",
       "<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 100 100]>>",
-      "<</Type/Page/Parent 2 0 R/Resources 4 0 R/Contents[" & names & "]>>",
+      "<</Type/Page/Parent 2 0 R/Resources 4 0 R/Contents[" & names & "]" & page & ">>",
       resources,
       "null",
       "<</Subtype/Image/Length 0>>stream\n\nendstream",
@@ -167,6 +169,12 @@ func drawSeeds*(): seq[string] =
     # A letter that the clip around its group cuts, not one in the group.
     "/Clear gs 9 9 60 60 re W n /F0 Do\n\xFF\nBT /T0 60 Tf 1 1 Td (AB) Tj ET",
     "BI /W 2 /H 2 /BPC 8 /CS /G ID \x01EI\xFF\x02 EI 1 1 m % left\n9 9 l S 5 [1 2 (",
+    # Looks of forms, after content that leaves a clip, a mark and a path open.
+    "/OC /L0 BDC q 3 0 0 3 9 9 cm 0 0 1 1 re W n 0 0 m 5 5 l\n\xFF\n" &
+      "0 0 50 50 re f q\n\xFF\n/Clear gs 9 9 m 20 20 l S\n\xFF\n/F0 Do\n\xFF\n" &
+      "[<</Subtype/Stamp/Rect[20 30 40 70]/AP<</N 8 0 R>>/OC 12 0 R/BM/Multiply>>\n" &
+      "<</Subtype/Widget/F 4/Rect[90 9 9 90]/AS/On/AP<</N<</On 9 0 R/Off 10 0 R>>>>>>\n" &
+      "<</Subtype/Text/F 16/Rect[5 5 9 9]/AP<</N 10 0 R>>>>7 null 5 0 R]",
   ]
 
 func reaches(list: DrawList, run: GlyphRun): Box =
@@ -237,6 +245,7 @@ proc checkGroup(list: DrawList, begin: int, open: var seq[OpenGroup]) =
 
 proc checkDrawing(d: PageDrawing) =
   ## Every index must lead somewhere, and every number must be usable.
+  doAssert d.list.looksBegin == int.high or d.list.looksBegin in 0 .. d.list.items.len
   var open: seq[OpenGroup] = @[] # The groups around an item.
   for i, item in d.list.items:
     case item.kind
@@ -368,7 +377,9 @@ let Face = standIns(initStandIn(Program))
 proc drawnWithLayers(
     streams, more: openArray[string], limits: PdfLimits, fonts: StandIns
 ): PageDrawing =
-  var r = openPdf(pageFile(streams, more = more), limits)
+  ## The last object of `more` is the list of annotations.
+  let annots = "/Annots " & $(FirstMore + more.high) & " 0 R"
+  var r = openPdf(pageFile(streams, more = more, page = annots), limits)
   let
     pages = r.readPages
     known = r.layers(pages, [0])
@@ -376,14 +387,19 @@ proc drawnWithLayers(
 
 proc checkDraw*(input: string) {.raises: [].} =
   ## A page drawn from any bytes is a usable list, or a limit is passed. The page's
-  ## content stands before those of its forms.
+  ## content stands before those of its forms, and the list of its annotations comes last.
   # Comparing objects has a recursive forward declaration without an effect.
   {.cast(raises: []).}:
     try:
       let
-        parts = input.split(Separator, 3)
+        parts = input.split(Separator, 4)
         content = parts[0]
-        more = bodies(parts.toOpenArray(1, parts.high)) & fontObjects()
+        annots =
+          if parts.len > 4:
+            parts[4]
+          else:
+            "[]"
+        more = bodies(parts.toOpenArray(1, min(3, parts.high))) & fontObjects() & annots
         middle = content.len div 2
         # Few forms, as three that draw each other soon ask for a million.
         limits = PdfLimits(maxStateDepth: 50, maxForms: 40)

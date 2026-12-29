@@ -139,6 +139,7 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5, SHA-1 and SHA-2 from
 - `src/nimPDFio/doc/pagelabels.nim` tells what a viewer shows as the number of each page.
 - `src/nimPDFio/doc/nametree.nim` reads the trees in which a file keeps values by name or by number.
 - `src/nimPDFio/draw/interpret.nim` reads what a page and its forms draw into a drawing list.
+- `src/nimPDFio/draw/appearance.nim`: where the look of an annotation lies on its page.
 - `src/nimPDFio/draw/forms.nim` reads the forms that a page draws.
 - `src/nimPDFio/draw/functionreader.nim` reads a function of the file with all its parts.
 - `src/nimPDFio/draw/painter.nim` keeps the drawing state and adds what is painted to the list.

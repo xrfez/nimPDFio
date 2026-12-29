@@ -1,32 +1,32 @@
 ## Before the modules existed, importing them failed. Each line is one guard removed
 ## alone, and the case that failed first.
 ##
-## removed number of the list (annotwalk.nim:90): listUnusable
-## removed entry is a dictionary (annotwalk.nim:94): listInCircles
-## removed number of a wrong entry (annotwalk.nim:100): oddEntries
-## removed note on a wrong entry (annotwalk.nim:100): listInCircles
-## removed list is an array (annotwalk.nim:91): noList
-## removed no list is no fault (annotwalk.nim:101): noList
-## removed subtype is a name (annotwalk.nim:110): kindMissing
-## removed kind given (annotwalk.nim:114): entryIsThePage
-## removed box of four (annotwalk.nim:131): boxesUnusable
-## removed box of numbers (annotwalk.nim:133): boxesUnusable
-## removed box with an area (annotwalk.nim:142): boxWithoutArea
-## removed /BS is a dictionary (annotwalk.nim:159): oddEntries
-## removed /BS before /Border (annotwalk.nim:161): linkWithoutALook
-## removed /Border has a width (annotwalk.nim:163): linkWithoutALook
-## removed border of 1 by default (annotwalk.nim:166): linkWithoutALook
-## removed popup has no look (annotwalk.nim:199): popup
-## removed /AP is a dictionary (annotwalk.nim:201): listInCircles
-## removed /N is a dictionary (annotwalk.nim:177): looks
-## removed /AS is a name (annotwalk.nim:179): looks
-## removed state is a stream (annotwalk.nim:181): looks
-## removed only /Off may be absent (annotwalk.nim:183): looks
-## removed /Off that is there (annotwalk.nim:183): looks
-## removed flat box lacks no look (annotwalk.nim:207): boxWithoutArea
-## removed plain link lacks no look (annotwalk.nim:207): boxes
-## removed only a link (annotwalk.nim:206): looks
-## removed link without /AP (annotwalk.nim:206): linkWithoutALook
+## removed number of the list (annotwalk.nim:116): listUnusable
+## removed entry is a dictionary (annotwalk.nim:130): listInCircles
+## removed number of a wrong entry (annotwalk.nim:136): oddEntries
+## removed note on a wrong entry (annotwalk.nim:136): listInCircles
+## removed list is an array (annotwalk.nim:118): noList
+## removed no list is no fault (annotwalk.nim:120): noList
+## removed subtype is a name (annotwalk.nim:155): kindMissing
+## removed kind given (annotwalk.nim:159): entryIsThePage
+## removed box of four (annotwalk.nim:176): boxesUnusable
+## removed box of numbers (annotwalk.nim:178): boxesUnusable
+## removed box with an area (annotwalk.nim:187): boxWithoutArea
+## removed /BS is a dictionary (annotwalk.nim:204): oddEntries
+## removed /BS before /Border (annotwalk.nim:206): linkWithoutALook
+## removed /Border has a width (annotwalk.nim:208): linkWithoutALook
+## removed border of 1 by default (annotwalk.nim:211): linkWithoutALook
+## removed popup has no look (annotwalk.nim:242): popup
+## removed /AP is a dictionary (annotwalk.nim:244): listInCircles
+## removed /N is a dictionary (annotwalk.nim:220): looks
+## removed /AS is a name (annotwalk.nim:222): looks
+## removed state is a stream (annotwalk.nim:224): looks
+## removed only /Off may be absent (annotwalk.nim:226): looks
+## removed /Off that is there (annotwalk.nim:226): looks
+## removed flat box lacks no look (annotwalk.nim:250): boxWithoutArea
+## removed plain link lacks no look (annotwalk.nim:250): boxes
+## removed only a link (annotwalk.nim:249): looks
+## removed link without /AP (annotwalk.nim:249): linkWithoutALook
 ## removed areas are an array (annotations.nim:66): listInCircles
 ## removed areas in eights (annotations.nim:69): areasWrong
 ## removed number of an area (annotations.nim:77): areasWrong
@@ -38,9 +38,9 @@
 ## removed count of the list (annotations.nim:127): listCounted
 ## removed count anew for each page (annotations.nim:114): countedAnewForEachPage
 ## removed lists stay counted (targets.nim:183): namedPlacesStayCounted
-## removed inline dictionary (annotwalk.nim:97): inlineCounts
-## removed list already counted (annotwalk.nim:96): arrayCountsOnce
-## removed only an entry with no number (annotwalk.nim:96): countedTwice
+## removed inline dictionary (annotwalk.nim:133): inlineCounts
+## removed list already counted (annotwalk.nim:132): arrayCountsOnce
+## removed only an entry with no number (annotwalk.nim:132): countedTwice
 
 import std/[assertions, options, strutils]
 import nimPDFio/[geometry, limits, objects, reader]

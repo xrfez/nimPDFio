@@ -12,22 +12,6 @@ const
   SolidLine = 0'i32 ## Index in `Painter.dashes` of the pattern without lengths.
 
 type
-  DrawFeature* = enum
-    ## What a page can hold that its drawing lacks or shows otherwise. `$` gives the name.
-    dfText = "text"
-    dfStandIn = "stand-in fonts"
-    dfImage = "images"
-    dfForm = "forms"
-    dfShading = "shadings"
-    dfPattern = "patterns"
-    dfBlendMode = "blend modes"
-    dfGroup = "transparency groups"
-    dfSoftMask = "soft masks"
-    dfColourSpace = "colour spaces"
-    dfLayer = "layers"
-    dfDamage = "damaged operators"
-    dfContent = "unreadable content streams"
-
   Colour = object
     space: ColourSpace
     patterned: bool ## Painted with a pattern, so `rgb` does not count.
@@ -757,6 +741,12 @@ proc resumePath*(p: var Painter, path: sink MaskPath) =
 proc freshState*(p: var Painter) =
   ## Begin the contents of a mask with only the caller's transform.
   p.state = GraphicsState(matrix: p.state.matrix)
+
+proc startAnew*(p: var Painter) =
+  ## Forgets the state that the content before has set, and each `q` that it left open.
+  ## Not within a form.
+  p.saved.setLen(0)
+  p.state = GraphicsState()
 
 proc beginForm*(p: var Painter, limits: PdfLimits): int =
   ## Saves the state, which no `Q` of the form restores. `endForm` takes the result.

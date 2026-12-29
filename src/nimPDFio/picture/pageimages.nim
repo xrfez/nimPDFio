@@ -64,7 +64,7 @@ func initPictureView*(
   ## `page.toPixels`. Its width and height are those of the turned crop box, rounded up to
   ## whole pixels; what is less than a millionth of a pixel over does not count. With a
   ## `tile` the view is that part of the whole, which may be smaller than the page and may
-  ## reach beyond it. Call `load` once with the view of the window on the screen, itself a
+  ## reach beyond it. Call `load` once each time the window changes, with its view, itself a
   ## tile, then paint that window's tiles from the same images: not the whole page, and not
   ## each tile. Raises `ValueError` as `toPixels` does, and when a side of the whole has
   ## more than `int32.high` pixels.

@@ -79,6 +79,9 @@ type
     ## Counts what is read for a page, which all its resources share.
     valuesRead: int
     colourBytes: int ## What its colour spaces took, for `maxColourBytes`.
+    isLenient*: bool
+      ## An object in an object stream that cannot be unpacked counts as null, with a note,
+      ## as a damaged one always does. Otherwise it ends the page.
 
   FontKey = tuple[id: PdfRef, inPlace: bool, name: string]
     ## A font by its own number, or by its name in the dictionary with that number.
@@ -137,7 +140,14 @@ proc find*(budget: ValueBudget, r: var PdfReader, value: sink PdfObject): PdfFou
   ## The value itself, or what it refers to. Many names can lead to the same large
   ## object, which is copied each time, so the limit is on the sum.
   if value.kind == pkRef:
-    result = r.lookUp(value)
+    let id = value.refVal
+    try:
+      result = r.lookUp(value)
+    except PdfUnsupportedError:
+      if not budget.isLenient:
+        raise
+      r.addNote(nkObjectUnreadable, id.num)
+      result = PdfFound(id: id)
     budget.valuesRead += valueCount(result.value)
     if budget.valuesRead > r.limits.maxResourceValues:
       raise limitError("maxResourceValues")

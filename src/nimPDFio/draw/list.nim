@@ -203,12 +203,33 @@ type
       ## Stroke style index for dkStroke, and for dkGlyphs when its run has a stroke.
     data*: int32 ## Path, image placement, glyph run, shading or group index.
 
+  DrawFeature* = enum
+    ## What a page can hold that its drawing lacks or shows otherwise. `$` gives the name.
+    dfText = "text"
+    dfStandIn = "stand-in fonts"
+    dfImage = "images"
+    dfForm = "forms"
+    dfShading = "shadings"
+    dfPattern = "patterns"
+    dfBlendMode = "blend modes"
+    dfGroup = "transparency groups"
+    dfSoftMask = "soft masks"
+    dfColourSpace = "colour spaces"
+    dfLayer = "layers"
+    dfDamage = "damaged operators"
+    dfContent = "unreadable content streams"
+    dfAnnotation = "annotations"
+
   PathSpan = object
     verb, point: int32
 
   DrawList* = object
     ## The ordered operations and shared data for a page. The default value is empty.
     groupDepth*: int ## Greatest nesting of groups and mask parts during construction.
+    looksBegin*: int = int.high
+      ## Index in `items` of the first one that belongs to an annotation, as do all after
+      ## it. The items before are the page's content. When no annotation is painted it lies
+      ## beyond the last item.
     items, partItems: seq[DrawItem]
     rules: seq[VisRule]
     ruleArgs: seq[VisId]

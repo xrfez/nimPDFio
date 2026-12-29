@@ -121,7 +121,7 @@ proc annotations*(
     r.readAreas(seen, item)
     item.flags = r.readFlags(seen, item.dict)
     item.appearance =
-      r.readAppearance(seen, item.dict, item.kind, item.box, item.faults)
+      r.readAppearance(seen, item.dict, item.kind, item.box, item.faults).state
     item.target = r.target(pages, names, item.dict)
     # The areas take less than the numbers that they were read from.
     seen.count(r, sizeof(Annotation) + item.subtype.len + item.target.textBytes)

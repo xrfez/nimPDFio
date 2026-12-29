@@ -116,7 +116,9 @@ no box: https://example.org/
 | `id`, `dict` | The object, and all its entries as written. |
 | `faults` | What was wrong with it. |
 
-`drawList` and `picture` give the content of a page without its annotations.
+`drawList` paints the annotations that have a look of their own over the content of the page,
+and `picture` shows them with it:
+[the annotations of a page](draw-a-page.md#annotations) says which, and how to leave them out.
 
 To find the link under a point, go through the list from the end, as the last one lies on
 top. Pass over those with `afHidden` or `afNoView`, and look in `areas` when there are any,

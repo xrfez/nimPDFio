@@ -85,8 +85,8 @@ proc initDrawBuilder*(
   ## The root page clip is excluded from `maxClipDepth`. Each pool, including its
   ## initial entries, is limited to `maxPoolLen`.
   requireBox(page, "a page box edge")
-  result.maxClipDepth = maxClipDepth
-  result.maxPoolLen = maxPoolLen
+  # Constructed, as a `result` left to itself does not have the defaults of the list in it.
+  result = DrawBuilder(maxClipDepth: maxClipDepth, maxPoolLen: maxPoolLen)
   discard result.list.rules.append(VisRule(op: voAlways, layer: NoLayer), maxPoolLen)
   discard
     result.list.clips.append(ClipLink(kind: ckRect, data: -1, box: page), maxPoolLen)
@@ -454,6 +454,10 @@ proc endGroup*(b: var DrawBuilder) =
   if b.openGroups.len > b.groupFloor:
     b.openGroups[^1].painted = b.openGroups[^1].painted.union(frame.painted)
     b.openGroups[^1].blends = b.openGroups[^1].blends or blendsOutside
+
+proc beginLooks*(b: var DrawBuilder) =
+  ## Says that the items to come belong to the annotations of the page.
+  b.list.looksBegin = b.list.items.len
 
 proc finish*(b: sink DrawBuilder): DrawList =
   ## Take the finished page after its groups are closed. A pending path is discarded.

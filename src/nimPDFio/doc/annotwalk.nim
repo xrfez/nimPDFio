@@ -2,9 +2,9 @@
 ## their kind, box, flags and look are.
 
 import std/[math, options, sequtils]
-import ../[objects, reader]
+import ../[limits, objects, reader]
 import ../read/objectstream
-import ./[nametree, pages]
+import ./[catalog, nametree, pages]
 
 type
   AnnotationKind* = enum ## `$` gives the `/Subtype`.
@@ -47,12 +47,39 @@ type
     asOff ## The state `/Off` without a picture, as of a box that is not ticked.
     asPainted ## A picture.
 
+  AnnotationUse* = enum ## Which annotations of a page a drawing of it shows.
+    auNone ## None, only the content of the page.
+    auView ## Those that show on the screen.
+    auPrint ## Those that are printed.
+
   AnnotationFault* = enum
     ## What was wrong with an annotation. The text says it to a user.
     anBoxWrong = "its place on the page is missing or is not four numbers"
     anKindMissing = "the file does not say of what kind it is"
     anAreasWrong = "the areas in its box are not wholly usable"
     anStateWrong = "the file gives no usable picture of how it looks"
+
+  AnnotationEntry* = tuple[id: PdfRef, dict: PdfDict]
+    ## An annotation as written. Its number is 0 when it is written in the list itself.
+
+  AnnotationList* = object ## What `/Annots` of a page holds, still to be looked up.
+    values*: seq[PdfObject]
+    isWrong*: bool ## It is there, but is no array that can be read.
+    id: PdfRef ## Its own number, 0 when it is written in the page.
+    holder: int32 ## For notes: its number, or else that of the page.
+
+  Appearance* = object ## The look of an annotation.
+    state*: AppearanceState
+    form*: PdfRef ## The form that draws it, when `state` is `asPainted`.
+
+  AnnotationLook* = object ## What a drawing of the page takes from an annotation.
+    isShown*: bool ## `form` is to be painted into `box`.
+    form*: PdfRef
+    box*: PdfBox
+    layer*: PdfObject ## Its `/OC`, as written. Null when it belongs to no layer.
+    blends*: bool ## It asks for a blend mode of its own.
+    lacks*: bool
+      ## The file has it show, but it cannot be painted, or not quite as the file has it.
 
 proc entry*(
     r: var PdfReader, seen: var Lookups, dict: PdfDict, key: string
@@ -79,27 +106,45 @@ proc readNumbers*(
   for value in values:
     result.add r.readNumber(seen, value)
 
+proc readList*(r: var PdfReader, seen: var Lookups, page: PdfPage): AnnotationList =
+  ## Finds the annotations of a page, in paint order. One that is listed twice is there
+  ## twice, as it is painted twice. A page without a list has an empty one. What is there
+  ## and is no array is noted.
+  let written = page.dict.getOrDefault("Annots")
+  var found = seen.peek(r, written)
+  result = AnnotationList(
+    id: found.id, holder: if found.id.num != 0: found.id.num else: page.id.num
+  )
+  if found.value.kind == pkArray:
+    result.values = move(found.value.arrayVal)
+  elif written.kind != pkNull:
+    result.isWrong = true
+    r.addNote(nkAnnotationList, result.holder)
+
+proc readEntry*(
+    r: var PdfReader, seen: var Lookups, list: AnnotationList, value: sink PdfObject
+): Option[AnnotationEntry] =
+  ## Looks up one of the values of `list`. None, with a note, for what is no dictionary.
+  result = none(AnnotationEntry)
+  var found = seen.peek(r, value)
+  if found.value.kind == pkDict:
+    # Peek counted a reference. A referenced list already holds an inline entry.
+    if found.id.num == 0 and list.id.num == 0:
+      seen.count(r, found.value.memoryBytes)
+    result = some((found.id, move(found.value.dictVal)))
+  else:
+    r.addNote(nkAnnotationList, if found.id.num != 0: found.id.num else: list.holder)
+
 proc readEntries*(
     r: var PdfReader, seen: var Lookups, page: PdfPage
-): seq[tuple[id: PdfRef, dict: PdfDict]] =
-  ## Lists the annotations of a page in paint order. One that is listed twice is there
-  ## twice, as it is painted twice. What is no dictionary is left out with a note.
+): seq[AnnotationEntry] =
+  ## Lists the annotations of a page as `readList` finds them and `readEntry` reads them.
   result = @[]
-  let written = page.dict.getOrDefault("Annots")
-  var list = seen.peek(r, written)
-  let holder = if list.id.num != 0: list.id.num else: page.id.num
-  if list.value.kind == pkArray:
-    for value in list.value.arrayVal.mitems:
-      var found = seen.peek(r, move(value))
-      if found.value.kind == pkDict:
-        # Peek counted a reference. A referenced list already holds an inline entry.
-        if found.id.num == 0 and list.id.num == 0:
-          seen.count(r, found.value.memoryBytes)
-        result.add (found.id, move(found.value.dictVal))
-      else:
-        r.addNote(nkAnnotationList, if found.id.num != 0: found.id.num else: holder)
-  elif written.kind != pkNull:
-    r.addNote(nkAnnotationList, holder)
+  var list = r.readList(seen, page)
+  for value in list.values.mitems:
+    var entry = r.readEntry(seen, list, move(value))
+    if entry.isSome:
+      result.add move(entry.get)
 
 proc readSubtype*(
     r: var PdfReader, seen: var Lookups, dict: PdfDict, faults: var set[AnnotationFault]
@@ -165,24 +210,22 @@ proc isBorderless(r: var PdfReader, seen: var Lookups, dict: PdfDict): bool =
   # Not true for NaN: a border without a width is 1 wide.
   result = width <= 0
 
-proc readState(
-    r: var PdfReader, seen: var Lookups, dict, looks: PdfDict
-): AppearanceState =
+proc readState(r: var PdfReader, seen: var Lookups, dict, looks: PdfDict): Appearance =
   ## Picks the look in `/N`, of several the one that `/AS` names. A look that is not
   ## there is never replaced by another one, which could show a ticked box as empty.
-  result = asNone
-  let normal = r.entry(seen, looks, "N")
-  if normal.kind == pkStream:
-    result = asPainted
-  elif normal.kind == pkDict:
+  result = Appearance(state: asNone)
+  let normal = seen.peek(r, looks.getOrDefault("N"))
+  if normal.value.kind == pkStream:
+    result = Appearance(state: asPainted, form: normal.id)
+  elif normal.value.kind == pkDict:
     let state = r.entry(seen, dict, "AS")
     if state.kind == pkName:
-      let look = r.entry(seen, normal.dictVal, string(state.nameVal))
-      if look.kind == pkStream:
-        result = asPainted
-      elif look.kind == pkNull and string(state.nameVal) == "Off":
+      let look = seen.peek(r, normal.value.dictVal.getOrDefault(string(state.nameVal)))
+      if look.value.kind == pkStream:
+        result = Appearance(state: asPainted, form: look.id)
+      elif look.value.kind == pkNull and string(state.nameVal) == "Off":
         # The format lets a writer leave this one out.
-        result = asOff
+        result.state = asOff
 
 proc readAppearance*(
     r: var PdfReader,
@@ -191,11 +234,11 @@ proc readAppearance*(
     kind: AnnotationKind,
     box: Option[PdfBox],
     faults: var set[AnnotationFault],
-): AppearanceState =
+): Appearance =
   ## Tells which look there is. Its absence is a fault where something should show: not
   ## in a popup, in a box without an area, or in a link without a border. Call it after
   ## `readBox`, with the same `faults`.
-  result = asNone
+  result = Appearance(state: asNone)
   if kind != akPopup:
     let looks = r.entry(seen, dict, "AP")
     if looks.kind == pkDict:
@@ -204,5 +247,69 @@ proc readAppearance*(
       isFlat = box.isNone and anBoxWrong notin faults
       isPlainLink =
         kind == akLink and looks.kind == pkNull and r.isBorderless(seen, dict)
-    if result == asNone and not isFlat and not isPlainLink:
+    if result.state == asNone and not isFlat and not isPlainLink:
       faults.incl anStateWrong
+
+# What a drawing takes
+
+func isShown(
+    kind: AnnotationKind, flags: set[AnnotationFlag], use: AnnotationUse
+): bool =
+  ## Whether the file has it show. The window of a popup is the viewer's own.
+  let isWanted =
+    case use
+    of auNone:
+      false
+    of auView:
+      afNoView notin flags
+    of auPrint:
+      afPrint in flags
+  result =
+    isWanted and afHidden notin flags and kind != akPopup and
+    not (kind == akOther and afInvisible in flags)
+
+proc hasStaleFields*(r: var PdfReader, seen: var Lookups): bool =
+  ## Whether the file asks for new looks of its form fields (`/NeedAppearances`), so that
+  ## those it has may show an older value.
+  result = false
+  try:
+    let form = r.entry(seen, r.catalog.dict, "AcroForm")
+    if form.kind == pkDict:
+      let flag = r.entry(seen, form.dictVal, "NeedAppearances")
+      result = flag.kind == pkBool and flag.boolVal
+  except PdfUnsupportedError:
+    discard # The fields themselves can be sound, so nothing is lost for them.
+
+proc readLook*(
+    r: var PdfReader,
+    seen: var Lookups,
+    page: PdfPage,
+    dict: PdfDict,
+    use: AnnotationUse,
+    staleFields: bool,
+): AnnotationLook =
+  ## Tells what a drawing of `page` paints for the annotation `dict`, one of its own.
+  ## `staleFields` is what `hasStaleFields` says of the file.
+  result = AnnotationLook()
+  var faults: set[AnnotationFault] = {}
+  let
+    kind = kindOf(r.readSubtype(seen, dict, faults))
+    flags = r.readFlags(seen, dict)
+  if isShown(kind, flags, use):
+    let
+      box = r.readBox(seen, dict, faults)
+      look = r.readAppearance(seen, dict, kind, box, faults)
+    result.lacks = faults * {anBoxWrong, anStateWrong} != {}
+    if box.isSome and look.state == asPainted:
+      let
+        mode = r.entry(seen, dict, "BM")
+        staysUpright = kind == akText or afNoRotate in flags
+      result.isShown = true
+      result.form = look.form
+      result.box = box.get
+      result.layer = dict.getOrDefault("OC")
+      result.blends =
+        mode.kind != pkNull and
+        not (mode.kind == pkName and string(mode.nameVal) in ["Normal", "Compatible"])
+      result.lacks =
+        (staysUpright and page.rotation != 0) or (kind == akWidget and staleFields)
