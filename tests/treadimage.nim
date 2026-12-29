@@ -54,7 +54,7 @@
 ## A refused image forgotten whole, its data: `sameImageAgain`, `paletteRefused`; its
 ## colours: `sameImageAgain`; when the count refuses it: `coloursThatDoNotFit`.
 
-import std/[assertions, options, os, random, sequtils, strutils]
+import std/[assertions, importutils, options, os, random, sequtils, strutils]
 import nimDeflate/deflate
 import nimPDFio/[limits, objects, reader]
 import nimPDFio/doc/pages
@@ -1661,13 +1661,20 @@ block softMaskPastALimit:
       )
       file = fileOf(["<</Type/Catalog>>", jpeg, image, image])
     var count = ImageCount()
+    privateAccess(PdfReader)
+    var opened = 0'u64
     for asked in ["first", "again"]:
       var r = openPdf(file, Limits)
+      # A count starts anew for another reader: both pass for the first.
+      if asked == "first":
+        opened = r.opening
+      r.opening = opened
       let whole = r.readImage(imageAt(3), 0, count)
       doAssert whole.faults == {ifMask} and whole.colour.bytes == bytes(noise(100))
       doAssert (r.notes.len > 0) == (asked == "first"), asked
     # No other image fits from then on.
     var r = openPdf(file, Limits)
+    r.opening = opened
     limited("maxImageBytes"):
       discard r.readImage(imageAt(4), 0, count)
   block countedFull:
@@ -1967,8 +1974,14 @@ block coloursThatDoNotFit:
     file = fileOf(["<</Type/Catalog>>", cut, paletteOver(2, "\x00")])
     limits = PdfLimits(maxImageBytes: 1000)
   var count = ImageCount()
+  privateAccess(PdfReader)
+  var opened = 0'u64
   for asked in ["first", "again"]:
     var r = openPdf(file, limits)
+    # A count starts anew for another reader: both pass for the first.
+    if asked == "first":
+      opened = r.opening
+    r.opening = opened
     limited("maxImageBytes"):
       discard r.readImage(imageAt(3, 1), 0, count)
     doAssert (r.notes.len > 0) == (asked == "first"), asked
