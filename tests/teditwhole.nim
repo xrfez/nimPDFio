@@ -13,7 +13,10 @@
 ##   pagesInPlace, oddTrees and damagedFiles failed, with a page unnamed or fewer, and
 ##   damagedFiles with a page more where `/Kids` of a node became null.
 ##   The page tree sorted by object stream (pagesInStreams); an array of kids taken once
-##   (oddTrees).
+##   (oddTrees). When it is looked through: always (pagesInStreams, guessedPages), not for
+##   an object that is null (guessedPages), a reference (longChain) or a catalog that says
+##   `/Page` (catalogInItsTree); a page in place in the catalog of a sound file
+##   (pagesInPlace).
 ##   The walk: each sign of a signature (signed); objects met once (titleChanged), /Length
 ##   of a stream (changedAndNew), null (usedAsTheyAre); a circle of links, its note,
 ##   links already followed (links); notes of another kind and of other objects
@@ -657,8 +660,9 @@ block objectStreamOnce:
           doAssert save <= 2 * all, told
 
 block pagesInStreams:
-  # The page tree is read level by level too: pages listed in mixed order over many object
-  # streams unpack each of them once more for the walk, not once for each page.
+  # In a sound file the page tree is not read once more. In another it is read level by
+  # level too: pages listed in mixed order over many object streams unpack each of them
+  # once more for the walk, not once for each page.
   var groups: seq[seq[Body]] = @[newSeq[Body]()]
   var kids = ""
   for i in 0 ..< 1600:
@@ -666,12 +670,14 @@ block pagesInStreams:
       groups.add @[]
     groups[^1].add (First + i, "<</Type/Page/Parent 2 0 R>>")
     kids.add $(First + i * 7919 mod 1600) & " 0 R "
-  let bodies = [
-    (1, "<</Type/Catalog/Pages 2 0 R>>"),
-    (2, "<</Type/Pages/Count 1600/Kids[" & kids & "]>>"),
-  ]
-  let file = packing(groups, bodies)
-  doAssert file.unpackedBy(0) == (2 * file.unpacked.sum, 3 * file.unpacked.sum)
+  for (more, times) in [("", 1), ("/Lost 9999 0 R", 2)]:
+    let bodies = [
+      (1, "<</Type/Catalog/Pages 2 0 R" & more & ">>"),
+      (2, "<</Type/Pages/Count 1600/Kids[" & kids & "]>>"),
+    ]
+    let file = packing(groups, bodies)
+    let all = file.unpacked.sum
+    doAssert file.unpackedBy(0) == (times * all, (times + 1) * all), more
 
 block backToAStream:
   # The catalog leads to a stream, that to a second, and that to the first again: three
@@ -989,7 +995,7 @@ block catalogs:
     toPdf(initPdfDict(@{"Type": toPdf(PdfRef(num: 9)), "Pages": toPdf(PdfRef(num: 2))})),
   )
   doAssert catalogDict(e.save).getOrDefault("Type").kind == pkRef
-  # The page tree's root, a node and a page have none. The catalog and the page are named.
+  # The page tree's root, a node and a page have none. Only the catalog is named.
   let tree = Base.with(
     (1, "<</Pages 2 0 R>>"),
     (2, "<</Kids[9 0 R]/Count 1>>"),
@@ -1005,7 +1011,7 @@ block catalogs:
   let node = r.resolve(pages["Kids"].arrayVal[0]).dictVal
   doAssert "Type" notin node
   let page = r.resolve(node["Kids"].arrayVal[0]).dictVal
-  doAssert page.hasType("Page")
+  doAssert "Type" notin page
   # /Root leads elsewhere: the reader finds the catalog.
   e = editPdf(fileOf(Base, root = "/Root 7 0 R"))
   readOutside(e.save)
@@ -1045,6 +1051,10 @@ const
   Sheet = "/Mark 3/MediaBox[0 0 200 60]/Resources<</Font<</F 7 0 R>>>>"
   Unreadable = (9, "<</A") ## An object that is written as null.
 
+func damaged(bodies: seq[Body]): seq[Body] =
+  ## The same objects, with something in `/Info` that is written as null.
+  bodies.with((8, "<</Title 9 0 R>>"), Unreadable)
+
 proc guessed(page: string, tree = "/Type/Pages/Kids[3 0 R 5 0 R]/Count 2"): string =
   ## A file whose object 3 is `page`, and object 2 the root of the page tree.
   fileOf(Base.with((2, "<<" & tree & ">>"), (3, page), Unreadable))
@@ -1071,21 +1081,27 @@ proc pageAt(pdf: string, index: int): PdfDict =
   r.pageDict(listed.leaves[index])
 
 block guessedPages:
-  # Missing or wrong, also through a reference: named. The other entries stay in order.
+  # Missing or wrong, also through a reference: named where any object is null.
   for kind in ["", "/Type/Pages", "/Type/Font", "/Type 1", "/Type 9 0 R", "/Type 8 0 R"]:
-    let sound = guessed("<<" & kind & Sheet & "/Contents 4 0 R>>")
-    let saved = sound.keepsPages(@[3, -1])
+    let page = "<<" & kind & Sheet & "/Contents 4 0 R>>"
+    let saved = fileOf(Base.with((3, page)).damaged).keepsPages(@[3, -1])
     doAssert saved.pageAt(0).hasType("Page"), kind
     readOutside(saved)
+    # A sound file has the page as it was.
+    if kind != "/Type 9 0 R":
+      let kept = fileOf(Base.with((3, page))).keepsPages(@[3, -1]).pageAt(0)
+      doAssert not kept.hasType("Page") and ("Type" in kept) == (kind != ""), kind
     # `/Contents` that cannot be read, or that are missing, were the only sign of a page.
     for lost in ["9 0 R", "30 0 R"]:
       let bare = guessed("<<" & kind & "/Mark 3/Contents " & lost & ">>")
       let page = bare.keepsPages(@[3, -1]).pageAt(0)
       doAssert page.hasType("Page") and page.getOrDefault("Contents").kind == pkNull
-  let missing = guessed("<<" & Sheet & ">>").keepsPages(@[3, -1]).pageAt(0)
+  # The other entries stay in order.
+  let bare = Base.with((3, "<<" & Sheet & ">>")).damaged
+  let missing = fileOf(bare).keepsPages(@[3, -1]).pageAt(0)
   doAssert keysOf(missing) == @["Mark", "MediaBox", "Resources", "Type"]
   # A name behind a reference that is right stays a reference.
-  let named = fileOf(Base.with((3, "<</Type 9 0 R/Mark 3>>"), (9, "/Page")))
+  let named = fileOf(Base.with((3, "<</Type 10 0 R/Mark 3>>"), (10, "/Page")).damaged)
   doAssert named.keepsPages(@[3, -1]).pageAt(0).getOrDefault("Type").kind == pkRef
 
 block pagesWithKids:
@@ -1132,6 +1148,10 @@ block pagesInPlace:
     # In the trailer nothing can be picked, as no object holds the catalog.
     var e = editPdf(fileOf(Base.with(Unreadable), root = "/Root" & catalog))
     doAssert e.pageCount == 1 and e.saveAll.marks == @[3]
+  # A sound file has it as it was.
+  let sound = "<</Type/Catalog/Pages<</Mark 3/Contents 4 0 R>>>>"
+  let kept = fileOf(Base.with((1, sound))).keepsPages(@[3]).pageAt(0)
+  doAssert "Type" notin kept
 
 block oddTrees:
   # Listed twice, and as the kid of itself.
@@ -1142,20 +1162,19 @@ block oddTrees:
   let both = "/Mark 2/Type/Page/Kids[3 0 R]/Contents 9 0 R"
   discard guessed("<</Kids[2 0 R]>>", both).keepsPages(@[2])
   let listed = Base.with((2, "<</Type/Pages/Kids 10 0 R>>"), (10, "[10 0 R 3 0 R]"))
-  discard fileOf(listed).keepsPages(@[-1])
+  discard fileOf(listed.damaged).keepsPages(@[-1])
   # An array of kids that holds a node with the same array: the reader takes it once.
   let again = Base.with(
     (2, "<</Type/Pages/Kids 10 0 R>>"), (10, "[<</Kids 10 0 R>><</Mark 3/Rotate 0>>]")
   )
-  discard fileOf(again).keepsPages(@[3])
+  discard fileOf(again.damaged).keepsPages(@[3])
   # A node without /Kids gets none.
-  let bare = fileOf(Base.with((2, "<</Type/Pages/Count 0>>"))).keepsPages(@[])
+  let bare = fileOf(Base.with((2, "<</Type/Pages/Count 0>>")).damaged).keepsPages(@[])
   doAssert "<</Type/Pages/Count 0>>" in bare
   # What is an array where a page belongs is no page, and neither is what stands in it.
   let array =
     Base.with((2, "<</Type/Pages/Kids[10 0 R]>>"), (10, "[<</Contents 4 0 R>>]"))
-  doAssert "/Type/Page/" notin
-    fileOf(array).resaved.multiReplace(("/Type/Pages", ""), ("/Type/Page/Parent", ""))
+  doAssert "/Type/Page>>" notin fileOf(array.damaged).resaved
   # The catalog is its own page tree. It stays `/Catalog`, unless it says `/Page`.
   for (kind, more) in [
     ("/Type/Catalog", "/Contents 9 0 R"),
@@ -1169,10 +1188,32 @@ block oddTrees:
     doAssert saved.marks == @[1], catalog
     doAssert catalogDict(saved).hasType("Catalog") == (kind != "/Type/Page")
 
+block catalogInItsTree:
+  # Nothing is null, but as `/Catalog` the first would be a node and the second a page.
+  for (entries, expected) in [
+    ("/Type/Page/Mark 1/Kids[]/Pages 1 0 R", @[1]),
+    ("/Type/Pages/Mark 1/MediaBox[0 0 9 9]/Pages 1 0 R", @[]),
+  ]:
+    let pdf = fileOf(Base.with((1, "<<" & entries & ">>")))
+    doAssert pdf.marks == expected and pdf.resaved.marks == expected, entries
+
+block longChain:
+  # The way to `/Type` is too long to be followed, so this is a page. The new file leads
+  # there at once, to a name that would make a node of it.
+  var bodies = Base.with((3, "<</Mark 3/MediaBox[0 0 9 9]/Type 10 0 R>>"))
+  let last = 10 + PdfLimits().maxReferenceHops
+  for num in 10 ..< last:
+    bodies.add (num, $(num + 1) & " 0 R")
+  bodies.add (last, "/Pages")
+  var e = editPdf(fileOf(bodies))
+  doAssert e.pageCount == 2
+  let saved = e.saveAll.marks
+  doAssert saved == @[3, -1], $saved
+
 block moreThanTheReaderLists:
   # A limit on the pages stops their list, but not a save.
   let limits = PdfLimits(maxPages: 1, maxPageTreeDepth: 1)
-  doAssert fileOf(Base).resaved(limits) == fileOf(Base).resaved
+  doAssert fileOf(Base.damaged).resaved(limits) == fileOf(Base.damaged).resaved
 
 proc randomEntry(rng: var Rand, choices: openArray[string]): string =
   ## One of the choices, each `#` in it a random object.
@@ -1198,30 +1239,37 @@ proc randomDict(rng: var Rand, mark: int): string =
     result.add rng.randomEntry(choices)
   result.add ">>"
 
+proc randomFile(rng: var Rand, isDamaged: bool): string =
+  ## A file of random pages and nodes. Without damage hardly any object of it is null.
+  let start = rng.randomEntry(["2 0 R", "2 0 R", "2 0 R", "#", "[#]", "<</Kids[#]>>"])
+  var bodies: seq[Body] = @[(1, "<</Type/Catalog/Pages " & start & ">>")]
+  for num in 2 .. 6:
+    bodies.add (num, rng.randomDict(num))
+  bodies.add (7, rng.randomEntry(["/Page", "/Pages", "#", "null"]))
+  bodies.add (8, rng.randomEntry(["[# #]", "[#<</Mark 80/Contents #>>]", "[]"]))
+  bodies.add if isDamaged:
+    Unreadable
+  else:
+    (9, "[10 0 R]")
+  bodies.add (10, streamOf("/Length 5", "BT ET"))
+  result = fileOf(bodies, trailer = "")
+
 block damagedFiles:
   const Files = 2000
   var rng = initRand(17)
-  var pages, losing = 0
-  for _ in 1 .. Files:
-    let start = rng.randomEntry(["2 0 R", "2 0 R", "2 0 R", "#", "[#]", "<</Kids[#]>>"])
-    var bodies: seq[Body] = @[(1, "<</Type/Catalog/Pages " & start & ">>")]
-    for num in 2 .. 6:
-      bodies.add (num, rng.randomDict(num))
-    bodies.add (7, rng.randomEntry(["/Page", "/Pages", "#", "null"]))
-    bodies.add (8, rng.randomEntry(["[# #]", "[#<</Mark 80/Contents #>>]", "[]"]))
-    bodies.add Unreadable
-    bodies.add (10, streamOf("/Length 5", "BT ET"))
-    let pdf = fileOf(bodies, trailer = "")
-    var e = editPdf(pdf)
-    let count = e.pageCount
-    let before = pdf.marks
-    doAssert before.len == count
-    losing += ord(count > 0 and e.losses(saveWhole) != {})
-    pages += count
-    discard pdf.keepsPages(before)
-  echo pages,
-    " pages in ", Files, " damaged files, ", losing, " with pages lose something"
-  doAssert pages > Files div 2 and losing > Files div 4
+  for isDamaged in [true, false]:
+    var pages, losing = 0
+    for _ in 1 .. Files:
+      let pdf = rng.randomFile(isDamaged)
+      var e = editPdf(pdf)
+      let count = e.pageCount
+      let before = pdf.marks
+      doAssert before.len == count
+      losing += ord(count > 0 and e.losses(saveWhole) != {})
+      pages += count
+      discard pdf.keepsPages(before)
+    echo pages, " pages in ", Files, " files, ", losing, " with pages lose something"
+    doAssert pages > Files div 2 and (losing > Files div 4) == isDamaged
 
 block changedAndNew:
   var e = editPdf(fileOf(Base))
