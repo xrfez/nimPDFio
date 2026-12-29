@@ -64,7 +64,7 @@ proc keep[R](r: var R, num: int32, container: Container) =
     r.containers[num] = container
     r.containerBytes += size
 
-proc containerOf[R](r: var R, num: int32): Container =
+proc containerOf[R](r: var R, num: int32): Container {.inline.} =
   ## Returns the object stream `num`, opened at the first call for all of its objects.
   mixin kept
   if r.lastOpenedNum == num and not r.lastOpened.isNil:
@@ -89,7 +89,9 @@ proc containerOf[R](r: var R, num: int32): Container =
   if not result.error.isNil:
     raiseRefusal(result.error[])
 
-proc readPacked*[R](r: var R, at: PdfRef): PdfObject {.gcsafe, raises: [PdfError].} =
+proc readPacked*[R](
+    r: var R, at: PdfRef
+): PdfObject {.inline, gcsafe, raises: [PdfError].} =
   ## Reads an object in use that lies in an object stream. One that cannot be read there
   ## is null and noted.
   mixin entryOf
