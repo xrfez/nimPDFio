@@ -77,6 +77,8 @@ type
       ## Mappings and code space ranges in one character map.
     maxCmapTextBytes*: int = 16 * 1024 * 1024
       ## UTF-8 bytes of all texts in one character map.
+    maxTextBytes*: int = 16 * 1024 * 1024
+      ## UTF-8 bytes in the text of one page, with what stands between its words.
     maxSigners*: int = 100 ## Signers in the data of one signature.
     maxCertificates*: int = 100 ## Certificates in the data of one signature.
     maxAttributes*: int = 1000
@@ -103,7 +105,7 @@ type
     ## Neither the password given nor the empty one opens a protected file.
 
   PdfStoppedError* = object of PdfError
-    ## The caller stopped drawing, loading images or painting a page.
+    ## The caller stopped drawing, loading images, painting a page or taking its text.
 
   PdfStop* = proc(): bool {.closure, gcsafe, raises: [].}
     ## Return true to stop the current call. Runs on the caller's thread.

@@ -50,6 +50,7 @@ const Sides = [
   ("nimPDFio/draw/textpainter", Reading),
   ("nimPDFio/draw/textstate", Reading),
   ("nimPDFio/draw/visibility", Reading),
+  ("nimPDFio/draw/words", Reading),
   ("nimPDFio/read/", Reading),
   ("nimPDFio/filters", Reading),
   ("nimPDFio/lexer", Reading),
