@@ -92,6 +92,13 @@ func held(images: PageImages, count: int): int =
 func emptyFile(): string =
   fileOf(["<</Type/Catalog>>"])
 
+proc passingFor(file: string, r: PdfReader): PdfReader =
+  ## A reader of another file that `load` takes for `r`: what it shows of an image that
+  ## this file lacks was held, not read. Given a reader of its own, `load` starts over.
+  privateAccess(PdfReader)
+  result = openPdf(file)
+  result.opening = r.opening
+
 block movingWindow:
   const
     Side = 1000
@@ -110,7 +117,7 @@ block movingWindow:
   doAssert 14 notin images and 15 in images
   doAssertRaises KeyError:
     discard images[14]
-  var empty = openPdf(emptyFile())
+  var empty = emptyFile().passingFor(r)
   images.load(empty, drawing, shown, window(Side, 17, 2), maxHeldBytes = Budget)
   doAssert 17 in images and 18 in images, "a step back reads nothing"
   doAssert images.refusal(17) == "" and images.refusal(18) == ""
@@ -128,7 +135,7 @@ block recentlyShown:
   images.load(r, drawing, shown, window(16, 3), maxHeldBytes = Bytes * 3)
   doAssert 0 in images and 2 in images and 3 in images, "keep the recently shown copies"
   doAssert 1 notin images and images.refusal(1) == "", "the least recent goes first"
-  var empty = openPdf(emptyFile())
+  var empty = emptyFile().passingFor(r)
   images.load(empty, drawing, shown, window(16, 1), maxHeldBytes = Bytes * 3)
   doAssert images.refusal(1) != "", "an evicted copy is read again"
 
@@ -137,7 +144,7 @@ block lowerLimit:
   let shown = drawing.shown([])
   var
     r = openPdf(pdf)
-    empty = openPdf(emptyFile())
+    empty = emptyFile().passingFor(r)
     images: PageImages
   for i in 0 .. 2:
     images.load(r, drawing, shown, window(16, i))
@@ -153,7 +160,7 @@ block estimates:
   let shown = drawing.shown([])
   var
     r = openPdf(pdf)
-    missingFirst = openPdf(secondOnly)
+    missingFirst = secondOnly.passingFor(r)
     images: PageImages
   images.load(r, drawing, shown, window(16), maxHeldBytes = 512)
   images.load(missingFirst, drawing, shown, window(16, 0, 2), maxHeldBytes = 512)
@@ -173,7 +180,7 @@ block coarseWindow:
     budget = bytes + 3
   var
     r = openPdf(pdf)
-    empty = openPdf(emptyFile())
+    empty = emptyFile().passingFor(r)
     images: PageImages
   images.load(r, drawing, shown, window(32), maxHeldBytes = 3)
   images.load(r, drawing, shown, near, maxHeldBytes = budget)
@@ -340,7 +347,7 @@ block refused:
   doAssert images.held(3) == 768, "a refusal costs no held bytes"
   images.load(r, drawing, shown, window(16, 2), maxHeldBytes = 768)
   doAssert 1 notin images and images.refusal(0) == refusal
-  var empty = openPdf(emptyFile())
+  var empty = emptyFile().passingFor(r)
   images.load(empty, drawing, shown, window(16), maxHeldBytes = 768)
   doAssert images.refusal(0) == refusal, "a refusal is never retried"
 
@@ -366,7 +373,7 @@ block differentlySizedMask:
     view = window(16)
   var
     r = openPdf(pdf, PdfLimits(maxImageBytes: 16 * 16 * 3 + 64 * 48))
-    empty = openPdf(emptyFile())
+    empty = emptyFile().passingFor(r)
     images: PageImages
   images.load(r, drawing, shown, view, maxHeldBytes = 250)
   doAssert images.held(1) == 240, "count the differently sized mask alongside colour"
@@ -439,7 +446,7 @@ block otherLists:
   let view = window(16, 0, 2)
   var
     r = openPdf(pdf)
-    empty = openPdf(emptyFile())
+    empty = emptyFile().passingFor(r)
     images, fresh: PageImages
   images.load(r, drawing, drawing.shown([]), view, maxHeldBytes = 384)
   images.load(empty, again, again.shown([]), view, maxHeldBytes = 384)

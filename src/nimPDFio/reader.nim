@@ -2,7 +2,7 @@
 
 include ./buildmode
 
-import std/[algorithm, hashes, options, sets, strutils, tables]
+import std/[algorithm, atomics, hashes, options, sets, strutils, tables]
 import ./[fileend, lexer, limits, objects, parser, repair, streamdata, xref]
 import ./read/[objectcache, protection]
 import ./paint/spacecache
@@ -20,7 +20,8 @@ type
 
   PdfReader* = object
     ## An open file that owns its bytes and cache. Construct with `openPdf`.
-    ## A reader can be moved or borrowed by a proc. It cannot be copied.
+    ## A reader can be moved or borrowed by a proc. It cannot be copied. A move keeps
+    ## the number `openPdf` gave it, also onto another thread.
     data: string
     limits: PdfLimits
     table: XrefTable
@@ -43,6 +44,7 @@ type
     spaces: SpaceCache
       ## Colour spaces a reference leads to. Shares `maxCachedBytes` with the rest.
     noted: OrderedSet[PdfNote] ## A set, as an object can be parsed more than once.
+    opening: uint64 ## Which call of `openPdf` made it, counted from 1.
 
   PdfFound* = object ## What `lookUp` found.
     id*: PdfRef ## The last reference followed. Its number is 0 for a direct value.
@@ -64,6 +66,8 @@ proc rebuildTable(
   r.rebuilt = true
 
 proc unlock(r: var PdfReader, password: string) {.gcsafe, raises: [PdfError].}
+
+var lastOpening: Atomic[uint64] ## Readers are opened on any thread.
 
 proc openPdf*(data: sink string, limits = PdfLimits(), password = ""): PdfReader =
   ## Opens a file from its bytes and takes ownership of them. Reads the header, the
@@ -102,6 +106,7 @@ proc openPdf*(data: sink string, limits = PdfLimits(), password = ""): PdfReader
   ## its `<<`, is too damaged to try a password or leads to an object which cannot be read,
   ## and `PdfLimitError` for more than `maxFilters` crypt filters.
   result = PdfReader(limits: limits, spaces: initSpaceCache())
+  result.opening = lastOpening.fetchAdd(1, moRelaxed) + 1
   # The scan comes after the `except` branches: Nim 2.4.2 never frees the error that a
   # branch handles when a routine called there raises.
   var failure: ref PdfError = nil
@@ -141,6 +146,12 @@ func notes*(r: PdfReader): seq[PdfNote] =
   result = newSeqOfCap[PdfNote](r.noted.len)
   for note in r.noted:
     result.add note
+
+func opening*(r: PdfReader): uint64 {.inline.} =
+  ## A number that no other reader of this process has, also not one of the same bytes,
+  ## and never 0. It tells what is held for one file from what another has by the same
+  ## numbers. It is a field of the reader, so a move onto another thread keeps it.
+  r.opening
 
 func isProtected*(r: PdfReader): bool =
   ## Whether the file is encrypted, so that `load` decrypts what it returns.

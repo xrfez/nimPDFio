@@ -137,6 +137,13 @@ proc flood(b: var DrawBuilder, rgb: array[3, byte], clip = WholePage, alpha = 1.
 func view(width, height: int, toPixels = Upright): PictureView =
   PictureView(toPixels: toPixels, width: width, height: height)
 
+proc passingFor(file: string, r: PdfReader): PdfReader =
+  ## A reader of another file that `load` takes for `r`: what it shows of an image that
+  ## this file lacks was held, not read. Given a reader of its own, `load` starts over.
+  privateAccess(PdfReader)
+  result = openPdf(file)
+  result.opening = r.opening
+
 func shifted(view: PictureView, left, top, width, height: int): PictureView =
   result = view
   result.width = min(width, view.width - left)
@@ -878,7 +885,7 @@ block randomKeys:
     var
       held: PageImages
       r = openPdf(sample.file(sample.key))
-      nothing = openPdf(fileOf(["<</Type/Catalog>>"]))
+      nothing = fileOf(["<</Type/Catalog>>"]).passingFor(r)
     held.load(r, list, shown, near)
     for scale in [4.0, 2.0, 1.0]:
       held.load(nothing, list, shown, view(24, 26, [scale, 0, 0, -scale, 0, 0]))
@@ -1007,7 +1014,7 @@ block maskSizedForTheWindow:
     far = view(20, 20, [0.1, 0, 0, -0.1, 0, 0])
   var
     r = openPdf(file)
-    other = openPdf(fileOf(["<</Type/Catalog>>"]))
+    other = fileOf(["<</Type/Catalog>>"]).passingFor(r)
     images: PageImages
   proc sizes(images: PageImages): (int, int) =
     (images[id].colour.halvings, images[id].alpha.halvings)
@@ -1041,12 +1048,13 @@ block maskSizedForTheWindow:
   var
     reader = openPdf(large.masked(same))
     held: PageImages
+    sameMark = fileOf(["<</Type/Catalog>>"]).passingFor(reader)
   for scale in [6.0, 2.4, 1.0, 0.3, 0.05]:
     let view = view(20, 20, [scale, 0, 0, -scale, 0, 0])
     if scale == 6:
       held.load(reader, second, shown, view)
     else:
-      held.load(other, second, shown, view)
+      held.load(sameMark, second, shown, view)
     var alone: PageImages
     alone.load(reader, second, shown, view)
     doAssert held.refusal(id) == "" and held[id] == alone[id], $scale
@@ -1191,7 +1199,7 @@ block onceForTheFiner:
       id = 0
     var
       r = openPdf(file([sample]))
-      other = openPdf(fileOf(["<</Type/Catalog>>"])) # Has no image to read.
+      other = fileOf(["<</Type/Catalog>>"]).passingFor(r) # Has no image to read.
       images: PageImages
     images.load(r, list, list.shown([]), view)
     doAssert images[id].colour.halvings == 0
@@ -1225,7 +1233,7 @@ block oneCopyForTheWindow:
     farthest = view(20, 20, [0.1, 0, 0, -0.1, 0, 0])
   var
     r = openPdf(file([sample]))
-    other = openPdf(fileOf(["<</Type/Catalog>>"]))
+    other = fileOf(["<</Type/Catalog>>"]).passingFor(r)
     alone, images: PageImages
   alone.load(r, list, shown, far)
   doAssert alone[id].colour.halvings == 3
@@ -1278,7 +1286,7 @@ block byPlaceInTheList:
     shown = page.shown([])
   var
     r = openPdf(file(samples))
-    nothing = openPdf(fileOf(["<</Type/Catalog>>"]))
+    nothing = fileOf(["<</Type/Catalog>>"]).passingFor(r)
     images, alone: PageImages
   images.load(r, page, shown, view)
   alone.load(r, swapped, shown, view)
@@ -1321,7 +1329,7 @@ block refusedByPlace:
     view = view(44, 16)
   var
     r = openPdf(file(samples), PdfLimits(maxImageBytes: 150))
-    sound = openPdf(file(samples))
+    sound = file(samples).passingFor(r)
     images: PageImages
   images.load(r, list, shown, view)
   let refusal = images.refusal(1)

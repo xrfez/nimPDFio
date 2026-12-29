@@ -28,6 +28,8 @@
 
 ### Reading
 
+- `PageImages.load` given another reader discards the images and symbol dictionaries it
+  held and reads them anew. See [the guide](docs/guide/draw-a-page.md).
 - A stand-in font callback that recurses past eight calls raises `PdfError`. The reader
   can still draw pages after the error.
 - Streams packed with LZW are read, with and without a predictor. See

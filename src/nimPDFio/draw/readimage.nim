@@ -324,7 +324,8 @@ proc readImage*(
   ## JBIG2 data that does not end as it should may be cut or whole, which cannot be told. Its
   ## rows are used, with `ifUncertain`. Of data with more than one page the first counts, with
   ## `ifSamples`. `count` holds the symbol dictionaries under `/JBIG2Globals` that were used
-  ## last, for the next image that names them; `globalsBytes` says how much that takes, and
+  ## last, for the next image of this reader that names them, and decodes those of another
+  ## reader anew, whatever their number; `globalsBytes` says how much that takes, and
   ## `dropGlobals` lets go of them. What they take counts for the image they were decoded for.
   ##
   ## `count` adds up what the images of one page unpack to: start an `ImageCount` for each

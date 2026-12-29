@@ -45,6 +45,8 @@ type
   SharedGlobals = object ## The symbol dictionaries that JBIG2 images name.
     id: PdfRef
       ## The reference under `/JBIG2Globals`. Its number is 0 when none are held.
+    opening: uint64
+      ## The reader that `id` is of: another has other objects by that number.
     value: Jbig2Globals
     bytes: int
 
@@ -54,7 +56,7 @@ type
     ## is shown.
     ##
     ## The pages of a scanned book share symbol dictionaries, so the last ones that were
-    ## decoded are held here for the next image that names them.
+    ## decoded are held here for the next image of the same reader that names them.
     sizes: Table[Counted, int] ## The unpacked bytes of each part that was read.
     bytes: int64 ## Their sum, and what refused parts had unpacked.
     globals: SharedGlobals
@@ -395,10 +397,14 @@ proc holdGlobals(
     count: var ImageCount,
 ): bool =
   ## Whether `count` holds the symbol dictionaries under `/JBIG2Globals` now. They are only
-  ## decoded when it held others. What cannot hold any, such as a reference to nothing or to
+  ## decoded when it held others, or those of another reader, whose numbers mean nothing
+  ## here. What cannot hold any, such as a reference to nothing or to
   ## an image, counts as missing, with a note.
   # The reader gives 0 0 R as null, so no reference is that of an empty `count.globals`.
-  result = entry.kind == pkRef and entry.refVal == count.globals.id
+  # `opening` 0 is a default count, which no reader has, so the first reader is not skipped.
+  result =
+    entry.kind == pkRef and entry.refVal == count.globals.id and
+    r.opening == count.globals.opening
   if not result and entry.kind != pkNull:
     let found = res.follow(r, entry)
     if found.kind == pkStream and r.imageFilterOf(found.streamDict).isNone:
@@ -409,7 +415,9 @@ proc holdGlobals(
           count.countingRefusal(part, r.limits, readGlobals(data, r.limits.maxPixels))
         bytes = globals.bytes
       count.add(part, bytes, r.limits)
-      count.globals = SharedGlobals(id: entry.refVal, value: globals, bytes: bytes)
+      count.globals = SharedGlobals(
+        id: entry.refVal, opening: r.opening, value: globals, bytes: bytes
+      )
       result = true
     else:
       r.addNote(nkDecodeParms, image.num)

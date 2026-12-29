@@ -204,8 +204,9 @@ runs to completion.
   A finer or evicted copy is read again. Halving a copy already held needs no file read.
 - An image is asked for by the index of its source in `page.sources`. The index means
   nothing in another list: given one, `load` lets go of what does not agree with it, and
-  `picture` counts it in `skipped`. Never use one `PageImages` for the pages of two files:
-  their lists can name alike what is not alike.
+  `picture` counts it in `skipped`. Given a reader of another file, `load` lets go of what
+  was held and reads it anew. Never paint one file's list from a `PageImages` last loaded
+  for another: their lists can name alike what is not alike.
 - To paint the window in tiles, call `load` once with that window, then `picture` for
   each tile of it, not for the whole page and not once per tile. A tile is always equal
   to its part of that window.
