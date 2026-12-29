@@ -5,6 +5,8 @@
 ## right. Text in the cell of a pattern, in a soft mask or in the drawing of a Type 3 glyph
 ## is paint, not text of the page, and is left out.
 
+include ../buildmode
+
 import std/[algorithm, sequtils, strbasics]
 import ../[geometry, limits]
 import ./[list, pieces]
