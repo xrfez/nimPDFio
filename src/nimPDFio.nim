@@ -36,8 +36,7 @@ export geometry.Quad
 export limits except checkStop, limitError, syntaxError
 export reader except
   addNote, entryOf, isProtected, keepSpace, memoryBytes, opening, peek, spaces
-export
-  annotations, bookmarks, catalog, filters, layers, mapposition, mapread, pagetext
+export annotations, bookmarks, catalog, filters, layers, mapposition, mapread, pagetext
 export pagelabels except
   LabelRange, LabelStyle, labelRanges, lsDecimal, lsLowerLetters, lsLowerRoman, lsNone,
   lsUpperLetters, lsUpperRoman
