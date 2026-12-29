@@ -259,8 +259,7 @@ runs to completion.
   colour image takes three.
 - Images turned by a quarter and mirrored ones are painted. Those at another angle, skewed
   ones and stencils that a pattern fills are not yet, and `skipped[dkImage]` counts them, as
-  it does an image that was refused or not loaded. A stencil packed as fax data or as JBIG2
-  is refused.
+  it does an image that was refused or not loaded.
 - An image is painted whole and has the fault `ifMask` when its soft mask cannot be used, such
   as one in colour, or its colour key, such as one with too few numbers, and when it has a
   stencil mask, a stream under `/Mask`. A key with numbers too many or with fractions is used

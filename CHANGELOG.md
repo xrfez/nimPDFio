@@ -57,7 +57,8 @@
 ### Reading
 
 - `readImage` reads a stencil (`/ImageMask true`) packed as fax or JBIG2 data, which 0.3.0
-  refused. See [images](docs/guide/draw-a-page.md#images).
+  refused. See
+  [the width of fax data](docs/guide/draw-a-page.md#the-page-as-a-picture).
 - Streams packed with LZW are read, with and without a predictor. See
   [the data of a stream](docs/guide/reading.md#the-data-of-a-stream).
 - A protected file whose `/Encrypt` dictionary has lost its `<<` raises `PdfSyntaxError`.
@@ -119,8 +120,8 @@
 - `picture` shows images packed as fax data (`CCITTFaxDecode`) or as JBIG2 (`JBIG2Decode`),
   as in scanned documents. 0.3.0 left them out. See
   [the guide](docs/guide/draw-a-page.md#the-page-as-a-picture).
-- `picture` paints stencil images (`/ImageMask true`) in the colour of the page, as in scans
-  in black and white. 0.3.0 left them out. See
+- `picture` paints stencil images (`/ImageMask true`) in the colour of the page, also those
+  packed as fax or JBIG2 data, so that scans in black and white show. 0.3.0 left them out. See
   [the guide](docs/guide/draw-a-page.md#the-page-as-a-picture).
 
 ## 0.3.0

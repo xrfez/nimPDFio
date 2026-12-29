@@ -10,15 +10,27 @@
 ## held: one channel in the estimate, in the plan and in what a view needs, the rows that the
 ## file has in the plan and where it is halved, and what is held after a refusal
 ##
+## Stencils packed as fax or JBIG2 data were read and painted already, so their blocks were
+## seen to fail by breaking the code:
+## packedOnAPage, damaged, packedThumbnail: fax and JBIG2 stencils refused again
+## sharedByTwoPages: the held symbol dictionaries never taken for the ones asked for
+## packedRefused: the rows of fax data, or of a JBIG2 page, not counted
+## packedStop: `load` not asking `stop` between two images
+##
 ## The pixels are held against areas of the same shape, against images of one colour behind a
 ## soft mask, and against the counts that MuPDF and Poppler gave for the same pages.
 
 import std/[assertions, importutils, math, random, sequtils, strutils]
-import nimPDFio/[geometry, layerid, objects, reader]
+import nimPDFio/[geometry, layerid, limits, objects, reader]
 import nimPDFio/doc/pages
 import nimPDFio/draw/[build, interpret, list]
-import nimPDFio/picture/picture
+from nimPDFio/draw/readimage import bytes, globalsBytes
+import nimPDFio/images/ccitt
+import nimPDFio/picture/[picture, thumbnail]
 import nimPDFio/picture/pageimages {.all.}
+import ./[faxencoder, timagejbig2text]
+from ./timagejbig2generic import blank, info, region
+from ./timagejbig2symbols import Letter, dictionary, segment, usual
 from ./fuzz/fdocpages import fileOf
 from ./fuzz/freadimage import streamObject
 
@@ -45,7 +57,9 @@ func cells(samples: string): string =
         result.add $(col / 8) & " " & $((7 - row) / 8) & " .125 .125 re "
   result.add "f"
 
-proc open(content: string, objects: openArray[string]): (PdfReader, DrawList) =
+proc open(
+    content: string, objects: openArray[string], limits = PdfLimits()
+): (PdfReader, DrawList) =
   ## A page whose content can name the objects from 5 on: `/S`, and `/T`, `/U` and `/V` after.
   const Resources =
     "/XObject<</S 5 0 R/T 6 0 R/U 7 0 R/V 8 0 R>>" &
@@ -65,7 +79,8 @@ proc open(content: string, objects: openArray[string]): (PdfReader, DrawList) =
           Resources & ">>>>",
         streamObject("", content),
       ] & @objects
-    )
+    ),
+    limits,
   )
   result[1] = result[0].drawList(result[0].page(result[0].readPages, 0)).list
 
@@ -589,3 +604,180 @@ block held:
     images.load(other, two, two.shown([]), near, 200 * 50)
     doAssert images.refusal(0) == "" and images[0] == near.fresh[0]
     doAssert images.refusal(1) != ""
+
+# Packed as fax or JBIG2 data
+
+const
+  Scan = 320
+    ## Pixels a side, so that pictures of 320 to 40 show it whole and in eighths.
+  ScanMask = Mask & "/Width 320/Height 320"
+  Fax = ScanMask & "/Filter/CCITTFaxDecode/DecodeParms<</K -1/Columns 320>>"
+  Jbig2 = ScanMask & "/Filter/JBIG2Decode"
+
+func spot(x, y: int): bool =
+  (x * x + 3 * y * y) mod 9700 < 4000 or (x + 2 * y) mod 230 < 50
+
+func plainData(rows: int): string =
+  ## The samples of the first `rows` of the scan, as a stencil without a filter has them.
+  var painted: seq[bool] = @[]
+  for y in 0 ..< rows:
+    for x in 0 ..< Scan:
+      painted.add spot(x, y)
+  painted.packed(Scan)
+
+proc faxData(): string =
+  var rows: seq[string] = @[]
+  for y in 0 ..< Scan:
+    var row = '0'.repeat(Scan)
+    for x in 0 ..< Scan:
+      if spot(x, y):
+        row[x] = '1'
+    rows.add row
+  for value in rows.encode(CcittParams(k: -1, columns: Scan)).toBytes:
+    result.add char(value)
+
+proc jbig2Data(): string =
+  var pixels = blank(Scan, Scan, 0)
+  for y in 0 ..< Scan:
+    for x in 0 ..< Scan:
+      pixels[y][x] = ord(spot(x, y))
+  info(Scan, Scan) & segment(38, 2, pixels.region(usual(0)))
+
+let packings = [(Fax, faxData()), (Jbig2, jbig2Data())]
+
+block packedOnAPage:
+  # The same bytes as the plain stencil, held as halved as it is, at each size of the scan.
+  for pixels in [320, 160, 80, 40]:
+    let
+      content = "1 0 0 rg " & Whole & "/S Do"
+      plain = draw(content, [streamObject(ScanMask, plainData(Scan))], pixels)
+    for (entries, data) in packings:
+      let drawn = draw(content, [streamObject(entries, data)], pixels)
+      doAssert drawn.skipped == 0 and 0 in drawn.images, entries
+      doAssert drawn.images[0] == plain.images[0], entries & $pixels
+      doAssert drawn.rgba == plain.rgba, entries & $pixels
+  let small =
+    draw(Whole & "/S Do", [streamObject(Fax, packings[0][1])], 40).images[0].alpha
+  doAssert small.halvings == 2 and small.bytes.len == 80 * 80
+
+block damaged:
+  # The rows that can be read are painted, the others are not, and the image tells of it.
+  for (entries, data, cut, faults) in [
+    (Fax, packings[0][1], packings[0][1].len div 2, {ifSamples}),
+    (Jbig2, packings[1][1], packings[1][1].len div 2, {ifSamples, ifUncertain}),
+  ]:
+    for pixels in [320, 80]:
+      let drawn =
+        draw(Whole & "/S Do", [streamObject(entries, data[0 ..< cut])], pixels)
+      doAssert drawn.skipped == 0, drawn.images.refusal(0)
+      let rows = drawn.images[0].rows
+      doAssert rows in 40 ..< Scan and drawn.images[0].faults == faults,
+        $rows & $drawn.images[0].faults
+      let plain =
+        draw(Whole & "/S Do", [streamObject(ScanMask, plainData(rows))], pixels)
+      doAssert drawn.rgba == plain.rgba, entries & $pixels
+
+block packedRefused:
+  for (entries, data) in packings:
+    var (r, list) = open(
+      Whole & "/S Do",
+      [streamObject(entries, data)],
+      PdfLimits(maxImageBytes: Scan * Scan div 8 - 1),
+    )
+    var images: PageImages
+    let view = view(40, 40, [1.0, 0, 0, -1, 0, 40])
+    images.load(r, list, list.shown([]), view)
+    doAssert "maxImageBytes" in images.refusal(0), images.refusal(0)
+    let drawn = list.picture(images, list.shown([]), view, 1_000_000)
+    doAssert drawn.skipped[dkImage] == 1 and drawn.rgba.allIt(it == 0), entries
+
+block packedStop:
+  # Asked to stop between two stencils, `load` keeps the first.
+  for (entries, data) in packings:
+    let stencil = streamObject(entries, data)
+    var (r, list) = open(Whole & "/S Do /T Do", [stencil, stencil])
+    let view = view(40, 40, [1.0, 0, 0, -1, 0, 40])
+    var held: set[0 .. 2] = {}
+    for calls in 1 .. 20:
+      var
+        images: PageImages
+        left = calls
+      let stop: PdfStop = proc(): bool {.gcsafe, raises: [].} =
+        dec left
+        left <= 0
+      try:
+        images.load(r, list, list.shown([]), view, stop = stop)
+      except PdfStoppedError:
+        held.incl ord(0 in images) + ord(1 in images)
+    doAssert held == {0, 1, 2}, entries & $held
+
+block sharedByTwoPages:
+  # One `PageImages` for two pages decodes their symbol dictionaries once.
+  const
+    Width = 64
+    Height = 40
+  let
+    letter = Letter(width: 32, height: 20, pixels: blank(32, 20, 1))
+    layout = Layout(corner: 1)
+    scan =
+      info(Width, Height) &
+      segment(
+        6,
+        2,
+        layout.textHeader(Width, Height, 1) & layout.encodeText([letter], [(0, 0, 0)]),
+        @[1],
+      )
+    stencil = streamObject(
+      Mask & "/Width 64/Height 40/Filter/JBIG2Decode/DecodeParms<</JBIG2Globals 8 0 R>>",
+      scan,
+    )
+    page =
+      "<</Type/Page/Parent 2 0 R/MediaBox[0 0 64 40]/Contents 7 0 R" &
+      "/Resources<</XObject<</S "
+    file = fileOf(
+      [
+        "<</Type/Catalog/Pages 2 0 R>>",
+        "<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>",
+        page & "5 0 R>>>>>>",
+        page & "6 0 R>>>>>>",
+        stencil,
+        stencil,
+        streamObject("", "1 0 0 rg 64 0 0 40 0 0 cm /S Do"),
+        streamObject("", dictionary(1, [letter])),
+      ]
+    )
+    view = view(64, 40, [1.0, 0, 0, -1, 0, 40])
+  var
+    r = openPdf(file)
+    images: PageImages
+  privateAccess(PageImages)
+  let pages = r.readPages
+  for i in 0 .. 1:
+    let
+      list = r.drawList(r.page(pages, i)).list
+      before = images.count.bytes
+    images.load(r, list, list.shown([]), view)
+    let drawn = list.picture(images, list.shown([]), view, 1_000_000)
+    for y in 0 ..< Height:
+      for x in 0 ..< Width:
+        let at = 4 * (y * Width + x)
+        let want =
+          if x < 32 and y < 20:
+            @[255'u8, 0, 0, 255]
+          else:
+            @[0'u8, 0, 0, 0]
+        doAssert drawn.rgba[at .. at + 3] == want, $(i, x, y)
+    # The rows, and one byte for every 8 pixels decoded and pasted.
+    let own = Height * Width div 8 + (Width * Height + 32 * 20) div 8
+    let shared = images.count.globalsBytes + 32 * 20 div 8
+    doAssert images.count.bytes - before == (if i == 0: own + shared else: own),
+      $(i, images.count.bytes - before)
+
+block packedThumbnail:
+  for (entries, data) in packings:
+    var (r, _) = open("1 0 0 rg " & Whole & "/S Do", [streamObject(entries, data)])
+    var (plain, _) =
+      open("1 0 0 rg " & Whole & "/S Do", [streamObject(ScanMask, plainData(Scan))])
+    let small = r.thumbnail(r.page(r.readPages, 0), 40)
+    doAssert small.missing == 0, entries
+    doAssert small == plain.thumbnail(plain.page(plain.readPages, 0), 40), entries
