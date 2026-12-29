@@ -136,9 +136,12 @@ memory of its pixels for a moment.
 
 ## Errors
 
+A JPEG file of a kind that is not supported, such as one with arithmetic coding, raises
+`PdfUnsupportedError` before anything is written, and `feature` names the kind.
+
 These raise `PdfValueError` before anything is written:
 
-- bytes that are no JPEG file, or a kind of JPEG that is not supported
+- bytes that are no JPEG file
 - bytes that are no PNG file, or one that is cut, has a header, palette or chunks
   that do not fit, or is found damaged
 - a PNG file that unpacks to more than `maxPixelBytes`

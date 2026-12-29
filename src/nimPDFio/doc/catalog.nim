@@ -67,5 +67,10 @@ proc catalog*(r: var PdfReader): PdfCatalog =
     elif found.value.kind != pkNull:
       r.addNote(nkRootWrong, found.id.num)
   if found.value.kind == pkNull:
-    raise syntaxError(0, "the PDF file has no document catalog")
+    raise (ref PdfSyntaxError)(
+      msg:
+        "the PDF file has no document catalog, from which its pages are found: " &
+        "it is damaged or incomplete",
+      offset: -1,
+    )
   result = PdfCatalog(id: found.id, dict: move(found.value.dictVal))

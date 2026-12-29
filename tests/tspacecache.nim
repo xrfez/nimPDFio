@@ -74,7 +74,7 @@ proc told(res: var Resources, r: var PdfReader, spec: string): string =
     doAssert error.offset == -1
     result = "syntax: " & error.msg
   except PdfLimitError as error:
-    doAssert error.msg == "PDF limit exceeded: " & error.limit
+    doAssert error.msg == limitError(error.limit).msg
     result = "limit " & error.limit
 
 proc blind(r: var PdfReader) =

@@ -182,7 +182,7 @@ block refusals:
 
   for tag in ["CFF ", "CFF2"]:
     doAssert refusal(requiredTables() & (tag: tag, bytes: "\1\0"), "OTTO") ==
-      "subset of a font with CFF outlines"
+      "an OpenType font with CFF outlines"
   doAssert refusal(requiredTables()) == "subset of a font without the table glyf"
   let tables = glyphFontTables([triangle, small])
   for (tables, message) in [

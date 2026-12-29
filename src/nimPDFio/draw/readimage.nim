@@ -364,9 +364,9 @@ proc readImage*(
   ##
   ## Raises a `PdfError` for an image that is to be left out; others can still be read. That is
   ## `PdfUnsupportedError` for JPEG 2000 data and for a stencil of fax or JBIG2 data, whose
-  ## `feature` is the name of the filter, for the kinds of JBIG2 data that `jbig2Decode` cannot
-  ## decode, whose `feature` names the kind, and like `decodedForImage` and `readSpace` for
-  ## other filters and colour spaces.
+  ## `feature` is the name of the filter, for the kinds of JPEG and JBIG2 data that `jpegDecode`
+  ## and `jbig2Decode` cannot decode, whose `feature` names the kind, and like
+  ## `decodedForImage` and `readSpace` for other filters and colour spaces.
   ## `PdfSyntaxError` when no whole row can be read, and without a size or a colour space.
   ## `PdfLimitError` for the image whose data or colour space takes `count` past
   ## `maxImageBytes`, and from then on for each image not read before, which is then not

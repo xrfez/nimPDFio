@@ -146,8 +146,15 @@ block catalogBesideLargeObject:
 block noCatalog:
   for pdf in [fileOf([]), fileOf(["null", NoPages])]:
     var r = openPdf(pdf)
-    fails(PdfSyntaxError, "no document catalog"):
+    # Seen to fail with "the PDF file has no document catalog at byte 0", offset 0.
+    try:
       discard r.catalog
+      doAssert false, "found a catalog"
+    except PdfSyntaxError as error:
+      doAssert error.msg ==
+        "the PDF file has no document catalog, from which its " &
+        "pages are found: it is damaged or incomplete", error.msg
+      doAssert error.offset == -1
     doAssert r.notes.len == 0, $r.notes
 
 block referencesUpToLimit:

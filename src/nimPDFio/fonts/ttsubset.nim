@@ -291,12 +291,11 @@ func requireOutlines(f: SfntFont) =
   if f.presentPart("glyf").table.a == 0:
     let isCff =
       f.presentPart("CFF ").table.len > 0 or f.presentPart("CFF2").table.len > 0
-    raise unsupported(
-      if isCff:
-        "subset of a font with CFF outlines"
-      else:
-        "subset of a font without the table glyf"
-    )
+    if isCff:
+      let error = unsupported("an OpenType font with CFF outlines")
+      error.msg.add "; embed a TrueType file (.ttf)"
+      raise error
+    raise unsupported("subset of a font without the table glyf")
   if f.presentPart("loca").table.len == 0:
     raise syntaxError(0, "font without the table \"loca\"")
 

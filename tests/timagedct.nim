@@ -684,8 +684,9 @@ block arithmetic_coding:
   try:
     discard jpegInfo(data)
     doAssert false, "arithmetic coding was accepted"
-  except PdfError as e:
+  except PdfUnsupportedError as e:
     doAssert e.msg == "JPEG: arithmetic coding is not supported"
+    doAssert e.feature == "JPEG with arithmetic coding"
 
 block pixel_limit:
   let data = fixture("grey_64x48_q75")

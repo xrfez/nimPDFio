@@ -799,8 +799,7 @@ block eachCallItsOwnError:
       packed,
       PdfLimits(maxObjectStreamObjects: 1),
       5'i32,
-      "PdfLimitError: PDF limit exceeded: maxObjectStreamObjects, " &
-        "limit maxObjectStreamObjects",
+      "PdfLimitError: PDF limit exceeded: maxObjectStreamObjects, limit maxObjectStreamObjects",
     ),
     (
       packed.replace("/Type/ObjStm", "/Filter/Foo "),
@@ -863,3 +862,41 @@ block keptErrorsShareTheCache:
       discard r.load(PdfRef(num: int32(num)))
   echo "errors kept in ", getOccupiedMem() - before, " bytes"
   doAssert getOccupiedMem() - before < 3 shl 19, "errors are kept without a limit"
+
+block whatIsNoPdf:
+  ## The message says what the bytes are, and still starts as it did in 0.3.0.
+  ## Seen to fail when a URL was read as a file name, and when the start differed.
+  const
+    Head = "no PDF header in the first 1024 bytes"
+    Name = Head & ": openPdf takes a file's bytes, as from readFile(path), not its name"
+    Empty = Head & ": the input is empty"
+    Html = Head & ": this is an HTML page"
+  for (data, said) in [
+    ("report.pdf", Name),
+    ("/home/me/My Report.PDF", Name),
+    ("C:\\report.PDF", Name),
+    ("", Empty),
+    ("<!DOCTYPE html><title>Not found</title>", Html),
+    ("\xEF\xBB\xBF\r\n <HTML><body></body></html>", Html),
+    ("PK\x03\x04\x14\0", Head & ": this is a ZIP archive"),
+    ("\x89PNG\r\n\x1A\n\0\0\0\x0DIHDR", Head & ": this is a PNG image"),
+    ("https://example.com/file.pdf", Head),
+    ("report.pdf\n", Head),
+    ("see\nreport.pdf", Head),
+    ("report.txt", Head),
+    (repeat('a', 1021) & ".pdf", Head),
+  ]:
+    try:
+      discard openPdf(data)
+      doAssert false, "opened: " & data
+    except PdfSyntaxError as error:
+      doAssert error.msg == said & " at byte 0", error.msg
+      doAssert error.offset == 0
+
+block limitIsNamedAsBefore:
+  ## The message names the limit, as it did in 0.3.0, and says nothing more.
+  ## Seen to fail with "PDF limit exceeded: maxPages (PdfLimits.maxPages can be raised)".
+  for name in ["maxPages", "maxCalculatorWork", "maxTintEvaluations", "maxImageBytes"]:
+    let error = limitError(name)
+    doAssert error.msg == "PDF limit exceeded: " & name, error.msg
+    doAssert error.limit == name
