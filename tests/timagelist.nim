@@ -11,9 +11,11 @@
 ## masksAndLetters: that only the items of the page are listed, not its parts
 ## farOut: the bound of x and that of y
 ## inLayers: the rule of each item, and the layers of the file in both calls
-## noImage: the counts of `dfImage` and `dfDamage`
-## notListed: the counts of `dfPattern`, `dfForm`, `dfContent` and `dfAnnotation`, and that
-##   of a stencil in a pattern
+## noImage: an impossible size counts as `inInline`; a wrong `/Subtype` gives no note
+## notListed: the counts of `dfPattern`, `dfForm` and `dfContent`, and that of a stencil
+##   in a pattern. A surplus operand and an annotation without a look give no note
+## noNote: counting `dfAnnotation` or `dfDamage` in `inSkipped` (imagelist.nim), and the
+##   words of that note. A link, a highlight and a surplus operand hold no picture
 ## pageThatFails: the next page after one that fails, and why it failed
 ## numberOfAPage: the default -1 of `ImageList`, and the number that `images` looks up
 ## stopped: `stop` for the list and for its places, and that it is raised
@@ -238,12 +240,13 @@ block inAnAnnotation:
 
 block noImage:
   # A stream always is an object of its own. What stands in its place in the resources,
-  # as in the last row, is a dictionary, so no image is without an `id`.
+  # as in the last row, is a dictionary, so no image is without an `id`. A wrong
+  # `/Subtype`, or none, is a damaged operator: `drawList` tells of it, and no note here.
   for (body, notes) in {
-    stream("abcdef", "/Subtype/Picture/Width 2/Height 3"): @[(inSkipped, 1)],
-    stream("abcdef", "/Width 2/Height 3"): @[(inSkipped, 1)],
+    stream("abcdef", "/Subtype/Picture/Width 2/Height 3"): @[],
+    stream("abcdef", "/Width 2/Height 3"): @[],
     stream("abcdef", "/Subtype/Image/Width 2147483648/Height 3"): @[(inInline, 1)],
-    "<</Subtype/Image/Width 2/Height 3>>": @[(inSkipped, 1)],
+    "<</Subtype/Image/Width 2/Height 3>>": @[],
   }:
     let page = listed(imagesFile([stream("/X Do " & SmallA)], more = [body]))
     doAssert page.ids == @[A] and page.counted == notes, body & ": " & $page.notes
@@ -275,11 +278,11 @@ block notListed:
     (Pattern & "/X Do", stream("a", Gray & "/Width 1/Height 1"), @[]),
     ("/X Do", stream("/A Do", Broken), @[(inSkipped, 1)]),
     ("/X Do", stream("/X Do", "/Subtype/Form/BBox[0 0 9 9]"), @[(inSkipped, 1)]),
-    ("0 0 m 1 l", "null", @[(inSkipped, 1)]),
+    ("0 0 m 1 2 l S", "null", @[]), # A surplus operand on `l`.
     (
       Inline & Pattern & "0 0 9 9 re f /X Do 1 l",
       stream("/A Do", Broken),
-      @[(inInline, 1), (inPattern, 1), (inSkipped, 2)],
+      @[(inInline, 1), (inPattern, 1), (inSkipped, 1)],
     ),
   ]:
     let page = listed(
@@ -290,14 +293,28 @@ block notListed:
       )
     )
     doAssert page.counted == expected, content & " with " & body & ": " & $page.notes
-  # One of two streams of a page, and an annotation without a look.
+  # One of two streams of a page. A stamp without a look holds no picture.
   let file = imagesFile(
     [stream(SmallA)],
     more = [stream("/B Do", "/Filter/FooDecode")],
     page = "/Annots[<</Subtype/Stamp/Rect[2 2 4 4]>>]",
   )
   let page = listed(file.replace("/Contents 7 0 R", "/Contents[5 0 R 7 0 R]"))
-  doAssert page.ids == @[A] and page.counted == @[(inSkipped, 2)], $page.notes
+  doAssert page.ids == @[A] and page.counted == @[(inSkipped, 1)], $page.notes
+
+block noNote:
+  # A link or a highlight without a look, and a surplus operand, hold no picture.
+  doAssert $inSkipped ==
+    "forms left out and streams of content that cannot be unpacked, which may hold images"
+  for kind in ["Link", "Highlight"]:
+    let page = listed(
+      imagesFile(
+        [stream(SmallA)], page = "/Annots[<</Subtype/" & kind & "/Rect[2 2 8 8]>>]"
+      )
+    )
+    doAssert page.ids == @[A] and page.notes.len == 0, kind & ": " & $page.notes
+  let surplus = listed(imagesFile([stream(SmallA & "0 0 m 1 2 l S")]))
+  doAssert surplus.ids == @[A] and surplus.notes.len == 0, $surplus.notes
 
 block masksAndLetters:
   # The doc of `images` says that no note tells of these.

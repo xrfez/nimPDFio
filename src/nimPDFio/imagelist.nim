@@ -9,9 +9,10 @@ from ./draw/pieces import bounded
 type
   ImageUse* = object ## One time that a page paints an image.
     quad*: Quad
-      ## The corners on the page: where the image has its bottom left, bottom right, top
-      ## right and top left, however the page turns or mirrors it. Those of a text have the
-      ## same order. A corner too far out for a `float32` lies at the end of its range.
+      ## The corners on the page, in order: bottom left, bottom right, top right and top
+      ## left. The top left corner of the image is the fourth, `quad[3]`, not the first,
+      ## however the page turns or mirrors it. Those of a text have the same order. A
+      ## corner too far out for a `float32` lies at the end of its range.
     width*, height*: float
       ## The lengths of its bottom and its left side in points of 1/72 inch, with the
       ## `userUnit` of the page counted in.
@@ -30,8 +31,7 @@ type
       "images that stand in the content itself or have an impossible size, not listed"
     inPattern = "things painted with a pattern, whose images are not listed"
     inSkipped =
-      "damaged or unreadable operators, forms, annotations and streams, " &
-      "which may hold images"
+      "forms left out and streams of content that cannot be unpacked, which may hold images"
 
   ImageNote* = object ## One kind of note and how often it holds.
     kind*: ImageNoteKind
@@ -97,7 +97,7 @@ func notesOf(notes: openArray[DrawNote], patterned: int): seq[ImageNote] =
       counts[inInline] += note.count
     of dfPattern:
       counts[inPattern] += note.count
-    of dfForm, dfDamage, dfContent, dfAnnotation:
+    of dfForm, dfContent:
       counts[inSkipped] += note.count
     else:
       discard
@@ -122,8 +122,10 @@ proc images*(r: var PdfReader, page: PdfPage, stop: PdfStop = nil): ImageList =
   ## or the edge of the page cuts away. No image is unpacked. `page` must come from the
   ## same reader.
   ##
-  ## `notes` counts what may hold images that are not listed. `inSkipped` also counts a
-  ## `Do` whose name leads to no image or form, as when the `/Subtype` is wrong.
+  ## `notes` counts what may hold images that are not listed. `inSkipped` counts each form
+  ## left out and each stream of content that cannot be unpacked, which may hold images or
+  ## not. `drawList` tells of damaged operators and of annotations without a look.
+  ## A `Do` of a wrong `/Subtype` is a damaged operator, and gives no note here.
   ##
   ## No note tells of these: an image that the page names and does not paint, one whose
   ## matrix has no inverse, as when it has no width on the page, the soft mask of an image,
