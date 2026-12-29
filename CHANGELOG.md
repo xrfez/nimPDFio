@@ -41,9 +41,6 @@
 
 ### Reading
 
-- `drawList` reads the colours of paths and text in `Separation`, `DeviceN`, `CalGray`,
-  `CalRGB`, `Lab` and `Indexed` by the rule of the file. A spot colour of tint 1 is its
-  full ink, where 0.3.0 gave white. See [Colours](docs/guide/draw-a-page.md#colours).
 - A stand-in font callback that recurses past eight calls raises `PdfError`. The reader
   can still draw pages after the error.
 - Streams packed with LZW are read, with and without a predictor. See
@@ -66,6 +63,9 @@
 - `pageText` of `nimPDFio/draw/words` gives the words and lines of a drawing list. A word
   printed twice in one place, as for a shadow, comes once. See
   [words and lines](docs/guide/draw-a-page.md#words-and-lines).
+- `drawList` reads the colours of paths and text in `Separation`, `DeviceN`, `CalGray`,
+  `CalRGB`, `Lab` and `Indexed` by the rule of the file. A spot colour of tint 1 is its
+  full ink, where 0.3.0 gave white. See [Colours](docs/guide/draw-a-page.md#colours).
 
 ### Examples
 

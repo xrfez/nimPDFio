@@ -33,7 +33,8 @@ func patterned*(colour: Colour): bool {.inline.} =
   colour.choice == scPattern
 
 func toByte(component: float64): uint8 {.inline.} =
-  ## Rounds as images do, so that the same numbers give the same colour there.
+  ## Half up. An image cuts the same number to 1/65536 first, so the two can differ
+  ## by one.
   uint8(component * 255 + 0.5)
 
 func componentCount(colour: Colour): int =

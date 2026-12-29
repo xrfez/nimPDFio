@@ -321,8 +321,9 @@ proc toRgb*(s: ColorSpace, components: openArray[float64], color: var Rgb): bool
   ## its range counts as the nearest in it, and NaN as 0. An index is rounded. Allocates nothing
   ## but when it returns false.
   ##
-  ## Returns false when the function of a tint space has no value for these tints. `color` is
-  ## then that of a function which gives zeros.
+  ## Returns false when the function of a tint space has no value for these tints, or would
+  ## take more work than `MaxCalculatorWork`. `color` is then that of a function which gives
+  ## zeros.
   ##
   ## Raises `PdfSyntaxError` for a wrong number of components.
   if components.len != s.componentCount:
