@@ -2077,7 +2077,7 @@ Unpacks the image each time and keeps nothing. For 5000 by 4000 pixels in RGB, 6
 
 Only `id` of `image` is used, and everything else is read from the file, so `image` must come from the same reader. Another file has another object by that number: its image is given, if it is one. `maxImageBytes` holds for each call by itself.
 
-Every error is a `PdfError` and leaves the reader usable: `PdfUnsupportedError` for data that is not decoded, whose `feature` names it, `JPXDecode` for JPEG 2000 and `CCITTFaxDecode` for a stencil of fax data; `PdfSyntaxError` for an object that is no image, a size below 1, no colour space and no whole row of data; `PdfLimitError` when the image passes `maxImageBytes`, or its samples or `pixels` pass `maxDecodedStreamBytes`.
+Every error is a `PdfError` and leaves the reader usable: `PdfUnsupportedError` for data that is not decoded, whose `feature` names it, such as `JPXDecode` for JPEG 2000; `PdfSyntaxError` for an object that is no image, a size below 1, no colour space and no whole row of data; `PdfLimitError` when the image passes `maxImageBytes`, or its samples or `pixels` pass `maxDecodedStreamBytes`.
 
 Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 

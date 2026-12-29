@@ -29,13 +29,15 @@
 ## number, the word on one too many and on reals, a reference in it, fractions not cut off, one
 ## that hides nothing: `colourKeys`; the word on a masked stencil: `masks`,
 ## `colourKeysOfAnySamples`; the soft mask beside it: `softMasks`, `softMasksNotUsed`.
-## Fax data. A stencil of it: `packedOtherwise`; each entry of its parameters, by reference, a
+## Fax and JBIG2 data of a stencil, read without a colour space and bits: `packedStencils`,
+## which failed while they were refused, and with either word on them asked of a stencil.
+## Fax data. Each entry of its parameters, by reference, a
 ## missing one that is no fault, a note on one of a wrong kind, a width below 1:
 ## `faxParameters`, some also `faxes`; the width of its own, wider rows cut off and only
 ## those, no rows below the image, `/Rows` without `/EndOfBlock` and only one above 0, the
 ## image's height, its size: `faxesOfAnotherSize`; the word on its bits: `faxesOfOtherColours`;
 ## its count and limit, no more rows than the data has bits: `limitsOfAFax`.
-## JBIG2 data, which was refused by name before `scans`. A stencil of it: `packedOtherwise`;
+## JBIG2 data, which was refused by name before `scans`;
 ## letters under `/JBIG2Globals` that are no stream or an image, and the note:
 ## `scansWithoutTheirLetters`; the page's height, rows below the image, wider rows:
 ## `scansOfAnotherSize`; more pages than one: `scansOutOfTheOrdinary`; rows that are not
@@ -497,10 +499,6 @@ block packedOtherwise:
     except PdfUnsupportedError as error:
       name = error.feature
     doAssert name == feature
-  # A stencil of fax or JBIG2 data is not read yet.
-  for filter in ["CCITTFaxDecode", "JBIG2Decode"]:
-    leftOut PdfUnsupportedError, "PDF feature: " & filter:
-      read("/Filter/" & filter, "\x00", 1, 1, isStencil = true)
 
 func size(width, height: int): string =
   "/Width " & $width & "/Height " & $height
@@ -2191,3 +2189,79 @@ block scanInAHeavyInk:
   # Refused for its pixels: no function was called.
   let few = page(PdfLimits(maxImageBytes: Pixels), "maxImageBytes")
   doAssert few == repeat((few[0][0], 0), 3) and few[0][0] > Pixels, $few
+
+block packedStencils:
+  # Sample 0 paints, and `/Decode[1 0]` turns that round. No colour space and no bits belong
+  # to a stencil, so that neither is missed.
+  let
+    rows = drawing()
+    g4 = rows.fax
+    inked = rows.grays(255) # The coverage where black paints.
+    blank = rows.grays(0)
+  const G4 = "/K -1/Columns 61"
+  proc stencil(
+      entries, data: string,
+      width = FaxWidth,
+      height = FaxHeight,
+      halvings = 0,
+      limits = PdfLimits(),
+  ): ReducedImage =
+    read(
+      entries,
+      data,
+      width,
+      height,
+      halvings,
+      [streamObject("", letters)],
+      isStencil = true,
+      limits = limits,
+    )
+
+  proc checkAll(entries, data: string, cover: seq[byte], width = FaxWidth) =
+    for halvings in 0 .. 3:
+      let image = stencil(entries, data, width, halvings = halvings)
+      doAssert image.alpha.bytes == cover.slowMeans(width, 1, halvings), entries
+      doAssert image.colour.bytes.len == 0 and image.rows == FaxHeight
+      doAssert image.faults == {}, entries & $image.faults
+
+  for (entries, data, cover) in [
+    (faxed(G4, ""), g4, inked),
+    (faxed(G4 & "/BlackIs1 true", ""), g4, blank),
+    (faxed(G4, "/Decode[1 0]"), g4, blank),
+    (faxed(G4 & "/BlackIs1 true", "/Decode[1 0]"), g4, inked),
+    (faxed("/Columns 61", ""), rows.fax(0), inked),
+    (faxed("/K 4/Columns 61", ""), rows.fax(4), inked),
+    (
+      "/Filter[/FlateDecode/CCITTFaxDecode]/DecodeParms[null<<" & G4 & ">>]",
+      deflate(g4.bytes).text,
+      inked,
+    ),
+  ]:
+    checkAll(entries, data, cover)
+  let ink = scanned(ink = 255)
+  for (entries, data) in [
+    (jbig2(Shared, ""), scan),
+    (jbig2("", ""), drawn),
+    (
+      "/Filter[/ASCIIHexDecode/JBIG2Decode]/DecodeParms[null<<" & Shared & ">>]",
+      scan.toHex & ">",
+    ),
+  ]:
+    checkAll(entries, data, ink, ScanWidth)
+
+  # Rows without data are not painted, and told of.
+  let cut = stencil(faxed(G4, ""), g4[0 ..< g4.len div 2])
+  doAssert cut.rows in 10 .. 30 and cut.faults == {ifSamples}
+  doAssert cut.alpha.bytes == inked[0 ..< cut.rows * FaxWidth]
+  let cutScan = stencil(jbig2("", ""), drawn[0 ..< ^60], ScanWidth)
+  doAssert cutScan.rows in 1 .. 39 and cutScan.faults == {ifSamples, ifUncertain}
+  doAssert cutScan.alpha.bytes == ink[0 ..< cutScan.rows * ScanWidth]
+  leftOut PdfSyntaxError, "no whole row":
+    stencil(faxed(G4, ""), "")
+  leftOut PdfError, "no page information":
+    stencil(jbig2("", ""), "", ScanWidth)
+
+  # The limits are those of an image of fax data.
+  limited("maxImageBytes"):
+    discard
+      stencil(faxed(G4, ""), g4, limits = PdfLimits(maxImageBytes: 8 * FaxHeight - 1))

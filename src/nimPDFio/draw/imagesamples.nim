@@ -514,6 +514,7 @@ proc readBits(
 ): Samples =
   ## Reads fax or JBIG2 data, which has one bit a pixel and its own width. Rows that are wider
   ## than the image are often only filled up to a whole byte, so what is beyond it is cut off.
+  ## A stencil has no colours and need not say its bits.
   source.checkSize()
   result = Samples()
   result.layout =
@@ -525,12 +526,12 @@ proc readBits(
     result.faults.incl ifSize
     if result.layout.width > source.width:
       result.layout.crop(source.width)
-  if res.follow(r, dict.getOrDefault("BitsPerComponent")).whole != some(1):
-    result.faults.incl ifBits
-  result.colours = Colours(
-    space: res.spaceFor(r, dict, 1, owner, count, result.faults),
-    decode: res.decodeOf(r, dict, 1),
-  )
+  result.colours =
+    Colours(isStencil: source.isStencil, decode: res.decodeOf(r, dict, 1))
+  if not source.isStencil:
+    if res.follow(r, dict.getOrDefault("BitsPerComponent")).whole != some(1):
+      result.faults.incl ifBits
+    result.colours.space = res.spaceFor(r, dict, 1, owner, count, result.faults)
 
 proc readSamples*(
     res: var Resources,
@@ -546,7 +547,7 @@ proc readSamples*(
     result = res.readPlain(r, source, dict, owner, count)
   elif filter.get == fkDct:
     result = res.readJpeg(r, source, dict, owner, count)
-  elif filter.get in {fkCcitt, fkJbig2} and not source.isStencil:
+  elif filter.get in {fkCcitt, fkJbig2}:
     result = res.readBits(r, source, filter.get, dict, owner, count)
   else:
     refuse($filter.get)

@@ -56,6 +56,8 @@
 
 ### Reading
 
+- `readImage` reads a stencil (`/ImageMask true`) packed as fax or JBIG2 data, which 0.3.0
+  refused. See [images](docs/guide/draw-a-page.md#images).
 - Streams packed with LZW are read, with and without a predictor. See
   [the data of a stream](docs/guide/reading.md#the-data-of-a-stream).
 - A protected file whose `/Encrypt` dictionary has lost its `<<` raises `PdfSyntaxError`.
