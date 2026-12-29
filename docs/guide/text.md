@@ -1,6 +1,7 @@
 # The text of a page
 
-`import nimPDFio` is enough for everything here but the last section.
+`import nimPDFio` is enough for everything here but marking a place in a
+picture and the last section.
 
 ## A file as plain text
 
@@ -51,7 +52,8 @@ Results
 (7 letters printed twice, given once)
 ```
 
-- `page.page` counts from 0.
+- `page.page` counts from 0. It is -1 where the number is not known.
+- A reader belongs to [one thread at a time](draw-a-page.md#what-the-list-holds).
 - `page.text` is one string in UTF-8. A blank parts words, a line feed the lines, an empty
   line the paragraphs, and a tab the cells that stand beside each other.
 - `page.failed` says why a page could not be read. The loop goes on with the next page.
@@ -105,7 +107,8 @@ A page that cannot be read has no places, and `findText` does not say so. `faile
 `pageTexts` does. To look for several words, go through `pageTexts` once and call
 `page.findText` for each.
 
-To mark a place in a picture of the page, take each corner through `page.toPixels(scale)`. See
+To mark a place in a picture of the page, take each corner through `page.toPixels(scale)`, a matrix
+whose `apply` comes with `import nimPDFio/geometry`. See
 [the page as a picture](draw-a-page.md#the-page-as-a-picture) for the picture, and
 [where an annotation is on the screen](annotations.md#where-an-annotation-is-on-the-screen)
 for the matrix.
