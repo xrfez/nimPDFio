@@ -310,6 +310,9 @@ proc tintToRgb(s: ColorSpace, components: openArray[float64], color: var Rgb): b
       inputs.toOpenArray(0, s.tint.inputCount - 1),
       outputs.toOpenArray(0, s.tint.outputCount - 1),
     )
+  except PdfLimitError:
+    # A limit says nothing about the colour, so that none is made up.
+    raise
   except PdfError:
     result = false
     reset outputs
@@ -321,11 +324,11 @@ proc toRgb*(s: ColorSpace, components: openArray[float64], color: var Rgb): bool
   ## its range counts as the nearest in it, and NaN as 0. An index is rounded. Allocates nothing
   ## but when it returns false.
   ##
-  ## Returns false when the function of a tint space has no value for these tints, or would
-  ## take more work than `MaxCalculatorWork`. `color` is then that of a function which gives
-  ## zeros.
+  ## Returns false when the function of a tint space has no value for these tints. `color` is
+  ## then that of a function which gives zeros.
   ##
-  ## Raises `PdfSyntaxError` for a wrong number of components.
+  ## Raises `PdfSyntaxError` for a wrong number of components, and `PdfLimitError` when the
+  ## function passes `MaxCalculatorWork` or `MaxCalculatorStack`.
   if components.len != s.componentCount:
     raise colorError(
       "PDF colour space takes " & $s.componentCount & " numbers, given " &
@@ -385,7 +388,8 @@ proc initIndexed*(
   ## Returns an Indexed space, whose colours are those of `base` that `table` lists, one byte a
   ## component. The colours are converted here, once.
   ##
-  ## Raises `PdfSyntaxError` for an empty table and for a base that is itself Indexed.
+  ## Raises `PdfSyntaxError` for an empty table and for a base that is itself Indexed, and
+  ## `PdfLimitError` like `toRgb`.
   if base.kind == csIndexed:
     raise colorError("Indexed PDF colour space over another one")
   if table.len == 0:
@@ -462,7 +466,7 @@ proc toRgb8*(
   ## Returns how many pixels the function of a tint space had no value for: see `toRgb`.
   ##
   ## Raises `PdfSyntaxError` when `samples` ends within a pixel or `pixels` is not of the length
-  ## that takes them all.
+  ## that takes them all, and `PdfLimitError` like `toRgb`.
   let count = samples.len div s.componentCount
   if samples.len != count * s.componentCount or pixels.len != count * 3:
     raise colorError(

@@ -383,6 +383,29 @@ block failingTint:
   doAssert initIndexed(failing, 1, [0'u8, 255]).mends == {cmTableTint}
   doAssert initIndexed(failing, 1, [0'u8, 1]).mends == {}
 
+block limitInATint:
+  # A limit is no missing value: it is raised by its name from every way to a colour, also
+  # from below another tint space.
+  let
+    heavy = spot(
+      calculator("{" & "7 ".repeat(97) & "97 1 roll ".repeat(1100) & "}"), DeviceRgb
+    )
+    full = spot(calculator("{" & "dup ".repeat(100) & "}"))
+  var
+    color = Rgb()
+    pixels = newSeq[byte](3)
+  for (space, limit) in [
+    (heavy, "maxCalculatorWork"),
+    (spot(calculator("{}", 1), heavy), "maxCalculatorWork"),
+    (full, "maxCalculatorStack"),
+  ]:
+    limited(limit):
+      discard space.toRgb([0.5], color)
+    limited(limit):
+      discard space.toRgb8([128'u8], pixels)
+    limited(limit):
+      discard initIndexed(space, 0, [128'u8])
+
 block fourInks:
   # Colours drawn by Poppler: the sixteen corners, first cyan, then some between. The formula
   # is never more than 1 off. MuPDF, which subtracts the inks from white, is 41 off on average

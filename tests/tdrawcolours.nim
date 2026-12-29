@@ -7,9 +7,7 @@
 ## Guards of draw/colours.nim, each removed alone, and the block that then failed: that `cs`
 ## takes a name, that there are enough numbers, the word on a surplus: `operands`; that a
 ## pattern takes a name: `patterns`; the word on a tint without a value, also on the first
-## one, and that such a tint is not kept: `tintWithoutValue`; that a tint past
-## `MaxCalculatorWork` is shown as zeros and does not end the page: `tooMuchWork`,
-## which failed when `tintToRgb` raised that limit; the word on a space that was
+## one, and that such a tint is not kept: `tintWithoutValue`; the word on a space that was
 ## adjusted: `numbers`, and on the ink None: `inkNone`; the colour kept for a space of no
 ## use, and that only "Pattern" is a pattern: `unusableSpaces`; that a limit goes through:
 ## `limitsOfSpaces`; the kept tint forgotten with its space, for a device space and for a
@@ -225,23 +223,26 @@ block tintWithoutValue:
   check("/Failing cs 0.9 scn 0.4 scn", "237,28,36", "2 colour spaces")
 
 block tooMuchWork:
-  # 1,100 rolls of 97 pass MaxCalculatorWork for this tint alone.
-  const Rolls = "7 ".repeat(97) & "97 1 roll ".repeat(1100)
+  # 1,100 rolls of 97 pass MaxCalculatorWork for this tint alone. Without the branch for
+  # PdfLimitError in `tintToRgb` the colour was that of zeros.
+  const Rolls = "{" & "7 ".repeat(97) & "97 1 roll ".repeat(1100) & "}"
 
-  proc drawn(content: string): PageDrawing =
-    var more = objects()
-    more.add stream("/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1]", "{" & Rolls & "}")
+  proc drawn(content: string) =
+    let more =
+      objects() & stream("/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1]", Rolls)
+    const Heavy = "[/Separation/Ink/DeviceRGB 15 0 R]"
     var r = openPdf(
-      pageFile([content], resources("/Heavy[/Separation/Ink/DeviceRGB 15 0 R]"), more)
+      pageFile(
+        [content],
+        resources("/Heavy" & Heavy & "/Palette[/Indexed" & Heavy & " 0<00>]"),
+        more,
+      )
     )
-    result = r.drawList(r.page(r.readPages, 0))
+    discard r.drawList(r.page(r.readPages, 0))
 
-  let fill = drawn("/Heavy cs 0.5 scn 0 0 9 9 re f 0 1 0 rg 1 0 1 1 re f")
-  doAssert fill.colours == "0,0,0 0,255,0", fill.colours
-  doAssert fill.told == "2 colour spaces", fill.told
-  let stroke = drawn("/Heavy CS 0.5 SCN 0 0 1 1 re S 0 1 0 RG 1 0 1 1 re S")
-  doAssert stroke.colours == "0,0,0 0,255,0", stroke.colours
-  doAssert stroke.told == "2 colour spaces", stroke.told
+  for content in ["/Heavy cs", "/Heavy CS", "/Palette cs"]:
+    limited("maxCalculatorWork"):
+      drawn(content)
 
 block sameTintAgain:
   # A colour in force is not converted again, but only while it is in force.

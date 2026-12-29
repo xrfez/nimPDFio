@@ -410,6 +410,16 @@ block noColourToGoBy:
   )
   doAssert image.colour.bytes == @[byte 255, 0, 255, 0, 0, 0]
   doAssert image.faults == {ifColours}
+  # A function that passes a limit gives no colour at all: the image is left out by its name.
+  const Rolls = "{" & "7 ".repeat(97) & "97 1 roll ".repeat(1100) & "}"
+  limited("maxCalculatorWork"):
+    discard read(
+      "/BitsPerComponent 8/ColorSpace[/Separation/S/DeviceRGB 3 0 R]",
+      "\x00",
+      1,
+      1,
+      more = [streamObject("/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1]", Rolls)],
+    )
 
 block jpegs:
   proc jpeg(name, entries: string, width, height: int, halvings = 0): ReducedImage =

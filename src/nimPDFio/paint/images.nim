@@ -323,7 +323,7 @@ proc decodeImage*(
   ## Raises `PdfValueError` when a side of `raw` is below 1, its samples have less than 1 or
   ## more than 16 bits, its `components` are not those of `space`, or `samples` is not as long
   ## as all that asks for. Raises `PdfLimitError` for more than `maxPixels` pixels. Both come
-  ## before memory is taken.
+  ## before memory is taken. Raises `PdfLimitError` like `toRgb`, too.
   raw.check(space.componentCount, maxPixels)
   var mends: set[ImageMend] = {}
   let highest = (1 shl raw.bitsPerComponent) - 1
