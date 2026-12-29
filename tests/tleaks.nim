@@ -13,7 +13,7 @@
 ## copied key of `table[key] = value` when the call for the value raises. Each was put back
 ## alone: with `return found` in `findByType` of doc/catalog.nim, catalogAfterAnother fails;
 ## with `return @[]` in `initColorKey` of paint/images.nim, keyThatHidesNothing; with the call
-## in the assignment of `stateChange`, `colourSpace`, `placed` or `font` of draw/resources.nim,
+## in the assignment of `stateChange`, `placed` or `font` of draw/resources.nim,
 ## resourceBeyondALimit, which names the kind of resource.
 ##
 ## The other blocks passed before these were mended, and guard the other places where a value
@@ -27,7 +27,7 @@ import nimPDFio/[lexer, limits, objects, parser, reader, textstring, xref]
 import nimPDFio/codecs/[ascii, lzw, predictor, runlength]
 import nimPDFio/crypto/der
 import nimPDFio/doc/catalog
-import nimPDFio/draw/resources
+import nimPDFio/draw/[resources, spaces]
 import nimPDFio/fonts/[cff, cmap, sfnt, type1]
 import nimPDFio/images/[png, raw]
 import nimPDFio/paint/[calculator, color, images]
@@ -213,7 +213,7 @@ block resourceBeyondALimit:
   refuses("ExtGState", "<</LW 1 0 R>>"):
     discard res.stateChange(r, name)
   refuses("ColorSpace", "1 0 R"):
-    discard res.colourSpace(r, name)
+    discard res.readSpace(r, toPdf(PdfName(name)))
   refuses("XObject", "2 0 R"):
     discard res.placed(r, name)
   refuses("Font", "1 0 R"):

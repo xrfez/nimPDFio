@@ -292,6 +292,26 @@ proc skipImage(p: var Interpreter, s: var ContentScanner): bool =
 
 # The operators
 
+proc colourInSpace(
+    p: var Interpreter,
+    r: var PdfReader,
+    res: var Resources,
+    s: ContentScanner,
+    operator: OperatorCode,
+): bool =
+  ## Carries out an operator that chooses a colour space, or a colour in it.
+  # The file's own function for a spot colour can take half a millisecond each time.
+  p.stop.checkStop()
+  case operator
+  of op"cs":
+    p.painter.state.fill.selectSpace(r, res, s, p.name, p.painter.counts)
+  of op"CS":
+    p.painter.state.stroke.selectSpace(r, res, s, p.name, p.painter.counts)
+  of op"sc", op"scn":
+    p.painter.state.fill.setColour(s, p.name, p.painter.counts)
+  else:
+    p.painter.state.stroke.setColour(s, p.name, p.painter.counts)
+
 func numbersNeeded(operator: OperatorCode): int =
   ## How many numbers an operator takes, or -1 for one that looks at its operands itself.
   case operator
@@ -413,25 +433,19 @@ proc perform(
     p.painter.clipRule = crEvenOdd
   # Colours
   of op"g":
-    p.painter.state.fill.setDevice(csGrey, s, needed)
+    p.painter.state.fill.setDevice(scGrey, s, needed)
   of op"G":
-    p.painter.state.stroke.setDevice(csGrey, s, needed)
+    p.painter.state.stroke.setDevice(scGrey, s, needed)
   of op"rg":
-    p.painter.state.fill.setDevice(csRgb, s, needed)
+    p.painter.state.fill.setDevice(scRgb, s, needed)
   of op"RG":
-    p.painter.state.stroke.setDevice(csRgb, s, needed)
+    p.painter.state.stroke.setDevice(scRgb, s, needed)
   of op"k":
-    p.painter.state.fill.setDevice(csCmyk, s, needed)
+    p.painter.state.fill.setDevice(scCmyk, s, needed)
   of op"K":
-    p.painter.state.stroke.setDevice(csCmyk, s, needed)
-  of op"cs":
-    result = p.painter.state.fill.selectSpace(r, res, s, p.name, p.painter.counts)
-  of op"CS":
-    result = p.painter.state.stroke.selectSpace(r, res, s, p.name, p.painter.counts)
-  of op"sc", op"scn":
-    result = p.painter.state.fill.setColour(s, p.name)
-  of op"SC", op"SCN":
-    result = p.painter.state.stroke.setColour(s, p.name)
+    p.painter.state.stroke.setDevice(scCmyk, s, needed)
+  of op"cs", op"CS", op"sc", op"SC", op"scn", op"SCN":
+    result = p.colourInSpace(r, res, s, operator)
   # Shadings, images and forms
   of op"sh":
     result = s.readName(1, p.name)
@@ -676,7 +690,7 @@ proc drawList*(
   ## as it is. No list is left then, and `r` can be used on.
   ## `stop`, when given, is called on this thread. If it returns true, raises
   ## `PdfStoppedError`. The operator loop also asks it inside soft-mask forms,
-  ## and it is asked at each annotation.
+  ## and it is asked at each annotation and each `cs`, `sc` and `scn`.
   ## Inside a long text or dash array it is asked every 256 codes or
   ## numbers. In a `TJ` array each member counts as well as each code.
   ## Unpacking one stream or font runs to completion.

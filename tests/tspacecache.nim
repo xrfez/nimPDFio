@@ -15,8 +15,7 @@ import
 import nimPDFio/[limits, objects, parser, reader]
 import nimPDFio/draw/spaces
 import nimPDFio/paint/[color, functions, spacecache]
-from nimPDFio/draw/resources import
-  ColourSpace, Resources, ValueBudget, colourSpace, initResources
+from nimPDFio/draw/resources import Resources, ValueBudget, initResources
 import ./fuzz/fdrawpage
 
 privateAccess(PdfReader)
@@ -267,23 +266,17 @@ block keptAcross:
 
 block otherDictionary:
   # The dictionary of the names can stand under a reference, too. `ways` leads to it by a
-  # name, by an array that uses a name, and by the operator `cs`.
+  # name and by an array that uses a name.
   func file(space: string): string =
     fileOf(["<</Cs1/" & space & ">>", profile("/Alternate/Cs1"), "5"])
 
-  proc ways(): array[3, Resources] =
+  proc ways(): array[2, Resources] =
     for res in result.mitems:
       res = initResources(parsed("<</ColorSpace 1 0 R>>").dictVal)
 
-  proc check(
-      all: var array[3, Resources],
-      r: var PdfReader,
-      space: string,
-      byOperator: ColourSpace,
-  ) =
+  proc check(all: var array[2, Resources], r: var PdfReader, space: string) =
     doAssert all[0].told(r, "/Cs1") == space
     doAssert all[1].told(r, "[/ICCBased 2 0 R]").replace(", adjusted", "") == space
-    doAssert all[2].colourSpace(r, "Cs1") == byOperator
 
   block otherFile:
     var
@@ -291,8 +284,8 @@ block otherDictionary:
       b = openPdf(file("DeviceCMYK"))
       res = ways()
     for _ in 1 .. 2:
-      res.check(a, "rgb", ColourSpace.csRgb)
-      res.check(b, "cmyk", ColourSpace.csCmyk)
+      res.check(a, "rgb")
+      res.check(b, "cmyk")
   block corrected:
     var
       r = openPdf(
@@ -300,10 +293,10 @@ block otherDictionary:
       )
       res = ways()
     for _ in 1 .. 2:
-      res.check(r, "syntax: PDF has no colour space /Cs1", ColourSpace.csUnknown)
+      res.check(r, "syntax: PDF has no colour space /Cs1")
     doAssert r.load(PdfRef(num: 3)) == toPdf(5)
     for _ in 1 .. 2:
-      res.check(r, "rgb", ColourSpace.csRgb)
+      res.check(r, "rgb")
 
 proc shades(count: int): ColorSpace =
   initIndexed(DeviceGray, count - 1, newSeq[byte](count))

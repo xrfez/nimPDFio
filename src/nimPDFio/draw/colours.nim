@@ -1,67 +1,103 @@
-## Keeps the colour that a page's content sets for areas or for lines.
+## Keeps the colour that a page's content sets for areas or for lines, and turns it into
+## what the screen shows.
 
-import std/math
-import ../reader
-import ./[list, resources, scan]
+import ../[limits, objects, reader]
+import ./[list, resources, scan, spaces]
+from ../paint/color import
+  DeviceCmyk, DeviceGray, DeviceRgb, MaxColorants, Rgb, componentCount, initialValue,
+  toRgb
 
 const Unset = -1'i32
 
-type Colour* = object ## The colour that fills or strokes, as the content set it.
-  space: ColourSpace
-  patterned*: bool ## Painted with a pattern, so `rgb` does not count.
-  rgb*: array[3, uint8]
-  paint*: int32 = Unset ## Index in the list once something was painted with it.
+type
+  SpaceChoice* = enum ## What the numbers of a colour are.
+    scGrey
+    scRgb
+    scCmyk
+    scRead ## Those of a space that was read from the file.
+    scPattern ## None: a pattern paints.
 
-func toByte(component: float64): uint8 =
-  uint8(round(clamp(component, 0.0, 1.0) * 255))
+  Colour* = object ## The colour that fills or strokes, as the content set it.
+    choice: SpaceChoice
+    space: Space ## Counts for `scRead` alone.
+    tint: float64 = NaN
+      ## The single number that gave `rgb` in the space in force, or NaN. Files set the
+      ## same spot colour again and again, and its function takes longer than the rest.
+    rgb*: array[3, uint8]
+    paint*: int32 = Unset ## Index in the list once something was painted with it.
 
-func rgbOf(space: ColourSpace, c: openArray[float64]): array[3, uint8] =
-  ## The colour with the components `c`, which is black when no device space has as many.
-  result = [0'u8, 0, 0]
-  let device =
-    if space == csOther or space == csUnknown:
-      case c.len
-      of 1: csGrey
-      of 3: csRgb
-      of 4: csCmyk
-      else: csOther
-    else:
-      space
-  case device
-  of csGrey:
-    result = [c[0].toByte, c[0].toByte, c[0].toByte]
-  of csRgb:
-    result = [c[0].toByte, c[1].toByte, c[2].toByte]
-  of csCmyk:
-    for i in 0 .. 2:
-      result[i] = toByte(1 - min(1.0, clamp(c[i], 0.0, 1.0) + clamp(c[3], 0.0, 1.0)))
-  else:
-    discard
+  Components = array[MaxColorants, float64]
 
-proc setComponents(colour: var Colour, s: ContentScanner, count: int) =
-  ## Takes the last `count` numbers as a colour in the space that is in force.
-  var components: array[4, float64]
-  let used = min(count, components.len)
-  for i in 0 ..< used:
-    components[i] = s.number(count - i)
-  let rgb =
-    if count > components.len:
-      [0'u8, 0, 0]
-    else:
-      rgbOf(colour.space, components.toOpenArray(0, used - 1))
-  colour.patterned = false
+func patterned*(colour: Colour): bool {.inline.} =
+  ## Whether a pattern paints, so that `rgb` does not count.
+  colour.choice == scPattern
+
+func toByte(component: float64): uint8 {.inline.} =
+  ## Rounds as images do, so that the same numbers give the same colour there.
+  uint8(component * 255 + 0.5)
+
+func componentCount(colour: Colour): int =
+  case colour.choice
+  of scGrey: 1
+  of scRgb: 3
+  of scCmyk: 4
+  of scRead: colour.space.value.componentCount
+  of scPattern: 0
+
+proc convert(colour: var Colour, components: openArray[float64]): bool =
+  ## Takes the colour of the space in force with these components. False when the function
+  ## of a spot colour has no value for them: `toRgb` says what is shown then.
+  var shown = Rgb()
+  result =
+    case colour.choice
+    of scGrey:
+      DeviceGray.toRgb(components, shown)
+    of scRgb:
+      DeviceRgb.toRgb(components, shown)
+    of scCmyk:
+      DeviceCmyk.toRgb(components, shown)
+    of scRead:
+      colour.space.value.toRgb(components, shown)
+    of scPattern:
+      true
+  let rgb = [shown.red.toByte, shown.green.toByte, shown.blue.toByte]
   if rgb != colour.rgb:
     colour.rgb = rgb
     colour.paint = Unset
 
-proc setDevice*(colour: var Colour, space: ColourSpace, s: ContentScanner, count: int) =
-  ## Sets a device space and the last `count` numbers as a colour in it.
-  colour.space = space
-  colour.setComponents(s, count)
+proc show(colour: var Colour, components: openArray[float64]): bool =
+  ## Like `convert`, but a tint that is in force already is not converted again.
+  result = components[0] == colour.tint
+  if not result:
+    result = colour.convert(components)
+    # A tint without a value is told each time.
+    colour.tint =
+      if result and components.len == 1:
+        components[0]
+      else:
+        NaN
 
-proc setSpace(colour: var Colour, space: ColourSpace) =
-  ## Every space starts black here, a pattern space without a pattern.
-  colour = Colour(space: space, patterned: space == csPattern)
+proc showNumbers(colour: var Colour, s: ContentScanner, count: int): bool =
+  ## Takes the last `count` numbers before the operator as a colour, like `show`.
+  var components {.noinit.}: Components
+  for i in 0 ..< count:
+    components[i] = s.number(count - i)
+  result = colour.show(components.toOpenArray(0, count - 1))
+
+proc showInitial(colour: var Colour): bool =
+  ## Takes the colour that the space of the file starts with, like `show`.
+  let count = colour.componentCount
+  var components: Components
+  for i in 0 ..< count:
+    components[i] = colour.space.value.initialValue(i)
+  result = colour.show(components.toOpenArray(0, count - 1))
+
+proc setDevice*(colour: var Colour, space: SpaceChoice, s: ContentScanner, count: int) =
+  ## Sets a device space and the last `count` numbers as a colour in it. A page can put a
+  ## space of its own in its place, such as /DefaultRGB. That is not looked at here.
+  colour.choice = space
+  colour.tint = NaN
+  discard colour.showNumbers(s, count) # Only a function can fail.
 
 proc selectSpace*(
     colour: var Colour,
@@ -71,34 +107,49 @@ proc selectSpace*(
     name: var string,
     counts: var array[DrawFeature, int],
 ): bool =
-  ## Carries out `cs` and `CS`. False when the name leads to no colour space.
+  ## Carries out `cs` and `CS`, which set the colour that the space starts with. A space
+  ## that cannot be used leaves space and colour as they were. `counts` tells of that, and
+  ## of a space that is not shown just as the file means it. False without a name.
+  ##
+  ## Raises `PdfLimitError` like `readSpace`.
   result = s.readName(1, name)
   if result:
-    let space = res.colourSpace(r, name)
-    colour.setSpace(space)
-    if space == csOther:
+    var sound = false
+    try:
+      let space = res.readSpace(r, toPdf(PdfName(name)))
+      colour.choice = scRead
+      colour.space = space
+      colour.tint = NaN
+      # Marks in inks that are all called None should not show, but are painted.
+      sound = colour.showInitial() and not space.adjusted and space.paints
+    except PdfLimitError:
+      raise
+    except PdfUnsupportedError as error:
+      # The space below a pattern, which gives the colour of an uncoloured one, is not read.
+      if error.feature == "Pattern":
+        colour.choice = scPattern
+        sound = true
+    except PdfError:
+      discard
+    if not sound:
       inc counts[dfColourSpace]
-    result = space != csUnknown
 
-proc setColour*(colour: var Colour, s: ContentScanner, name: var string): bool =
-  ## Carries out `sc` and `scn`, whose operands depend on the colour space.
-  result = true
-  if s.readName(1, name):
-    colour.patterned = true
+proc setColour*(
+    colour: var Colour,
+    s: ContentScanner,
+    name: var string,
+    counts: var array[DrawFeature, int],
+): bool =
+  ## Carries out `sc` and `scn`, whose operands depend on the colour space. False when they
+  ## are too few or of another kind, which leaves the colour as it was, and when others
+  ## stand before those that count. `counts` tells of a spot colour whose function has no value.
+  if colour.patterned:
+    # The numbers before the name are its tint and no surplus.
+    result = s.readName(1, name)
   else:
-    let needed =
-      case colour.space
-      of csGrey:
-        1
-      of csRgb:
-        3
-      of csCmyk:
-        4
-      else:
-        max(1, s.numbers)
-    result = colour.space != csPattern and s.numbers >= needed
+    let needed = colour.componentCount
+    result = s.numbers >= needed
     if result:
-      colour.setComponents(s, min(needed, 64))
-      # A pattern name and its tint are the operands, not a surplus.
-      if s.count != needed:
-        result = false
+      if not colour.showNumbers(s, needed):
+        inc counts[dfColourSpace]
+      result = s.count == needed

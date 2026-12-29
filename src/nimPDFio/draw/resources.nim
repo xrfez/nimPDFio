@@ -19,15 +19,6 @@ type
     rkMark = "Properties"
     rkFont = "Font"
 
-  ColourSpace* = enum
-    ## How the operands of a colour are read.
-    csGrey
-    csRgb
-    csCmyk
-    csPattern
-    csOther ## Read by the number of operands, like the device space with that many.
-    csUnknown ## The name leads to no colour space.
-
   ObjectKind* = enum ## What `Do` places on the page.
     xkUnknown ## The name leads to nothing that can be drawn.
     xkImage
@@ -100,7 +91,6 @@ type
     holder: int32 ## The number of the object that `dict` stands in.
     entries: array[ResourceKind, Option[Named]]
     states: Table[string, StateChange]
-    spaces: Table[string, ColourSpace]
     objects: Table[string, PlacedObject]
     marks: Table[string, LayerMark]
     lookUps: int
@@ -204,7 +194,6 @@ proc startOver(res: var Resources, r: PdfReader) =
   ## reader or from before a correction of its table: either can stand under a reference.
   if res.under != r.spaces.state:
     res.entries[rkColourSpace] = none(Named)
-    res.spaces.clear()
     res.ownSpaces.clear()
     res.ownBytes = 0
     res.under = r.spaces.state
@@ -388,35 +377,6 @@ proc stateChange*(res: var Resources, r: var PdfReader, name: string): var State
         StateChange(faulty: true)
     res.states[name] = change
   result = res.states.mgetOrPut(name)
-
-func spaceNamed(name: PdfName): ColourSpace =
-  case string(name)
-  of "DeviceGray": csGrey
-  of "DeviceRGB": csRgb
-  of "DeviceCMYK": csCmyk
-  of "Pattern": csPattern
-  else: csUnknown
-
-proc readSpace(res: var Resources, r: var PdfReader, value: PdfObject): ColourSpace =
-  result = csUnknown
-  if value.kind == pkName:
-    result = spaceNamed(value.nameVal)
-  elif value.kind == pkArray and value.arrayVal.len > 0:
-    let family = res.follow(r, value.arrayVal[0])
-    if family.kind == pkName:
-      result = spaceNamed(family.nameVal)
-      if result == csUnknown:
-        result = csOther
-
-proc colourSpace*(res: var Resources, r: var PdfReader, name: string): ColourSpace =
-  ## The colour space that `cs` or `CS` selects with this name.
-  result = spaceNamed(PdfName(name))
-  if result == csUnknown:
-    res.startOver(r)
-    if name notin res.spaces:
-      let space = res.readSpace(r, res.find(r, rkColourSpace, name).value)
-      res.spaces[name] = space
-    result = res.spaces.getOrDefault(name)
 
 proc readObjectKind(
     res: var Resources, r: var PdfReader, value: PdfObject
