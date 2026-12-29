@@ -66,6 +66,7 @@ import nimPDFio/edit/[edit, whole]
 import nimPDFio/images/jbig2
 import nimPDFio/fonts/[cff, cffsubset, sfnt]
 import ./fuzz/[ffontsfnt, fpng, fsignchain]
+import ./compilerpaths
 import ./makex509 except name
 from ./timagejbig2generic import jbig2Page
 from ./fuzz/fdocpages import fileOf
@@ -1588,9 +1589,8 @@ proc guideDocuments(dir: string): seq[string] =
           result.add pdf
   writeFile(dir / "guides.nim", program)
   var args = @[getCurrentCompilerExe(), "c", "-r", "--hints:off", "--warnings:off"]
-  args.add ["--nimcache:" & dir / "cache", "--path:" & Root / "src"]
-  for library in ["checksums", "nimdeflate", "nimjpegio"]:
-    args.add "--path:" & Root / "deps" / library / "src"
+  args.add ["--nimcache:" & dir / "cache"]
+  args.add compilerPaths()
   let (output, status) =
     execCmdEx(quoteShellCommand(args & (dir / "guides.nim")), workingDir = dir)
   doAssert status == 0, output

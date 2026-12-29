@@ -22,7 +22,7 @@
 import
   std/[algorithm, assertions, os, osproc, sequtils, streams, strutils, tempfiles, times]
 
-import ./childoutput
+import ./[childoutput, compilerpaths]
 
 const Root = currentSourcePath().parentDir.parentDir
 
@@ -115,16 +115,6 @@ func scan(
   if result.len == 0:
     problems.add "0 documentation examples checked"
 
-func libraryPaths(): seq[string] =
-  @[
-    "--path:" & Root / "src",
-    "--path:" & Root / "deps" / "checksums" / "src",
-    "--path:" & Root / "deps" / "nimdeflate" / "src",
-    "--path:" & Root / "deps" / "nimjpegio" / "src",
-    "--path:" & Root / "deps" / "checksums" / "src",
-    "--path:" & Root / "deps" / "nimcrypto",
-  ]
-
 func importsOs(code: string): bool =
   for token, isIdentifier in code.tokenize(IdentChars):
     if isIdentifier and token in ["os", "dirs", "files", "paths"]:
@@ -138,6 +128,7 @@ type
   RunningExample = tuple[index: int, child: Process]
 
 proc exampleCommands(all: seq[Example], scratch: string): seq[ExampleCommand] =
+  let paths = compilerPaths()
   for i, example in all:
     let dir = scratch / $i
     createDir(dir)
@@ -147,7 +138,7 @@ proc exampleCommands(all: seq[Example], scratch: string): seq[ExampleCommand] =
     let place = example.page & ":" & $example.line
     # A fragment requires a whole compile too: nim check accepts some invalid copies.
     var args =
-      @["c", "--hints:off", "--warnings:off"] & libraryPaths() &
+      @["c", "--hints:off", "--warnings:off"] & paths &
       @["--nimcache:" & dir / "cache", "--outdir:" & dir, "--parallelBuild:1"]
     if not example.fragment:
       args.add "-r"
@@ -160,7 +151,7 @@ proc exampleCommands(all: seq[Example], scratch: string): seq[ExampleCommand] =
           dir: dir,
           label: place & " --os:windows check",
           args:
-            @["check", "--os:windows", "--hints:off", "--warnings:off"] & libraryPaths() &
+            @["check", "--os:windows", "--hints:off", "--warnings:off"] & paths &
             @["--nimcache:" & dir / "windows-cache", source],
         )
 
