@@ -4,7 +4,7 @@
 
 import std/[math, options, tables]
 import ../[filters, limits, objects, reader]
-import ../images/[dct, raw]
+import ../images/[ccitt, dct, raw]
 import ../paint/[color, images, planes]
 from ../read/unpack import imageFilterOf
 from ../xref import refuse
@@ -28,7 +28,7 @@ type
     isStencil: bool
 
   Samples = object ## What a file holds for an image, unpacked but not converted.
-    layout: RawImage ## How the samples lie. Those of a JPEG are in it.
+    layout: RawImage ## How the samples lie. Those of a JPEG or a fax are in it.
     bytes: seq[byte] ## All others. The layout then holds none.
     colours: Colours
     faults: set[ImageFault] ## What was worked around so far.
@@ -49,8 +49,8 @@ type
     ## each image that names it, as each of them unpacks it.
 
   Counted = tuple[owner: Owner, part: ImagePart]
-    ## The parts count apart: either can be refused where the other was read, and a JPEG
-    ## is unpacked before its colour space is read, other data after it.
+    ## The parts count apart: either can be refused where the other was read, and a JPEG or
+    ## a fax is unpacked before its colour space is read, other data after it.
 
   ImageCount* = object
     ## What the images of one page have unpacked to, held against `maxImageBytes`. Start one
@@ -313,7 +313,7 @@ proc reduceAlone(mask: var Samples, sides: PictureSides, extra: Natural): Plane 
     builder.add mask.converted(top, size).pixels
   result = builder.finish()
 
-# The two ways that samples are stored
+# The ways that samples are stored
 
 func sampleBytes(layout: RawImage, limit: Natural): int =
   ## The bytes of all rows of the image, or `limit` where they are more.
@@ -322,6 +322,10 @@ func sampleBytes(layout: RawImage, limit: Natural): int =
     limit
   else:
     layout.height * layout.rowBytes
+
+func checkSize(source: DrawImage) =
+  if source.width < 1 or source.height < 1:
+    raise imageError("size of " & $source.width & " x " & $source.height)
 
 proc readPlain(
     res: var Resources,
@@ -333,8 +337,7 @@ proc readPlain(
 ): Samples =
   ## Reads samples whose layout stands in the dictionary. The dictionary is read first: it
   ## says how many bytes to expect, and an image that it rules out is not unpacked.
-  if source.width < 1 or source.height < 1:
-    raise imageError("size of " & $source.width & " x " & $source.height)
+  source.checkSize()
   result = Samples(
     layout: RawImage(
       width: source.width, height: source.height, components: 1, bitsPerComponent: 1
@@ -367,7 +370,7 @@ proc decodeJpeg(
   result = jpegDecode(stream.data, transform, high(int))
   count.add((owner, ipData), result.samples.len, r.limits)
 
-proc jpegSpace(
+proc spaceFor(
     res: var Resources,
     r: var PdfReader,
     dict: PdfDict,
@@ -376,8 +379,8 @@ proc jpegSpace(
     count: var ImageCount,
     faults: var set[ImageFault],
 ): ColorSpace =
-  ## The colour space of the dictionary, or that of the JPEG data itself when there is none
-  ## or one of another number of components.
+  ## The colour space of the dictionary, or that of the JPEG or fax data itself when there is
+  ## none or one of another number of components.
   let
     spec = dict.getOrDefault("ColorSpace")
     isMissing = res.follow(r, spec).kind == pkNull
@@ -407,8 +410,112 @@ proc readJpeg(
   if result.layout.width != source.width or result.layout.height != source.height:
     result.faults.incl ifSize
   result.colours = Colours(
-    space: res.jpegSpace(r, dict, result.layout.components, owner, count, result.faults),
+    space: res.spaceFor(r, dict, result.layout.components, owner, count, result.faults),
     decode: res.decodeOf(r, dict, result.layout.components),
+  )
+
+proc entryOf[T: int | bool](
+    res: Resources,
+    r: var PdfReader,
+    parms: PdfDict,
+    key: string,
+    default: T,
+    image: PdfRef,
+): T =
+  ## An entry of the parameters of an image's filter. `default` stands in for a missing one,
+  ## and with a note for one of another kind.
+  let
+    entry = parms.getOrDefault(key)
+    value = res.follow(r, entry)
+    read =
+      when T is int:
+        value.whole
+      else:
+        if value.kind == pkBool:
+          some(value.boolVal)
+        else:
+          none(bool)
+  if read.isNone and entry.kind != pkNull:
+    r.addNote(nkDecodeParms, image.num)
+  result = read.get(default)
+
+proc faxParams(
+    res: Resources, r: var PdfReader, parms: PdfDict, image: PdfRef
+): CcittParams =
+  template entry(key, default: untyped): untyped =
+    res.entryOf(r, parms, key, default, image)
+
+  let standard = CcittParams()
+  CcittParams(
+    k: entry("K", standard.k),
+    endOfLine: entry("EndOfLine", standard.endOfLine),
+    encodedByteAlign: entry("EncodedByteAlign", standard.encodedByteAlign),
+    columns: entry("Columns", standard.columns),
+    rows: entry("Rows", standard.rows),
+    endOfBlock: entry("EndOfBlock", standard.endOfBlock),
+    blackIs1: entry("BlackIs1", standard.blackIs1),
+    damagedRowsBeforeError:
+      entry("DamagedRowsBeforeError", standard.damagedRowsBeforeError),
+  )
+
+proc decodeFax(
+    res: Resources,
+    r: var PdfReader,
+    source: DrawImage,
+    owner: Owner,
+    count: var ImageCount,
+): RawImage =
+  ## Unpacks and decodes the rows of fax data that the image has room for, within the limits.
+  ## `samples` ends after them, where `height` says more. The packed data is gone afterwards.
+  let stream = r.unpacked(source.id, owner, 0, count)
+  var params = res.faxParams(r, stream.imageParms, source.id)
+  if params.columns < 1:
+    raise imageError("fax data with /Columns " & $params.columns)
+  # The decoder takes memory for each row it is asked for. No row has less than one bit, so
+  # that little data cannot ask for much, whatever size is claimed.
+  var rows = min(source.height, 8 * stream.data.len)
+  if params.rows > 0 and not params.endOfBlock:
+    rows = min(rows, params.rows)
+  let rowBytes = (params.columns + 7) div 8
+  if rows > r.limits.maxDecodedStreamBytes div rowBytes:
+    raise limitError("maxDecodedStreamBytes")
+  count.add((owner, ipData), rows * rowBytes, r.limits)
+  params.rows = rows
+  params.endOfBlock = false # It would read on past `rows`.
+  result = ccittDecode(stream.data, params, high(int))
+  result.height = source.height
+
+func crop(layout: var RawImage, width: int) =
+  ## Leaves the first `width` pixels of each row that is there.
+  let before = layout.rowBytes
+  layout.width = width
+  let after = layout.rowBytes
+  for row in 1 ..< layout.decodedRows:
+    for i in 0 ..< after:
+      layout.samples[row * after + i] = layout.samples[row * before + i]
+  layout.samples.setLen(layout.decodedRows * after)
+
+proc readFax(
+    res: var Resources,
+    r: var PdfReader,
+    source: DrawImage,
+    dict: PdfDict,
+    owner: Owner,
+    count: var ImageCount,
+): Samples =
+  ## Reads fax data, which has one bit a pixel and its own width. Rows that are wider than
+  ## the image are often only filled up to a whole byte, so what is beyond it is cut off.
+  source.checkSize()
+  result = Samples(layout: res.decodeFax(r, source, owner, count))
+  if result.layout.width != source.width:
+    result.faults.incl ifSize
+    if result.layout.width > source.width:
+      result.layout.crop(source.width)
+  if res.follow(r, dict.getOrDefault("BitsPerComponent")).whole != some(1):
+    result.faults.incl ifBits
+  result.colours = Colours(
+    space: res.spaceFor(r, dict, 1, owner, count, result.faults),
+    decode: res.decodeOf(r, dict, 1),
   )
 
 proc readSamples(
@@ -425,6 +532,8 @@ proc readSamples(
     result = res.readPlain(r, source, dict, owner, count)
   elif filter.get == fkDct:
     result = res.readJpeg(r, source, dict, owner, count)
+  elif filter.get == fkCcitt and not source.isStencil:
+    result = res.readFax(r, source, dict, owner, count)
   else:
     refuse($filter.get)
   result.check(r.limits)
@@ -582,19 +691,22 @@ proc readImage*(
   ##
   ## A colour key, an array under `/Mask`, gives an alpha as well, of the size of the image: 0
   ## where every sample of a pixel lies in the range of its component, 255 elsewhere, and
-  ## sets `ReducedImage.alphaIsShape`. The
-  ## samples are those of the file, before `/Decode` and before any halving, all 16 bits of
-  ## them; those of a JPEG as they are decoded. Of an Indexed space it is the index. A key
-  ## that no sample can meet hides nothing, and the image then has no alpha. One with
-  ## numbers too many, or with reals, which are taken as they are, has the fault
-  ## `ifMaskMended`; one with too few, an odd count, or anything else in it is not used:
-  ## `ifMask`. So is a stencil mask, a stream under `/Mask`, which is not read yet. Beside
-  ## `/SMask`, used or not, `/Mask` does not count.
+  ## sets `ReducedImage.alphaIsShape`. The samples are those of the file, before `/Decode` and
+  ## before any halving, all 16 bits of them; those of a JPEG or a fax as they are decoded. Of
+  ## an Indexed space it is the index. A key that no sample can meet hides nothing, and the
+  ## image then has no alpha. One with numbers too many, or with reals, which are taken as they
+  ## are, has the fault `ifMaskMended`; one with too few, an odd count, or anything else in it
+  ## is not used: `ifMask`. So is a stencil mask, a stream under `/Mask`, which is not read yet.
+  ## Beside `/SMask`, used or not, `/Mask` does not count.
   ##
   ## The unpacked image and its unpacked mask are held once during the call, beside the
   ## packed data and the cells; one that a predictor packed is held twice, and a JPEG takes
   ## half as much again. JPEG data has its own size, which counts, and without a fitting
-  ## `/ColorSpace` its own colours, too.
+  ## `/ColorSpace` its own colours, too. So does fax data, which is gray with one bit a pixel,
+  ## whatever `/BitsPerComponent` says, `ifBits`. It has a width of its own, `/Columns`: a wider
+  ## row is cut to the image's width, and a narrower one is the whole width of the image, both
+  ## `ifSize`. The height is that of the image. An entry of its `/DecodeParms` that is of a
+  ## wrong kind counts as missing, with the note `nkDecodeParms`.
   ##
   ## `count` adds up what the images of one page unpack to: start an `ImageCount` for each
   ## page. An image counts the first time that it is read, so that reading it again, halved
@@ -606,8 +718,9 @@ proc readImage*(
   ## space that a reference leads to, as `readSpace` says.
   ##
   ## Raises a `PdfError` for an image that is to be left out; others can still be read. That is
-  ## `PdfUnsupportedError` for JPEG 2000, CCITT and JBIG2 data, whose `feature` is the name of
-  ## the filter, and like `decodedForImage` and `readSpace` for other filters and colour spaces.
+  ## `PdfUnsupportedError` for JPEG 2000 and JBIG2 data and for a stencil of fax data, whose
+  ## `feature` is the name of the filter, and like `decodedForImage` and `readSpace` for other
+  ## filters and colour spaces.
   ## `PdfSyntaxError` when no whole row can be read, and without a size or a colour space.
   ## `PdfLimitError` for the image whose data or colour space takes `count` past
   ## `maxImageBytes`, and from then on for each image not read before, which is then not

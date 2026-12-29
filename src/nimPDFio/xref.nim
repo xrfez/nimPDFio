@@ -42,7 +42,7 @@ type
       "the file's table of objects exceeds a limit, so it was rebuilt from the objects"
     nkRebuiltMisplaced =
       "the file's table gives a wrong place for an object, so it was rebuilt from the objects"
-    nkDecodeParms = "/DecodeParms does not give each filter a dictionary or null"
+    nkDecodeParms = "/DecodeParms does not give each filter parameters that it can use"
     nkPredictorZero = "/Predictor 0 is no predictor and is read as none"
     nkFlateFrame =
       "the zlib header or checksum of the stream's data is missing or wrong"

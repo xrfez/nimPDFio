@@ -37,14 +37,18 @@
 ## With a colour key. Colours not averaged by what it leaves of them, an alpha that is not
 ## halved with them: `randomKeys`; hidden ground in an edge: `noRimOfAKey`.
 ##
+## Fax data was refused before it was read, and `faxOnAPage` failed.
+##
 ## The pixels are held against a mean worked out slowly, one cell at a time, and each tile
 ## against the whole picture.
 
 import std/[assertions, importutils, math, options, os, random, sequtils, strutils]
 import nimPDFio/[geometry, layerid, limits, objects, reader]
-import nimPDFio/draw/[build, list]
-import nimPDFio/images/dct
+import nimPDFio/doc/pages
+import nimPDFio/draw/[build, interpret, list]
+import nimPDFio/images/[ccitt, dct]
 import nimPDFio/picture/[blending, clipmask, coverage, imagerows, picture]
+import ./faxencoder
 from ./fuzz/fdocpages import fileOf
 from ./fuzz/freadimage import slowMeans, streamObject
 
@@ -1426,6 +1430,64 @@ block sizeOfTheJpeg:
       )
   doAssert held[1][0].colour.halvings == 1
   doAssert held[0][0].colour == held[1][0].colour, "not left whole"
+
+block faxOnAPage:
+  # From the content of a page to its pixels: a scan of 64 by 40, black in its upper left
+  # quarter, whole, halved in its data, and as the soft mask of a black image.
+  let
+    rows =
+      newSeqWith(20, "1".repeat(32) & "0".repeat(32)) & newSeqWith(20, "0".repeat(64))
+    data = rows.encode(CcittParams(k: -1, columns: 64)).toBytes
+    fax = substr(data.toOpenArrayChar(0, data.high))
+    size = "/Type/XObject/Subtype/Image/Width 64/Height 40"
+    packed =
+      "/ColorSpace/DeviceGray/BitsPerComponent 1/Filter/CCITTFaxDecode" &
+      "/DecodeParms<</K -1/Columns 64>>"
+  proc draw(image, mask: string, pixels: int): Picture =
+    var r = openPdf(
+      fileOf(
+        [
+          "<</Type/Catalog/Pages 2 0 R>>",
+          "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+          "<</Type/Page/Parent 2 0 R/MediaBox[0 0 64 40]/Contents 4 0 R" &
+            "/Resources<</XObject<</Scan 5 0 R>>>>>>",
+          streamObject("", "64 0 0 40 0 0 cm /Scan Do"),
+          image,
+          mask,
+        ]
+      )
+    )
+    let
+      list = r.drawList(r.page(r.readPages, 0)).list
+      scale = pixels / 64
+      view = PictureView(
+        toPixels: [scale, 0, 0, -scale, 0, 40 * scale],
+        width: pixels,
+        height: pixels * 5 div 8,
+      )
+    var images: PageImages
+    images.load(r, list, list.shown([]), view)
+    doAssert 0 in images, images.refusal(0)
+    result = list.draw(images, view)
+    doAssert result.skipped[dkImage] == 0
+
+  for pixels in [128, 64, 16]:
+    let
+      whole = streamObject(size & packed, fax).draw("null", pixels)
+      half = streamObject(size & packed, fax[0 ..< 3] & "\0\0\0").draw("null", pixels)
+      masked = streamObject(size & Gray8 & "/SMask 6 0 R", "\0".repeat(64 * 40)).draw(
+          streamObject(size & packed, fax), pixels
+        )
+    for y in 0 ..< pixels * 5 div 8:
+      for x in 0 ..< pixels:
+        let
+          at = 4 * (y * pixels + x)
+          isBlack = 2 * x < pixels and 16 * y < 5 * pixels
+          gray = if isBlack: 0'u8 else: 255'u8
+        doAssert whole.rgba[at .. at + 3] == [gray, gray, gray, 255], $(pixels, x, y)
+        doAssert masked.rgba[at + 3] == gray, $(pixels, x, y)
+    doAssert half.alpha(pixels, 0, 0) == 255
+    doAssert half.alpha(pixels, 0, pixels * 5 div 8 - 1) == 0, "made up"
 
 # On the page
 

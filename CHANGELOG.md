@@ -52,6 +52,8 @@
   a CFF program in a composite font (`/Type0`) or in an OpenType file. In a composite font
   `/CIDToGIDMap` counts for a CFF program in an OpenType file too, unless the program is
   keyed by CID. See [the guide](docs/guide/draw-a-page.md).
+- `picture` shows images packed as fax data (`CCITTFaxDecode`), as in scanned documents.
+  0.3.0 left them out. See [the guide](docs/guide/draw-a-page.md#the-page-as-a-picture).
 
 ## 0.3.0
 
