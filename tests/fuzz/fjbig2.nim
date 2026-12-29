@@ -39,6 +39,19 @@ const
   MovedDictionary = # 2 symbols and a count that is mended
     "00000003 00 00 01 0000001f 0000 fafefdff02fefefe 00000009 00000002" &
     "66b3d14cb2bbff80c11f39ffac"
+  Letters = # 3 symbols
+    "00000001 00 00 01 0000001e 0000 03fffdff02fefefe 00000003 00000003" &
+    "556a573092c3652c93cfffac"
+  # A region, its flags, the count of its symbols and the data.
+  Text =
+    "00000004 06 20 01 01 0000001f 00000010 00000008 0000000000000000 00" &
+    "0010 00000003 5f310b4740bfffac"
+  OddText = # The last corner, transposed, with a gap and a number that no symbol has
+    "00000005 07 20 01 01 00000021 0000000c 00000009 fffffffe00000001 02" &
+    "7768 00000004 688fdfa036ac33f7ffac"
+  GreedyText = # 4 billion symbols claimed
+    "00000006 06 20 01 01 0000001f 00000010 00000008 0000000000000000 04" &
+    "0010 ee6b2800 5f310b4740bfffac"
 
 func seed(globalsHex, pageHex: string): string =
   ## The length of the globals, the globals and the page.
@@ -46,8 +59,8 @@ func seed(globalsHex, pageHex: string): string =
   result = char(globals.len) & globals & parseHexStr(pageHex.replace(" ", ""))
 
 proc jbig2Seeds*(): seq[string] =
-  ## Pictures with every kind of segment that is read, whole and cut, two globals that lack
-  ## something, and one picture that is refused.
+  ## Pictures with every kind of segment that is read, whole and cut, two globals and two
+  ## pages that lack something, and one picture that is refused.
   result = @[
     seed("", Page),
     seed("", Page & Page & Ends),
@@ -63,6 +76,11 @@ proc jbig2Seeds*(): seq[string] =
     seed("", Page & Region[0 ..< ^12]),
     seed(KeptDictionary, Page & GoingDictionary & Region),
     seed(KeptDictionary & GoingDictionary & MovedDictionary, Page & Ends),
+    seed(Letters, Page & Text & OddText & Ends),
+    seed("", TallPage & Letters & OddText & Text),
+    seed(Letters, Page & Region & GreedyText),
+    seed(Letters, Page & Text[0 ..< ^6]),
+    seed("", Page & Text & Letters),
     seed(GoingDictionary & Region, Page & MovedDictionary & KeptDictionary[0 ..< ^4]),
   ]
 
@@ -81,7 +99,7 @@ proc checkShape(picture: Jbig2Picture) {.raises: [].} =
   doAssert image.decodedRows in 0 .. image.height
   if image.status == dsWhole:
     doAssert image.decodedRows == image.height
-    doAssert picture.faults * {jfRegionCut, jfRegionLeftOut} == {}
+    doAssert picture.faults * {jfRegionCut, jfRegionLeftOut, jfInstanceLeftOut} == {}
 
 proc checkRoom(globals, src: openArray[byte], picture: Jbig2Picture) {.raises: [].} =
   ## The picture needs the pixels that it has. Regions that reach beyond the page can need

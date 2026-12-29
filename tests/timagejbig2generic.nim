@@ -200,13 +200,13 @@ func allowed(rng: var Rand): Place =
 func usual(kind: range[0 .. 3], isPredicted = false): Coding =
   Coding(kind: kind, isPredicted: isPredicted, movable: UsualPlaces[kind])
 
-func blank(width, height, color: int): Pixels =
+func blank*(width, height, color: int): Pixels =
   result = newSeq[seq[int]](height)
   for row in result.mitems:
     for _ in 1 .. width:
       row.add color
 
-func put(page: var Pixels, pixels: Pixels, left, top, operator: int) =
+func put*(page: var Pixels, pixels: Pixels, left, top, operator: int) =
   ## Pixel by pixel, by the standard's table of operators.
   for y, row in page.mpairs:
     for x, below in row.mpairs:
@@ -243,7 +243,7 @@ func pageOf(pixels: Pixels, coding: Coding, coded: string): string =
   info(pixels[0].len, pixels.len) &
     segment(38, regionHeader(pixels[0].len, pixels.len, coding) & coded)
 
-proc check(
+proc check*(
     picture: Jbig2Picture,
     page: Pixels,
     faults: set[Jbig2Fault] = {},
@@ -312,7 +312,7 @@ template passesLimit(body: untyped) =
   doAssert error of PdfLimitError, error.msg
   doAssert (ref PdfLimitError)(error).limit == "maxPixels"
 
-func stripeEnd(lastRow: int64): string =
+func stripeEnd*(lastRow: int64): string =
   segment(50, bytes(lastRow, 4))
 
 func cross(): Pixels =

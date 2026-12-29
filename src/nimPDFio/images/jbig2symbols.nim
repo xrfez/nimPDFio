@@ -27,8 +27,8 @@ type
     keepsContexts*: bool ## They are kept for a dictionary that refers to this one.
     exported*, added*: int64 ## The symbols it claims to give and to hold.
 
-  DictionaryOutcome* = enum
-    doSound
+  DictionaryOutcome* = enum ## What became of a symbol dictionary that was read.
+    doSound ## It is used, and gives as many symbols as its header claims.
     doMended ## It gives other symbols in number than its header claims.
     doMissing ## Left out: a dictionary that it refers to is not there or was left out.
     doLeftOut ## Left out: it is cut, damaged or lacks the marker at its end.
@@ -38,9 +38,10 @@ type
     ## taken from here before it is done.
     largest: int64 ## Pixels in one symbol.
     pixels: int64 ## Still to be decoded.
+    pasted: int64 ## Pixels of symbols still to be put on text regions.
     entries: int64
-      ## Symbols, classes and runs still to be read, and symbols still to be taken from
-      ## other dictionaries. They cost time and memory also without a pixel.
+      ## Symbols, classes, runs and instances in text regions still to be read, and symbols
+      ## still to be taken from dictionaries. They cost time and memory also without a pixel.
 
   Dictionary = object
     isUsable: bool
@@ -65,17 +66,22 @@ type
     contexts: seq[ArithContext]
     symbols: seq[Bitmap] ## The new ones.
 
+func times(pixels, factor: int64): int64 =
+  ## The largest number there is when the product is larger.
+  result =
+    if pixels > high(int64) div factor:
+      high(int64)
+    else:
+      factor * pixels
+
 func initAllowance*(maxPixels: Natural): Allowance =
-  ## Twice `maxPixels` pixels in all, and an entry for every 32 pixels of `maxPixels` beside
-  ## those that a picture of any size gets.
+  ## Twice `maxPixels` pixels to decode and 8 times as many to paste, and an entry for every 32
+  ## pixels of `maxPixels` beside those that a picture of any size gets.
   let most = int64(maxPixels)
   result = Allowance(
     largest: most,
-    pixels:
-      if most > high(int64) div 2:
-        high(int64)
-      else:
-        2 * most,
+    pixels: most.times(2),
+    pasted: most.times(8),
     entries: FreeEntries + most div PixelsForAnEntry,
   )
 
@@ -87,7 +93,14 @@ func countPixels*(allowance: var Allowance, width, height: int64) =
       raise limitError("maxPixels")
     allowance.pixels -= width * height
 
-func countEntries(allowance: var Allowance, count: int) =
+func countPasted*(allowance: var Allowance, symbol: Bitmap) =
+  ## Raises `PdfLimitError` when there are fewer pixels left to paste than the symbol has.
+  let pixels = int64(symbol.width) * symbol.height
+  if pixels > allowance.pasted:
+    raise limitError("maxPixels")
+  allowance.pasted -= pixels
+
+func countEntries*(allowance: var Allowance, count: int) =
   if count > allowance.entries:
     raise limitError("maxPixels")
   allowance.entries -= count

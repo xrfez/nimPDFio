@@ -13,7 +13,7 @@
 ##
 ## The segments of JBIG2 pictures (`nimPDFio/images/jbig2`) in the page and in the globals,
 ## and the page that is made from them. All data is put together here. What a generic region
-## draws is in timagejbig2generic.nim.
+## draws is in timagejbig2generic.nim, what a text region draws in timagejbig2text.nim.
 
 import std/[assertions, random, strutils]
 import nimPDFio/[limits, objects]
@@ -30,9 +30,6 @@ const
   Extension = 62
   Reserved = 63
   Kinds = {
-    4: "text region",
-    6: "text region",
-    7: "text region",
     16: "pattern dictionary",
     20: "halftone region",
     22: "halftone region",
@@ -332,6 +329,16 @@ block unknownLengths:
     if kind in [36, 38, 39]:
       lacks("generic region in MMR", (small & endless).decode)
       refuses("generic region", endless.decode)
+    elif kind in [4, 6, 7]:
+      # Its header is not all there. An intermediate one is not drawn anyway.
+      let left =
+        if kind == 4:
+          {}
+        else:
+          {jfRegionLeftOut}
+      (small & endless).decode.check(left, dsCut, decoded = 0)
+      refuses("text region stands before the page", endless.decode)
+      small.decode(globals = globals(endless)).check({jfSegmentSkipped}, dsCut)
     elif kind == 0:
       # A dictionary of no use to anybody. What follows it cannot be found.
       let left = {jfDictionaryLeftOut}
@@ -339,7 +346,7 @@ block unknownLengths:
       small.decode(globals = globals(endless)).check(left, dsCut)
     else:
       # In globals the kinds that belong to a page are passed over.
-      const ofPage = {4, 6, 7, 20, 22, 23, 40, 42, 43, 48, 49, 50}
+      const ofPage = {20, 22, 23, 40, 42, 43, 48, 49, 50}
       let skipped =
         if kind in ofPage:
           {jfSegmentSkipped}

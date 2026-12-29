@@ -15,9 +15,9 @@
 ## 2,000,000,000 high hung without the check for pixels.
 ##
 ## The symbol dictionaries of JBIG2 (`nimPDFio/images/jbig2symbols`) as
-## `nimPDFio/images/jbig2` reads them from globals and from a page. Nothing draws a symbol
-## yet, so the bitmaps are taken out of the module's own values and compared one by one with
-## what was encoded.
+## `nimPDFio/images/jbig2` reads them from globals and from a page. The bitmaps are taken out
+## of the module's own values and compared one by one with what was encoded. Other tests import
+## the encoder; the checks run only when this file is the program.
 
 import std/[assertions, importutils, options, random, strutils, times]
 import nimPDFio/[limits, objects]
@@ -32,9 +32,9 @@ privateAccess(Jbig2Globals)
 privateAccess(Walk)
 
 type
-  Letter = object
-    width, height: int
-    pixels: Pixels ## No rows when one of the sides is 0.
+  Letter* = object
+    width*, height*: int
+    pixels*: Pixels ## No rows when one of the sides is 0.
 
   Contexts = object ## Of the pixels, as one dictionary hands them to the next.
     pixels: EncoderContexts
@@ -52,7 +52,7 @@ const
   LeftOut = {jfDictionaryLeftOut}
   Missing = {jfSegmentMissing, jfDictionaryLeftOut}
 
-func usual(kind: range[0 .. 3]): Coding =
+func usual*(kind: range[0 .. 3]): Coding =
   Coding(kind: kind, movable: UsualPlaces[kind])
 
 func letter(rng: var Rand, width, height: int): Letter =
@@ -70,7 +70,7 @@ func letter(rng: var Rand, width, height: int): Letter =
         )
       result.pixels.add row
 
-func letters(seed: int, sizes: openArray[(int, int)]): seq[Letter] =
+func letters*(seed: int, sizes: openArray[(int, int)]): seq[Letter] =
   ## Symbols of these widths and heights.
   var rng = initRand(seed)
   result = @[]
@@ -79,7 +79,7 @@ func letters(seed: int, sizes: openArray[(int, int)]): seq[Letter] =
 
 const Sizes = [(5, 7), (9, 7), (8, 7), (1, 12), (30, 12), (17, 40)]
 
-let word = letters(1, Sizes) ## The letters that most tests use.
+let word* = letters(1, Sizes) ## The letters that most tests use.
 
 type Encoding = object ## A dictionary while it is encoded.
   e: ArithEncoder
@@ -140,19 +140,19 @@ proc encode(
     first = stop
   result = s.finish(runs)
 
-proc encode(
+proc encode*(
     letters: openArray[Letter], runs: openArray[int], coding = usual(0)
 ): string =
   var c = newContexts()
   result = letters.encode(runs, c, coding)
 
-func header(coding: Coding, exported, added: int64, flags = 0): string =
+func header*(coding: Coding, exported, added: int64, flags = 0): string =
   result = bytes(coding.kind shl 10 or flags, 2)
   for (dx, dy) in coding.movable:
     result.add bytes(dx, 1) & bytes(dy, 1)
   result.add bytes(exported, 4) & bytes(added, 4)
 
-func segment(
+func segment*(
     kind: int, number: int64, data: string, references: seq[int] = @[], len = -1'i64
 ): string =
   ## `number` and the references have to fit in a byte.
@@ -166,7 +166,7 @@ func segment(
     result.add char(reference)
   result.add "\1" & bytes(if len < 0: data.len.int64 else: len, 4) & data
 
-proc dictionary(number: int, letters: openArray[Letter], coding = usual(0)): string =
+proc dictionary*(number: int, letters: openArray[Letter], coding = usual(0)): string =
   ## A segment that gives all its symbols, which are new ones.
   segment(
     0,
@@ -672,9 +672,6 @@ proc refusedByName() =
   let refined = segment(0, 1, bytes(2, 2) & repeat('\0', 30))
   lacks("symbol dictionary with refinement", refined.readBook)
   lacks("symbol dictionary with refinement", (info(16, 8) & refined).decode)
-  let text = segment(6, 2, "text", @[1])
-  lacks("text region", (info(16, 8) & text).decode(globals = dictionary(1, word)))
-  lacks("text region", (info(16, 8) & dictionary(1, word) & text).decode)
 
 proc smallDictionaries(count: int) =
   ## The decoder reaches the marker of every one, however little data there is.
