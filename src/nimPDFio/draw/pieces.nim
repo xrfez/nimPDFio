@@ -50,6 +50,10 @@ const
     ## In em of the smaller: how far the baselines of a row lie apart when the sizes
     ## differ more than that.
   StepBackSlack = 0.05 ## In em. For the rounding of a zero-wide accent's place.
+  OverStart = 0.0001
+    ## In em. A letter with a width this near the last one's start lies over it. A longer
+    ## operator that starts there, as `16` over `1`, is other text. One letter there is that
+    ## letter again. Less than the thinnest letter, so the next one still follows.
   OverlapMost = 0.2
     ## In em. Kerned letters overlap a little. A new operator that lies further over the
     ## last letter may start another word.
@@ -207,9 +211,16 @@ func frameOf(
 func follows(at, last: Extent, em: float32, wordGap: float64): bool =
   ## Whether a glyph stands where the last one ends.
   let middle = (at.start.float64 + at.stop.float64) / 2
-  # An accent lies over the last letter. What lies before it goes by its place.
+  # An accent lies over the last letter, or has no width. A letter with a width that
+  # starts where the last one does is other text over it, as `16` over `1`, and does not
+  # join the piece. One such letter, the same one, is still that letter again: `isSameWord`
+  # says so. What lies before the last letter goes by its place.
   not isWide(between(last.stop, at.start), em, wordGap) and
-    middle >= last.start - StepBackSlack * em
+    middle >= last.start - StepBackSlack * em and
+    not (
+      at.stop > at.start and last.stop > last.start and
+      abs(between(last.start, at.start)) <= OverStart * em
+    )
 
 func goesOn(p: Pieces, at: Extent, frame: int32): bool =
   ## Whether a glyph goes on from the last piece.
@@ -307,6 +318,11 @@ func isSameWord(p: Pieces, letter: Letter, size: PrintSize, isNewShow: bool): bo
   ## does so only behind a letter with a width, or as that letter printed again: over it,
   ## it may start the second print of a word.
   let (at, last) = (letter.at, p.waiting[^1].at)
+  # Over the last letter, the same letter is that one again, though it does not follow.
+  if at.stop > at.start and last.stop > last.start and
+      abs(between(last.start, at.start)) <= OverStart * at.em and
+      size.isAgain(letter.print, p.waiting[^1].print):
+    return true
   result = at.follows(last, at.em, p.rules.wordGap)
   if result and isNewShow and last.stop > last.start:
     result =
@@ -394,6 +410,12 @@ proc addRun(p: var Pieces, l: DrawList, show: Show, stop: PdfStop) =
           p.looks[glyph.info].text, show.frame, at.start, at.stop, at.base
         )
         letter = Letter(at: at, print: print, info: glyph.info, isSeen: isSeen)
+      # `16` over `1` starts where that letter does, and has more letters. It is another
+      # word, not an accent and not that letter printed again. One letter there is.
+      if i == run.first and run.count > 1 and p.waiting.len > 0 and at.stop > at.start and
+          p.waiting[^1].at.stop > p.waiting[^1].at.start and
+          abs(between(p.waiting[^1].at.start, at.start)) <= OverStart * at.em:
+        p.endWord(l, stop)
       if p.waiting.len > 0 and not p.isSameWord(letter, show.size, i == run.first):
         p.endWord(l, stop)
       p.hold(letter, show)

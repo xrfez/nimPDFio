@@ -353,11 +353,11 @@ proc pageText*(
   ## large as each other. Within a line they are given by their place, whatever the order
   ## in which they were painted. Ligatures, accents and hyphens stay as the file has them.
   ##
-  ## A letter that is printed again within 0.1 em along the line and 0.2 em across it, in
-  ## the same size, is given once, as for a shadow or a bold look. Of a letter less than
-  ## 0.2 em wide the second print lies within half its width. Only a whole word is left
-  ## out, whatever operators paint it: one that differs in a letter from the one below
-  ## it is other text and is given whole.
+  ## A letter that is printed again by less than 0.1 em along the line and 0.2 em across
+  ## it, in the same size, is given once, as for a shadow or a bold look. Exactly 0.1 em
+  ## along, or exactly half the letter's width, is another letter: thin letters set tight
+  ## are two. Only a whole word is left out, whatever operators paint it: one that differs
+  ## in a letter from the one below it is other text and is given whole.
   ##
   ## A word is left out when all of it lies outside `page` or outside the box around its
   ## clip. By default no page box is known, and only clips count. What a clip leaves

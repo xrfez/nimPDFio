@@ -31,7 +31,11 @@ type
 const
   AlongMost = 0.1 ## In em: how far along the line a second print lies from the first.
   AcrossMost = 0.2 ## The same across the line.
-  Rounding = 0.005 ## In em, on top of both.
+  Rounding = 0.005
+    ## In em, on top of the reach across. The reach along is `AlongMost`, not more.
+  HalfRounding = 1e-4
+    ## A share of the width. A letter set at half its width can land this much short once
+    ## its place is a float32. It is still two letters.
   SizeRounding = 0.01 ## Sizes that differ by a larger share are not the same.
   ComparedMost = 64
     ## In one slot. A cell holds a dozen letters at most, unless a file is made to cost
@@ -94,11 +98,12 @@ func slotOf(p: Prints, frame: int32, grid: float64, column, row: int64): int =
   int((line + cast[uint64](column)) and uint64(p.slots.high))
 
 func reachAlong(size: PrintSize, print: Print): float64 {.inline.} =
-  ## How far along the line a second print may lie. At most half the letter's width:
-  ## thin letters set tight, as in `ll`, follow each other and are two.
-  result = (AlongMost + Rounding) * size.em
+  ## How far along the line a second print may lie. Less than 0.1 em, and less than half
+  ## the letter's width: thin letters set at half their width, as in `ll`, are two.
+  ## Exactly 0.1 em, or exactly half the width, is another letter.
+  result = AlongMost * size.em
   if print.width > 0:
-    result = min(result, print.width / 2)
+    result = min(result, print.width / 2 * (1 - HalfRounding))
 
 func reachAcross(size: PrintSize): float64 {.inline.} =
   (AcrossMost + Rounding) * size.tall
@@ -108,11 +113,13 @@ func isSame(a, b, slack: float64): bool {.inline.} =
 
 func isAgain*(size: PrintSize, print, first: Print): bool {.inline.} =
   ## Whether `print` is `first` printed again, both in this size.
+  ## Along the line the reach is open: exactly 0.1 em, or exactly half the width, is not.
+  let along = abs(first.along - print.along)
+  # The same place is a second print even at size 0, where the reach is 0. Exactly the
+  # reach, 0.1 em or half the width, is another letter.
   first.text == print.text and first.frame == print.frame and
-    isSame(
-      first.along, print.along, min(size.reachAlong(first), size.reachAlong(print))
-    ) and isSame(first.across, print.across, size.reachAcross)
-
+    (along == 0 or along < min(size.reachAlong(first), size.reachAlong(print))) and
+    isSame(first.across, print.across, size.reachAcross)
 func isAgainAt*(p: Prints, at: int32, print: Print, size: PrintSize): bool =
   ## Whether `print` is the letter at `at` printed again. An index that is not an entry is not.
   if at >= 0 and at < p.entries.len:

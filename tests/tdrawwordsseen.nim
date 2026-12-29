@@ -16,6 +16,7 @@
 ## letterByLetter, overAnotherWord: a whole word, whatever operators paint it
 ## noLetterLost: every word `keepTwice` gives is in the text
 ## ordersOfPrints: a word goes on across operators, and ends at a blank, a gap and a step back
+## overTheLastLetter: a letter with a width that starts where the last one does
 ## comparisonAsks: `stop` inside the comparison
 ## withoutWidth: letters that stand in one place
 ## clippedGroup: the start and the end of a group
@@ -109,8 +110,11 @@ func turned(degrees, x, y: float, shown: string): string =
 # Printed twice
 
 block offsets:
-  # Up to 0.1 em along the line and 0.2 em across it, to every side.
-  for (along, isAgain) in {0.0: true, 0.5: true, 1.0: true, 1.1: false}:
+  # By less than 0.1 em along the line and 0.2 em across it, to every side. Exactly 0.1 em
+  # along is another letter.
+  for (along, isAgain) in {
+    0.0: true, 0.5: true, 0.99: true, 1.0: false, 1.05: false, 1.1: false
+  }:
     for sign in [-1.0, 1.0]:
       let content = at(20, 50, "(abc)") & at(20 + sign * along, 50, "(abc)")
       if isAgain:
@@ -129,14 +133,15 @@ block offsets:
   # Both ways at once, and beside the edges of the cells, which are 16 points wide.
   for x in [15.0, 15.5, 16, 31.5, 32]:
     for y in [15.0, 16, 31, 32, 33]:
-      gives at(x, y, "(ab)") & at(x + 1, y - 2, "(ab)"), "ab", twice = 2
-      gives at(x, y, "(ab)") & at(x - 1, y + 2, "(ab)"), "ab", twice = 2
+      gives at(x, y, "(ab)") & at(x + 0.9, y - 2, "(ab)"), "ab", twice = 2
+      gives at(x, y, "(ab)") & at(x - 0.9, y + 2, "(ab)"), "ab", twice = 2
 
 block atAnyAngle:
   for degrees in [30.0, 90, 180]:
     let along = (x: cos(degrees.degToRad), y: sin(degrees.degToRad))
     gives turned(degrees, 50, 50, "(ab cd)") &
-      turned(degrees, 50 + along.x, 50 + along.y, "(ab cd)"), "ab cd", twice = 4
+      turned(degrees, 50 + 0.9 * along.x, 50 + 0.9 * along.y, "(ab cd)"),
+      "ab cd", twice = 4
     doAssert read(
       turned(degrees, 50, 50, "(abc)") &
         turned(degrees, 50 + 1.5 * along.x, 50 + 1.5 * along.y, "(abc)")
@@ -171,7 +176,8 @@ block ordersOfPrints:
 block threePrints:
   gives at(20, 50, "(ab)") & at(20.4, 50, "(ab)") & at(20.8, 50, "(ab)"),
     "ab", twice = 4
-  gives at(20, 50, "(ab)") & at(19, 50, "(ab)") & at(21, 50, "(ab)"), "ab", twice = 4
+  gives at(20, 50, "(ab)") & at(19.5, 50, "(ab)") & at(20.5, 50, "(ab)"),
+    "ab", twice = 4
   gives at(20, 50, "[(a)570(a)570(ab)570(b)570(b)]"), "ab", twice = 4
 
 block sizesAndFonts:
@@ -187,7 +193,10 @@ block sizesAndFonts:
   gives at(20, 50, "(ab)", "/C 16.01") & at(20, 50, "(ab)", "/C 15.99"), "ab", twice = 2
   # Narrowed by Tz, which counts along the line only.
   let narrow = "BT /C 10 Tf 50 Tz 1 0 0 1 "
-  gives narrow & "20 50 Tm (ab) Tj ET " & narrow & "20.5 52 Tm (ab) Tj ET", "ab", 2
+  gives narrow & "20 50 Tm (ab) Tj ET " & narrow & "20.4 52 Tm (ab) Tj ET", "ab", 2
+  # 0.5 points is 0.1 em of the narrowed size: another letter, not a second print.
+  doAssert read(narrow & "20 50 Tm (ab) Tj ET " & narrow & "20.5 50 Tm (ab) Tj ET").words.len ==
+    2
   doAssert read(narrow & "20 50 Tm (ab) Tj ET " & narrow & "20.6 50 Tm (ab) Tj ET").words.len ==
     2
   # A letter as high but wider, and one as wide but lower, are of another size.
@@ -290,8 +299,14 @@ block noLetterLost:
         let text = once.text[word.first ..< word.first + word.len]
         doAssert all.isThere(text, word), $seed & " made " & text & " of " & all.text
 
+block overTheLastLetter:
+  # A digit over the last one is no accent. Both words are given, and `keepTwice` too.
+  let content = at(20, 50, "(1)") & at(20, 50, "(16)")
+  gives content, "1\t16"
+  doAssert content.read(TextRules(keepTwice: true)).text == "1\t16"
+
 block tightLetters:
-  # Helvetica's `l` is 0.222 em wide and `1` 0.556 em. Set at half their width or a little
+  # Helvetica's `l` is 0.222 em wide and `1` is 0.556 em. Set at half their width or a little
   # more they are still two.
   gives at(20, 50, "(ll)", "/H 10"), "ll"
   gives at(20, 50, "(11)", "/H 10"), "11"
@@ -320,7 +335,7 @@ block verticalWriting:
   # Down the page is along the line here.
   func column(x, y: float): string =
     at(x, y, "<00010002>", "/V 10")
-  for (x, y, words) in [(0.0, 1.0, 2), (2.0, 0.0, 2), (0.0, 1.1, 4), (2.1, 0.0, 4)]:
+  for (x, y, words) in [(0.0, 0.9, 2), (2.0, 0.0, 2), (0.0, 1.0, 4), (2.1, 0.0, 4)]:
     doAssert read(column(50, 80) & column(50 + x, 80 - y)).words.len == words
 
 block bothKept:
@@ -359,7 +374,7 @@ block dottedLine:
   doAssert page.text == '.'.repeat(10_000) and page.counted(tnTwice) == 10_000
 
 block fontsOfTheSystem:
-  # Letters at their own widths and at 0.7 of them are never taken for second prints.
+  # Letters at their own widths, at 0.7 and at half of them, are never taken for second prints.
   const
     Folder = "/usr/share/fonts/"
     Files = [
@@ -388,7 +403,7 @@ block fontsOfTheSystem:
       expected: seq[string]
       y = 0'f32
     for size in [1'f32, 6, 7.5, 8, 10, 12, 16, 72]:
-      for share in [1.0, 0.7]:
+      for share in [1.0, 0.7, 0.5]:
         for text in ["minimum", "www", "1111", "...."]:
           for isOneRun in [true, false]:
             var
