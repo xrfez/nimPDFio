@@ -9,8 +9,10 @@
 ## package given unasked, the consumer that imports bearssl compiles; with it left out when
 ## asked, the same consumer is refused. With a path of the lock in neither list of
 ## compilerpaths, or a path in them that the lock lacks, checkLockPaths fails.
-## Restoring an unused import, such as infowrite's `limits` or mapread's math, brings back
-## its warning, and `check` fails on any warning of a program that imports nimPDFio.
+## The consumer that must compile without a warning imports every part the README and the
+## guide name, not the root alone. Restoring an unused import in one of them, such as
+## cff's math, charstring2's geometry, compositefont's sfnt or painter's math, brings the
+## warning back, and `check` fails on any warning.
 ##
 ## The guard is promised for the root module and for each part that the README or the guide
 ## names (docs/limits.md says so). Reading the files proves where it stands: Nim compiles an
@@ -57,6 +59,13 @@ proc doorsNamed(): seq[string] =
             result.add name
       at = text.find(Prefix, stop)
   result.sort()
+
+proc namedConsumer(): string =
+  ## A program that imports every part the README and the guide name, and exports each so
+  ## the import is used. A warning is then one of those parts, not of this program.
+  result = ""
+  for name in doorsNamed():
+    result.add "import " & name & "\nexport " & name.lastPathPart & "\n"
 
 proc isGuard(line: string): bool =
   line.startsWith("include ") and line.endsWith("buildmode")
@@ -167,13 +176,14 @@ proc main() =
     removeDir(scratch)
   # The compiler prints the warnings of a module only when it belongs to the program's own
   # package. In a folder with this nimble file the program is in nimPDFio's package, so the
-  # warnings of the library show, as they do in the project. The program uses the library,
-  # so its own import is not an unused one.
+  # warnings of the library show, as they do in the project. The root import does not
+  # compile draw/ or picture/.
   writeFile(scratch / "nimPDFio.nimble", "")
   let source = scratch / "consumer.nim"
-  writeFile(source, "import nimPDFio\ndiscard initPdfDocument()\n")
+  writeFile(source, namedConsumer())
   check(source, "cpp", ["--compileOnly", "--os:windows", "--mm:arc"])
   check(source, "objc", ["--compileOnly", "--os:macosx", "--mm:atomicArc"])
+  writeFile(source, "import nimPDFio\ndiscard initPdfDocument()\n")
   check(source, "c", ["--mm:refc"], MemoryError)
   check(source, "js", [], BackendError)
   # Not refused: `nim e` skips the memory check.

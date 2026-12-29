@@ -1,7 +1,7 @@
 ## Keeps the state that the operators of a page's content set, and puts what they paint
 ## into the page's list.
 
-import std/[fenv, hashes, math, options, tables]
+import std/[fenv, hashes, options, tables]
 import ../[geometry, limits, objects]
 import ./[build, colours, list, resources, scan, textstate, visibility]
 from ../doc/pages import PdfBox

@@ -8,7 +8,7 @@
 ## Every part is read by its own counts, anywhere in the data. The font keeps the data, and
 ## answers with ranges in it. The programs themselves are not run or checked.
 
-import std/[math, options, tables]
+import std/[options, tables]
 import ../[geometry, limits]
 import ./[cffdata, cffdict, sfntcmap]
 
