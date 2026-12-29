@@ -54,10 +54,11 @@ proc text*(
   ##
   ## A page without text, such as a scan, gives an empty `text` and no error. `notes` tells
   ## what is guessed or left out. `tnSkipped` counts each operator whose text has no usable
-  ## font or whose letters all lie too far out for a `float32`, and each stream or form
-  ## that cannot be unpacked, which may hold text or not,
-  ## also in a layer that is switched off. It does not count damaged operators, a form that
-  ## draws itself or an annotation without a look: the notes of `drawList` do.
+  ## font or that loses letters too far out for a `float32` (when the font is not in the
+  ## file, only if all are lost), and each stream or form that cannot be unpacked, which
+  ## may hold text or not, also in a layer that is switched off. It does not count damaged
+  ## operators, a form that draws itself or an annotation without a look: the notes of
+  ## `drawList` do.
   ##
   ## `page` of the result is found by the page's `id`: of a page that is listed twice it is
   ## the first, and it is -1 for one that has no object of its own.

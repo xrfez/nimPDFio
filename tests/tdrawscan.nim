@@ -185,6 +185,25 @@ block dictEntries:
   doAssertRaises PdfLimitError:
     discard entry("<</K(abc)>>", PdfLimits(maxStringBytes: 2))
 
+block stopInALongDictionary:
+  # Removed alone, each fails this block: the question in `skipOperand` (the dictionary is
+  # read to its end) and the one in `readEntry`.
+  let
+    stopped: PdfStop = proc(): bool {.gcsafe, raises: [].} =
+      true
+    long = "<<" & "/A 1 ".repeat(300) & ">> BDC"
+  var s = scanner(long)
+  s.stop = stopped
+  doAssertRaises PdfStoppedError:
+    discard s.nextOperator()
+  var
+    later = scanner(long)
+    bytes: seq[byte] = @[]
+  doAssert later.nextOperator() == op"BDC"
+  later.stop = stopped
+  doAssertRaises PdfStoppedError:
+    discard later.readEntry(1, "K", bytes)
+
 block farNumbers:
   check("[(A) 9999999999 (B)]", "(A) 9999999999.0 (B)")
   check("[(A) 1" & '0'.repeat(44) & " (B)]", "(A) 1e+44 (B)")

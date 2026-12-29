@@ -513,6 +513,7 @@ proc run(
     s: var ContentScanner,
 ) =
   ## Carries out the operators of `s`, whose names are those of `res`.
+  s.stop = p.stop
   var operator = s.nextOperator()
   while operator != NoOperator:
     inc p.operators

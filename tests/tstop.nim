@@ -54,6 +54,12 @@ block drawStreams:
 block drawPageOperators:
   let content = "0 g\n".repeat(1_000_000) & "0 0 4 4 re f"
   checkDraw(pageFile([content]), 3, "drawList did not stop among page operators")
+  # One operator with a long dictionary: without the scanner's `stop` it is read in one go.
+  checkDraw(
+    pageFile(["/T <<" & "/A 1 ".repeat(100_000) & ">> BDC EMC"]),
+    100,
+    "drawList did not stop in a long dictionary",
+  )
   checkDraw(pageFile([content]), 5, "drawList did not keep checking page operators")
 
 block drawFormOperators:

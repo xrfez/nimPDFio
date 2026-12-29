@@ -40,6 +40,7 @@ type
     count: int
     numbers: int ## How many of the last operands are numbers without a break.
     damaged: bool
+    stop*: PdfStop ## Asked while a long dictionary or array is passed over or read.
 
   MemberKind* = enum
     ## What `nextMember` found.
@@ -180,6 +181,12 @@ func rewind*(s: var ContentScanner) =
   ## Goes back to the start of the content, to read it once more.
   s.pos = 0
 
+func checkStop(s: ContentScanner, entry: int) {.inline.} =
+  ## `checkStop` of `s.stop`, which in a `func` needs the cast: it only reads a flag of
+  ## the caller's, and nothing that is scanned depends on it but whether the scan goes on.
+  {.cast(noSideEffect).}:
+    s.stop.checkStop(entry)
+
 func streamEnd(s: ContentScanner, pos: int): int =
   ## Where the stream that holds `pos` stops.
   s.ends[min(s.ends.upperBound(pos), s.ends.high)]
@@ -224,7 +231,13 @@ func skipOperand(s: ContentScanner, pos: var int): bool =
     depth = 0
     sound = true
     ignored: float64
+    token = 0
+  # Not in an array: whoever reads one asks `stop` by its members.
+  let isDictionary = s.data.at(pos) == '<'
   while true:
+    if isDictionary:
+      s.checkStop(token)
+      inc token
     s.data.skipBlanks(pos)
     if pos >= s.data.len:
       return false
@@ -546,8 +559,11 @@ func readEntry*(
     var
       pos = found.place.a + 2
       name = ""
+      entry = 0
     s.data.skipBlanks(pos)
     while pos < stop:
+      s.checkStop(entry)
+      inc entry
       let first = pos
       discard s.skipOperand(pos)
       let isKey = char(s.data[first]) == '/'
