@@ -703,6 +703,8 @@ proc drawList*(
   ## colours of a palette whose function takes long.
   ## Inside a long text or dash array it is asked every 256 codes or
   ## numbers. In a `TJ` array each member counts as well as each code.
+  ## A long array that is only passed over, a dictionary inside one, and the
+  ## pass over an array before it is read, are asked every 256 tokens.
   ## Unpacking one stream or font runs to completion.
   stop.checkStop()
   let budget =

@@ -352,8 +352,9 @@ func findText*(t: PageText, what: string, rules = FindRules()): seq[TextMatch] =
   ## `-` or U+2010 at a line end is found with the hyphen and without: `exam-ple` and
   ## `example`.
   ##
-  ## Dashes and quotes of a kind count as the same: `-` and U+2010 to U+2014 and U+2212;
-  ## `'` and U+2018 to U+201B and U+2032; `"` and U+201C to U+201F and U+2033.
+  ## Unless `matchSigns`, dashes and quotes of a kind count as the same: `-` and U+2010
+  ## to U+2014 and U+2212; `'` and U+2018 to U+201B and U+2032; `"` and U+201C to U+201F
+  ## and U+2033.
   ##
   ## Vertical writing is given one letter a line, so its words are found only with blanks
   ## between the letters.

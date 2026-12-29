@@ -1446,7 +1446,7 @@ A blank in `what` stands for any gap between words, a tab and a line end too, al
 
 Letter case does not count, by the pairs of `std/unicode`: `ς` finds `Σ`, but `ss` does not find `ß`. A ligature from U+FB00 to U+FB06 is the same as its letters, and U+00AD never counts, and at a line end the word goes on behind it. A word parted by `-` or U+2010 at a line end is found with the hyphen and without: `exam-ple` and `example`.
 
-Dashes and quotes of a kind count as the same: `-` and U+2010 to U+2014 and U+2212; `'` and U+2018 to U+201B and U+2032; `"` and U+201C to U+201F and U+2033.
+Unless `matchSigns`, dashes and quotes of a kind count as the same: `-` and U+2010 to U+2014 and U+2212; `'` and U+2018 to U+201B and U+2032; `"` and U+201C to U+201F and U+2033.
 
 Vertical writing is given one letter a line, so its words are found only with blanks between the letters.
 

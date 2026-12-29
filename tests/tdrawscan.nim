@@ -14,6 +14,7 @@
 ## dictEntries: keys at their places alone, their escapes, null, the last of two, what stands
 ## behind a key without a value, `maxStringBytes`
 ## noAllocation: a new buffer for each string
+## stopInALongArray: the question in skipOperand left off for an array
 
 import std/[assertions, random, strutils]
 import nimPDFio/[limits, objects, parser]
@@ -184,6 +185,19 @@ block dictEntries:
     doAssert entry(dict) == expected, entry(dict) & " from " & dict
   doAssertRaises PdfLimitError:
     discard entry("<</K(abc)>>", PdfLimits(maxStringBytes: 2))
+
+block stopInALongArray:
+  # Removed, nextOperator returns: an array, and a dictionary inside one, is
+  # passed over with stop already true.
+  let stopped: PdfStop = proc(): bool {.gcsafe, raises: [].} =
+    true
+  for content in [
+    "[" & "1 ".repeat(1_000_000) & "] q", "[<<" & "/A 1 ".repeat(1_000_000) & ">>] q"
+  ]:
+    var s = scanner(content)
+    s.stop = stopped
+    doAssertRaises PdfStoppedError:
+      discard s.nextOperator()
 
 block stopInALongDictionary:
   # Removed alone, each fails this block: the question in `skipOperand` (the dictionary is

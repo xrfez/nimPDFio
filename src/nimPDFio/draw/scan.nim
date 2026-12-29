@@ -232,10 +232,14 @@ func skipOperand(s: ContentScanner, pos: var int): bool =
     sound = true
     ignored: float64
     token = 0
-  # Not in an array: whoever reads one asks `stop` by its members.
-  let isDictionary = s.data.at(pos) == '<'
+  # An array too: this pass is the only one when the operator does not read it, it
+  # runs before a read, and a dictionary inside is not asked on its own. Every 256
+  # tokens, as a dictionary is. Without `stop` an array pays one comparison.
+  let
+    kind = s.data.at(pos)
+    asks = kind == '<' or (kind == '[' and not s.stop.isNil)
   while true:
-    if isDictionary:
+    if asks:
       s.checkStop(token)
       inc token
     s.data.skipBlanks(pos)
