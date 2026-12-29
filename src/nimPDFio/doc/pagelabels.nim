@@ -15,33 +15,38 @@ type
       ## Whether the file says how to label any of its pages. When it does not, the texts
       ## are "1", "2", "3" and so on.
 
-  LabelStyle = enum
-    lsNone ## No number, so the prefix stands alone.
-    lsDecimal
-    lsUpperRoman
-    lsLowerRoman
-    lsUpperLetters
-    lsLowerLetters
+  LabelStyle* = enum ## The text of each is its name in `/S`.
+    lsNone = "" ## No number, so the prefix stands alone.
+    lsDecimal = "D"
+    lsUpperRoman = "R"
+    lsLowerRoman = "r"
+    lsUpperLetters = "A"
+    lsLowerLetters = "a"
 
   RangeDict = object ## What the file says of the pages from one on.
     dict: PdfDict
     num: int32 ## For notes: its own number, or that of the object it stands in.
 
-  LabelRange = object ## How to label the pages from one on.
+  LabelRange* = object ## How to label the pages from one on, up to the next range.
+    first*: int ## The page, counted from 0.
     prefix: string
-    style: LabelStyle
-    start: int64 ## The number of the first page.
+    stored*: string ## The bytes of the prefix in the file.
+    style*: LabelStyle
+    start*: int64 ## The number of the first page. Below 1 a page has the prefix alone.
     num: int32 ## For notes, like that of `RangeDict`.
 
 func numOf(found: PdfFound, holder: int32): int32 =
   ## The number of what was looked up, or that of the object that it stands in.
   if found.id.num != 0: found.id.num else: holder
 
-proc readRanges(
-    r: var PdfReader, seen: var Lookups, catalog: PdfCatalog, pageCount: int
+# The ranges are read from any `Source` that `nametree` can read a tree from.
+
+proc readRanges[Source](
+    r: var Source, seen: var Lookups, catalog: PdfCatalog, pageCount: int
 ): Table[int, RangeDict] =
   ## Returns the ranges by the index of their first page. One past the last page labels
   ## nothing and is passed over.
+  mixin peek, addNote
   result = initTable[int, RangeDict]()
   let entry = catalog.dict.getOrDefault("PageLabels")
   # The walk looks the root up again, counts it and tells of one that is no node.
@@ -71,32 +76,25 @@ func styleOf(value: PdfObject): Option[LabelStyle] =
   if value.kind == pkNull:
     result = some(lsNone)
   elif value.kind == pkName:
-    case string(value.nameVal)
-    of "D":
-      result = some(lsDecimal)
-    of "R":
-      result = some(lsUpperRoman)
-    of "r":
-      result = some(lsLowerRoman)
-    of "A":
-      result = some(lsUpperLetters)
-    of "a":
-      result = some(lsLowerLetters)
-    else:
-      discard
+    for style in lsDecimal .. high(LabelStyle):
+      if string(value.nameVal) == $style:
+        result = some(style)
 
-proc readRange(
-    r: var PdfReader, seen: var Lookups, source: RangeDict, pageCount: int
+proc readRange[Source](
+    r: var Source, seen: var Lookups, source: RangeDict, pages: Slice[int]
 ): LabelRange =
-  ## Reads the entries of a range. An unusable one counts as absent, with a note.
-  result = LabelRange(num: source.num)
+  ## Reads the entries of the range that labels `pages`. An unusable one counts as absent,
+  ## with a note.
+  mixin addNote
+  result = LabelRange(first: pages.a, num: source.num)
 
-  let prefix = seen.peek(r, source.dict.getOrDefault("P"))
+  var prefix = seen.peek(r, source.dict.getOrDefault("P"))
   var isUsable = prefix.value.kind == pkNull
   if prefix.value.kind == pkString:
     var decoded = decodeTextString(prefix.value.strVal)
     seen.count(r, decoded.text.len)
     isUsable = not decoded.repaired
+    result.stored = move(prefix.value.strVal)
     result.prefix = move(decoded.text)
   if not isUsable:
     r.addNote(nkPageLabelEntry, prefix.numOf(source.num))
@@ -110,7 +108,7 @@ proc readRange(
   let start = seen.peek(r, source.dict.getOrDefault("St"))
   let number = start.value.wholeNumber
   # The number of the last page must be one too.
-  if number.isSome and number.get <= high(int64) - pageCount:
+  if number.isSome and number.get <= high(int64) - pages.len:
     result.start = number.get
   else:
     result.start = 1
@@ -170,16 +168,45 @@ func numberText(style: LabelStyle, number: int64, room: int): Option[string] =
   else:
     result = some(text)
 
+proc readInOrder[Source](
+    r: var Source, seen: var Lookups, ranges: var Table[int, RangeDict], pageCount: int
+): seq[LabelRange] =
+  ## Reads what `readRanges` found, ascending. The first range starts at page 0: one that
+  ## numbers the pages from 1 stands for those that no range of the file labels.
+  result = @[]
+  let starts = sorted(ranges.keys.toSeq)
+  if starts.len == 0 or starts[0] > 0:
+    result.add LabelRange(style: lsDecimal, start: 1)
+  for i, first in starts:
+    let next =
+      if i < starts.high:
+        starts[i + 1]
+      else:
+        pageCount
+    var source = RangeDict()
+    discard ranges.pop(first, source)
+    result.add r.readRange(seen, source, first ..< next)
+
+proc labelRanges*[Source](
+    r: var Source, catalog: PdfCatalog, pageCount: int
+): seq[LabelRange] =
+  ## Returns how the first `pageCount` pages are labelled, by the rules of `pageLabels`:
+  ## ranges in ascending order, the first one from page 0 on. Raises like `pageLabels`.
+  var seen = Lookups()
+  var ranges = r.readRanges(seen, catalog, pageCount)
+  result = r.readInOrder(seen, ranges, pageCount)
+
 proc addLabels(
     labels: var PageLabels,
     r: var PdfReader,
     seen: var Lookups,
     source: LabelRange,
-    pages: Slice[int],
+    next: int,
 ) =
+  ## Adds the labels of the pages from the first of `source` up to `next`, without it.
   let room = r.limits.maxPageLabelBytes - source.prefix.len
-  for page in pages:
-    let number = numberText(source.style, source.start + (page - pages.a), room)
+  for page in source.first ..< next:
+    let number = numberText(source.style, source.start + (page - source.first), room)
     let label =
       if number.isSome:
         source.prefix & number.get
@@ -208,19 +235,11 @@ proc pageLabels*(r: var PdfReader, pages: PdfPages): PageLabels =
   let pageCount = pages.pageCount
   var ranges = r.readRanges(seen, r.catalog, pageCount)
   result = PageLabels(fromFile: ranges.len > 0)
-  let starts = sorted(ranges.keys.toSeq)
-  let unlabelled =
-    if starts.len > 0:
-      starts[0]
-    else:
-      pageCount
-  result.addLabels(r, seen, LabelRange(style: lsDecimal, start: 1), 0 ..< unlabelled)
-  for i, first in starts:
+  let inOrder = r.readInOrder(seen, ranges, pageCount)
+  for i, source in inOrder:
     let next =
-      if i < starts.high:
-        starts[i + 1]
+      if i < inOrder.high:
+        inOrder[i + 1].first
       else:
         pageCount
-    var source = RangeDict()
-    discard ranges.pop(first, source)
-    result.addLabels(r, seen, r.readRange(seen, source, pageCount), first ..< next)
+    result.addLabels(r, seen, source, next)

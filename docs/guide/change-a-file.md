@@ -60,8 +60,8 @@ What comes out:
 - A page that you name twice is copied. The copy refers to the same content, images and
   annotations, so it adds little to the file.
 - Bookmarks, links and named places stay. Those that led to a removed page lead nowhere.
-- Page labels stay too, but they are counted by position in the file. After a change of the
-  order a label can stand at another page than before.
+- Each page keeps its label, such as iv or A-3, and a copy has the same one. In a file
+  without labels the pages count from 1 again.
 - Title, author, layers and attachments stay.
 
 `pageCount(e)` counts the pages as they stand now, and `page(e, i)` gives the object of one.

@@ -139,6 +139,11 @@ proc lookUp*(e: var PdfEdit, value: PdfObject): PdfFound =
     else:
       result.value = e.readUnchanged(result.id).value
 
+proc peek*(e: var PdfEdit, value: PdfObject): PdfFound =
+  ## `lookUp` by the name that the walk of a tree calls: here neither raises for an object
+  ## beyond a limit.
+  e.lookUp(value)
+
 proc isCatalog(e: var PdfEdit, value: PdfObject): bool =
   ## Checks what `/Root` leads to as `catalog` of the reader does: a dictionary with
   ## `/Type /Catalog`, or one whose `/Pages` lead to a dictionary.

@@ -76,7 +76,8 @@ type
       ## `annotations` counts the targets of each page anew, but not the places.
       ## Counted apart, it also bounds the list of bookmarks together with the titles,
       ## colours and other entries looked up for it, the labels of all pages together
-      ## with what is looked up for them, and the annotations of one page in the same way,
+      ## with what is looked up for them, also when `selectPages` reads them, and the
+      ## annotations of one page in the same way,
       ## whether `annotations` lists them or `drawList` paints them.
     maxPageLabelBytes*: int = 1024
       ## UTF-8 bytes in the label of one page. A longer label raises no error: the page

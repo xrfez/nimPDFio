@@ -37,8 +37,10 @@ export limits except checkStop, limitError, syntaxError
 export reader except
   addNote, entryOf, isProtected, keepSpace, memoryBytes, opening, peek, spaces
 export
-  annotations, bookmarks, catalog, filters, layers, mapposition, mapread, pagelabels,
-  pagetext
+  annotations, bookmarks, catalog, filters, layers, mapposition, mapread, pagetext
+export pagelabels except
+  LabelRange, LabelStyle, labelRanges, lsDecimal, lsLowerLetters, lsLowerRoman, lsNone,
+  lsUpperLetters, lsUpperRoman
 export info except toDocumentDate
 export pages except
   EntryState, InheritedKeys, PageLeaf, PageNode, entryState, esAbsent, esUsable,
@@ -49,6 +51,6 @@ export
   annotwalk.AppearanceState
 export find, words
 export edit except
-  Stored, addNote, change, changes, endUndo, findRoot, limits, lookUp, pageList,
+  Stored, addNote, change, changes, endUndo, findRoot, limits, lookUp, pageList, peek,
   readUnchanged, startUndo
 export pagepicks, whole

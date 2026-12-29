@@ -22,17 +22,22 @@ func bytes*(seen: Lookups): int {.inline.} =
   ## Approximate memory of all that was looked up.
   seen.bytes
 
-proc count*(seen: var Lookups, r: PdfReader, bytes: int) =
+# Trees are read from any `Source` with the `peek`, `addNote` and `limits` of a
+# `PdfReader`, so that those of a changed file are told by the same rules.
+
+proc count*[Source](seen: var Lookups, r: Source, bytes: int) =
   ## Adds to what was looked up. Raises `PdfLimitError` past `maxTargetBytes`, and then
   ## at every later call.
+  mixin limits
   seen.bytes += bytes
   if seen.bytes > r.limits.maxTargetBytes:
     raise limitError("maxTargetBytes")
 
-proc peek*(seen: var Lookups, r: var PdfReader, value: sink PdfObject): PdfFound =
+proc peek*[Source](seen: var Lookups, r: var Source, value: sink PdfObject): PdfFound =
   ## Looks up a value that the rest of the file can do without, as the reader's `peek`
   ## does: an object that is damaged or beyond a limit is noted and counts as null.
   ## Raises like `count`, as many small values can name one large object.
+  mixin peek
   result = r.peek(value)
   if result.id.num != 0:
     seen.count(r, result.value.memoryBytes)
@@ -50,16 +55,17 @@ proc initTreeWalk*(
     waiting: @[TreePart(value: root, num: holder)],
   )
 
-proc take(
+proc take[Source](
     walk: var TreeWalk,
     seen: var Lookups,
-    r: var PdfReader,
+    r: var Source,
     value: sink PdfObject,
     holder: int32,
     kinds: set[PdfKind],
 ): TreePart =
   ## Looks up a piece that stands in object `holder`. It is null, with a note, when it is
   ## of another kind, and when its object was used before.
+  mixin addNote
   result = TreePart(num: holder)
   let named =
     if value.kind == pkRef:
@@ -80,8 +86,8 @@ proc take(
     else:
       r.addNote(walk.wrong, result.num)
 
-proc nextPairs*(
-    walk: var TreeWalk, seen: var Lookups, r: var PdfReader, pairs: var TreePart
+proc nextPairs*[Source](
+    walk: var TreeWalk, seen: var Lookups, r: var Source, pairs: var TreePart
 ): bool =
   ## Reads the next array of keys and values in the order of the tree, as they stand there:
   ## a reference is not followed. Returns false when there is none left. An odd entry at
@@ -89,6 +95,7 @@ proc nextPairs*(
   ## No `/Limits` is relied on. Every node is read once, whatever the depth. What is no
   ## node, or is met again, is left out with a note. Raises `PdfLimitError` past
   ## `maxTargetBytes`, and `PdfUnsupportedError` like `lookUp`.
+  mixin addNote
   result = false
   while not result and walk.waiting.len > 0:
     var next = walk.waiting.pop()

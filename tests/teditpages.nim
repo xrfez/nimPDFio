@@ -547,7 +547,8 @@ block whatStays:
 
 block deadPointers:
   # All that leads to a removed page stays, with null in the place of the page.
-  # `comparePages` checks pages alone, so the catalog is compared here.
+  # `comparePages` checks pages alone, so the catalog is compared here, but for the labels
+  # of the pages: tests/teditlabels.nim.
   let pdf = plainFile(
     2,
     "/OpenAction[12 0 R/Fit]/Dests<</a[12 0 R/Fit]/b[11 0 R/Fit]>>" &
@@ -565,8 +566,9 @@ block deadPointers:
   c.pages[at(11)] = c.new.pagesOf[0].id
   var old = c.old.load(at(1)).dictVal
   var new = c.new.catalog.dict
-  old.del("Pages")
-  new.del("Pages")
+  for key in ["Pages", "PageLabels"]:
+    old.del(key)
+    new.del(key)
   c.compare(toPdf(old), toPdf(new))
   doAssert "Word2" notin saved
 
