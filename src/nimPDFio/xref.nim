@@ -244,24 +244,24 @@ func isHtml(data: string): bool =
   result = opening.startsWith("<!doctype html") or opening.startsWith("<html")
 
 func isFileName(data: string): bool =
-  ## Short, one line, and ending as the name of a PDF file does.
-  data.len <= HeaderWindow and data.find({'\r', '\n'}) < 0 and
+  ## Short, one line, and ending as the name of a PDF file does. A URL is not one.
+  data.len <= HeaderWindow and data.find({'\r', '\n'}) < 0 and data.find("://") < 0 and
     data.toLowerAscii.endsWith(".pdf")
 
 func noHeaderMessage(data: string): string =
   ## Says what the data is instead, where its first bytes or its shape tell.
+  # The start is the message of 0.3.0, so a check of that start still holds.
+  result = "no PDF header in the first " & $HeaderWindow & " bytes"
   if data.len == 0:
-    "no PDF header: the input is empty"
+    result.add ": the input is empty"
   elif data.startsWith("\x89PNG\r\n\x1A\n"):
-    "no PDF header: this is a PNG image"
+    result.add ": this is a PNG image"
   elif data.startsWith("PK\x03\x04"):
-    "no PDF header: this is a ZIP archive"
+    result.add ": this is a ZIP archive"
   elif data.isHtml:
-    "no PDF header: this is an HTML page"
+    result.add ": this is an HTML page"
   elif data.isFileName:
-    "no PDF header: openPdf takes a file's bytes, as from readFile(path), not its name"
-  else:
-    "no PDF header in the first " & $HeaderWindow & " bytes"
+    result.add ": openPdf takes a file's bytes, as from readFile(path), not its name"
 
 proc findHeader(data: string): int =
   result = headerPosition(data)

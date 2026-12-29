@@ -70,8 +70,8 @@ the whole reading.
 
 | Error | What happened | Whose fault | What to do |
 |---|---|---|---|
-| `PdfSyntaxError` | The bytes are no PDF, or the data you asked for is too damaged to use. `no PDF header in the first 1024 bytes at byte 0`. The message says so when the input is empty, a file's name, a web page, a ZIP archive or a PNG image. | The file. Or the program, when it passed a path or a web page. | Look for `%PDF-` in the first bytes. When `offset` gives a location, it counts bytes from 0 in the input. `-1` means no byte location, as in `composite font without a usable /Encoding`. |
-| `PdfLimitError` | Something is larger or nested deeper than allowed. `PDF limit exceeded: maxPages (PdfLimits.maxPages can be raised)` | A limit. The file is unusually large, or made to exhaust the reader. | `limit` is the name. The message says whether it can be raised, and where, or is fixed by the library. Raise it for a file you trust; else refuse the file. |
+| `PdfSyntaxError` | The bytes are no PDF, or the data you asked for is too damaged to use. `no PDF header in the first 1024 bytes at byte 0`. Empty input: `no PDF header in the first 1024 bytes: the input is empty at byte 0`. A file's name: `no PDF header in the first 1024 bytes: openPdf takes a file's bytes, as from readFile(path), not its name at byte 0`. An HTML page: `no PDF header in the first 1024 bytes: this is an HTML page at byte 0`. A ZIP archive: `no PDF header in the first 1024 bytes: this is a ZIP archive at byte 0`. A PNG image: `no PDF header in the first 1024 bytes: this is a PNG image at byte 0`. | The file. Or the program, when it passed a path or a web page. | Look for `%PDF-` in the first bytes. When `offset` gives a location, it counts bytes from 0 in the input. `-1` means no byte location, as in `composite font without a usable /Encoding`. |
+| `PdfLimitError` | Something is larger or nested deeper than allowed. `PDF limit exceeded: maxPages` | A limit. The file is unusually large, or made to exhaust the reader. | `limit` is the name. A name that is a field of `PdfLimits` can be raised there. Any other is fixed, or a parameter of the call that takes it. Raise a field for a file you trust; else refuse the file. |
 | `PdfStoppedError` | `stop` returned true during `drawList`, `load` of page images, `picture`, `pageText`, `text`, `pageTexts` or `findText`. Unpacking one stream, font or image, and one sweep over the pixels, run to their end. | The caller ended the work. | Use the same reader, drawing list and loaded images to try again. |
 | `PdfUnsupportedError` | The file or font uses an unsupported feature. Examples are `unsupported PDF feature: encryption` and `unsupported font feature: GBK-EUC-H`, a predefined font encoding. | Nobody's. The file may be sound. | `feature` is the name to show to a user. The tables above say what helps with the common ones. |
 | `PdfValueError` | A value cannot be written, or a call does not fit the drawing. `PDF red component outside 0.0..1.0: 255.0` | The program, or the text, font, picture or object it passed. | Correct the value that the message names; for an object out of a file, ask its `kind` first. |
@@ -129,7 +129,7 @@ A drawing has `notes` of its own. Tables tell what was done about each kind:
 `PdfLimits` bounds single steps of the work, not all memory or time.
 [Its fields](api.md#pdflimits) say what each counts and what it is by default, which is meant for files from strangers.
 For a file you trust, raise just the field it exceeds. For example,
-`openPdf(data, PdfLimits(maxPages: 2_000_000))` raises the page limit. Sizes are in bytes.
+`openPdf(data, PdfLimits(maxPages: 2_000_000))` raises the page limit. A name that is a field of `PdfLimits` can be raised there. Any other is fixed, or a parameter of the call that takes it. Sizes are in bytes.
 
 | Field | Raise it for |
 |---|---|
@@ -154,8 +154,8 @@ For a file you trust, raise just the field it exceeds. For example,
 | `maxStateDepth` | A page that saves its drawing state and never restores it |
 | `maxResourceValues` | Pages with very many forms or layers |
 | `maxColourBytes` | Pages with very many spot colours or large palettes, for paths and text as for images |
-| `maxTintEvaluations` | Photographs of very many pixels in a mix of inks, or spot colours with very long functions. At the default a hostile page can keep the functions of its content busy for about 155 s, and those of its images for as long once more. A lower value shortens both. `stop` ends `drawList` within them, but `load` asks it only between images, and one image can take the whole time. A picture lacks an image past the limit, and its `images.refusal(i)` says `PDF limit exceeded: maxTintEvaluations (PdfLimits.maxTintEvaluations can be raised)`. |
-| `maxImageBytes` | Pages with very many or very large images. `readImage` adds them up in the `ImageCount` it is given: six images of 100 bytes pass a limit of 350 on one count, and none does with a count started for each page. A soft mask of 20 bytes under three such images adds 60, a colour key nothing. A JBIG2 image also counts a byte for every 8 pixels that were decoded for it or put on its text regions: a scan that is one region counts about twice its unpacked size. A picture lacks an image past the limit: `images.refusal(i)` of its `PageImages`, with `i` the index of its source, then says `PDF limit exceeded: maxImageBytes (PdfLimits.maxImageBytes can be raised)`. |
+| `maxTintEvaluations` | Photographs of very many pixels in a mix of inks, or spot colours with very long functions. At the default a hostile page can keep the functions of its content busy for about 155 s, and those of its images for as long once more. A lower value shortens both. `stop` ends `drawList` within them, but `load` asks it only between images, and one image can take the whole time. A picture lacks an image past the limit, and its `images.refusal(i)` says `PDF limit exceeded: maxTintEvaluations`. |
+| `maxImageBytes` | Pages with very many or very large images. `readImage` adds them up in the `ImageCount` it is given: six images of 100 bytes pass a limit of 350 on one count, and none does with a count started for each page. A soft mask of 20 bytes under three such images adds 60, a colour key nothing. A JBIG2 image also counts a byte for every 8 pixels that were decoded for it or put on its text regions: a scan that is one region counts about twice its unpacked size. A picture lacks an image past the limit: `images.refusal(i)` of its `PageImages`, with `i` the index of its source, then says `PDF limit exceeded: maxImageBytes`. |
 | `maxPoolLen` | Dense maps |
 | `maxLayers` | Files with more layers |
 | `maxLayerDepth` | Deeply nested panels |
@@ -182,7 +182,7 @@ The message is what the compiler or the library says. "Nothing" means that it ru
 
 | Wrong | Message | Right |
 |---|---|---|
-| `openPdf("report.pdf")` | `no PDF header: openPdf takes a file's bytes, as from readFile(path), not its name at byte 0` | `openPdf(readFile("report.pdf"))`. `newFontFace`, `addPng` and `addJpeg` take the bytes too. |
+| `openPdf("report.pdf")` | `no PDF header in the first 1024 bytes: openPdf takes a file's bytes, as from readFile(path), not its name at byte 0` | `openPdf(readFile("report.pdf"))`. `newFontFace`, `addPng` and `addJpeg` take the bytes too. |
 | `let r = openPdf(data)` | `undeclared field: 'readPages' for type reader.PdfReader` | `var r = openPdf(data)`, and `r: var PdfReader` as a parameter. Reading changes the reader. |
 | `var other = r` | `'=copy' is not available for type <PdfReader>; requires a copy because it's not the last read of 'r'` | `var other = move(r)`, or pass `r` on as `var`. |
 | `r.trailer["Root"].dictVal` | `field 'dictVal' is not accessible for type 'PdfObject' using 'kind = pkRef'` | `r.catalog.dict` finds the catalog even if `/Root` is missing. A PDF value may be a reference. |

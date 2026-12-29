@@ -792,18 +792,14 @@ block eachCallItsOwnError:
         ", offset " & $damagedAt,
     ),
     (
-      plain,
-      small,
-      1'i32,
-      "PdfLimitError: PDF limit exceeded: maxStringBytes " &
-        "(PdfLimits.maxStringBytes can be raised), limit maxStringBytes",
+      plain, small, 1'i32,
+      "PdfLimitError: PDF limit exceeded: maxStringBytes, limit maxStringBytes",
     ),
     (
       packed,
       PdfLimits(maxObjectStreamObjects: 1),
       5'i32,
-      "PdfLimitError: PDF limit exceeded: maxObjectStreamObjects " &
-        "(PdfLimits.maxObjectStreamObjects can be raised), limit maxObjectStreamObjects",
+      "PdfLimitError: PDF limit exceeded: maxObjectStreamObjects, limit maxObjectStreamObjects",
     ),
     (
       packed.replace("/Type/ObjStm", "/Filter/Foo "),
@@ -868,49 +864,39 @@ block keptErrorsShareTheCache:
   doAssert getOccupiedMem() - before < 3 shl 19, "errors are kept without a limit"
 
 block whatIsNoPdf:
-  ## Seen to fail with the one message "no PDF header in the first 1024 bytes" for all.
+  ## The message says what the bytes are, and still starts as it did in 0.3.0.
+  ## Seen to fail when a URL was read as a file name, and when the start differed.
   const
-    Name = "openPdf takes a file's bytes, as from readFile(path), not its name"
-    Empty = "the input is empty"
-    Html = "this is an HTML page"
-    Other = "in the first 1024 bytes"
+    Head = "no PDF header in the first 1024 bytes"
+    Name = Head & ": openPdf takes a file's bytes, as from readFile(path), not its name"
+    Empty = Head & ": the input is empty"
+    Html = Head & ": this is an HTML page"
   for (data, said) in [
     ("report.pdf", Name),
     ("/home/me/My Report.PDF", Name),
+    ("C:\\report.PDF", Name),
     ("", Empty),
     ("<!DOCTYPE html><title>Not found</title>", Html),
     ("\xEF\xBB\xBF\r\n <HTML><body></body></html>", Html),
-    ("PK\x03\x04\x14\0", "this is a ZIP archive"),
-    ("\x89PNG\r\n\x1A\n\0\0\0\x0DIHDR", "this is a PNG image"),
-    ("report.pdf\n", Other),
-    ("see\nreport.pdf", Other),
-    ("report.txt", Other),
-    (repeat('a', 1021) & ".pdf", Other),
+    ("PK\x03\x04\x14\0", Head & ": this is a ZIP archive"),
+    ("\x89PNG\r\n\x1A\n\0\0\0\x0DIHDR", Head & ": this is a PNG image"),
+    ("https://example.com/file.pdf", Head),
+    ("report.pdf\n", Head),
+    ("see\nreport.pdf", Head),
+    ("report.txt", Head),
+    (repeat('a', 1021) & ".pdf", Head),
   ]:
     try:
       discard openPdf(data)
       doAssert false, "opened: " & data
     except PdfSyntaxError as error:
-      doAssert error.msg == "no PDF header: " & said & " at byte 0" or
-        said == Other and error.msg == "no PDF header " & Other & " at byte 0",
-        error.msg
+      doAssert error.msg == said & " at byte 0", error.msg
       doAssert error.offset == 0
 
-block limitsSayWhetherTheyCanBeRaised:
-  ## Seen to fail with the bare "PDF limit exceeded: maxPages".
-  for (name, said) in [
-    ("maxPages", "PdfLimits.maxPages can be raised"),
-    ("maxDepth", "PdfLimits.maxDepth can be raised; arrays and dictionaries stop at 64"),
-    (
-      "maxPoolLen",
-      "PdfLimits.maxPoolLen, or the parameter of initDrawBuilder, can be raised",
-    ),
-    ("maxClipDepth", "a parameter of initDrawBuilder, which can be raised"),
-    ("maxPixels", "a parameter of the call, which can be raised"),
-    ("maxEntries", "a parameter of the call, which can be raised"),
-    ("maxCalculatorWork", "fixed by the library"),
-    ("MaxSymbolCodeLength", "fixed by the library"),
-  ]:
+block limitIsNamedAsBefore:
+  ## The message names the limit, as it did in 0.3.0, and says nothing more.
+  ## Seen to fail with "PDF limit exceeded: maxPages (PdfLimits.maxPages can be raised)".
+  for name in ["maxPages", "maxCalculatorWork", "maxTintEvaluations", "maxImageBytes"]:
     let error = limitError(name)
-    doAssert error.msg == "PDF limit exceeded: " & name & " (" & said & ")", error.msg
+    doAssert error.msg == "PDF limit exceeded: " & name, error.msg
     doAssert error.limit == name
