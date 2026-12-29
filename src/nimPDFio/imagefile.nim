@@ -117,13 +117,6 @@ proc pixels*(r: var PdfReader, image: PdfImage): Pixels =
   var count = ImageCount()
   result = r.readImage(source, 0, count).toPixels(r.limits)
 
-func components(space: ColorSpace): int =
-  ## Those of a JPEG file that is shown in the colours of this space. 0: none is.
-  case space.kind
-  of csGray, csCalGray: 1
-  of csRgb, csCalRgb: 3
-  else: 0
-
 proc isPlain(res: Resources, r: var PdfReader, decode: PdfObject, count: int): bool =
   ## Whether `/Decode` leaves the samples of `count` components as they are.
   let entry = res.follow(r, decode)
@@ -144,8 +137,12 @@ proc ownJpeg(res: var Resources, r: var PdfReader, id: PdfRef, dict: PdfDict): s
       dict.getOrDefault("SMask").kind == pkNull and
       dict.getOrDefault("Mask").kind == pkNull and not res.isStencil(r, dict)
   if isWhole and res.follow(r, spec).kind != pkNull:
-    let count = res.readSpace(r, spec).value.components
-    if count > 0 and res.isPlain(r, dict.getOrDefault("Decode"), count):
+    let
+      space = res.readSpace(r, spec).value
+      count = space.componentCount
+    # A viewer does not know the white point and gamma of a calibrated space.
+    if space.kind in {csGray, csRgb} and
+        res.isPlain(r, dict.getOrDefault("Decode"), count):
       let
         stream = r.decodedForImage(id)
         info = jpegInfo(stream.data)
@@ -176,11 +173,12 @@ proc imageFile*(
   ##
   ## JPEG data comes as it stands in the file, `ikJpeg`, when a viewer then shows what the
   ## page shows: gray or RGB, in a colour space of as many components that is a device
-  ## space, calibrated or a colour profile, and with no mask, no colour key, no `/Decode`
-  ## that changes anything and no `/ColorTransform` other than that of the data. What the
-  ## colour space says of the colours, a profile above all, stays behind. A viewer may turn
-  ## the picture as its Exif data says, which a page does not. Only the headers are read: data
-  ## that is cut or damaged behind them is given as it is, with no word in `faults`.
+  ## space or a colour profile, and with no mask, no colour key, no `/Decode` that changes
+  ## anything and no `/ColorTransform` other than that of the data. The profile stays
+  ## behind. In a calibrated space, `CalGray` or `CalRGB`, the image becomes a PNG file. A
+  ## viewer may turn the picture as its Exif data says, which a page does not. Only the
+  ## headers are read: data that is cut or damaged behind them is given as it is, with no
+  ## word in `faults`.
   ##
   ## JPEG 2000 data comes as it stands too, `ikJp2` or `ikJ2k`, since it is not decoded
   ## here. Only its first bytes are checked. The size, colour space, `/Decode` and mask

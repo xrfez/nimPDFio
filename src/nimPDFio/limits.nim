@@ -56,8 +56,9 @@ type
       # An image in two inks that keeps to `maxDecodedStreamBytes` has 134 million pixels
       # at most, and a photograph of 20 million in eight inks counts about 160 million.
     maxImageBytes*: int64 = 4 * 1024 * 1024 * 1024
-      ## Unpacked data of all images of one page, each counted once, and a byte for every 8
-      ## pixels that JBIG2 data had decoded or put on its text regions.
+      ## Unpacked data of all images of one page, each counted once, or of the one image that
+      ## `pixels` or `imageFile` reads, and a byte for every 8 pixels that JBIG2 data had
+      ## decoded or put on its text regions.
     maxPoolLen*: int = 20_000_000
       ## Entries in one list of a page's drawing, such as its points.
     maxLayers*: int = 100_000 ## Layers of one file.

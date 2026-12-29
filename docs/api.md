@@ -2089,7 +2089,7 @@ proc imageFile(r: var PdfReader; image: PdfImage; level: range[0 .. 9] = 6): Ima
 
 Gives an image as a file to save, with `$kind` as the ending of its name.
 
-JPEG data comes as it stands in the file, `ikJpeg`, when a viewer then shows what the page shows: gray or RGB, in a colour space of as many components that is a device space, calibrated or a colour profile, and with no mask, no colour key, no `/Decode` that changes anything and no `/ColorTransform` other than that of the data. What the colour space says of the colours, a profile above all, stays behind. A viewer may turn the picture as its Exif data says, which a page does not. Only the headers are read: data that is cut or damaged behind them is given as it is, with no word in `faults`.
+JPEG data comes as it stands in the file, `ikJpeg`, when a viewer then shows what the page shows: gray or RGB, in a colour space of as many components that is a device space or a colour profile, and with no mask, no colour key, no `/Decode` that changes anything and no `/ColorTransform` other than that of the data. The profile stays behind. In a calibrated space, `CalGray` or `CalRGB`, the image becomes a PNG file. A viewer may turn the picture as its Exif data says, which a page does not. Only the headers are read: data that is cut or damaged behind them is given as it is, with no word in `faults`.
 
 JPEG 2000 data comes as it stands too, `ikJp2` or `ikJ2k`, since it is not decoded here. Only its first bytes are checked. The size, colour space, `/Decode` and mask that the PDF gives beside it are left out.
 
@@ -2306,8 +2306,9 @@ PdfLimits = object
                                        ## for each entry of a palette and, for its images together, for each pixel of a mix
                                        ## of inks that differs from the one before. A long function counts as one more for
                                        ## each 32 steps. The images count apart from the content.
-  maxImageBytes*: int64 = 4294967296 ## Unpacked data of all images of one page, each counted once, and a byte for every 8
-                                     ## pixels that JBIG2 data had decoded or put on its text regions.
+  maxImageBytes*: int64 = 4294967296 ## Unpacked data of all images of one page, each counted once, or of the one image that
+                                     ## `pixels` or `imageFile` reads, and a byte for every 8 pixels that JBIG2 data had
+                                     ## decoded or put on its text regions.
   maxPoolLen*: int = 20000000 ## Entries in one list of a page's drawing, such as its points.
   maxLayers*: int = 100000   ## Layers of one file.
   maxLayerDepth*: int = 64 ## Nesting of the layer panel and of visibility expressions. The search for layers

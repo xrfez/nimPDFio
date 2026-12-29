@@ -170,8 +170,7 @@ block whatLeavesTheOwnBytes:
   let more = [streamObject("/N 3", "a profile"), "/DeviceRGB", "[0 1 0 1 0 1]", "1"]
   for entries in [
     "/ColorSpace[/DeviceRGB]", "/ColorSpace/RGB", "/ColorSpace 7 0 R",
-    "/ColorSpace[/CalRGB<</WhitePoint[0.95 1 1.09]>>]", "/ColorSpace[/ICCBased 6 0 R]",
-    "/ColorSpace/DeviceRGB/Decode[0 1 0 1 0 1]",
+    "/ColorSpace[/ICCBased 6 0 R]", "/ColorSpace/DeviceRGB/Decode[0 1 0 1 0 1]",
     "/ColorSpace/DeviceRGB/Decode[0.0 1.0 0.0 1.0 0.0 1.0]",
     "/ColorSpace/DeviceRGB/Decode 8 0 R",
     "/ColorSpace/DeviceRGB/DecodeParms<</ColorTransform 1>>",
@@ -180,16 +179,25 @@ block whatLeavesTheOwnBytes:
   ]:
     let file = fileOf(size(17, 33) & Dct & entries, colourJpeg, more)
     doAssert file.kind == ikJpeg and file.bytes == colourJpeg, entries
-  let gray =
-    fileOf(size(7, 5) & Dct & "/ColorSpace[/CalGray<</WhitePoint[1 1 1]>>]", grayJpeg)
-  doAssert gray.kind == ikJpeg
+  let gray = fileOf(
+    size(7, 5) & Dct & "/ColorSpace[/ICCBased 6 0 R]",
+    grayJpeg,
+    [streamObject("/N 1", "a profile")],
+  )
+  doAssert gray.kind == ikJpeg and gray.bytes == grayJpeg
 
 block eachConditionOfTheOwnBytes:
   # The same JPEG with one thing that a viewer of its bytes would not know.
   let
     mask = streamObject(Named & size(17, 33) & Gray, "\x80".repeat(17 * 33))
     stencil = streamObject(Named & size(1, 1) & "/ImageMask true", "\x00")
-    more = [mask, stencil, streamObject("/N 4", "a profile")]
+    calibrated = "[/CalRGB<</WhitePoint[0.95 1 1.09]>>]"
+    more = [
+      mask,
+      stencil,
+      streamObject("/N 4", "a profile"),
+      streamObject("/Alternate" & calibrated, "a profile"),
+    ]
   for (entries, faults) in {
     "/ColorSpace/DeviceRGB/SMask 6 0 R": {},
     "/ColorSpace/DeviceRGB/Mask[0 9 0 9 0 9]": {},
@@ -202,6 +210,8 @@ block eachConditionOfTheOwnBytes:
     "/ColorSpace/DeviceRGB/Decode 3": {ifDecode},
     "/ColorSpace/DeviceRGB/DecodeParms<</ColorTransform 0>>": {},
     "/ColorSpace[/Lab<</WhitePoint[0.95 1 1.09]>>]": {},
+    "/ColorSpace" & calibrated: {},
+    "/ColorSpace[/ICCBased 9 0 R]": {ifColourSpace},
     "/ColorSpace/DeviceGray": {ifOwnColours},
     "/ColorSpace/DeviceCMYK": {ifOwnColours},
     "/ColorSpace[/ICCBased 8 0 R]": {ifOwnColours, ifColourSpace},
@@ -210,6 +220,9 @@ block eachConditionOfTheOwnBytes:
     let file = fileOf(size(17, 33) & Dct & entries, colourJpeg, more)
     doAssert file.kind == ikPng, entries
     doAssert file.faults == faults, entries & " " & $file.faults
+  let gray =
+    fileOf(size(7, 5) & Dct & "/ColorSpace[/CalGray<</WhitePoint[1 1 1]>>]", grayJpeg)
+  doAssert gray.kind == ikPng and gray.faults == {}
   # Its bytes are no stencil, and there is nothing else to give.
   refused PdfSyntaxError, "a stencil of JPEG data":
     fileOf(size(17, 33) & Dct & Rgb & "/ImageMask true", colourJpeg)
