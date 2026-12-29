@@ -26,6 +26,11 @@
   `dfDamage` and went on in black. See [what is missing](docs/guide/draw-a-page.md#what-is-missing).
 - A build for a 32-bit target stops at the first statement with `nimPDFio needs a 64-bit target.`,
   not at `value out of range` in `limits.nim`. See [what helps](docs/limits.md#build-the-library).
+- `addJpeg` raises `PdfUnsupportedError`, no longer `PdfValueError`, for a JPEG of a kind
+  that is not supported, such as one with arithmetic coding. See
+  [what it refuses](docs/limits.md#write-a-file).
+- The `feature` for a font with CFF outlines that is to be embedded is now
+  `an OpenType font with CFF outlines`. See [what it refuses](docs/limits.md#write-a-file).
 
 ### Writing
 

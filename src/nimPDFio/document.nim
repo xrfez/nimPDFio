@@ -414,10 +414,10 @@ proc addJpeg*(d: var PdfDocument, bytes: sink string): ImageHandle =
   ##
   ## Raises `PdfValueError` before anything is written when the bytes are no JPEG, and
   ## `PdfUnsupportedError` when they are one of a kind that is not supported. Adding a
-  ## picture after `finish` is a programming error. A last use of a local `bytes` is moved, not copied. A
-  ## variable of a module needs `move`. Read width and height with `jpegInfo`
-  ## of `nimPDFio/images/dct` before the bytes are given away: the handle does
-  ## not carry them.
+  ## picture after `finish` is a programming error. A last use of a local `bytes` is
+  ## moved, not copied. A variable of a module needs `move`. Read width and height with
+  ## `jpegInfo` of `nimPDFio/images/dct` before the bytes are given away: the handle
+  ## does not carry them.
   d.writer.requireOpen()
   result = d.register(d.writer.add(jpegImage(bytes)))
 
