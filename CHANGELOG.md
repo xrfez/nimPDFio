@@ -24,6 +24,8 @@
 - A colour space that cannot be used leaves the colour before it in force, and
   `dfColourSpace` counts it also when its name is unknown. 0.3.0 counted that as
   `dfDamage` and went on in black. See [what is missing](docs/guide/draw-a-page.md#what-is-missing).
+- A build for a 32-bit target stops at the first statement with `nimPDFio needs a 64-bit target.`,
+  not at `value out of range` in `limits.nim`. See [what helps](docs/limits.md#build-the-library).
 
 ### Writing
 

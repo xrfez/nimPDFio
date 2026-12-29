@@ -1,4 +1,6 @@
 ## With either build-mode guard removed, the first compiler error is wrong or absent.
+## With the 64-bit guard removed, `--cpu:i386` stops at limits.nim with "value out of range".
+## With the 64-bit guard's nimscript exemption removed, `nim e --cpu:i386` gets its message.
 ## With the include moved below an import in a part that the guide names, or missing there,
 ## or added to a part that nobody names, the list of doors differs.
 ## With the JavaScript check widened to every backend, `nim objc` is refused.
@@ -18,7 +20,7 @@
 ## names (docs/limits.md says so). Reading the files proves where it stands: Nim compiles an
 ## import where it stands, so an include that is a file's first statement comes before every
 ## other error. Each compiler run costs seconds, so only runs that can fail on their own are
-## made: the two refusals on the root, one on a part in a subfolder, `nim e`, and two allowed
+## made: the three refusals on the root, one on a part in a subfolder, `nim e`, and two allowed
 ## builds that each carry a backend, a platform and a memory manager (C++ with arc for
 ## Windows, Objective-C with atomicArc for macOS). The suite builds the root with orc and C.
 ## Nothing is linked here: these runs stop after code generation. The CI workflow links and
@@ -32,6 +34,7 @@ import ./compilerpaths
 const Root = currentSourcePath().parentDir.parentDir
 const BackendError = "nimPDFio builds with C or C++, not JavaScript."
 const MemoryError = "nimPDFio needs --mm:orc, --mm:arc, or --mm:atomicArc."
+const Bits64Error = "nimPDFio needs a 64-bit target."
 proc doorsNamed(): seq[string] =
   ## The parts that the README and the guide name, as files under src/ without `.nim`.
   ## A name is `nimPDFio/` and a path, or `nimPDFio/dir/[a, b]`; what is no file is no part,
@@ -112,10 +115,10 @@ proc check(source, backend: string, options: openArray[string], error = "") =
     doAssert false, "no compiler error:\n" & output
 
 proc notRefused(source, backend: string, options: openArray[string]) =
-  ## The backend may still fail in the library's own code; only our two refusals are barred.
+  ## The backend may still fail in the library's own code; only our three refusals are barred.
   let (command, output, _) = compile(source, backend, options)
-  doAssert BackendError notin output and MemoryError notin output,
-    command & ":\n" & output
+  doAssert BackendError notin output and MemoryError notin output and
+    Bits64Error notin output, command & ":\n" & output
 
 proc checkLockPaths() =
   ## A package that joins or leaves the lock is put in, or taken from, one of the two lists.
@@ -186,10 +189,15 @@ proc main() =
   writeFile(source, "import nimPDFio\ndiscard initPdfDocument()\n")
   check(source, "c", ["--mm:refc"], MemoryError)
   check(source, "js", [], BackendError)
-  # Not refused: `nim e` skips the memory check.
+  check(source, "check", ["--cpu:i386", "--os:linux"], Bits64Error)
+  check(source, "check", ["--cpu:i386", "--os:windows"], Bits64Error)
+  check(source, "check", ["--cpu:arm64", "--os:linux"])
+  # Not refused: `nim e` skips the memory check and the size of int.
   notRefused(source, "e", [])
+  notRefused(source, "e", ["--cpu:i386"])
   writeFile(source, "import nimPDFio/doc/pages\n")
   check(source, "js", [], BackendError)
+  check(source, "check", ["--cpu:i386", "--os:linux"], Bits64Error)
   checkNothingElseFound(scratch)
   checkLockPaths()
   checkFeaturePackage(scratch)
