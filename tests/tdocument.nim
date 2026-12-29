@@ -39,9 +39,9 @@
 ## Page sizes had no names. Returning `size` unchanged from `landscape` failed lyingPageSizes;
 ## A4 written as 595 by 842 points failed namedPageSizes.
 ## Sizes in a unit of one's own: `inch` giving 72.27 points failed pageUnits.
-## The README example wrote nimPDFio-squares.pdf into the checkout. Removing the
-## setCurrentDir into a temporary folder, or the example's writeFile, failed the check
-## that the file is in that folder (after firstExample("../README.md")).
+## The README example writes a file, so it runs in a temporary folder. Removing its writeFile
+## failed the check that the file is there; a changed line of the printed text in the README
+## failed the check of that text.
 ## Copying the use of each glyph to read its font object failed sameAddPageAfterManyGlyphs.
 
 import std/[assertions, importutils, macros, os, strutils, tempfiles, times]
@@ -446,27 +446,33 @@ macro firstExample(file: static string): untyped =
   result = parseStmt(text[start ..< stop])
 
 # The example saves its PDF in the working folder, so it runs in a folder of its own, and
-# the file is looked for there. Its variables stay in scope for the checks of the table below.
+# the file is looked for there. Its variables stay in scope for the checks below.
 let readmeHome = getCurrentDir()
 let readmeScratch = createTempDir("nimPDFio-readme-", "")
 setCurrentDir(readmeScratch)
 firstExample("../README.md")
 setCurrentDir(readmeHome)
-let readmeSaved = readmeScratch / "nimPDFio-squares.pdf"
+let readmeSaved = readmeScratch / "nimPDFio-invoice.pdf"
 let savedPdf =
   if fileExists(readmeSaved):
     readFile(readmeSaved)
   else:
     ""
 removeDir(readmeScratch)
-doAssert savedPdf == tablePdf,
-  "the README example did not save its PDF as nimPDFio-squares.pdf in the folder it ran in"
-let tableText = tablePdf.unpacked()
-doAssert tablePdf.count("/Type/Page/") == 2
-doAssert "(1 of 2) Tj" in tableText and "(2 of 2) Tj" in tableText
-doAssert tableText.count(" re f Q") == 2
-doAssert tableText.count(" l S Q") == 50
-doAssert tablePdf.endsWith("%%EOF\n")
+doAssert savedPdf == invoice,
+  "the README example did not save its PDF as nimPDFio-invoice.pdf in the folder it ran in"
+
+# What the README says the example prints is what it prints.
+var printed = ""
+for page in reopened.pageTexts:
+  printed.add page.text & "\n"
+let readme =
+  readFile(currentSourcePath().parentDir / ".." / "README.md").replace("\r\n", "\n")
+const Fence = "It prints (table cells are parted by tabs):\n\n```text\n"
+let claimed = readme.find(Fence)
+doAssert claimed >= 0, "the README does not show what its example prints"
+doAssert readme.substr(claimed + Fence.len).startsWith(printed & "```\n"),
+  "the README shows other text than its example prints:\n" & printed
 
 firstExample("../docs/guide/write-shapes.md")
 let shapesText = pdf.unpacked()

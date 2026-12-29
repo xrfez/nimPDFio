@@ -55,7 +55,7 @@
       "",
       "version       = \"0.3.0\"",
       "author        = \"xrfez\"",
-      "description   = \"A PDF library for Nim, in early development: reads and writes PDF files\"",
+      "description   = \"Read, write and change PDF files in pure Nim, with no C library to install\"",
       "license       = \"MIT\"",
       "srcDir        = \"src\"",
       "",
