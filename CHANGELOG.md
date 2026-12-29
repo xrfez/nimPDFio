@@ -4,9 +4,11 @@
 
 ### Changed
 
-- When painting a `drawList` yourself, handle `ckMask` links and read the mask content
-  from `partItems`. To drop a mask, use the parent of the innermost `ckMask` link.
+- `drawList` now gives soft masks as `ckMask` links: read the mask content from
+  `partItems`. To drop a mask, use the parent of the innermost `ckMask` link.
   The `DrawBuilder.removeMask` procedure is gone. See [Forms](docs/guide/draw-a-page.md#forms).
+- A stand-in font callback that recurses past eight calls now raises `PdfError`; 0.3.0 set
+  no such bound. See [Text](docs/guide/draw-a-page.md#text).
 - When the lists of named places alone pass `maxTargetBytes`, a later `target` that
   needs no name still works. Before, every later lookup raised. See
   [where a bookmark leads](docs/guide/bookmarks.md#where-a-bookmark-leads).
@@ -53,8 +55,6 @@
 
 ### Reading
 
-- A stand-in font callback that recurses past eight calls raises `PdfError`. The reader
-  can still draw pages after the error.
 - Streams packed with LZW are read, with and without a predictor. See
   [the data of a stream](docs/guide/reading.md#the-data-of-a-stream).
 - A protected file whose `/Encrypt` dictionary has lost its `<<` raises `PdfSyntaxError`.
@@ -66,8 +66,8 @@
 - `page.toPixels` and `initPictureView(page)` give the matrix and the picture's view of a
   page as a viewer shows it, cropped and turned. See
   [the page as a picture](docs/guide/draw-a-page.md#the-page-as-a-picture).
-- `PageImages.load` given another reader discards the images and symbol dictionaries it
-  held and reads them anew. See [the guide](docs/guide/draw-a-page.md).
+- `PageImages.load` given another reader discards the images it held and reads them
+  anew. 0.3.0 could paint the other file's image. See [the guide](docs/guide/draw-a-page.md).
 - `drawList` reads the colours of paths and text in `Separation`, `DeviceN`, `CalGray`,
   `CalRGB`, `Lab` and `Indexed` by the rule of the file. A spot colour of tint 1 is its
   full ink, where 0.3.0 gave white. See [Colours](docs/guide/draw-a-page.md#colours).
@@ -87,8 +87,10 @@
   ligature, in place of them. See [what can go wrong](docs/guide/text.md#what-can-go-wrong).
 - `images` and `pageImages` list the pictures of a page, each once, with every place where
   the page paints it. See [the pictures of a PDF](docs/guide/images.md#where-a-picture-stands-and-how-sharp-it-is).
-- `imageFile` gives a picture of a file as a JPEG, PNG or JPEG 2000 file, and `pixels` as
-  bytes. See [save every picture](docs/guide/images.md#save-every-picture).
+- `imageFile` gives a picture of a file as a JPEG, PNG or JPEG 2000 file. See
+  [save every picture](docs/guide/images.md#save-every-picture).
+- `pixels` gives a picture as bytes. See
+  [pixels to work on](docs/guide/images.md#pixels-to-work-on).
 - `toPng` makes a PNG file of pixels, with their alpha. See
   [pixels to work on](docs/guide/images.md#pixels-to-work-on).
 - `thumbnail`, of `nimPDFio/picture/thumbnail`, paints a small picture of a page. See
@@ -97,7 +99,8 @@
 ### Examples
 
 - Run a two-page invoice, a rainfall chart, a layered park map, a PDF inspector or a
-  program that prints and searches the text of a PDF.
+  program that prints and searches the text of a PDF, or a program that saves the pictures
+  of a PDF.
   See the [standalone examples](docs/index.md#standalone-examples).
 
 ### Drawing a page

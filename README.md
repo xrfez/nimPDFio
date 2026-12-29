@@ -5,9 +5,10 @@ password. It takes pages out of a file, puts them in another order and saves the
 new file. It reads pages, layers, text and where a map lies in the world. It is written
 in Nim: one import, no C PDF library to install. It mends many damaged files and lists
 what it worked around in `notes`. It gives the text of each page and finds a word in a
-file. It does not yet merge files or render a whole page. The suite
-checks written PDFs with qpdf, Poppler and MuPDF ([interoperability
-tests](tests/toutside.nim)).
+file. It paints a page as a picture, not everything on it
+([what is missing](docs/guide/draw-a-page.md#what-is-missing)), and it does not yet
+merge files. The suite checks written PDFs with qpdf, Poppler and MuPDF
+([interoperability tests](tests/toutside.nim)).
 
 ![Rainfall report with a line plot and ruled table. April through July totals are 24, 41, 32 and 58 mm.](docs/images/rainfall-report.png)
 
@@ -93,7 +94,8 @@ when the last trailer does not lead to the `/Encrypt` dictionary. It also refuse
 damaged files with compressed objects or cross-reference streams. Incremental writing
 and saving a changed file refuse protected PDFs. The writer refuses text that runs right
 to left or joins its letters, and fonts with CFF outlines. Files cannot yet be merged or
-stamped, and no call renders a whole page. See [errors
+stamped. A page can be painted as a picture, not everything on it
+([what is missing](docs/guide/draw-a-page.md#what-is-missing)). See [errors
 and limits](docs/limits.md).
 
 ## Documentation and tests

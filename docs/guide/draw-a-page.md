@@ -89,7 +89,7 @@ The `data` of a `dkImage` item is the index of its placement in `images`. The pl
 a matrix `m`, which says where the image lies on the page, and the index `image` of its
 source in `sources`, which says what the image is. An image drawn many times has many
 placements and one source. This makes a page with an image of two pixels, reads it back,
-and prints and the place:
+and prints the place:
 
 ```nim
 import nimPDFio
