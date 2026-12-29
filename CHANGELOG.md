@@ -25,6 +25,9 @@
   [the guide](docs/guide/write-a-report.md).
 - `breakable` no longer marks a place right behind a `.` or `-`, so it no longer lets a
   line end there. See [the guide](docs/guide/write-a-report.md).
+- `setInfo` gives a file its author, subject, keywords, creator, language and date of
+  change, in `/Info` and in an XMP packet. It raises `PdfValueError` for what the file
+  cannot hold. See [the guide](docs/guide/say-what-a-file-is.md).
 
 ### Reading
 

@@ -272,6 +272,7 @@ proc writesDocument(drawn: Content, jpeg, png: string): string {.anyThread.} =
   discard doc.addJpeg(jpeg)
   discard doc.addPng(png)
   doc.addPage(inches(1, 2), content)
+  doc.setInfo(authors = @["Ann"], language = "de-CH", modified = now())
   doc.finish()
   result = dated.take() & doc.take()
 

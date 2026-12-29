@@ -3,7 +3,7 @@
 import std/[algorithm, options, sequtils, strutils, tables, times, unicode]
 import ./[objects, filewriter, stdfonts, content, textstring]
 import ./images/png
-import ./write/[fontface, fontobjects, image, layer]
+import ./write/[fontface, fontobjects, image, infowrite, layer]
 import ./fonts/[encodings, glyphnames]
 import nimDeflate/deflate
 
@@ -34,6 +34,8 @@ type
     ## Using a document before initialization raises `AssertionDefect`.
     writer: PdfWriter
     info: PdfRef
+    about: InfoFields
+    isDescribed: bool # `setInfo` changed `about`, so `info` no longer says it.
     fonts: array[StandardFont, PdfRef]
     faces: OrderedTable[FontFace, RankUses] # Written by `finish`, in order of first use.
     states: Table[Opacity, PdfRef]
@@ -93,13 +95,15 @@ proc pdfDate(date: DateTime): PdfDate =
     offsetMinutes: some(0),
   )
 
-proc initDocument(title, formattedDate: string, compressionLevel: int): PdfDocument =
-  result = PdfDocument(writer: initPdfWriter(), compressionLevel: compressionLevel)
-  var info: PdfDict
-  if title.len > 0:
-    info["Title"] = toPdf(encodeTextString(title))
-  if formattedDate.len > 0:
-    info["CreationDate"] = toPdf(formattedDate)
+proc initDocument(
+    title: string, created: Option[PdfDate], compressionLevel: int
+): PdfDocument =
+  result = PdfDocument(
+    writer: initPdfWriter(),
+    about: InfoFields(title: title, created: created),
+    compressionLevel: compressionLevel,
+  )
+  let info = result.about.infoDict
   if info.len > 0:
     result.info = result.writer.add(toPdf(info))
 
@@ -110,7 +114,7 @@ proc initPdfDocument*(title = "", compressionLevel: range[0 .. 9] = 1): PdfDocum
   ## `addImage`, and of the PNG files that `addPng` unpacks, are packed with Flate.
   ## Level 0 writes them as given. Level 1 is the fastest compression and the
   ## default. Higher levels take longer and usually give a smaller file.
-  initDocument(title, "", compressionLevel)
+  initDocument(title, none(PdfDate), compressionLevel)
 
 proc initPdfDocument*(
     title = "", creationDate: DateTime, compressionLevel: range[0 .. 9] = 1
@@ -123,7 +127,65 @@ proc initPdfDocument*(
   ## `compressionLevel` sets how hard page content, font files and the pixels of `addImage`,
   ## and of the PNG files that `addPng` unpacks, are packed with Flate, from 0 (as
   ## given) through 1 (fastest, the default) to 9 (slowest, usually smallest).
-  initDocument(title, formatPdfDate(pdfDate(creationDate)), compressionLevel)
+  initDocument(title, some(pdfDate(creationDate)), compressionLevel)
+
+func replaceWith(field: var string, text: string) =
+  ## An empty `text` says nothing about the field, which then stays.
+  if text.len > 0:
+    field = text
+
+proc setInfo*(
+    d: var PdfDocument,
+    authors: seq[string] = @[],
+    subject = "",
+    keywords = "",
+    creator = "",
+    language = "",
+    modified = default(DateTime),
+) =
+  ## Says what the file is about, at any time before `finish`. What is left out, or
+  ## empty, stays as it was, so a later call changes only what it names. The title is
+  ## the one given to `initPdfDocument` or `initReport`; the packet carries it.
+  ## `authors` holds one name an entry; blank ones are dropped. `creator` names the
+  ## program that made the document. `language` is a tag such as `de-CH`: 2 or 3
+  ## letters, or `x` or `i` with a subtag; each later one is 1 to 8 letters or digits,
+  ## the last at least 2, or 1 after `x`. `modified` is the date of the last change,
+  ## written in UTC. It is not compared with the date of making.
+  ##
+  ## `finish` writes the fields to `/Info` and the language to the catalog. When
+  ## anything beside the title was set, it writes an XMP packet that says the same.
+  ##
+  ## Raises `PdfValueError`, naming the field, and changes nothing, for text that is
+  ## not UTF-8 or holds U+001B; with a packet to write, also for U+0000 to U+0008,
+  ## U+000B, U+000C, U+000E to U+001F, U+FFFE and U+FFFF, which XML cannot hold; for a
+  ## `language` that is no such tag; and for a `modified` whose year in UTC is outside
+  ## 0 to 9999. A call after `finish` is a programming error.
+  d.writer.requireOpen()
+  var about = d.about
+  about.subject.replaceWith(subject)
+  about.keywords.replaceWith(keywords)
+  about.creator.replaceWith(creator)
+  about.language.replaceWith(language)
+  let names = authors.filterIt(not it.isEmptyOrWhitespace)
+  if names.len > 0:
+    about.authors = names
+  if modified.isInitialized:
+    about.modified = some(pdfDate(modified))
+  about.check()
+  if about != d.about:
+    d.about = about
+    d.isDescribed = true
+
+proc writeInfo(d: var PdfDocument, catalog: var PdfDict) =
+  ## Writes what `setInfo` set, and names the packet and the language in `catalog`.
+  d.info = d.writer.add(toPdf(d.about.infoDict))
+  if d.about.needsPacket:
+    var dict: PdfDict
+    dict["Type"] = toPdf(PdfName("Metadata"))
+    dict["Subtype"] = toPdf(PdfName("XML"))
+    catalog["Metadata"] = toPdf(d.writer.add(toPdf(dict, d.about.xmpPacket)))
+  if d.about.language.len > 0:
+    catalog["Lang"] = toPdf(d.about.language)
 
 proc writeNode(w: var PdfWriter, node: PageNode, parent = PdfRef()) =
   var pages: PdfDict
@@ -581,5 +643,7 @@ proc finish*(d: var PdfDocument) =
     # The order is an object of its own, so that its levels do not add to the catalog's.
     let order = d.writer.add(d.layers.order)
     dict["OCProperties"] = d.layers.properties(order)
+  if d.isDescribed:
+    d.writeInfo(dict)
   d.writer.put(catalog, toPdf(dict))
   d.writer.finish(catalog, d.info)
