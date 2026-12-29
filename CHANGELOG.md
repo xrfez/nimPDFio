@@ -28,8 +28,6 @@
 
 ### Reading
 
-- `PageImages.load` given another reader discards the images and symbol dictionaries it
-  held and reads them anew. See [the guide](docs/guide/draw-a-page.md).
 - A stand-in font callback that recurses past eight calls raises `PdfError`. The reader
   can still draw pages after the error.
 - Streams packed with LZW are read, with and without a predictor. See
@@ -47,6 +45,8 @@
   page as a viewer shows it, cropped and turned. See
   [the page as a picture](docs/guide/draw-a-page.md#the-page-as-a-picture).
 - `findText` of `nimPDFio/draw/find` finds a text in them, also where a line end parts it.
+- `PageImages.load` given another reader discards the images and symbol dictionaries it
+  held and reads them anew. See [the guide](docs/guide/draw-a-page.md).
 
 ### Examples
 
