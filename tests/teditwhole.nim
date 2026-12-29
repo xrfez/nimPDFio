@@ -7,7 +7,8 @@
 ##   Reading: a syntax error, a limit, an unsupported filter, the note (unreadable); stream
 ##   data left in the file (largeStreamIsLent).
 ##   The catalog: a changed one first, one in place of none, none left, one that stands in
-##   the trailer (catalogs); the limit of references (identity).
+##   the trailer (catalogs); the limit of references (identity). A missing or wrong `/Type`
+##   written as `/Catalog`, not on the page tree (catalogs).
 ##   The walk: each sign of a signature (signed); objects met once (titleChanged), /Length
 ##   of a stream (changedAndNew), null (usedAsTheyAre); a circle of links, its note,
 ##   links already followed (links); notes of another kind and of other objects
@@ -271,6 +272,14 @@ proc refuses(pdf: string, loss: SaveLoss): string =
 
 func item(value: PdfObject, key: string): PdfObject =
   value.dictVal.getOrDefault(key)
+
+proc catalogDict(pdf: string): PdfDict =
+  var r = openPdf(pdf)
+  r.resolve(r.trailer["Root"]).dictVal
+
+func keysOf(d: PdfDict): seq[string] =
+  for key, _ in d:
+    result.add key
 
 when declared(getMaxMem): # Missing with -d:useMalloc, as under AddressSanitizer.
   block largeStreamIsLent:
@@ -922,7 +931,58 @@ block catalogs:
     e.failsAtOnce(PdfValueError)
   e = editPdf(fileOf(Base))
   e.put(One, toPdf(initPdfDict(@{"Pages": toPdf(PdfRef(num: 2))})))
-  readOutside(e.save)
+  let bare = e.save
+  doAssert keysOf(catalogDict(bare)) == @["Pages", "Type"]
+  doAssert catalogDict(bare).hasType("Catalog")
+  doAssert editPdf(bare).notes.len == 0
+  readOutside(bare)
+  # A wrong /Type is replaced. The other entries stay, in their order.
+  e = editPdf(fileOf(Base))
+  e.put(
+    One,
+    toPdf(
+      initPdfDict(
+        @{
+          "Type": toPdf(PdfName("Page")),
+          "Pages": toPdf(PdfRef(num: 2)),
+          "Lang": toPdf("en"),
+        }
+      )
+    ),
+  )
+  let wrong = catalogDict(e.save)
+  doAssert keysOf(wrong) == @["Type", "Pages", "Lang"]
+  doAssert wrong.hasType("Catalog") and wrong.getOrDefault("Lang") == toPdf("en")
+  # /Type that leads to another name is named. One that leads to /Catalog stays a reference.
+  e = editPdf(fileOf(Base.with((9, "/Page"))))
+  e.put(
+    One,
+    toPdf(initPdfDict(@{"Type": toPdf(PdfRef(num: 9)), "Pages": toPdf(PdfRef(num: 2))})),
+  )
+  doAssert catalogDict(e.save).hasType("Catalog")
+  e = editPdf(fileOf(Base.with((9, "/Catalog"))))
+  e.put(
+    One,
+    toPdf(initPdfDict(@{"Type": toPdf(PdfRef(num: 9)), "Pages": toPdf(PdfRef(num: 2))})),
+  )
+  doAssert catalogDict(e.save).getOrDefault("Type").kind == pkRef
+  # The page tree's root, a node and a page have none. Only the catalog is named.
+  let tree = Base.with(
+    (1, "<</Pages 2 0 R>>"),
+    (2, "<</Kids[9 0 R]/Count 1>>"),
+    (3, "<</Parent 9 0 R/MediaBox[0 0 200 60]/Contents 4 0 R>>"),
+    (9, "<</Parent 2 0 R/Kids[3 0 R]/Count 1>>"),
+  )
+  e = editPdf(fileOf(tree))
+  var r = openPdf(e.save)
+  let rootDict = r.resolve(r.trailer["Root"]).dictVal
+  doAssert rootDict.hasType("Catalog") and keysOf(rootDict) == @["Pages", "Type"]
+  let pages = r.resolve(rootDict["Pages"]).dictVal
+  doAssert "Type" notin pages
+  let node = r.resolve(pages["Kids"].arrayVal[0]).dictVal
+  doAssert "Type" notin node
+  let page = r.resolve(node["Kids"].arrayVal[0]).dictVal
+  doAssert "Type" notin page
   # /Root leads elsewhere: the reader finds the catalog.
   e = editPdf(fileOf(Base, root = "/Root 7 0 R"))
   readOutside(e.save)
@@ -934,6 +994,14 @@ block catalogs:
   doAssert e.compared(saved).len == 6
   doAssert openPdf(saved).refs.len == 8
   readOutside(saved)
+  # A catalog that stands in the trailer, with no /Type or a wrong one, is named too.
+  e = editPdf(fileOf(Base, root = "/Root<</Pages 2 0 R/Lang(en)>>"))
+  let stood = catalogDict(e.save)
+  doAssert keysOf(stood) == @["Pages", "Lang", "Type"] and stood.hasType("Catalog")
+  readOutside(e.save)
+  e = editPdf(fileOf(Base, root = "/Root<</Type/Page/Pages 2 0 R>>"))
+  doAssert catalogDict(e.save).hasType("Catalog")
+  readOutside(e.save)
 
 block changedAndNew:
   var e = editPdf(fileOf(Base))
