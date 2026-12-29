@@ -57,15 +57,15 @@
 - `findText` of `nimPDFio/draw/find` finds a text in them, also where a line end parts it.
 - `PageImages.load` given another reader discards the images and symbol dictionaries it
   held and reads them anew. See [the guide](docs/guide/draw-a-page.md).
-- `annotations` lists the links, form fields, stamps and notes of a page, each with its
-  box, flags, target, text, author, date and colour. See
-  [annotations](docs/guide/annotations.md).
 - `pageText` of `nimPDFio/draw/words` gives the words and lines of a drawing list. A word
   printed twice in one place, as for a shadow, comes once. See
   [words and lines](docs/guide/draw-a-page.md#words-and-lines).
 - `drawList` reads the colours of paths and text in `Separation`, `DeviceN`, `CalGray`,
   `CalRGB`, `Lab` and `Indexed` by the rule of the file. A spot colour of tint 1 is its
   full ink, where 0.3.0 gave white. See [Colours](docs/guide/draw-a-page.md#colours).
+- `annotations` lists the links, form fields, stamps and notes of a page, each with its
+  box, flags, target, text, author, date, colour and the full name of a form field. See
+  [annotations](docs/guide/annotations.md).
 
 ### Examples
 

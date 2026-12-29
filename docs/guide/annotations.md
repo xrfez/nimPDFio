@@ -113,12 +113,19 @@ no box: https://example.org/
 | `flags` | What the file asks for, such as `afHidden`. Hidden ones are in the list too. |
 | `contents` | What is written in it, such as the comment of a note. The line ends are those of the file: CR, LF or CR LF. |
 | `author` | Who made it. Empty for a form field, where the same entry of the file is the field's name. |
+| `field` | The full name of the form field, as in `address.city`. Empty for other kinds. |
 | `modified` | When it was last changed: its `text`, and in `date` its parts where the text is a date. |
 | `color` | Its colour as red, green and blue, converted from grey or CMYK where the file has that. None when it names none, as with an empty `/C`, and when `/C` is anything else than 1, 3 or 4 numbers from 0 to 1 (`anColorWrong`). |
 | `target` | Where a click leads, told as for [a bookmark](bookmarks.md#where-a-bookmark-leads). |
 | `appearance` | `asPainted` when the file has a picture of it, `asOff` for the empty state of a tick box, else `asNone`. |
 | `id`, `dict` | The object, and all its entries as written. |
 | `faults` | What was wrong with it. |
+
+The fields of a form can stand in a tree: `field` joins the name of each level, from the root
+down, with dots. A level without a name adds nothing, so two widgets of one field have the
+same name. An empty name is a level too: between two others it leaves two dots, and at the
+lower end it adds nothing. A name that holds a dot itself, which the format forbids, stays as written. The
+value of a field is not read: it is in `dict`, or in a parent of it.
 
 Other entries stay in `dict` as written: the subject (`/Subj`), the formatted form of the
 text (`/RC`, which is XML, while `contents` has the plain text) and the date of creation
@@ -301,13 +308,14 @@ its `faults` say what is wrong, and the rest of it is usable.
 | `anKindMissing` | The kind is `akOther`, and `subtype` is empty. |
 | `anAreasWrong` | Areas that lack a number are left out. When an area of a link is not in its box, all of them are, and the whole box counts. |
 | `anStateWrong` | The file has no picture of it, or none for its state. No other one is taken for it. A popup, a link without a border and a box without an area need none. |
-| `anTextWrong` | `contents`, `author` or the text of `modified` is mended, or empty when the file has something other than a text there. |
+| `anTextWrong` | `contents`, `author`, the text of `modified` or a part of `field` is mended, or left out when the file has something other than a text there. |
 | `anColorWrong` | `color` is none: the file has no array of one, three or four numbers from 0 to 1. An empty array means no colour and is no fault. |
+| `anNameWrong` | A level of the field is its own ancestor, or there are more than `maxDepth` levels. `field` has those up to there. |
 
 What stands in the list and is no annotation at all is left out. The reader's `notes` then
 have `nkAnnotationList`, with the number of the object, or else of the list or the page.
 
 `annotations` raises `PdfLimitError` when one page takes more than `maxTargetBytes`, its
-texts included. An
+texts and field names included. An
 annotation written in the page counts like one behind a reference. By default there is
 room for hundreds of thousands of annotations.

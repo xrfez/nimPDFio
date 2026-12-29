@@ -17,7 +17,7 @@ proc annotationSeeds*(): seq[string] =
     [
       "<</Type/Catalog/Pages 2 0 R/Dests<</a[3 0 R/Fit]>>/URI<</Base(http://b/c)>>>>",
       "<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>",
-      "<</Type/Page/Annots[5 0 R 6 0 R 5 0 R null 7 3 0 R 9 0 R 10 0 R]>>",
+      "<</Type/Page/Annots[5 0 R 6 0 R 5 0 R null 7 3 0 R 9 0 R 10 0 R 11 0 R]>>",
       "<</Type/Page/Annots 8 0 R>>",
       "<</Subtype/Link/Rect[9 1 1 9]/Dest/a/BS<</W 0>>/QuadPoints[1 1 9 1 1 9 9 9]>>",
       "<</Subtype/Widget/F 4/Rect[1 2 3 4]/AS/On/AP<</N<</On 7 0 R>>>>/A<</S/URI/URI(d)>>>>",
@@ -25,6 +25,8 @@ proc annotationSeeds*(): seq[string] =
       "[<</Subtype/Popup/Rect[0 0 0 0]>><</Subtype(Link)/F -1/Border[0 0 2]>>8 0 R]",
       "<</Subtype/Highlight/Rect[1 2 3]/QuadPoints[1 2 3 4 5 6 7 8 9 0 1 2]/AS/Off>>",
       "<</Subtype/Text/Contents<FEFF0061D800>/T(\xEF\xBB\xBFb)/M(D:20240315)/C[0 1 1 0]>>",
+      "<</Subtype/Widget/T(w)/Parent 12 0 R>>",
+      "<</T(a)/Parent<</T<FEFFD800>/Parent 12 0 R>>>>",
     ].join(Separator)
   ]
 
@@ -62,10 +64,12 @@ proc checkAnnotation*(item: Annotation) =
     doAssert area.allIt(it.isFinite)
   if item.appearance != asNone:
     doAssert item.kind != akPopup and anStateWrong notin item.faults
-  for text in [item.contents, item.author, item.modified.text]:
+  for text in [item.contents, item.author, item.modified.text, item.field]:
     doAssert validateUtf8(text) == -1
   doAssert item.modified.date.isNone or item.modified.text.len > 0
   doAssert item.kind != akWidget or item.author.len == 0
+  doAssert item.kind == akWidget or item.field.len == 0
+  doAssert anNameWrong notin item.faults or item.kind == akWidget
   if item.color.isSome:
     let color = item.color.get
     doAssert [color.red, color.green, color.blue].allIt(it in 0.0 .. 1.0)

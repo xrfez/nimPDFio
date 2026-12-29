@@ -35,26 +35,26 @@
 ## removed only of a link (annotations.nim:90): areasOutside
 ## removed box to compare with (annotations.nim:86): areasWithoutABox
 ## removed areas of another kind (annotations.nim:94): areasWrong
-## removed count of the list (annotations.nim:128): listCounted
-## removed count anew for each page (annotations.nim:115): countedAnewForEachPage
+## removed count of the list (annotations.nim:200): listCounted
+## removed count anew for each page (annotations.nim:176): countedAnewForEachPage
 ## removed lists stay counted (targets.nim:183): namedPlacesStayCounted
 ## removed inline dictionary (annotwalk.nim:133): inlineCounts
 ## removed list already counted (annotwalk.nim:132): arrayCountsOnce
 ## removed only an entry with no number (annotwalk.nim:132): countedTwice
-## removed text is a string (annotations.nim:119): listInCircles
-## removed mended text is told (annotations.nim:121): textsWrong
-## removed no text is told (annotations.nim:124): textsWrong
-## removed absent text is no fault (annotations.nim:124): entryIsThePage
-## removed no author of a form field (annotations.nim:183): authors
-## removed colour is an array (annotations.nim:135): listInCircles
-## removed colour of 0, 1, 3 or 4 (annotations.nim:135): colorsWrong
-## removed numbers from 0 to 1 (annotations.nim:137): colorsWrong
-## removed no numbers, no colour (annotations.nim:139): colors
-## removed no array is told (annotations.nim:149): colorsWrong
-## removed absent colour is no fault (annotations.nim:149): entryIsThePage
-## removed contents counted (annotations.nim:189): textsCounted
-## removed author counted (annotations.nim:189): textsCounted
-## removed date text counted (annotations.nim:189): textsCounted
+## removed text is a string (annotations.nim:125): listInCircles
+## removed mended text is told (annotations.nim:127): textsWrong
+## removed no text is told (annotations.nim:130): textsWrong
+## removed absent text is no fault (annotations.nim:130): entryIsThePage
+## removed no author of a form field (annotations.nim:190): authors
+## removed colour is an array (annotations.nim:141): listInCircles
+## removed colour of 0, 1, 3 or 4 (annotations.nim:141): colorsWrong
+## removed numbers from 0 to 1 (annotations.nim:143): colorsWrong
+## removed no numbers, no colour (annotations.nim:145): colors
+## removed no array is told (annotations.nim:155): colorsWrong
+## removed absent colour is no fault (annotations.nim:155): entryIsThePage
+## removed contents counted (annotations.nim:199): textsCounted
+## removed author counted (annotations.nim:199): textsCounted
+## removed date text counted (annotations.nim:199): textsCounted
 ## removed a text that is no date (info.nim:118): dates
 ## removed empty text is no wrong date and wrong date is noted (info.nim:123): tdocinfo
 ## removed both counts of a text, looked up and decoded: oneTextForMany
@@ -568,10 +568,9 @@ block authors:
   for kind in ["Link", "Popup"]:
     let found = one("/Subtype/" & kind & Box & "/Border[0 0 0]/T(Ann)")
     doAssert found.author == "Ann" and found.faults == Sound, kind
-  # The /T of a form field is the name of the field, also when it is no text.
-  for name in ["(name)", "7"]:
-    let field = one("/Subtype/Widget" & Box & "/AP<</N 5 0 R>>/T " & name, Look)
-    doAssert field.author == "" and field.faults == Sound, name
+  # The /T of a form field is the name of the field, which is no author.
+  let field = one("/Subtype/Widget" & Box & "/AP<</N 5 0 R>>/T(name)", Look)
+  doAssert field.author == "" and field.field == "name" and field.faults == Sound
 
 block dates:
   let full = written("/M(D:20240315101112+02'00')").modified
