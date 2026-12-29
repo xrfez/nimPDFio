@@ -15,6 +15,8 @@
 ## - Each count left out of `countMissing` failed its row in `missing` or `kindsLeftOut`,
 ##   and so did each other note put into it, `dfStandIn` in `fontsNotInTheFile`. A sum for
 ##   the text counted `(abc)` as 4.
+## - With `dfAnnotation` told beside `dfContent`, `missing` counted 2 for a look that
+##   cannot be unpacked.
 ## - With `fonts` kept from `drawList`, `fontsNotInTheFile` lacked 2 letters, not 0.
 
 import std/[assertions, math, strutils]
@@ -249,6 +251,15 @@ block missing:
   lacks "", 1, "/Annots[<</Subtype/Highlight/Rect[0 0 9 9]>>]"
   lacks "", 1, "/Annots[<</Subtype/Link/Rect[0 0 9 9]>>]"
   lacks "", 0, "/Annots[<</Subtype/Link/Rect[0 0 9 9]/Border[0 0 0]>>]"
+  # A look that cannot be unpacked is one thing, with a place or without one.
+  for box in ["/BBox[0 0 9 9]", ""]:
+    let file = pageFile(
+      [""],
+      more = [streamObject("/Subtype/Form/Filter/FooDecode" & box, "f")],
+      page = "/Annots[<</Subtype/Stamp/Rect[2 2 9 9]/AP<</N 8 0 R>>>>]",
+    )
+    let got = file.small(20).missing
+    doAssert got == 1, box & " lacks " & $got
   # Shown as other programs show it: a profile, an unknown blend mode, a stray operator,
   # a mark of no known layer, a form that draws itself, and a page that knocks out.
   lacks "/Profile cs .5 sc 0 0 9 9 re f", 0

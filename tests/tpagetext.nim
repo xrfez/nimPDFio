@@ -12,8 +12,8 @@
 ## pageThatFails: the next page after one that fails, and why it failed
 ## hiddenLayer: the states of the layers, and the search for unlisted ones, in both calls
 ## lookOfAnAnnotation: the looks, with `auNone`
-## lookThatIsSkipped: `dfContent` no longer told for a look that cannot be unpacked
-##   (draw/interpret.nim)
+## lookThatIsSkipped: `dfContent` no longer told for a look that cannot be unpacked, or
+##   told for one that has no place (draw/interpret.nim)
 ## offThePage: the box of the page, and the rules that a search passes on
 ## searches: the rules of the search
 ## stopped: `stop` for the list, for the words, for what is missing and in a search, and
@@ -374,7 +374,9 @@ block lookOfAnAnnotation:
 block lookThatIsSkipped:
   # A look that cannot be unpacked may hold text, as a form does. Without a `/BBox` it
   # has no place, and a stamp without a look holds nothing.
-  for (look, count) in {"/AP<</N 4 0 R>>": 1, "/AP<</N 5 0 R>>": 0, "": 0}:
+  for (look, count) in {
+    "/AP<</N 4 0 R>>": 1, "/AP<</N 5 0 R>>": 0, "/AP<</N 6 0 R>>": 0, "": 0
+  }:
     var r = openPdf(
       pagesFile(
         [stream(Two)],
@@ -382,6 +384,7 @@ block lookThatIsSkipped:
         more = [
           stream(Two, "/Subtype/Form/BBox[0 0 80 20]/Filter/FooDecode"),
           stream(Two, "/Subtype/Form"),
+          stream(Two, "/Subtype/Form/Filter/FooDecode"),
         ],
       )
     )

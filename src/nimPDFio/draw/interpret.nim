@@ -596,22 +596,24 @@ proc paintLook(
     r: var PdfReader,
     layers: PdfLayers,
     fonts: StandIns,
-    look: AnnotationLook,
+    look: var AnnotationLook,
     holder: int32,
     caller: var Resources,
-): bool =
-  ## Paints the look of an annotation, which object `holder` has, into its box. False when
-  ## it is left out, or an entry of it. One without resources of its own uses `caller`.
+) =
+  ## Paints the look of an annotation, which object `holder` has, into its box. Sets
+  ## `look.lacks` when it has no place or an entry of it is left out, and clears it when
+  ## `dfContent` tells of it. One without resources of its own uses `caller`.
   let form = p.forms.form(r, look.form)
   var placed = none(Matrix)
-  if not form.readable:
-    # Told as for `Do`: it may hold what a viewer shows. A look without a place holds
-    # nothing that one shows, and `dfAnnotation` alone tells of it.
-    p.painter.tell(dfContent)
-  elif form.box.isSome:
+  if form.box.isSome:
     placed = placement(form.matrix, form.box.get, look.box)
-  result = placed.isSome
-  if result:
+  if placed.isNone:
+    look.lacks = true
+  elif not form.readable:
+    # Told as for `Do`, and only so: it may hold what a viewer shows.
+    p.painter.tell(dfContent)
+    look.lacks = false
+  else:
     # What the page or the annotation before has left open must not move or cut it.
     p.painter.startAnew()
     var mark = LayerMark(value: look.layer, holder: holder)
@@ -622,7 +624,8 @@ proc paintLook(
         p.ruleOf(r, layers, mark)
     let marks = p.painter.marks.beginForm(p.painter.builder, rule, independent = true)
     p.painter.transform(placed.get)
-    result = p.drawForm(r, layers, fonts, look.form, caller)
+    if not p.drawForm(r, layers, fonts, look.form, caller):
+      look.lacks = true
     p.painter.marks.endForm(marks)
     if look.blends:
       p.painter.tell(dfBlendMode)
@@ -664,8 +667,8 @@ proc drawAnnotations(
         look = r.readLook(seen, page, entry.get.dict, use, staleFields)
     except PdfUnsupportedError:
       discard # It stays one that is lacking.
-    if look.isShown and not p.paintLook(r, layers, fonts, look, holder, caller):
-      look.lacks = true
+    if look.isShown:
+      p.paintLook(r, layers, fonts, look, holder, caller)
     if look.lacks:
       p.painter.tell(dfAnnotation)
 
@@ -697,8 +700,8 @@ proc drawList*(
   ## the content, each with the look that the file gives it: those that show on the screen,
   ## those that print, or none. `looksBegin` of the list tells where they start.
   ## `dfAnnotation` counts each that should show and has no usable look, or that is not
-  ## shown quite as the file has it. A look that cannot be unpacked counts for `dfContent`
-  ## as well, as a form does. Damage in one never loses the page.
+  ## shown quite as the file has it. A look with a place that cannot be unpacked counts
+  ## for `dfContent` instead, as a form does. Damage in one never loses the page.
   ##
   ## Every error is a `PdfError`, also one that `ask` of `fonts` raises, which is passed on
   ## as it is. No list is left then, and `r` can be used on.
@@ -709,7 +712,9 @@ proc drawList*(
   ## Inside a long text or dash array it is asked every 256 codes or
   ## numbers. In a `TJ` array each member counts as well as each code.
   ## A long array that is only passed over, a dictionary inside one, and the
-  ## pass over an array before it is read, are asked every 256 tokens.
+  ## pass over an array before it is read, are asked every 256 tokens. It is also asked
+  ## every 256 operands, every 64 kB of a literal string that is passed over, and every
+  ## 64 kB of bytes that a hex string gives.
   ## Unpacking one stream or font runs to completion.
   stop.checkStop()
   let budget =
