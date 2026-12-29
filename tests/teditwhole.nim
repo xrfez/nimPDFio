@@ -904,11 +904,25 @@ block catalogs:
   var e = editPdf(fileOf([(1, "(no catalog)")], trailer = ""))
   e.failsAtOnce(PdfSyntaxError)
   # A changed catalog counts, also in place of none.
-  e.put(One, toPdf(initPdfDict(@[("Lang", toPdf("en"))])))
+  e.put(
+    One, toPdf(initPdfDict(@{"Type": toPdf(PdfName("Catalog")), "Lang": toPdf("en")}))
+  )
   doAssert "/Lang(en)" in e.save
+  # What the changes leave must be one by the reader's rules, or the saved file would not
+  # open: /Type /Catalog, or pages.
+  for value in [
+    toPdf(),
+    toPdf(1),
+    toPdf(PdfDict()),
+    toPdf(initPdfDict(@{"Lang": toPdf("en")})),
+    toPdf(initPdfDict(@{"Pages": toPdf(1)})),
+  ]:
+    e = editPdf(fileOf(Base))
+    e.put(One, value)
+    e.failsAtOnce(PdfValueError)
   e = editPdf(fileOf(Base))
-  e.put(One, toPdf())
-  e.failsAtOnce(PdfSyntaxError)
+  e.put(One, toPdf(initPdfDict(@{"Pages": toPdf(PdfRef(num: 2))})))
+  readOutside(e.save)
   # /Root leads elsewhere: the reader finds the catalog.
   e = editPdf(fileOf(Base, root = "/Root 7 0 R"))
   readOutside(e.save)

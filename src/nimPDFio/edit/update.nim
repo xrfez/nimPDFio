@@ -6,8 +6,7 @@ import std/[algorithm, tables]
 import checksums/md5
 import ../[fileend, limits, objects, reader, serialize]
 import ../write/filelines
-from ../parser import parseObject
-from ../xref import bytes, filePosition, isPlaced, readObjectHeader, refuse
+from ../xref import refuse
 
 const MaxNum = 8_388_606
   # /Size is one more, and some programs lose a file with a larger one.
@@ -33,12 +32,6 @@ type
     highest: int32 ## The highest number used, or claimed by the file.
     firstFree: int32 ## Where the file's own chain of free objects starts, or 0.
     maxObjects: int
-    links: Table[PdfRef, PdfRef]
-      ## Where an object leads that is itself a reference: those of the file on the way
-      ## from `/Root` to the catalog, and all that were written here.
-    catalogs: seq[PdfRef]
-      ## The catalogs that a reader can choose from when `/Root` leads to none. Empty when
-      ## it leads to one.
     trailer: PdfDict ## What the new trailer repeats.
     prev: int64
     digest: MD5Context ## Of the bytes taken. Not kept for a file without `/ID`.
@@ -53,69 +46,11 @@ func claimedNum(trailer: PdfDict): int32 =
     if size.intVal in 1'i64 .. MaxNum + 1:
       result = int32(size.intVal - 1)
 
-proc stored(r: PdfReader, at: PdfRef, base: int): PdfObject =
-  ## Reads an object where the table says that it lies, and a stream without its data.
-  ## Null for one that cannot be read there or lies in an object stream.
-  # `load` of the reader needs one that can be changed, and `initPdfUpdate` has none.
-  result = toPdf()
-  let entry = r.entryOf(at)
-  if entry.isPlaced:
-    try:
-      var pos = filePosition(r.bytes, base, entry.offset)
-      let header = readObjectHeader(r.bytes, pos, r.limits)
-      if header.num == at.num and header.gen == int64(at.gen):
-        result = parseObject(r.bytes.bytes, pos, r.limits)
-    except PdfSyntaxError, PdfLimitError:
-      result = toPdf()
-
-proc follow(
-    r: PdfReader, value: PdfObject, base: int
-): tuple[way: seq[PdfRef], value: PdfObject] =
-  ## Follows `value` while it is a reference, as `lookUp` of the reader does, and lists the
-  ## objects on the way. Null after more than `maxReferenceHops` references, which also
-  ## ends a circle of them.
-  result = (@[], value)
-  while result.value.kind == pkRef:
-    if result.way.len < r.limits.maxReferenceHops:
-      result.way.add result.value.refVal
-      result.value = r.stored(result.way[^1], base)
-    else:
-      result.value = toPdf()
-
-proc hasCatalogType(r: PdfReader, value: PdfObject, base: int): bool =
-  result = false
-  if value.kind == pkDict:
-    let kind = r.follow(value.dictVal.getOrDefault("Type"), base).value
-    result = kind.kind == pkName and string(kind.nameVal) == "Catalog"
-
-proc hasPages(r: PdfReader, value: PdfObject, base: int): bool =
-  result = false
-  if value.kind == pkDict:
-    let pages = r.follow(value.dictVal.getOrDefault("Pages"), base).value
-    result = pages.kind == pkDict
-
-proc findCatalog(u: var PdfUpdate, r: PdfReader, base: int) =
-  ## Finds the way from `/Root` to the catalog. When it leads to none, finds what `catalog`
-  ## of a reader then chooses from, which reads every object.
-  let (way, value) = r.follow(u.trailer.getOrDefault("Root"), base)
-  # What lies in an object stream is no reference by the rules of the format, so the way
-  # ends there.
-  let isPacked = way.len > 0 and r.entryOf(way[^1]).holder > 0
-  if isPacked or value.kind == pkDict:
-    for i in 1 .. way.high:
-      u.links[way[i - 1]] = way[i]
-  if not (isPacked or r.hasCatalogType(value, base) or r.hasPages(value, base)):
-    for at in u.known:
-      if r.hasCatalogType(r.stored(at, base), base):
-        u.catalogs.add at
-
 proc initPdfUpdate*(r: PdfReader): PdfUpdate =
   ## Starts an update behind the file that `r` holds. The kind of table that ends the
   ## file must be a classic one, also when a hybrid file adds a stream to it.
   ## Raises `PdfUnsupportedError` for a file whose newest table is a stream, for one
   ## whose tables had to be rebuilt, and for one that is protected.
-  ## Reads the objects on the way from `/Root` to the catalog, and every object of the file
-  ## when it leads to none.
   ## A wrong table can come to light only when an object is loaded. So load what the
   ## changes need before: the update does not hear of what `r` finds out later.
   let old = r.fileEnd
@@ -136,7 +71,6 @@ proc initPdfUpdate*(r: PdfReader): PdfUpdate =
   )
   for key in TableKeys:
     result.trailer.del(key)
-  result.findCatalog(r, old.base)
   result.digest.md5Init()
   if r.bytes[^1] notin {'\n', '\r'}:
     result.pending = "\n"
@@ -187,10 +121,6 @@ proc write(u: var PdfUpdate, at: PdfRef, o: PdfObject) =
   let start = u.pending.len
   u.pending.addIndirect(at, o)
   u.rows[at.num] = Row(offset: u.taken + start, gen: at.gen)
-  if o.kind == pkRef:
-    u.links[at] = o.refVal
-  else:
-    u.links.del(at)
   u.highest = max(u.highest, at.num)
   u.changed = true
 
@@ -224,28 +154,6 @@ proc add*(u: var PdfUpdate, o: PdfObject): PdfRef =
   result = u.nextRef()
   u.write(result, o)
 
-proc requireNotCatalog(u: PdfUpdate, at: PdfRef) =
-  ## Raises `PdfValueError` when the file would have no catalog without this object.
-  var way: seq[PdfRef] = @[]
-  var next = u.trailer.getOrDefault("Root")
-  while next.kind == pkRef and next.refVal notin way:
-    way.add next.refVal
-    next =
-      if next.refVal in u.links:
-        toPdf(u.links[next.refVal])
-      else:
-        toPdf()
-  let i = way.find(at)
-  if i >= 0 and i < way.high:
-    raise newException(
-      PdfValueError,
-      "PDF object " & $at.num & " " & $at.gen & " leads from /Root to the catalog",
-    )
-  elif i >= 0 or at in u.catalogs:
-    raise newException(
-      PdfValueError, "PDF object " & $at.num & " " & $at.gen & " is the catalog"
-    )
-
 proc delete*(u: var PdfUpdate, at: PdfRef) =
   ## Takes out an object of the file, or one that `reserve` or `add` gave out. Its number
   ## is not given out again, and references to it read as null: they are not looked for,
@@ -256,15 +164,16 @@ proc delete*(u: var PdfUpdate, at: PdfRef) =
   ## search for them when it is still referred to.
   ## Raises `PdfValueError`, with nothing changed, for an object that neither the file nor
   ## the update has, for one that is deleted already, for a number past 8,388,606, and for
-  ## the catalog, without which a file does not open. That includes every object that
-  ## `/Root` leads through on its way to the catalog, as the last `put` of each left it, and
-  ## any catalog of the file when `/Root` leads to none.
-  ## An object that the file has in an object stream is taken for the end of that way, and
-  ## so is one of the file that only a `put` made `/Root` lead to.
+  ## the object that `/Root` of the trailer names, which the trailer cannot do without.
+  ## Nothing else is looked at: whether the file still has a catalog is for the caller to
+  ## see, as `put` can take it away as well.
   ## Deleting after `finish` is a programming error.
   u.requireOpen()
   u.requireKnown(at, "delete")
-  u.requireNotCatalog(at)
+  if u.trailer.getOrDefault("Root") == toPdf(at):
+    raise newException(
+      PdfValueError, "PDF object " & $at.num & " " & $at.gen & " is the catalog"
+    )
   # An object made here changed the file when it was written, and never did if it was not.
   if at.num notin u.rows:
     u.changed = true

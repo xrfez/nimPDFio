@@ -70,17 +70,32 @@ proc follow(e: var PdfEdit, value: PdfObject): PdfFound =
     else:
       result.value = e.readUnchanged(result.id).value
 
+proc isCatalog(e: var PdfEdit, value: PdfObject): bool =
+  ## Checks what `/Root` leads to as `catalog` of the reader does: a dictionary with
+  ## `/Type /Catalog`, or one whose `/Pages` lead to a dictionary.
+  result = false
+  if value.kind == pkDict:
+    let kind = e.follow(value.dictVal.getOrDefault("Type")).value
+    result =
+      (kind.kind == pkName and string(kind.nameVal) == "Catalog") or
+      e.follow(value.dictVal.getOrDefault("Pages")).value.kind == pkDict
+
 proc findRoot(e: var PdfEdit): PdfFound =
   ## Finds the catalog: a changed one that `/Root` leads to, or else the one that the
-  ## reader finds, which raises when there is none.
+  ## reader finds, which raises when the file has none. Raises `PdfValueError` when the
+  ## changes leave no catalog there, as the saved file would not open.
   result = e.follow(e.reader.trailer.getOrDefault("Root"))
   if result.value.kind != pkDict or result.id notin e.changes:
     let known = e.reader.catalog
     result = PdfFound(id: known.id, value: toPdf(known.dict))
     if known.id.num != 0:
       result = e.follow(toPdf(known.id))
-      if result.value.kind != pkDict:
-        raise syntaxError(0, "the changed PDF file has no document catalog")
+  if not e.isCatalog(result.value):
+    raise newException(
+      PdfValueError,
+      "PDF object " & $result.id.num & " " & $result.id.gen &
+        ", which /Root leads to, is no document catalog after the changes",
+    )
 
 func isSignature(dict: PdfDict): bool =
   ## A signature dictionary, or a field whose `/V` is filled. An unsigned field is not.
@@ -425,8 +440,9 @@ iterator wholeFile*(e: var PdfEdit, accept: set[SaveLoss] = {}): string =
   ## All checks come before the first chunk. Raises `PdfLossError` when something would be
   ## lost that is not in `accept`: `lossSignature` or `lossUnreadable`, as `losses` tells.
   ## An accepted signature is written as it was, but no longer fits the file. Raises
-  ## `PdfValueError` for a changed object that cannot be written, `PdfUnsupportedError` for
-  ## a protected file, and what `catalog` raises for a file without a catalog.
+  ## `PdfValueError` for a changed object that cannot be written and for changes that leave
+  ## `/Root` without a catalog, `PdfUnsupportedError` for a protected file, and what
+  ## `catalog` raises for a file without a catalog.
   var save = e.startWhole(accept)
   while not save.isFinished or save.held.len > 0:
     # Yielded without the variable, a chunk would live on while the next one is made.
