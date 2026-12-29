@@ -1542,7 +1542,8 @@ PageText = object
              ## list does not say which page it is of.
   text*: string ## UTF-8 as the file says it. A blank parts words, a tab the lines of one row, a line
                 ## feed the lines of a group, an empty line the groups. A code that stands for
-                ## several characters gives them all, a blank among them too.
+                ## several characters gives them all, a blank among them too, and so does a text that
+                ## the file puts behind letters.
   words*: seq[Word]          ## In the order of `text`.
   lines*: seq[PageLine]      ## In the order of `text`.
   notes*: seq[TextNote]      ## Each kind at most once, in the order of `TextNoteKind`.
@@ -1565,6 +1566,8 @@ A word ends at a blank, or at a gap of `wordGap` behind a letter's own end. Lett
 A word that is printed again in the same size, less than 0.1 em further along the line and up to 0.2 em across it, comes once, as for a shadow or a bold look. A word that differs in a letter from the one under it is given too, and no letter of either is lost. When each letter is printed twice before the next, the word comes in pieces.
 
 A letter that lies more than 0.2 em over the one before it starts another word, unless one of the two is an accent on the other.
+
+A text that the file puts behind letters, `actual` of their runs, is given once in place of them all. It counts as one letter, from the start of the first to the end of the last. An empty one takes them away. When they stand on several lines, or apart by a gap of an em, only those that go on from the first say where the text stands.
 
 A word is left out when all of it lies outside `page` or outside the box around its clip. By default no page box is known, and only clips count. What a clip leaves visible within its box is not looked at, nor what is painted over a word.
 

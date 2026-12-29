@@ -19,7 +19,8 @@ type
     okName
     okString
     okArray
-    okOther ## A dictionary, a boolean or null.
+    okDict
+    okOther ## A boolean or null.
     okDamagedArray ## Its end is missing, or something in it cannot be read.
     okDamaged
 
@@ -27,7 +28,8 @@ type
     kind: OperandKind
     number: float64
     place: Slice[int]
-      ## A name lies here without its slash, a string and an array with their brackets.
+      ## A name lies here without its slash, a string, an array and a dictionary with their
+      ## brackets.
 
   ContentScanner* = object
     ## Content and a position in it. The default value is empty: add the streams first.
@@ -297,7 +299,8 @@ func putOperand(s: var ContentScanner, c: char) =
     s.put(if whole: okArray else: okDamagedArray, first ..< s.pos)
   of '<':
     if s.data.at(first + 1) == '<':
-      s.put(if s.skipOperand(s.pos): okOther else: okDamaged)
+      let whole = s.skipOperand(s.pos)
+      s.put(if whole: okDict else: okDamaged, first ..< s.pos)
     else:
       var sound = true
       let whole = s.skipHexString(s.pos, sound)
@@ -374,25 +377,31 @@ func hexValue(c: char): int =
   else:
     -1
 
+func readName(s: ContentScanner, place: Slice[int], name: var string) =
+  ## Replaces `name` by the one at `place`, with its `#` escapes undone.
+  name.setLen(0)
+  var i = place.a
+  while i <= place.b:
+    var c = char(s.data[i])
+    if c == '#' and i + 2 <= place.b:
+      let
+        high = hexValue(char(s.data[i + 1]))
+        low = hexValue(char(s.data[i + 2]))
+      if high >= 0 and low >= 0:
+        c = char(high * 16 + low)
+        i += 2
+    name.add c
+    inc i
+
 func readName*(s: ContentScanner, fromEnd: int, name: var string): bool =
   ## Replaces `name` by an operand, counted back from the operator, with its `#` escapes
   ## undone. Returns false when that operand is no name. Reuses the memory of `name`.
   let found = s.operand(fromEnd)
   result = found.kind == okName
-  name.setLen(0)
   if result:
-    var i = found.place.a
-    while i <= found.place.b:
-      var c = char(s.data[i])
-      if c == '#' and i + 2 <= found.place.b:
-        let
-          high = hexValue(char(s.data[i + 1]))
-          low = hexValue(char(s.data[i + 2]))
-        if high >= 0 and low >= 0:
-          c = char(high * 16 + low)
-          i += 2
-      name.add c
-      inc i
+    s.readName(found.place, name)
+  else:
+    name.setLen(0)
 
 proc readNumbers*(
     s: ContentScanner, fromEnd: int, numbers: var seq[float32], stop: PdfStop = nil
@@ -517,6 +526,46 @@ func nextMember*(
       discard s.skipOperand(walk.pos)
       let isString = s.readString(first ..< walk.pos, bytes, limits)
       result = if isString: mkString else: mkOther
+
+func readEntry*(
+    s: ContentScanner,
+    fromEnd: int,
+    key: string,
+    bytes: var seq[byte],
+    limits = PdfLimits(),
+): MemberKind =
+  ## Looks for the string beside `key` in a dictionary operand, counted back from the
+  ## operator. After `mkString` its bytes are in `bytes`. `mkOther` tells that something else
+  ## stands there, and `mkEnd` that there is no such key, a null, or no dictionary. Of a
+  ## repeated key the last one counts.
+  ## Raises `PdfLimitError` for a string longer than `maxStringBytes`.
+  let found = s.operand(fromEnd)
+  result = mkEnd
+  if found.kind == okDict:
+    let stop = found.place.b - 1 # Where the closing `>>` starts.
+    var
+      pos = found.place.a + 2
+      name = ""
+    s.data.skipBlanks(pos)
+    while pos < stop:
+      let first = pos
+      discard s.skipOperand(pos)
+      let isKey = char(s.data[first]) == '/'
+      if isKey:
+        s.readName(first + 1 ..< pos, name)
+        s.data.skipBlanks(pos)
+        let value = pos
+        if value < stop:
+          discard s.skipOperand(pos)
+          if name == key:
+            result =
+              if s.readString(value ..< pos, bytes, limits):
+                mkString
+              elif s.data.isWord(value, pos, "null"):
+                mkEnd
+              else:
+                mkOther
+      s.data.skipBlanks(pos)
 
 func looksLikeContent(data: openArray[byte], first, stop: int): bool =
   ## Whether the next bytes are text, as operators are, rather than packed data.

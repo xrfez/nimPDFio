@@ -74,6 +74,8 @@
 - `pageText` gives the words and lines of a drawing list. A word printed twice in one
   place, as for a shadow, comes once. See
   [from a drawing list](docs/guide/text.md#from-a-drawing-list).
+- The text of a page takes what a file puts behind its letters with `/ActualText`, as behind a
+  ligature, in place of them. See [what can go wrong](docs/guide/text.md#what-can-go-wrong).
 
 ### Examples
 

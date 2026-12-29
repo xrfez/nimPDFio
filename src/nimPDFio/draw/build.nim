@@ -264,10 +264,23 @@ proc addGlyphInfo*(b: var DrawBuilder, info: sink GlyphInfo): int32 =
   requirePart(info.part, b.list.partItems.len)
   result = b.list.glyphInfo.append(info, b.maxPoolLen)
 
+proc addActual*(b: var DrawBuilder, text: openArray[char]): int32 =
+  ## Store the text that a mark puts behind its letters and return its index.
+  let first = b.list.actualChars.append(text, b.maxPoolLen)
+  b.list.actuals.append(ActualText(first: first, len: text.len.int32), b.maxPoolLen)
+
+proc repeatActual*(b: var DrawBuilder, index: int32): int32 =
+  ## Store the text at `index` once more, for another mark that has the same one. It shares
+  ## the characters. An index that `addActual` did not give raises PdfValueError.
+  requireIndex(index, b.list.actuals.len, "a text behind letters")
+  let shared = b.list.actuals[index]
+  b.list.actuals.append(shared, b.maxPoolLen)
+
 proc addGlyphRun*(b: var DrawBuilder, glyphs: openArray[Glyph], run: GlyphRun): int32 =
   ## Store the glyphs of one text operator and return the index of their run.
-  ## `first` and `count` of `run` are ignored and follow from `glyphs`. The font, a stroke
-  ## paint other than -1, the default, and the info of each glyph must have been added before.
+  ## `first` and `count` of `run` are ignored and follow from `glyphs`. The font, the info of
+  ## each glyph, and a stroke paint and a text behind the letters other than -1, the default,
+  ## must have been added before.
   ## Otherwise, or for a number that is not finite, PdfValueError is raised.
   requireFinite(run.m, "a glyph transform")
   requireFinite([run.right.x, run.right.y], "a text direction")
@@ -275,6 +288,8 @@ proc addGlyphRun*(b: var DrawBuilder, glyphs: openArray[Glyph], run: GlyphRun): 
   requireIndex(run.font, b.list.fonts.len, "a glyph run's font")
   if run.stroke != -1:
     requireIndex(run.stroke, b.list.paints.len, "a glyph run's stroke paint")
+  if run.actual != -1:
+    requireIndex(run.actual, b.list.actuals.len, "the text behind a glyph run")
   for glyph in glyphs:
     requireFinite([glyph.x, glyph.y], "a glyph origin")
     requireIndex(glyph.info, b.list.glyphInfo.len, "a glyph's info")

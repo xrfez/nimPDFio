@@ -333,7 +333,17 @@ block missingGlyphReferences:
     b.refused(PdfValueError, "stroke paint " & $index):
       discard b.addGlyphRun([], GlyphRun(font: font, stroke: index))
 
-  discard b.addGlyphRun([Glyph(info: info)], GlyphRun(font: font, stroke: paint))
+  let actual = b.addActual("xy")
+  for index in [-2'i32, 1, int32.high]:
+    b.refused(PdfValueError, "text behind letters " & $index):
+      discard b.addGlyphRun([], GlyphRun(font: font, actual: index))
+  for index in [-1'i32, 1]:
+    b.refused(PdfValueError, "text to repeat " & $index):
+      discard b.repeatActual(index)
+
+  discard b.addGlyphRun(
+    [Glyph(info: info)], GlyphRun(font: font, stroke: paint, actual: actual)
+  )
   let l = b.finish()
   doAssert l.runs.len == 1 and l.glyphs.len == 1 and l.glyphInfo.len == 1
   doAssert l.glyphInfo[info].part == part
@@ -555,6 +565,8 @@ block poolLimits:
     glyphInfo
     runs
     glyphs
+    actuals
+    actualChars
     images
     masks
     partItems
@@ -612,6 +624,10 @@ block poolLimits:
       b.list.fonts.setLen(1)
       b.list.glyphInfo.setLen(1)
       discard b.addGlyphRun([Glyph(), Glyph()], unstroked)
+    of actuals:
+      discard b.repeatActual(b.addActual(""))
+    of actualChars:
+      discard b.addActual("ab")
     of images:
       discard b.addImage(ImagePlace())
       discard b.addImage(ImagePlace())

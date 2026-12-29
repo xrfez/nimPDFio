@@ -38,11 +38,13 @@ const
 proc placedLetters*(data: string): DrawList =
   ## A list with one run for each letter that `data` places, four bytes each: the code
   ## and the matrix, how far the pen moves both ways in tenths of a point, and the mode,
-  ## the font and the layer, or a pen that lies as far out as there is.
+  ## the font and the layer, or a pen that lies as far out as there is. A letter can also
+  ## begin a mark with the text of its code behind it, or go on in the mark before.
   const Switched = VisId(1)
   var
     b = initDrawBuilder(Box(x1: 100, y1: 100))
     pen = Point(x: 20, y: 50)
+    actual = -1'i32
   discard b.addRule(voLayer, layer = LayerId(0))
   discard b.addFont(DrawFont(name: "Across"))
   discard b.addFont(DrawFont(name: "Down", vertical: true))
@@ -74,31 +76,47 @@ proc placedLetters*(data: string): DrawList =
           Point(x: 3.4e38, y: -3.4e38)
         else:
           pen
-      run = b.addGlyphRun(
-        [Glyph(x: place.x, y: place.y, info: int32(what and 15))],
-        GlyphRun(
-          font: int32(how shr 3 and 3) div 3,
-          m: m,
-          right: Point(x: m[0], y: m[1]),
-          mode: uint8(how and 7),
-        ),
-      )
+    actual =
+      case how shr 5
+      of 4:
+        b.addActual(Texts[what and 15])
+      of 5:
+        actual
+      else:
+        -1
+    let run = b.addGlyphRun(
+      [Glyph(x: place.x, y: place.y, info: int32(what and 15))],
+      GlyphRun(
+        font: int32(how shr 3 and 3) div 3,
+        m: m,
+        right: Point(x: m[0], y: m[1]),
+        mode: uint8(how and 7),
+        actual: actual,
+      ),
+    )
     b.addItem(
       DrawItem(kind: dkGlyphs, data: run, vis: if how shr 5 == 6: Switched else: Always)
     )
   result = b.finish()
 
 func lettersOf(l: DrawList, shown: seq[bool]): string =
-  ## The text of every letter that shows, in the order of the content.
+  ## The text of every letter that shows, in the order of the content, and that of a mark
+  ## once in place of its letters.
+  var actual = -1'i32
   for item in l.items:
     if shown[item.vis.int]:
       let run = l.runs[item.data]
-      for glyph in l.glyphs[run.first ..< run.first + run.count]:
-        let text = l.glyphInfo[glyph.info].facts.text.text
-        if text.len == 0:
-          result.add "\uFFFD"
-        elif not text.isSpace:
-          result.add text
+      if run.actual >= 0:
+        if run.actual != actual:
+          result.add substr(l.actualText(run.actual))
+      else:
+        for glyph in l.glyphs[run.first ..< run.first + run.count]:
+          let text = l.glyphInfo[glyph.info].facts.text.text
+          if text.len == 0:
+            result.add "\uFFFD"
+          elif not text.isSpace:
+            result.add text
+      actual = run.actual
 
 func sorted(text: string): seq[Rune] =
   ## The characters without blanks, which can also stand between words.
@@ -200,8 +218,9 @@ proc checkPage*(l: DrawList, layerOn: bool) =
     doAssert (once == every) == once.without(tnTwice)
     doAssert (seen == once) == seen.without(tnUnseen)
     # A letter that is seen may be raised by up to 0.6 em of 30 points.
+    # Of a mark over several lines, one on another line may be the one that is seen.
     for word in seen.words:
-      doAssert box(word.quad).touches(Middle.grown(20))
+      doAssert l.actuals.len > 0 or box(word.quad).touches(Middle.grown(20))
     l.checkLimit(shown, rules, every, every)
     l.checkLimit(shown, TextRules(order: order), once, every)
 
@@ -218,6 +237,8 @@ const PlacedSeeds* = [
   # `aab b`, a line below, one letter raised, then one that is turned, mirrored and far.
   "\x00\x64\x80\x00\x00\x96\x80\x00\x01\x96\x80\x00\x02\xA0\x80\x00\x01\x7D\x80\x00",
   "\x00\x64\x80\x00\x00\x00\x08\x00\x31\x96\xA8\x03\xD0\x96\x80\x00\x90\x96\x80\x00\x01\x64\x80\xE0",
+  # `a`, then marks with `b` over two lines, with an empty text and with a blank.
+  "\x00\x64\x80\x00\x01\xA0\x80\x80\x00\x96\x08\xA0\x03\x96\x80\x80\x02\x96\x80\x80\x00\x96\x80\x00",
   "\x05\x64\x80\x18\x0A\x64\x1C\x18\x03\x64\x1C\xC0\x05\x20\x80\x00\x0A\x20\x80\x00",
   # Letters of a print left out count against the limit: this text passes from 6 bytes, not 5.
   "\x05\x64\x05\x80" &

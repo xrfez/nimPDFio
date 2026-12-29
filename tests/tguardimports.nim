@@ -39,6 +39,7 @@ const Sides = [
   ("nimPDFio/stdfonts", Writing),
   ("nimPDFio/doc/", Reading),
   ("nimPDFio/doc/xmp", Shared), # It works on bytes and needs no reader.
+  ("nimPDFio/draw/actualtext", Reading),
   ("nimPDFio/draw/appearance", Reading),
   ("nimPDFio/draw/colours", Reading),
   ("nimPDFio/draw/find", Reading),

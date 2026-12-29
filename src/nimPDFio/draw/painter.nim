@@ -550,6 +550,7 @@ proc addText*(
     style = 0'i32
     bounds = if asked.fill or asked.stroke: outlines else: EmptyBox
   result = true
+  run.actual = p.marks.actual
   if parts.stroke:
     try:
       style = p.strokeStyle()
