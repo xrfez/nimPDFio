@@ -13,6 +13,13 @@
 ## is the section alone).
 ## A lock whose copy has no section: without the refusal, each regen adds the lock's lines to
 ## nim.cfg again.
+## `regen` never writes a damaged nim.cfg into the lock: without an end mark it refuses, and a
+## missing file comes back from the lock's copy; a real `add` keeps the project's own lines, and
+## a define inside the section. Misplaced marks, in either file, stop `check`, `regen` and
+## `add`. Seen to fail with each of these removed from the tool: the restore, either refusal of
+## damaged marks, the look before `add` clones or its skip with --dry, the look for a section,
+## the failure or the guard of the section comparison in check, the order of the two marks, and
+## the section's other lines in setPathLines.
 ## The path regressions fail if a bare tilde ends a target, `~=` stays attached to a target,
 ## or backslashes stop delimiting names.
 ## Under AddressSanitizer, returning a slice of the stripped target leaked the original
@@ -207,11 +214,14 @@ proc testUnmarkedCfg(tool: Tool, root: string) =
   let lock = $ %*{"items": {}, "nimcfg": cfg.splitLines}
   writeFile(root / "nim.cfg", cfg)
   writeFile(root / "atlas.lock", lock)
-  for command in ["regen", "check"]:
+  for command in ["regen", "check", "add " & quoteShell(root & "-none")]:
     let (o, c) = tool(command, root)
     doAssert c == 1 and "has no Atlas section" in o, command & ":\n" & o
     doAssert readFile(root / "nim.cfg") == cfg and readFile(root / "atlas.lock") == lock,
       command & " wrote a file"
+  removeFile(root / "nim.cfg")
+  let (o, c) = tool("regen", root)
+  doAssert c == 1 and not fileExists(root / "nim.cfg"), "restored it:\n" & o
 
 proc main() =
   let fx = getTempDir() / "nimPDFio-tdeps-" & $getCurrentProcessId()
@@ -227,6 +237,10 @@ proc main() =
   )
   doAssert ccode == 0, cout
   var n = 0
+  const
+    beginMark = "############# begin Atlas config section ##########"
+    endMark = "############# end Atlas config section   ##########"
+    emptySection = @[beginMark, "--noNimblePath", endMark, ""]
 
   proc run(args: string): (string, int) =
     result = execCmdEx(quoteShell(tool) & " " & args)
@@ -297,6 +311,25 @@ proc main() =
       doAssert locked.join("\n") == whole, "the lock's copy: " & $locked
       (o, c) = run("check --root:" & quoteShell(root))
       doAssert c == 0, "check after regen:\n" & o
+
+      # nim.cfg gone: the lock's copy comes back, the project's own lines with it.
+      let lockText = readFile(root / "atlas.lock")
+      removeFile(root / "nim.cfg")
+      (o, c) = run("regen --root:" & quoteShell(root))
+      doAssert c == 0 and readFile(root / "nim.cfg") == whole,
+        "a missing nim.cfg was not restored:\n" & o
+      doAssert readFile(root / "atlas.lock") == lockText, "regen changed the lock"
+
+      # No end mark: what is the project's own cannot be told; nothing is written.
+      let cut =
+        whole.replace("############# end Atlas config section   ##########\n", "")
+      writeFile(root / "nim.cfg", cut)
+      (o, c) = run("regen --root:" & quoteShell(root))
+      doAssert c == 1 and "has Atlas marks at line 4." in o,
+        "regen took a damaged nim.cfg:\n" & o
+      doAssert readFile(root / "nim.cfg") == cut and
+        readFile(root / "atlas.lock") == lockText, "a refused regen wrote something"
+      writeFile(root / "nim.cfg", whole)
 
     (o, c) =
       check("requires \"winim\"\n", @[("winim", winim, "requires \"child >= 1\"\n")])
@@ -468,6 +501,108 @@ proc main() =
     )
     doAssert c != 0 and "foo~ is already in the lock" in o,
       "add did not keep the trailing tilde:\n" & o
+
+    # A real add, with nim.cfg there and gone: the project's own lines stay in both files.
+    for gone in [false, true]:
+      discard check("", @[])
+      let root = fx / ("p" & $n)
+      let own = "--path:\"src\"\n"
+      let define = "--define:\"feature.foo.x\""
+      writeFile(
+        root / "nim.cfg",
+        own & readFile(root / "nim.cfg").replace(endMark, define & "\n" & endMark),
+      )
+      let given = parseFile(root / "atlas.lock")
+      given["nimcfg"] = %readFile(root / "nim.cfg").split("\n")
+      writeFile(root / "atlas.lock", given.pretty(2))
+      (o, c) = run("regen --root:" & quoteShell(root))
+      doAssert c == 0, o
+      if gone:
+        removeFile(root / "nim.cfg")
+      (o, c) = run("add " & quoteShell(repo) & " --root:" & quoteShell(root))
+      doAssert c == 0, "add:\n" & o
+      let cfg = readFile(root / "nim.cfg")
+      doAssert cfg.startsWith(own) and "--path:\"deps/foo\"" in cfg,
+        "add, nim.cfg gone = " & $gone & ":\n" & cfg
+      doAssert cfg.count(define) == 1, "add lost the section's define:\n" & cfg
+      var locked: seq[string]
+      for line in parseFile(root / "atlas.lock")["nimcfg"]:
+        locked.add line.getStr
+      doAssert locked.join("\n") == cfg, "the lock's copy after add: " & $locked
+
+    block atlasMarks:
+      const
+        own = "--path:\"src\""
+        fileMarks = "nim.cfg has Atlas marks at "
+        lockMarks = "atlas.lock's nimcfg has Atlas marks at "
+        rule =
+          "Expected no Atlas marks or exactly one begin mark followed by one end mark."
+      for (cfg, locked, fault) in [
+        (@[beginMark, own], emptySection, fileMarks & "line 1"),
+        (@[endMark, own, beginMark], emptySection, fileMarks & "line 1, line 3"),
+        (
+          @[endMark, own] & emptySection,
+          emptySection,
+          fileMarks & "line 1, line 3, line 5",
+        ),
+        (
+          @[beginMark, own] & emptySection,
+          emptySection,
+          fileMarks & "line 1, line 3, line 5",
+        ),
+        (
+          emptySection & @[beginMark],
+          emptySection,
+          fileMarks & "line 1, line 3, line 5",
+        ),
+        (@[own, endMark], emptySection, fileMarks & "line 2"),
+        (
+          emptySection & emptySection,
+          emptySection,
+          fileMarks & "line 1, line 3, line 5, line 7",
+        ),
+        (emptySection, @[own, beginMark], lockMarks & "line 2"),
+        (
+          emptySection,
+          @[beginMark] & emptySection,
+          lockMarks & "line 1, line 2, line 4",
+        ),
+      ]:
+        discard check("", @[])
+        let root = fx / ("p" & $n)
+        let lock = parseFile(root / "atlas.lock")
+        lock["nimcfg"] = %locked
+        let lockText = lock.pretty
+        let cfgText = cfg.join("\n")
+        writeFile(root / "atlas.lock", lockText)
+        writeFile(root / "nim.cfg", cfgText)
+        for cmd in ["check", "regen", "add " & quoteShell(repo)]:
+          (o, c) = run(cmd & " --root:" & quoteShell(root))
+          doAssert c == 1 and (fault & ". " & rule) in o,
+            cmd & " missed " & fault & ":\n" & o
+          doAssert "fix: deps regen" notin o, "check suggested a refused regen:\n" & o
+          doAssert readFile(root / "nim.cfg") == cfgText and
+            readFile(root / "atlas.lock") == lockText, cmd & " changed a file"
+          doAssert not dirExists(root / "deps" / "foo"), "a refused add left deps/foo"
+        (o, c) = run("add " & quoteShell(repo) & " --dry --root:" & quoteShell(root))
+        doAssert c == 0, "a dry add of a damaged project:\n" & o
+
+      discard check("", @[])
+      let root = fx / ("p" & $n)
+      let lock = parseFile(root / "atlas.lock")
+      lock["nimcfg"] = %*[own, beginMark]
+      writeFile(root / "atlas.lock", lock.pretty)
+      writeFile(root / "nim.cfg", endMark)
+      (o, c) = run("check --root:" & quoteShell(root))
+      doAssert c == 1 and (fileMarks & "line 1") in o and (lockMarks & "line 2") in o,
+        "check missed one of two faults:\n" & o
+      (o, c) = run("regen --root:" & quoteShell(root))
+      doAssert c == 1 and (lockMarks & "line 2") in o,
+        "regen missed the lock fault:\n" & o
+      removeFile(root / "nim.cfg")
+      (o, c) = run("regen --root:" & quoteShell(root))
+      doAssert c == 1 and not fileExists(root / "nim.cfg"),
+        "restored a damaged copy:\n" & o
 
     # Submodules: git refuses local ones unless told, and then has no network either.
     putEnv("GIT_ALLOW_PROTOCOL", "file")
