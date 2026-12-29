@@ -47,7 +47,7 @@ proc tryAnnotations(
   except PdfError:
     result = none(seq[Annotation])
 
-proc checkAnnotation(item: Annotation) =
+proc checkAnnotation*(item: Annotation) =
   ## What is told must be usable, and what is missing must be told as a fault.
   doAssert (item.subtype.len == 0) == (anKindMissing in item.faults)
   if item.kind != akOther:

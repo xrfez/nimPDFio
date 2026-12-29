@@ -42,7 +42,8 @@
   `Crypt` filter is not usable, as with a name that `/CF` lacks. 0.3.0 decrypted it into
   wrong bytes. See [files with a password](docs/guide/reading.md#files-with-a-password).
 - `annotations` lists the links, form fields, stamps and notes of a page, each with its
-  box, flags and target. See [annotations](docs/guide/annotations.md).
+  box, flags, target, text, author, date and colour. See
+  [annotations](docs/guide/annotations.md).
 - `pageText` of `nimPDFio/draw/words` gives the words and lines of a drawing list.
 - `page.toPixels` and `initPictureView(page)` give the matrix and the picture's view of a
   page as a viewer shows it, cropped and turned. See

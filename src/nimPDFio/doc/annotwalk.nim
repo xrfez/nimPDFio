@@ -58,6 +58,8 @@ type
     anKindMissing = "the file does not say of what kind it is"
     anAreasWrong = "the areas in its box are not wholly usable"
     anStateWrong = "the file gives no usable picture of how it looks"
+    anTextWrong = "what is written in it, its author or its date is not readable text"
+    anColorWrong = "its colour is not one, three or four numbers from 0 to 1"
 
   AnnotationEntry* = tuple[id: PdfRef, dict: PdfDict]
     ## An annotation as written. Its number is 0 when it is written in the list itself.

@@ -33,8 +33,9 @@ export limits except checkStop, limitError, syntaxError
 export reader except
   addNote, entryOf, isProtected, keepSpace, memoryBytes, opening, peek, spaces
 export
-  annotations, bookmarks, catalog, filters, info, layers, mapposition, mapread,
-  pagelabels, pages
+  annotations, bookmarks, catalog, filters, layers, mapposition, mapread, pagelabels,
+  pages
+export info except toDocumentDate
 export targets except startPage, textBytes
 export
   annotwalk.AnnotationFault, annotwalk.AnnotationFlag, annotwalk.AnnotationKind,

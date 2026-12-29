@@ -1,8 +1,9 @@
 ## Lists what stands on a page beside its content: links, form fields, stamps and notes.
 
-import std/[fenv, options]
-import ../[geometry, objects, reader]
-import ./[annotwalk, nametree, pages, targets]
+import std/[fenv, options, sequtils]
+import ../[geometry, objects, reader, textstring]
+import ../paint/color
+import ./[annotwalk, info, nametree, pages, targets]
 
 type
   Quad* = array[4, Point]
@@ -27,6 +28,17 @@ type
     target*: Target ## Where a click leads. `tgNone` without faults is nowhere.
     appearance*: AppearanceState
       ## Tells of the look alone: `box` and `flags` can still keep it from showing.
+    contents*: string
+      ## What is written in it (`/Contents`), in valid UTF-8, with the line ends of the
+      ## file: CR, LF or CR LF.
+    author*: string
+      ## Who made it (`/T`), in valid UTF-8. Empty for a form field (`akWidget`), where
+      ## `/T` is the name of the field.
+    modified*: DocumentDate
+      ## When it was last changed (`/M`). The format allows any text, so one without a
+      ## `date` is no fault.
+    color*: Option[Rgb]
+      ## `/C`, converted from grey, RGB or CMYK. None when the file gives no colour.
     faults*: set[AnnotationFault]
       ## What was wrong with it. Empty for a sound one. What is wrong with `target` is in
       ## the faults of that.
@@ -93,6 +105,49 @@ proc readAreas(r: var PdfReader, seen: var Lookups, item: var Annotation) =
   elif points.kind != pkNull:
     item.faults.incl anAreasWrong
 
+proc readText(
+    r: var PdfReader,
+    seen: var Lookups,
+    dict: PdfDict,
+    key: string,
+    faults: var set[AnnotationFault],
+): string =
+  ## Reads a text string. Empty when absent, and with a fault for what is none.
+  result = ""
+  let value = r.entry(seen, dict, key)
+  if value.kind == pkString:
+    var decoded = decodeTextString(value.strVal)
+    if decoded.repaired:
+      faults.incl anTextWrong
+    result = move(decoded.text)
+  elif value.kind != pkNull:
+    faults.incl anTextWrong
+
+proc readColor(
+    r: var PdfReader, seen: var Lookups, dict: PdfDict, faults: var set[AnnotationFault]
+): Option[Rgb] =
+  ## Reads `/C`, where the count of numbers names the colour space. No numbers mean no
+  ## colour.
+  result = none(Rgb)
+  let value = r.entry(seen, dict, "C")
+  # The length is checked first, so that a long array is never read.
+  if value.kind == pkArray and value.arrayVal.len in {0, 1, 3, 4}:
+    let numbers = r.readNumbers(seen, value.arrayVal)
+    if not numbers.allIt(it in 0.0 .. 1.0):
+      faults.incl anColorWrong
+    elif numbers.len > 0:
+      let space =
+        case numbers.len
+        of 1: DeviceGray
+        of 3: DeviceRgb
+        else: DeviceCmyk
+      var color = Rgb()
+      # Only a tint space can lack a colour.
+      discard space.toRgb(numbers, color)
+      result = some(color)
+  elif value.kind != pkNull:
+    faults.incl anColorWrong
+
 proc annotations*(
     r: var PdfReader, pages: PdfPages, names: var PdfNames, page: PdfPage
 ): seq[Annotation] =
@@ -103,11 +158,11 @@ proc annotations*(
   ## all the same. An entry of `/Annots` that is no dictionary, or cannot be read, is left
   ## out with the note `nkAnnotationList`, and so is an `/Annots` that is no array. One that
   ## is listed twice is there twice.
-  ## Raises `PdfLimitError` when the list with all that was looked up for it exceeds
-  ## `maxTargetBytes`, or when that is so for its targets together with the named places of
-  ## the file. An annotation in the page counts like one behind a reference. A referenced
-  ## list is not counted again, and one listed twice is counted twice. Each call starts
-  ## that count anew. Raises `PdfSyntaxError` when a target needs the catalog and the file
+  ## Raises `PdfLimitError` when the list with its texts and all that was looked up for it
+  ## exceeds `maxTargetBytes`, or when that is so for its targets together with the named
+  ## places of the file. An annotation in the page counts like one behind a reference. A
+  ## referenced list is not counted again, and one listed twice is counted twice. Each call
+  ## starts that count anew. Raises `PdfSyntaxError` when a target needs the catalog and the file
   ## has none, and `PdfUnsupportedError` like `lookUp`.
   result = @[]
   var seen = Lookups()
@@ -123,6 +178,13 @@ proc annotations*(
     item.appearance =
       r.readAppearance(seen, item.dict, item.kind, item.box, item.faults).state
     item.target = r.target(pages, names, item.dict)
-    # The areas take less than the numbers that they were read from.
-    seen.count(r, sizeof(Annotation) + item.subtype.len + item.target.textBytes)
+    item.contents = r.readText(seen, item.dict, "Contents", item.faults)
+    if item.kind != akWidget:
+      item.author = r.readText(seen, item.dict, "T", item.faults)
+    item.modified = r.readText(seen, item.dict, "M", item.faults).toDocumentDate
+    item.color = r.readColor(seen, item.dict, item.faults)
+    # The areas take less than the numbers that they were read from. The texts are new
+    # strings, up to three times as long as the file's.
+    let texts = item.contents.len + item.author.len + item.modified.text.len
+    seen.count(r, sizeof(Annotation) + item.subtype.len + item.target.textBytes + texts)
     result.add move(item)
