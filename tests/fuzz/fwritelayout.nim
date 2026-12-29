@@ -27,6 +27,68 @@ const
     "a", "b", "c", " ", "1", "b", "-", "/", " ", "\u2013", "\u00AD", "\u200B", "\u00A0",
     "\t", "\r", "\n", "\u2028", "\u2029", "ab", "\u2014",
   ]
+  Pairs* = [
+    # Each character of WinAnsiEncoding that the Unicode Character Database (14.0) splits
+    # into two, with the two.
+    ("À", "A\u0300"),
+    ("Á", "A\u0301"),
+    ("Â", "A\u0302"),
+    ("Ã", "A\u0303"),
+    ("Ä", "A\u0308"),
+    ("Å", "A\u030A"),
+    ("Ç", "C\u0327"),
+    ("È", "E\u0300"),
+    ("É", "E\u0301"),
+    ("Ê", "E\u0302"),
+    ("Ë", "E\u0308"),
+    ("Ì", "I\u0300"),
+    ("Í", "I\u0301"),
+    ("Î", "I\u0302"),
+    ("Ï", "I\u0308"),
+    ("Ñ", "N\u0303"),
+    ("Ò", "O\u0300"),
+    ("Ó", "O\u0301"),
+    ("Ô", "O\u0302"),
+    ("Õ", "O\u0303"),
+    ("Ö", "O\u0308"),
+    ("Ù", "U\u0300"),
+    ("Ú", "U\u0301"),
+    ("Û", "U\u0302"),
+    ("Ü", "U\u0308"),
+    ("Ý", "Y\u0301"),
+    ("à", "a\u0300"),
+    ("á", "a\u0301"),
+    ("â", "a\u0302"),
+    ("ã", "a\u0303"),
+    ("ä", "a\u0308"),
+    ("å", "a\u030A"),
+    ("ç", "c\u0327"),
+    ("è", "e\u0300"),
+    ("é", "e\u0301"),
+    ("ê", "e\u0302"),
+    ("ë", "e\u0308"),
+    ("ì", "i\u0300"),
+    ("í", "i\u0301"),
+    ("î", "i\u0302"),
+    ("ï", "i\u0308"),
+    ("ñ", "n\u0303"),
+    ("ò", "o\u0300"),
+    ("ó", "o\u0301"),
+    ("ô", "o\u0302"),
+    ("õ", "o\u0303"),
+    ("ö", "o\u0308"),
+    ("ù", "u\u0300"),
+    ("ú", "u\u0301"),
+    ("û", "u\u0302"),
+    ("ü", "u\u0308"),
+    ("ý", "y\u0301"),
+    ("ÿ", "y\u0308"),
+    ("Š", "S\u030C"),
+    ("š", "s\u030C"),
+    ("Ÿ", "Y\u0308"),
+    ("Ž", "Z\u030C"),
+    ("ž", "z\u030C"),
+  ]
 
 type
   Letter* = object ## A character and the run it stands in.
@@ -89,12 +151,21 @@ func widthOf(runs: openArray[TextRun], letters: openArray[Letter]): float64 =
   for letter in letters:
     result += runs[letter.run].widthIn(letter.shown)
 
+func oneLetter(letter, accent: Rune): string =
+  ## The character that a standard font prints for the two, "" when it has none.
+  result = ""
+  for (one, pair) in Pairs:
+    if pair == letter.toUTF8 & accent.toUTF8:
+      result = one
+
 func shownFor(run: TextRun, r: Rune): string =
   ## What the font of the run prints for the character. A font file prints what it holds.
   result = r.toUTF8
   if not run.font.fromFile:
     if result == "\u2011":
       result = "-"
+    elif result in ["\u2007", "\u202F"]:
+      result = "\u00A0"
     elif result in ["\u2060", "\uFEFF"]:
       result = ""
 
@@ -113,10 +184,11 @@ func paragraphs(runs: openArray[TextRun]): seq[seq[Letter]] =
       of 0x09:
         for _ in 1 .. 4:
           result[^1].add Letter(r: Space, run: number, shown: " ")
-      elif before == Rune('a') and r == Rune(0x301) and not run.font.fromFile and
+      elif r.isAccent and not run.font.fromFile and oneLetter(before, r).len > 0 and
           runs[result[^1][^1].run].font == run.font:
-        result[^1][^1].r = Rune(0xE1)
-        result[^1][^1].shown = "á"
+        let letter = oneLetter(before, r)
+        result[^1][^1].r = letter.runeAt(0)
+        result[^1][^1].shown = letter
       else:
         result[^1].add Letter(r: r, run: number, shown: run.shownFor(r))
       before = r
@@ -316,6 +388,9 @@ proc checkLayout*(runs: seq[TextRun], width: float64): int =
       @[]
   try:
     expected = expectedLines(runs, width)
+  except PdfEncodingError as error:
+    # Also a `PdfValueError`, but it says nothing about the width.
+    doAssert false, "a character was taken that this check cannot show: " & error.msg
   except PdfValueError:
     doAssert isTooWide, "a word that is too wide was taken"
     return 0
@@ -387,7 +462,9 @@ proc checkBytes*(
   if data.len > 0:
     try:
       let runs = runsOf(data.toOpenArray(1, data.high), face)
-      result = checkLayout(runs, 1 + float64(data[0]) * 0.8)
+      # All text here measures whole thousandths of a point. The half keeps every sum away
+      # from `width + Hair`, where the order of adding would decide what fits.
+      result = checkLayout(runs, 1.0005 + float64(data[0]) * 0.8)
     except PdfError:
       discard
     except ValueError as error:
@@ -408,6 +485,11 @@ when isMainModule:
       @[120'u8, 4, 20, 253, 26, 21, 20, 23, 21, 253, 253, 26, 20, 5, 21, 26, 253, 20],
       @[60'u8, 20, 253, 26, 20, 23, 252, 21, 250, 20, 252, 30, 21, 23, 252, 30, 20],
       @[80'u8, 20, 0, 253, 21, 26, 251, 30, 21, 1, 252, 23, 252, 3, 20, 253, 250, 21],
+      # An o and its accent, given as they are: 255 and the byte o, then 253.
+      @[
+        0x3C'u8, 0xE8, 0x6A, 0x23, 0xED, 0xFF, 0x6F, 0xFD, 0xE8, 0xE8, 0x03, 0x1B, 0x11,
+        0x03, 0x2B, 0x1B, 0x05, 0x00,
+      ],
     ]:
       writeFile(corpus / ("layout-" & $i), seed)
   else:
