@@ -8,7 +8,10 @@
 ## A line of nim.cfg outside the Atlas section must be in the lock's copy too: `atlas rep` puts
 ## that copy in nim.cfg's place, and CI lost `--path:"src"` when the lock held the section alone.
 ## Seen to fail: without the outside-section comparison in check (check passes); without pinning
-## the whole file in regen (the lock's copy is the section alone).
+## the whole file in regen or in add (the lock's copy is the section alone).
+## A lock whose copy has no section: without writeCfg's return, each regen adds the lock's
+## lines to nim.cfg again; without check's test for the section, check fails after regen.
+## Without the return only for a nim.cfg that is there, `regen` does not write a missing one.
 ## The path regressions fail if a bare tilde ends a target, `~=` stays attached to a target,
 ## or backslashes stop delimiting names.
 ## Under AddressSanitizer, returning a slice of the stripped target leaked the original
@@ -123,11 +126,15 @@ proc testNewClones(tool: Tool, p: Package, root: string) =
   let added = root & "-added"
   createDir(added / "deps")
   writeFile(added / "atlas.lock", "{}")
+  writeFile(added / "nim.cfg", "--path:\"src\"\n")
   (o, c) = tool("add " & quoteShell(p.vendor) & " --dry", added)
   doAssert c == 0 and toSeq(walkDir(added / "deps")).len == 0, o
   (o, c) = tool("add " & quoteShell(p.vendor), added)
   doAssert c == 0 and readFile(added / "deps/vendor/csrc/code.c") == "two", o
   doAssert readFile(added / "deps/vendor/csrc/nested/n.c") == "inner", o
+  let locked = parseFile(added / "atlas.lock")["nimcfg"].getElems.mapIt(it.getStr)
+  doAssert locked == readFile(added / "nim.cfg").splitLines and
+    "--path:\"src\"" in locked, "the lock's copy of nim.cfg: " & $locked
   (o, c) = tool("check", added)
   doAssert c == 0, "a package just added:\n" & o
 
@@ -191,6 +198,22 @@ proc testFailedFetch(tool: Tool, p: Package, root: string) =
   (o, c) = tool("sync", root)
   doAssert c == 1 and "submodule update" in o, o
   tool.checkNames(root, "-" & p.code & " csrc")
+
+proc testUnmarkedCfg(tool: Tool, root: string) =
+  ## `regen` with a lock whose copy of nim.cfg has no Atlas section.
+  createDir(root)
+  let cfg = "--define:ours\n"
+  writeFile(root / "nim.cfg", cfg)
+  writeFile(root / "atlas.lock", $ %*{"items": {}, "nimcfg": cfg.splitLines})
+  for turn in 1 .. 2:
+    let (o, c) = tool("regen", root)
+    doAssert c == 0 and readFile(root / "nim.cfg") == cfg,
+      "regen " & $turn & " changed nim.cfg:\n" & readFile(root / "nim.cfg") & o
+  var (o, c) = tool("check", root)
+  doAssert c == 0, "check after regen:\n" & o
+  removeFile(root / "nim.cfg")
+  (o, c) = tool("regen", root)
+  doAssert c == 0 and readFile(root / "nim.cfg") == cfg, "nim.cfg not written:\n" & o
 
 proc main() =
   let fx = getTempDir() / "nimPDFio-tdeps-" & $getCurrentProcessId()
@@ -455,6 +478,7 @@ proc main() =
     testExistingFolder(onProject, package, fx / "existing")
     testNoSubmodules(onProject, package, fx.replace('\\', '/') & "/plain")
     testFailedFetch(onProject, package, fx / "failed")
+    testUnmarkedCfg(onProject, fx / "unmarked")
   finally:
     removeDir(fx)
 

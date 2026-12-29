@@ -147,8 +147,12 @@ proc cfgSection(c: Ctx): seq[string] =
   result.add ""
 
 proc writeCfg(c: Ctx) =
-  ## Replaces nim.cfg's Atlas section with the lock's; keeps everything else.
+  ## Replaces nim.cfg's Atlas section with the lock's; keeps everything else. A lock without
+  ## the section's markers leaves a nim.cfg that is there as it is.
   let path = c.root / cfgName
+  # Its lines are then the whole file, which would be added to the one there.
+  if beginMark notin c.cfgLines and fileExists(path):
+    return
   let section = c.cfgLines.join("\n")
   var before, after: seq[string]
   var state = 0 # 0 before the section, 1 inside, 2 after
@@ -192,11 +196,11 @@ proc ownNimble(c: Ctx): string =
   else:
     nimbleFile(c.root)
 
-type Requirement = object
-  text: string ## the quoted string, e.g. "winim >= 3.9 [extras]"
-  feature: string ## the `feature "name":` block it is in; "" when unconditional
+type Requirement* = object
+  text*: string ## the quoted string, e.g. "winim >= 3.9 [extras]"
+  feature*: string ## the `feature "name":` block it is in; "" when unconditional
 
-proc requirementsOf(nimble: string): seq[Requirement] =
+proc requirementsOf*(nimble: string): seq[Requirement] =
   ## Every `requires` string of a nimble file, with the feature block it is in. Lists that go
   ## on over lines (a trailing comma, an open parenthesis) keep going over blank and
   ## comment-only lines; `#` comments and `#[ ]#` blocks (nested, over lines) are skipped.
@@ -313,7 +317,7 @@ proc targetOf(req: string): string =
       result.setLen(i)
       break
 
-proc packageOf(req: string): string =
+proc packageOf*(req: string): string =
   ## The final component of a path or URL, or the package name in "bar#head".
   var name = targetOf(req).strip(chars = {'/', '\\'})
   if name.endsWith(".git"):
@@ -630,7 +634,7 @@ proc nimbleCopyCurrent(c: Ctx): bool =
 proc check(c: Ctx): bool =
   ## True when the lock, nim.cfg and deps/ agree; prints every problem.
   result = true
-  if c.cfgSection != c.cfgLines:
+  if beginMark in c.cfgLines and c.cfgSection != c.cfgLines:
     echo "nim.cfg's Atlas section differs from the lock's nimcfg (fix: deps regen)"
     result = false
   elif c.wholeCfg != c.lock["nimcfg"].getElems.mapIt(it.getStr):
@@ -839,4 +843,5 @@ proc main() =
   else:
     fail "unknown command " & args[0]
 
-main()
+when isMainModule:
+  main()

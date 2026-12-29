@@ -5,7 +5,9 @@
 ## With the nimscript exemption removed, `nim e` gets the memory message.
 ## Without a library's path, the consumer cannot find that library's package.
 ## Without `--noNimblePath` in compilerPaths the installed package is found; without
-## `--skipParentCfg` the nim.cfg above the consumer is read.
+## `--skipParentCfg` the nim.cfg above the consumer is read. With the path of a feature's
+## package given unasked, the consumer that imports bearssl compiles; with it left out when
+## asked, the same consumer is refused.
 ## Restoring mapread's math import brings back an unused import warning.
 ##
 ## The guard is promised for the root module and for each part that the README or the guide
@@ -105,6 +107,20 @@ proc notRefused(source, backend: string, options: openArray[string]) =
   doAssert BackendError notin output and MemoryError notin output,
     command & ":\n" & output
 
+proc checkFeaturePackage(scratch: string) =
+  ## A feature's package is found only by a consumer that asks for the feature.
+  let source = scratch / "feature.nim"
+  writeFile(source, "import nimPDFio\nimport bearssl\n")
+  var args =
+    @[getCurrentCompilerExe(), "c", "--compileOnly", "--hints:off", "--warnings:off"]
+  args.add "--nimcache:" & scratch / "feature-cache"
+  let plain = execCmdEx(quoteShellCommand(args & compilerPaths() & source))
+  doAssert plain.exitCode != 0 and "cannot open file: bearssl" in plain.output,
+    "without the feature:\n" & plain.output
+  let paths = compilerPaths(features = ["signatures"])
+  let asked = execCmdEx(quoteShellCommand(args & paths & source))
+  doAssert asked.exitCode == 0, "with the feature:\n" & asked.output
+
 proc checkNothingElseFound(scratch: string) =
   ## The consumer sees neither an installed package nor a nim.cfg of a folder above it.
   # The compiler's own nim.cfg names the packages under the home folder.
@@ -149,5 +165,6 @@ proc main() =
   writeFile(source, "import nimPDFio/doc/pages\n")
   check(source, "js", [], BackendError)
   checkNothingElseFound(scratch)
+  checkFeaturePackage(scratch)
 
 main()

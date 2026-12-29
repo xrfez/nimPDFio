@@ -5,8 +5,9 @@
 ## missing parent makes the write failure print a stack trace instead of one line.
 ## Without the page handler, FooDecode stops inspection before the next page. Without stand-ins,
 ## the invoice reports text drawing notes. Printing the stand-in note does the same.
-## Without the src path, compiling an example fails with "cannot open file: nimPDFio"
-## where nim.cfg has lost that line.
+## Without compilerPaths and without a nim.cfg that names src/, compiling an example fails
+## with "cannot open file: nimPDFio". Without the close of the input in `capture`, input_end
+## waits until the time limit.
 ## Under wine, `readAll` in `run` makes child_output lose what follows the first short read; in
 ## `capture` it leaves the program that prints much waiting, until the tester's time limit.
 ## Reading the programs in turn, without a process beside each, holds that program up on Linux
@@ -15,7 +16,7 @@
 import std/[assertions, base64, os, osproc, streams, strutils, tempfiles, times]
 import nimPDFio
 import nimPDFio/draw/[interpret, list]
-import ./childoutput
+import ./[childoutput, compilerpaths]
 from ./fuzz/fdocpages import fileOf
 
 const
@@ -39,6 +40,8 @@ proc capture(): int =
   )
   defer:
     child.close()
+  # So that one which reads it ends.
+  child.inputStream.close()
   stdout.write child.outputStream.readToEnd()
   result = child.waitForExit()
 
@@ -73,11 +76,10 @@ proc build(name, folder: string): string =
   result = folder / name.addFileExt(ExeExt)
   let args =
     @["c", "--hints:off", "--warnings:off"] & parseCmdLine(getEnv("NIM_TEST_FLAGS")) &
+    compilerPaths() &
     @[
       "--parallelBuild:1",
       "--nimcache:" & folder / "compiler-cache",
-      # examples/ is outside tests/, and `atlas rep` drops `--path:"src"` from nim.cfg.
-      "--path:" & Root / "src",
       "-o:" & result,
       Root / "examples" / (name & ".nim"),
     ]
@@ -443,6 +445,8 @@ if paramCount() > 0:
     printMuch()
   of "--end-slowly":
     endSlowly()
+  of "--read-input":
+    stdout.write "read " & $stdin.readAll.len
   else:
     quit "Unknown argument: " & paramStr(1)
   quit()
@@ -462,6 +466,15 @@ block child_output:
     "Only " & $outputs[1].text.len & " bytes of " & $Much & " were read"
   doAssert outputs[0].text == "first\nsecond\nthird\n",
     "Pieces were lost or held up: " & outputs[0].text
+
+block input_end:
+  let folder = createTempDir("pdf output ", "")
+  defer:
+    removeDir(folder)
+  let command =
+    Command(program: getAppFilename(), folder: folder, args: @["--read-input"])
+  let output = run([command])[0]
+  doAssert output.text == "read 0", "The program's input: " & output.text
 
 block failed_start:
   let folder = createTempDir("pdf output ", "")
