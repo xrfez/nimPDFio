@@ -147,6 +147,11 @@ proc readsTexts(r: var PdfReader, page: PdfPage) {.anyThread.} =
     discard page.findText("a")
   discard r.findText("a")
 
+proc listsImages(r: var PdfReader, page: PdfPage) {.anyThread.} =
+  discard r.images(page).page
+  for page in r.pageImages:
+    discard page.images.len + page.notes.len + page.failed.len
+
 proc loadsBundledFonts() {.anyThread.} =
   discard liberationSans()
   discard liberationSerif()

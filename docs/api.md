@@ -2041,6 +2041,100 @@ Quad = array[4, Point]
 
 Four corners in the units of the page, in order around the edge. Around a text they go by its writing, whatever its angle: where it starts below the letters, where it ends below, ends above, starts above.
 
+## nimPDFio/imagelist
+
+### `ImageUse`
+
+```text
+ImageUse = object
+  quad*: Quad ## The corners on the page, in order: bottom left, bottom right, top right and top
+              ## left. The top left corner of the image is the fourth, `quad[3]`, not the first,
+              ## however the page turns or mirrors it. Those of a text have the same order. A
+              ## corner too far out for a `float32` lies at the end of its range.
+  width*, height*: float ## The lengths of its bottom and its left side in points of 1/72 inch, with the
+                         ## `userUnit` of the page counted in.
+  shown*: bool               ## False in a layer that the file switches off at first.
+```
+
+One time that a page paints an image.
+
+### `PdfImage`
+
+```text
+PdfImage = object
+  id*: PdfRef                ## Its object, the same on every page that paints it.
+  width*, height*: int       ## In pixels, as its dictionary says, 0 where that is unusable.
+  isStencil*: bool           ## It has no colours, and says where the colour in force is painted.
+  repeated*: bool            ## An earlier page of the same loop had it. Only `pageImages` sets it.
+  uses*: seq[ImageUse]       ## In the order of painting, at least one.
+```
+
+An image of a file, and where one page paints it.
+
+### `ImageNoteKind`
+
+```text
+ImageNoteKind = enum
+  inInline = "images that stand in the content itself or have an impossible size, not listed",
+  inPattern = "things painted with a pattern, which may hold images", inSkipped = "forms and streams of content that cannot be unpacked, which may hold images"
+```
+
+What a list of images lacks. `$` gives words for a user.
+
+### `ImageNote`
+
+```text
+ImageNote = object
+  kind*: ImageNoteKind
+  count*: int
+```
+
+One kind of note and how often it holds.
+
+### `ImageList`
+
+```text
+ImageList = object
+  page*: int = -1            ## Counted from 0, as in `page(r, pages, i)`, or -1 where it is not known.
+  images*: seq[PdfImage]     ## Each once, in the order in which the page first paints them.
+  notes*: seq[ImageNote]     ## Each kind at most once, in the order of `ImageNoteKind`.
+  failed*: string            ## Why the page could not be read, empty when it could. Only `pageImages` sets it.
+```
+
+The images of one page. Nothing in it refers to the reader.
+
+### `images`
+
+```text
+proc images(r: var PdfReader; page: PdfPage; stop: PdfStop = nil): ImageList
+```
+
+The images that a page paints, each once, with every place where it paints it: in its content, in its forms, and in the annotations that show on the screen. An image in a layer that is switched off is there too, with `shown` false, and so is one that a clip or the edge of the page cuts away. No image is unpacked. `page` must come from the same reader.
+
+`notes` counts what may hold images that are not listed. `inSkipped` counts each stream of content and each form that cannot be unpacked, the look of an annotation among them, which may hold images or not. It counts nothing that hides no image: an annotation without a look for its state, or with one that has no place on the page, a form that draws itself, whose images are listed, and a damaged operator, as a `Do` of a wrong `/Subtype` is. `drawList` of `nimPDFio/draw/interpret` tells of those. A stream whose data is cut or damaged is used as far as it unpacks, and `notes` of the reader says so.
+
+No note tells of these: an image that the page names and does not paint, an image object whose matrix has no inverse, as when it has no width on the page (one in the content itself counts as `inInline` even then), the soft mask of an image, an image object that the content of a soft mask paints, and what is in the letters of a Type 3 font. The masks and letters shape what the page shows and are no pictures on it.
+
+`page` of the result is found by the page's `id`: of a page that is listed twice it is the first, and it is -1 for one that has no object of its own.
+
+Looks through all pages of the file for its layers each time. `pageImages` does so once.
+
+Every error is a `PdfError`: `PdfLimitError` when the page passes a limit, and `PdfStoppedError` when `stop` returns true.
+
+Raises: PdfError, PdfLimitError, PdfStoppedError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
+
+### `pageImages`
+
+```text
+iterator pageImages(r: var PdfReader; stop: PdfStop = nil): ImageList
+```
+
+The images of each page in turn, as `images` gives them, holding the list of one page at a time. An image that an earlier page of the same loop had comes again with `repeated`: a loop that passes over those meets each image of the file once.
+
+A page that cannot be read comes without images and says why in `failed`, and the next one follows. A passed limit and a `stop` that returns true end the loop with `PdfLimitError` and `PdfStoppedError`. `stop` is not asked while the pages and layers of the file are listed, before the first page.
+
+Raises: PdfError, PdfLimitError, PdfStoppedError, PdfSyntaxError, PdfUnsupportedError.
+
 ## nimPDFio/images/pixels
 
 ### `Pixels`
@@ -2628,7 +2722,7 @@ proc text(r: var PdfReader; page: PdfPage; rules = TextRules();
 
 The words and lines of a page as a viewer shows it at first: with the layers that the file switches on, and with the text of stamps, filled form fields and other annotations that show on the screen, after that of the page. `page` must come from the same reader.
 
-A page without text, such as a scan, gives an empty `text` and no error. `notes` tells what is guessed or left out. `tnSkipped` counts each operator whose text has no usable font or that loses letters too far out for a `float32` (when the font is not in the file, only if all are lost), and each stream or form that cannot be unpacked, which may hold text or not, also in a layer that is switched off. It does not count damaged operators, a form that draws itself or an annotation without a look: the notes of `drawList` do.
+A page without text, such as a scan, gives an empty `text` and no error. `notes` tells what is guessed or left out. `tnSkipped` counts each operator whose text has no usable font or that loses letters too far out for a `float32` (when the font is not in the file, only if all are lost), and each stream or form that cannot be unpacked, the look of an annotation among them, which may hold text or not, also in a layer that is switched off. It counts nothing that hides no text: a damaged operator, a form that draws itself, and an annotation without a look for its state, or with one that has no place on the page. `drawList` of `nimPDFio/draw/interpret` tells of those. A stream whose data is cut or damaged is used as far as it unpacks, and `notes` of the reader says so. No note tells of text that a pattern paints.
 
 `page` of the result is found by the page's `id`: of a page that is listed twice it is the first, and it is -1 for one that has no object of its own.
 
