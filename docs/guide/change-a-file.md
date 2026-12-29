@@ -60,8 +60,8 @@ What comes out:
 - A page that you name twice is copied. The copy refers to the same content, images and
   annotations, so it adds little to the file.
 - Bookmarks, links and named places stay. Those that led to a removed page lead nowhere.
-- Page labels stay too, but they are counted by position in the file. After a change of the
-  order a label can stand at another page than before.
+- Each page keeps its label, such as iv or A-3, and a copy has the same one. In a file
+  without labels the pages count from 1 again.
 - Title, author, layers and attachments stay.
 
 `pageCount(e)` counts the pages as they stand now, and `page(e, i)` gives the object of one.
@@ -186,7 +186,7 @@ file from pictures of the pages.
 | Error | When |
 |---|---|
 | `PdfValueError` | `selectPages` or `turnPages` names no page, or one that is not there: `no page 4 (from 0) among 4 PDF pages`. Or a change leaves the file without a catalog. |
-| `PdfUnsupportedError` | The file is protected, with a password or without one. It opens with `editPdf(openPdf(data, password = "..."))`, but `losses` and `wholeFile` refuse it. |
+| `PdfUnsupportedError` | The file is protected, with a password or without one. It opens with `editPdf(openPdf(data, password = "..."))`, but `losses` and `wholeFile` refuse it. Or `selectPages` would have to change a catalog that is written in the trailer, for the pages or their labels: a rare fault of the program that made the file. |
 | `PdfLossError` | Saving would lose something, as told above. |
 | `PdfSyntaxError`, `PdfLimitError` | As for [reading](../limits.md#the-errors). |
 

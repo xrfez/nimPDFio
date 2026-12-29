@@ -6,7 +6,7 @@ import ../objects
 import ../doc/pages
 from ../reader import PdfFound
 from ../xref import refuse
-import ./edit
+import ./[edit, labels]
 
 type
   PageTurn* = enum
@@ -178,8 +178,10 @@ proc selectPages*(e: var PdfEdit, picks: openArray[int]) =
   ## `pageCount` does not count are left out.
   ##
   ## The object of a removed page becomes null, so bookmarks, links and named places that
-  ## lead to it stay, and lead nowhere. Page labels are counted by position in the file:
-  ## they stay too, and may now name another page.
+  ## lead to it stay, and lead nowhere. Each page keeps the label that `pageLabels` of the
+  ## reader gave it, a copy too, though the file counts labels by position: `/PageLabels`
+  ## is written anew. A file without any gets none, so its pages count from 1 again, and
+  ## one that is no dictionary stays, with a note.
   ## Nothing else of the file is removed. What only a removed page showed stays in the
   ## saved file wherever something else leads to it: the value of a form field, the
   ## structure tree, the title of a bookmark, an attachment, and fonts, images and forms in
@@ -187,15 +189,18 @@ proc selectPages*(e: var PdfEdit, picks: openArray[int]) =
   ## take something secret out of a file.
   ##
   ## Raises `PdfValueError` for no pick or for a page that is not there, what `pageCount`
-  ## raises, and `PdfLimitError` when a new object would exceed `maxObjects`. Raises
-  ## `PdfUnsupportedError` when `/Pages` has to
+  ## raises, and `PdfLimitError` when a new object would exceed `maxObjects` or the labels
+  ## `maxTargetBytes`. Raises `PdfUnsupportedError` when `/Pages` or `/PageLabels` has to
   ## change in a catalog that is written in the trailer. After an error the changes are
   ## what they were before the call, also in a damaged file where a later step fails.
   ## What the reader noted or corrected meanwhile stays, so `losses` can name more.
   e.checkPicks(picks)
   e.startUndo
   try:
+    # Read first: the changes can take away what the labels are read from.
+    let labels = e.pickedLabels(picks)
     e.flatten(picks)
+    e.putLabels(labels)
     e.endUndo(takeBack = false)
   except PdfError:
     e.endUndo(takeBack = true)

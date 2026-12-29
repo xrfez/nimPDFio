@@ -1,10 +1,10 @@
 ## Picks and turns pages of a file whose objects the fuzzer writes, saves it and reads it
-## again.
+## again, with the labels of its pages.
 ##
 ## Build and run it with `nim fuzz feditpages`.
 ## Fuzz settings: release, max_len=4096, timeout=5
 
-import std/[options, strutils]
+import std/[options, sequtils, strutils]
 import nimPDFio
 import ./fdocpages
 
@@ -27,6 +27,14 @@ func editSeeds*(): seq[string] =
   result.add [
     "<</Type/Catalog/Pages 2 0 R/Threads[3 0 R]>>", "<</Type/Page/MediaBox[0 0 9 9]>>",
     "<</F<</P 2 0 R/R[0 0 1 1]>>>>",
+  ].join(Separator)
+
+  # Labels that all can be shown, by a tree with kids.
+  result.add [
+    "<</Type/Catalog/Pages 2 0 R/PageLabels 3 0 R>>",
+    "<</Type/Pages/Kids[4 0 R 5 0 R 6 0 R]/Count 3/MediaBox[0 0 9 9]>>",
+    "<</Kids[7 0 R<</Nums[0<</S/r>>]>>]>>", "<</Type/Page>>", "<</Type/Page>>",
+    "<</Type/Page>>", "<</Nums[2<</S/D/P(A-)/St 8>>1<</S/A/St 0/P<FEFFD800>>>]>>",
   ].join(Separator)
 
 proc savedWith(file: string, picks: openArray[int]): Option[string] {.raises: [].} =
@@ -86,12 +94,34 @@ proc pagesOf(file: string): seq[Option[PdfPage]] {.raises: [].} =
   except PdfError:
     discard
 
+proc labelsOf(file: string): Option[PageLabels] {.raises: [].} =
+  ## None also where a label is too long to be shown, as the plain number of its page
+  ## takes its place.
+  result = none(PageLabels)
+  try:
+    var r = openPdf(file, Limits)
+    let labels = r.pageLabels(r.readPages)
+    if not r.notes.anyIt(it.what == nkPageLabelLong):
+      result = some(labels)
+  except PdfError:
+    discard
+
+proc checkLabels(file, saved: string, count: int, picks: openArray[int]) =
+  ## Each page has its old label, where the file labels any.
+  let before = file.labelsOf
+  let after = saved.labelsOf
+  if before.isSome and after.isSome:
+    if before.get.fromFile and before.get.texts.len == count:
+      for i, pick in picks:
+        doAssert after.get.texts[i] == before.get.texts[pick], "another label"
+
 proc checkPicks(file: string, count: int, picks: openArray[int]) =
   let saved = file.savedWith(picks)
   if saved.isSome:
     let before = file.pagesOf
     let after = saved.get.pagesOf
     doAssert after.len == picks.len, "the new file has other pages than picked"
+    checkLabels(file, saved.get, count, picks)
     # A table corrected on the way can bring pages to life that the reader took for null.
     if before.len == count:
       for i, pick in picks:
