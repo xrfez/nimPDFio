@@ -10,8 +10,8 @@ from ../fonts/std14 import Std14Font
 import ../text/standin
 import
   ./[
-    appearance, build, forms, list, painter, resources, scan, textpainter, textstate,
-    visibility,
+    appearance, build, colours, forms, list, painter, resources, scan, textpainter,
+    textstate, visibility,
   ]
 
 export AnnotationUse, DrawFeature, Std14Font
@@ -425,13 +425,13 @@ proc perform(
   of op"K":
     p.painter.state.stroke.setDevice(csCmyk, s, needed)
   of op"cs":
-    result = p.painter.selectSpace(r, res, s, p.painter.state.fill)
+    result = p.painter.state.fill.selectSpace(r, res, s, p.name, p.painter.counts)
   of op"CS":
-    result = p.painter.selectSpace(r, res, s, p.painter.state.stroke)
+    result = p.painter.state.stroke.selectSpace(r, res, s, p.name, p.painter.counts)
   of op"sc", op"scn":
-    result = p.painter.setColour(s, p.painter.state.fill)
+    result = p.painter.state.fill.setColour(s, p.name)
   of op"SC", op"SCN":
-    result = p.painter.setColour(s, p.painter.state.stroke)
+    result = p.painter.state.stroke.setColour(s, p.name)
   # Shadings, images and forms
   of op"sh":
     result = s.readName(1, p.name)
