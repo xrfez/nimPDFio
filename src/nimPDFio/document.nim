@@ -147,10 +147,10 @@ proc setInfo*(
   ## empty, stays as it was, so a later call changes only what it names. The title is
   ## the one given to `initPdfDocument` or `initReport`; the packet carries it.
   ## `authors` holds one name an entry; blank ones are dropped. `creator` names the
-  ## program that made the document. `language` is a tag such as `de-CH`: `x` or `i`,
-  ## in either case, needs a subtag, and a subtag of one letter is refused. `modified`
-  ## is the date of the last change, written in UTC. It is not compared with the date
-  ## of making.
+  ## program that made the document. `language` is a tag such as `de-CH`: 2 or 3
+  ## letters, or `x` or `i` with a subtag; each later one is 1 to 8 letters or digits,
+  ## the last at least 2, or 1 after `x`. `modified` is the date of the last change,
+  ## written in UTC. It is not compared with the date of making.
   ##
   ## `finish` writes the fields to `/Info` and the language to the catalog. When
   ## anything beside the title was set, it writes an XMP packet that says the same.
@@ -158,9 +158,8 @@ proc setInfo*(
   ## Raises `PdfValueError`, naming the field, and changes nothing, for text that is
   ## not UTF-8 or holds U+001B; with a packet to write, also for U+0000 to U+0008,
   ## U+000B, U+000C, U+000E to U+001F, U+FFFE and U+FFFF, which XML cannot hold; for a
-  ## `language` that is no tag (2 or 3 letters, or `x` or `i` followed by a subtag of
-  ## 2 to 8 letters or digits); and for a `modified` whose year in UTC is outside 0
-  ## to 9999. A call after `finish` is a programming error.
+  ## `language` that is no such tag; and for a `modified` whose year in UTC is outside
+  ## 0 to 9999. A call after `finish` is a programming error.
   d.writer.requireOpen()
   var about = d.about
   about.subject.replaceWith(subject)

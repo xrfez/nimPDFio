@@ -7,7 +7,11 @@
 ## carriage return; `x-default`; `needsPacket`, once always true; the refusal of each
 ## character that XML cannot hold; the check of the tag, of UTF-8 and of the year; quoting
 ## a later author that starts with `&` or `and`; the field name on a refused date; a
-## subtag after `x` or `i`; a subtag of at least 2 characters; `x` and `i` in either case.
+## subtag after `x` or `i`; a subtag of at least 2 characters; `x` and `i` in either case;
+## the last subtag needing 2 letters unless it follows `x`; `x` as the first part, and a
+## later `x`, each letting the part after it be one letter. A one-letter subtag that
+## opens an extension or follows `x` was refused, so `en-u-co-phonebk`, `de-x-own`,
+## `de-DE-x-a` and `x-a` failed before that was allowed.
 
 import
   std/
@@ -155,7 +159,7 @@ block refusedCallsChangeNothing:
     doAssert d.refusal(field, "a\eb").startsWith("PDF " & field & ": U+001B"), field
   for tag in [
     "german", " ", "de CH", "de-", "-CH", "de_CH", "d", "de-abcdefghi", "x", "i", "X",
-    "I", "de-a", "zh-Hant-a", "x-a",
+    "I", "de-a", "zh-Hant-a", "en-x",
   ]:
     doAssert d.refusal("language", tag) == "PDF language is no tag such as de-CH", tag
   var dateMessage = ""
@@ -169,7 +173,7 @@ block refusedCallsChangeNothing:
 block tags:
   for tag in [
     "de", "gsw", "de-CH", "zh-Hant-TW", "es-419", "x-own", "i-klingon", "X-private",
-    "I-klingon",
+    "I-klingon", "en-u-co-phonebk", "de-x-own", "de-DE-x-a", "x-a",
   ]:
     var d = initPdfDocument()
     d.setInfo(language = tag)

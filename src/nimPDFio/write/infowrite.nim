@@ -30,19 +30,21 @@ iterator texts(fields: InfoFields): (string, string) =
   yield ("creator", fields.creator)
 
 func isLanguageTag(tag: string): bool =
-  ## The shape of a tag such as `de-CH`. The language is 2 or 3 letters, or `x` or `i`
-  ## in either case followed by a subtag. A subtag is 2 to 8 letters or digits: one
-  ## letter, as in `de-a`, is no tag. A name such as `german` is no tag, though BCP 47
-  ## would leave room for it.
+  ## A tag such as `de-CH`: 2 or 3 letters, or `x` or `i` with a subtag. Each later
+  ## subtag is 1 to 8 letters or digits; the last has at least 2, or 1 after `x`.
   let parts = tag.split('-')
   result = parts.len > 0 and parts[0].len > 0 and parts[0].allCharsInSet(Letters)
   if result:
     let head = parts[0]
     let privateUse = head.len == 1 and head[0].toLowerAscii in {'x', 'i'}
     result = head.len in 2 .. 3 or (privateUse and parts.len > 1)
+    var afterX = head.len == 1 and head[0].toLowerAscii == 'x'
     for i in 1 ..< parts.len:
       let part = parts[i]
-      result = result and part.len in 2 .. 8 and part.allCharsInSet(Letters + Digits)
+      let low = if i < parts.len - 1 or afterX: 1 else: 2
+      result = result and part.len in low .. 8 and part.allCharsInSet(Letters + Digits)
+      if part.len == 1 and part[0].toLowerAscii == 'x':
+        afterX = true
 
 func check*(fields: InfoFields) =
   ## Raises `PdfValueError`, naming the field, for what the file cannot hold.

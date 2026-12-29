@@ -38,6 +38,6 @@ than the title and the date of making is said has no packet.
 
 `PdfValueError` names the field that the file cannot hold, and the call then changes
 nothing: text that is not UTF-8 or holds U+001B, and, when there is a packet, U+0000 and
-the other control characters except tab and line ends, U+FFFE and U+FFFF. `language` has
-to look like a tag such as `de`, `de-CH` or `zh-Hant`. `x` or `i`, in either case, needs
-a subtag. A subtag of one letter, and a name such as `german`, do not.
+the other control characters except tab and line ends, U+FFFE and U+FFFF. `language` is
+2 or 3 letters, or `x` or `i` with a subtag, then 1 to 8 letters or digits; the last has
+at least 2, or 1 after `x`.
