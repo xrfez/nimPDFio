@@ -15,6 +15,9 @@ nimPDFio reads, writes and changes PDF files in pure Nim, with no C library to i
 - [A page becomes a drawing list or pixels](docs/guide/draw-a-page.md). Stencil masks and
   images at an angle are not painted yet.
 
+Coding agents: start at [docs/index.md](docs/index.md), one page for each task. The
+[API reference](docs/api.md) lists every call and what it raises.
+
 ![Rainfall report with a line plot and ruled table. April through July totals are 24, 41, 32 and 58 mm.](docs/images/rainfall-report.png)
 
 The [table guide](docs/guide/write-a-table.md#a-table-with-a-plot) makes this page. You can
@@ -106,11 +109,6 @@ password (use `qpdf`), or writing right-to-left or letter-joining text (place it
 
 What it refuses in the files you give it, and what each error means:
 [errors and limits](docs/limits.md).
-
-## For coding agents
-
-Start at [docs/index.md](docs/index.md), one page for each task. The
-[API reference](docs/api.md) lists every call and what it raises.
 
 ## Docs, tests and licence
 
