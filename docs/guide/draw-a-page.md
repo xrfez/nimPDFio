@@ -204,8 +204,10 @@ runs to completion.
   A finer or evicted copy is read again. Halving a copy already held needs no file read.
 - An image is asked for by the index of its source in `page.sources`. The index means
   nothing in another list: given one, `load` lets go of what does not agree with it, and
-  `picture` counts it in `skipped`. Never use one `PageImages` for the pages of two files:
-  their lists can name alike what is not alike.
+  `picture` counts it in `skipped`. Given a reader of another file, `load` lets go of what
+  was held and reads it anew. Keep one `PageImages` for each open file, since going to and
+  fro between two with one reads everything anew each time. Never paint one file's list
+  from a `PageImages` last loaded for another: their lists can name alike what is not alike.
 - To paint the window in tiles, call `load` once with that window, then `picture` for
   each tile of it, not for the whole page and not once per tile. A tile is always equal
   to its part of that window.
@@ -223,12 +225,22 @@ runs to completion.
   `[1 1 2 2 3 3]` for the colour (1, 2, 3). They are compared as the file holds them, before
   `/Decode` and before the image is halved, and the colour left out does not show in the edge.
 - Images of plain samples, JPEG images and those packed as fax data (`CCITTFaxDecode`, Group 3
-  and Group 4) are read. JPEG 2000 and JBIG2 images are refused, and `refusal` names the
-  filter.
-- Fax data shows with one bit a pixel and `/Columns` pixels a row, whatever the dictionary
-  says. A wider row is cut to the image's width, and a narrower one is stretched to it, both
-  with the fault `ifSize`. Of data that is cut or damaged the rows that can be read are
-  shown, with `ifSamples`.
+  and Group 4) or as JBIG2 (`JBIG2Decode`) are read. JPEG 2000 images are refused, and
+  `refusal` names the filter.
+- Of JBIG2, generic regions, text regions and symbol dictionaries in arithmetic coding are
+  read. An image with anything else is refused, and `refusal` names it: Huffman coding,
+  refinement, a halftone region or a generic region in MMR.
+- Fax and JBIG2 data shows with one bit a pixel and with its own width, `/Columns` or that of
+  the JBIG2 page, whatever the dictionary says. A wider row is cut to the image's width, and
+  a narrower one is stretched to it, both with the fault `ifSize`. Of data that is cut or
+  damaged the rows that can be read are shown, with `ifSamples`.
+- JBIG2 data that does not end as it should may have been cut, or its program left the end
+  out. Its rows are shown, some may be wrong, and the fault is `ifUncertain`.
+- The pages of a scanned book often share their letters, under `/JBIG2Globals`. `load` decodes
+  them once for all images that follow one another with the same ones, and the `PageImages`
+  keeps them as long as its images leave room under `maxHeldBytes`. A new `PageImages` decodes
+  them again. Given the list of the next page of the same file, the old one need not, but
+  `maxImageBytes` then holds for all those pages together.
 - Images turned by a quarter and mirrored ones are painted. Those at another angle, skewed
   ones and stencils are not yet, and `skipped[dkImage]` counts them, as it does an image that
   was refused or not loaded.

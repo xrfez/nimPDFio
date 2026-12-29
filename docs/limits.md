@@ -24,8 +24,9 @@ message starts with `unsupported PDF encryption: ` instead.
 | `cross-reference stream` or `object stream` | Compressed objects, and a damaged table that says where they are | Another program may mend it, such as `mutool clean in.pdf out.pdf`. |
 | `LZWDecode` or `LZW` | A cross-reference stream packed with LZW. Every other stream packed so is read. | Another program may repack it, such as `qpdf in.pdf out.pdf`. |
 | such as `FooDecode` or `predictor 7` | A filter or predictor that this library does not know | Leave the stream out if possible, or repack it. |
+| `JBIG2Decode: halftone region`, for example | A JBIG2 image with a part that is not decoded. The picture lacks it, and `images.refusal(i)` has the message. | Another program may repack the image. |
 | `/F` | Data in another file | That file is never opened. |
-| `DCTDecode`, for example | A filter for pictures | If it is the last filter, `decodedForImage` leaves the data packed. `picture` shows JPEG and fax images. See the [filter table](guide/reading.md#the-data-of-a-stream). |
+| `DCTDecode`, for example | A filter for pictures | If it is the last filter, `decodedForImage` leaves the data packed. `picture` shows JPEG, fax and JBIG2 images. See the [filter table](guide/reading.md#the-data-of-a-stream). |
 
 Not every such part ends the call. A page with one content stream with an unknown filter beside one
 that can be read is drawn from the other, and the `notes` of the drawing count the first.

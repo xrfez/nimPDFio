@@ -2168,7 +2168,7 @@ A stream after its byte filters.
 PdfReader = object
 ```
 
-An open file that owns its bytes and cache. Construct with `openPdf`. A reader can be moved or borrowed by a proc. It cannot be copied.
+An open file that owns its bytes and cache. Construct with `openPdf`. A reader can be moved or borrowed by a proc. It cannot be copied. A move keeps the number `openPdf` gave it, also onto another thread.
 
 ### `PdfFound`
 

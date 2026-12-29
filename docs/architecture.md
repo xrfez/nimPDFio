@@ -118,6 +118,7 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5, SHA-1 and SHA-2 from
 - `src/nimPDFio/xref.nim` reads the cross-reference tables and trailers of a file.
 - `src/nimPDFio/read/xrefstream.nim` reads the rows of a table that is stored as a stream.
 - `src/nimPDFio/read/objectstream.nim` finds and parses the objects inside an object stream.
+- `src/nimPDFio/read/objectcache.nim` keeps the object streams a reader has opened.
 - `src/nimPDFio/read/unpack.nim` undoes the filters of one stream, for the reader and for `filters`.
 - `src/nimPDFio/read/decrypt.nim` opens protected files by their encryption dictionary and decrypts their strings and streams.
 - `src/nimPDFio/read/protection.nim` joins `decrypt` to the reader: what it takes from an open file, and what a protected file leaves clear.
@@ -145,6 +146,7 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5, SHA-1 and SHA-2 from
 - `src/nimPDFio/draw/painter.nim` keeps the drawing state and adds what is painted to the list.
 - `src/nimPDFio/draw/resources.nim` looks up the names that a page's content uses.
 - `src/nimPDFio/draw/spaces.nim` turns a colour space of the file into one to convert with.
+- `src/nimPDFio/draw/imagesamples.nim` unpacks the samples that the file holds for an image, with their layout and colours.
 - `src/nimPDFio/draw/readimage.nim` reads an image of the file as colours, halved as often as asked.
 - `src/nimPDFio/draw/scan.nim` cuts a page's content into operators and operands.
 - `src/nimPDFio/draw/textpainter.nim` turns the text operators into runs of glyphs in the list.

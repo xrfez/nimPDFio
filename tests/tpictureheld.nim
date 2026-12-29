@@ -13,14 +13,19 @@
 ## Making room after every read although nothing can be freed makes limitNothingFits look
 ## at 5,000 copies in its first load, not at most 100. Giving up making room after one try,
 ## also when it left the held copies within the limit, fails heldOutsideTheWindow.
+## Symbol dictionaries that stay although they pass the limit, or go although they do not,
+## fail sharedDictionaries.
 
 import std/[assertions, importutils, strutils]
 import nimPDFio/[geometry, limits, objects, reader]
 import nimPDFio/draw/[build, list]
+from nimPDFio/draw/readimage import bytes, globalsBytes
 import nimPDFio/picture/picture
 import nimPDFio/picture/pageimages {.all.}
 from ./fuzz/fdocpages import fileOf
 from ./fuzz/freadimage import streamObject
+from ./timagejbig2generic import blank, info, region
+from ./timagejbig2symbols import dictionary, segment, usual, word
 
 const
   RGB = "/ColorSpace/DeviceRGB/BitsPerComponent 8"
@@ -53,7 +58,7 @@ func setup(
   for i in 0 ..< count:
     var entries = if rgb: RGB else: Gray
     if i == unsupported:
-      entries.add "/Filter/JBIG2Decode"
+      entries.add "/Filter/JPXDecode"
     if mask.len > 0 and i == 0:
       entries.add "/SMask " & $(count + 2) & " 0 R"
     bodies.add streamObject(
@@ -87,6 +92,13 @@ func held(images: PageImages, count: int): int =
 func emptyFile(): string =
   fileOf(["<</Type/Catalog>>"])
 
+proc passingFor(file: string, r: PdfReader): PdfReader =
+  ## A reader of another file that `load` takes for `r`: what it shows of an image that
+  ## this file lacks was held, not read. Given a reader of its own, `load` starts over.
+  privateAccess(PdfReader)
+  result = openPdf(file)
+  result.opening = r.opening
+
 block movingWindow:
   const
     Side = 1000
@@ -105,7 +117,7 @@ block movingWindow:
   doAssert 14 notin images and 15 in images
   doAssertRaises KeyError:
     discard images[14]
-  var empty = openPdf(emptyFile())
+  var empty = emptyFile().passingFor(r)
   images.load(empty, drawing, shown, window(Side, 17, 2), maxHeldBytes = Budget)
   doAssert 17 in images and 18 in images, "a step back reads nothing"
   doAssert images.refusal(17) == "" and images.refusal(18) == ""
@@ -123,7 +135,7 @@ block recentlyShown:
   images.load(r, drawing, shown, window(16, 3), maxHeldBytes = Bytes * 3)
   doAssert 0 in images and 2 in images and 3 in images, "keep the recently shown copies"
   doAssert 1 notin images and images.refusal(1) == "", "the least recent goes first"
-  var empty = openPdf(emptyFile())
+  var empty = emptyFile().passingFor(r)
   images.load(empty, drawing, shown, window(16, 1), maxHeldBytes = Bytes * 3)
   doAssert images.refusal(1) != "", "an evicted copy is read again"
 
@@ -132,7 +144,7 @@ block lowerLimit:
   let shown = drawing.shown([])
   var
     r = openPdf(pdf)
-    empty = openPdf(emptyFile())
+    empty = emptyFile().passingFor(r)
     images: PageImages
   for i in 0 .. 2:
     images.load(r, drawing, shown, window(16, i))
@@ -148,7 +160,7 @@ block estimates:
   let shown = drawing.shown([])
   var
     r = openPdf(pdf)
-    missingFirst = openPdf(secondOnly)
+    missingFirst = secondOnly.passingFor(r)
     images: PageImages
   images.load(r, drawing, shown, window(16), maxHeldBytes = 512)
   images.load(missingFirst, drawing, shown, window(16, 0, 2), maxHeldBytes = 512)
@@ -168,7 +180,7 @@ block coarseWindow:
     budget = bytes + 3
   var
     r = openPdf(pdf)
-    empty = openPdf(emptyFile())
+    empty = emptyFile().passingFor(r)
     images: PageImages
   images.load(r, drawing, shown, window(32), maxHeldBytes = 3)
   images.load(r, drawing, shown, near, maxHeldBytes = budget)
@@ -275,6 +287,54 @@ block packedSamples:
   doAssert 0 in images and images.refusal(0) == "" and images.held(1) == 256,
     "budgeted halvings happen before allocating the decoded plane"
 
+block sharedDictionaries:
+  # Two pages of one image each, with the same dictionaries.
+  const Side = 32
+  let
+    letters = dictionary(1, word)
+    scan = info(Side, Side) & segment(38, 2, blank(Side, Side, 1).region(usual(0)))
+    entries =
+      "/ColorSpace/DeviceGray/BitsPerComponent 1/Filter/JBIG2Decode" &
+      "/DecodeParms<</JBIG2Globals 4 0 R>>"
+    page = streamObject(entries, scan)
+    file = fileOf(["<</Type/Catalog>>", page, page, streamObject("", letters)])
+    view = window(Side)
+  var pages: seq[DrawList] = @[]
+  for num in [2, 3]:
+    pages.add strip(
+      [DrawImage(id: PdfRef(num: int32(num)), width: Side, height: Side)], Side
+    )
+  privateAccess(PageImages)
+  var
+    r = openPdf(file)
+    images: PageImages
+  images.load(r, pages[0], pages[0].shown([]), view)
+  let size = images.count.globalsBytes
+  doAssert 0 in images and size > letters.len, "held after the load"
+  let before = images.count.bytes
+  images.load(r, pages[1], pages[1].shown([]), view)
+  doAssert 0 in images and images[0].faults == {}
+  doAssert images.count.bytes - before == Side * Side div 8,
+    "not decoded for the next page"
+  # They only take what the images leave of the limit.
+  for (limit, held) in [(Side * Side + size, size), (Side * Side + size - 1, 0)]:
+    images = PageImages()
+    images.load(r, pages[0], pages[0].shown([]), view, maxHeldBytes = limit)
+    doAssert images.count.globalsBytes == held, $limit
+    doAssert images.held(1) == Side * Side and not images.isCoarser(0),
+      "the image stays"
+  # Also when the load ends early.
+  images = PageImages()
+  images.load(r, pages[0], pages[0].shown([]), view)
+  var polls = 0
+  proc stop(): bool {.gcsafe, raises: [].} =
+    inc polls
+    polls == 2
+
+  doAssertRaises PdfStoppedError:
+    images.load(r, pages[0], pages[0].shown([]), view, maxHeldBytes = 0, stop = stop)
+  doAssert images.count.globalsBytes == 0, "a stop left them past the limit"
+
 block refused:
   let (drawing, pdf) = setup(3, 16, unsupported = 0)
   let shown = drawing.shown([])
@@ -287,7 +347,7 @@ block refused:
   doAssert images.held(3) == 768, "a refusal costs no held bytes"
   images.load(r, drawing, shown, window(16, 2), maxHeldBytes = 768)
   doAssert 1 notin images and images.refusal(0) == refusal
-  var empty = openPdf(emptyFile())
+  var empty = emptyFile().passingFor(r)
   images.load(empty, drawing, shown, window(16), maxHeldBytes = 768)
   doAssert images.refusal(0) == refusal, "a refusal is never retried"
 
@@ -313,7 +373,7 @@ block differentlySizedMask:
     view = window(16)
   var
     r = openPdf(pdf, PdfLimits(maxImageBytes: 16 * 16 * 3 + 64 * 48))
-    empty = openPdf(emptyFile())
+    empty = emptyFile().passingFor(r)
     images: PageImages
   images.load(r, drawing, shown, view, maxHeldBytes = 250)
   doAssert images.held(1) == 240, "count the differently sized mask alongside colour"
@@ -386,7 +446,7 @@ block otherLists:
   let view = window(16, 0, 2)
   var
     r = openPdf(pdf)
-    empty = openPdf(emptyFile())
+    empty = emptyFile().passingFor(r)
     images, fresh: PageImages
   images.load(r, drawing, drawing.shown([]), view, maxHeldBytes = 384)
   images.load(empty, again, again.shown([]), view, maxHeldBytes = 384)

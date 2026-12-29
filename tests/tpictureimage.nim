@@ -37,7 +37,8 @@
 ## With a colour key. Colours not averaged by what it leaves of them, an alpha that is not
 ## halved with them: `randomKeys`; hidden ground in an edge: `noRimOfAKey`.
 ##
-## Fax data was refused before it was read, and `faxOnAPage` failed.
+## Fax and JBIG2 data was refused before it was read, and `faxOnAPage` and `jbig2OnAPage`
+## failed.
 ##
 ## The pixels are held against a mean worked out slowly, one cell at a time, and each tile
 ## against the whole picture.
@@ -48,7 +49,9 @@ import nimPDFio/doc/pages
 import nimPDFio/draw/[build, interpret, list]
 import nimPDFio/images/[ccitt, dct]
 import nimPDFio/picture/[blending, clipmask, coverage, imagerows, picture]
-import ./faxencoder
+import ./[faxencoder, timagejbig2text]
+from ./timagejbig2generic import blank, info
+from ./timagejbig2symbols import Letter, dictionary, segment
 from ./fuzz/fdocpages import fileOf
 from ./fuzz/freadimage import slowMeans, streamObject
 
@@ -133,6 +136,13 @@ proc flood(b: var DrawBuilder, rgb: array[3, byte], clip = WholePage, alpha = 1.
 
 func view(width, height: int, toPixels = Upright): PictureView =
   PictureView(toPixels: toPixels, width: width, height: height)
+
+proc passingFor(file: string, r: PdfReader): PdfReader =
+  ## A reader of another file that `load` takes for `r`: what it shows of an image that
+  ## this file lacks was held, not read. Given a reader of its own, `load` starts over.
+  privateAccess(PdfReader)
+  result = openPdf(file)
+  result.opening = r.opening
 
 func shifted(view: PictureView, left, top, width, height: int): PictureView =
   result = view
@@ -875,7 +885,7 @@ block randomKeys:
     var
       held: PageImages
       r = openPdf(sample.file(sample.key))
-      nothing = openPdf(fileOf(["<</Type/Catalog>>"]))
+      nothing = fileOf(["<</Type/Catalog>>"]).passingFor(r)
     held.load(r, list, shown, near)
     for scale in [4.0, 2.0, 1.0]:
       held.load(nothing, list, shown, view(24, 26, [scale, 0, 0, -scale, 0, 0]))
@@ -1004,7 +1014,7 @@ block maskSizedForTheWindow:
     far = view(20, 20, [0.1, 0, 0, -0.1, 0, 0])
   var
     r = openPdf(file)
-    other = openPdf(fileOf(["<</Type/Catalog>>"]))
+    other = fileOf(["<</Type/Catalog>>"]).passingFor(r)
     images: PageImages
   proc sizes(images: PageImages): (int, int) =
     (images[id].colour.halvings, images[id].alpha.halvings)
@@ -1038,12 +1048,13 @@ block maskSizedForTheWindow:
   var
     reader = openPdf(large.masked(same))
     held: PageImages
+    sameMark = fileOf(["<</Type/Catalog>>"]).passingFor(reader)
   for scale in [6.0, 2.4, 1.0, 0.3, 0.05]:
     let view = view(20, 20, [scale, 0, 0, -scale, 0, 0])
     if scale == 6:
       held.load(reader, second, shown, view)
     else:
-      held.load(other, second, shown, view)
+      held.load(sameMark, second, shown, view)
     var alone: PageImages
     alone.load(reader, second, shown, view)
     doAssert held.refusal(id) == "" and held[id] == alone[id], $scale
@@ -1188,7 +1199,7 @@ block onceForTheFiner:
       id = 0
     var
       r = openPdf(file([sample]))
-      other = openPdf(fileOf(["<</Type/Catalog>>"])) # Has no image to read.
+      other = fileOf(["<</Type/Catalog>>"]).passingFor(r) # Has no image to read.
       images: PageImages
     images.load(r, list, list.shown([]), view)
     doAssert images[id].colour.halvings == 0
@@ -1222,7 +1233,7 @@ block oneCopyForTheWindow:
     farthest = view(20, 20, [0.1, 0, 0, -0.1, 0, 0])
   var
     r = openPdf(file([sample]))
-    other = openPdf(fileOf(["<</Type/Catalog>>"]))
+    other = fileOf(["<</Type/Catalog>>"]).passingFor(r)
     alone, images: PageImages
   alone.load(r, list, shown, far)
   doAssert alone[id].colour.halvings == 3
@@ -1275,7 +1286,7 @@ block byPlaceInTheList:
     shown = page.shown([])
   var
     r = openPdf(file(samples))
-    nothing = openPdf(fileOf(["<</Type/Catalog>>"]))
+    nothing = fileOf(["<</Type/Catalog>>"]).passingFor(r)
     images, alone: PageImages
   images.load(r, page, shown, view)
   alone.load(r, swapped, shown, view)
@@ -1318,7 +1329,7 @@ block refusedByPlace:
     view = view(44, 16)
   var
     r = openPdf(file(samples), PdfLimits(maxImageBytes: 150))
-    sound = openPdf(file(samples))
+    sound = file(samples).passingFor(r)
     images: PageImages
   images.load(r, list, shown, view)
   let refusal = images.refusal(1)
@@ -1431,6 +1442,37 @@ block sizeOfTheJpeg:
   doAssert held[1][0].colour.halvings == 1
   doAssert held[0][0].colour == held[1][0].colour, "not left whole"
 
+const ScanSize = "/Type/XObject/Subtype/Image/Width 64/Height 40"
+
+proc draw(image, other: string, pixels: int): Picture =
+  ## A page of 64 by 40 that `image` covers. `other` is the object 6 that it can name.
+  var r = openPdf(
+    fileOf(
+      [
+        "<</Type/Catalog/Pages 2 0 R>>",
+        "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        "<</Type/Page/Parent 2 0 R/MediaBox[0 0 64 40]/Contents 4 0 R" &
+          "/Resources<</XObject<</Scan 5 0 R>>>>>>",
+        streamObject("", "64 0 0 40 0 0 cm /Scan Do"),
+        image,
+        other,
+      ]
+    )
+  )
+  let
+    list = r.drawList(r.page(r.readPages, 0)).list
+    scale = pixels / 64
+    view = PictureView(
+      toPixels: [scale, 0, 0, -scale, 0, 40 * scale],
+      width: pixels,
+      height: pixels * 5 div 8,
+    )
+  var images: PageImages
+  images.load(r, list, list.shown([]), view)
+  doAssert 0 in images, images.refusal(0)
+  result = list.draw(images, view)
+  doAssert result.skipped[dkImage] == 0
+
 block faxOnAPage:
   # From the content of a page to its pixels: a scan of 64 by 40, black in its upper left
   # quarter, whole, halved in its data, and as the soft mask of a black image.
@@ -1439,45 +1481,16 @@ block faxOnAPage:
       newSeqWith(20, "1".repeat(32) & "0".repeat(32)) & newSeqWith(20, "0".repeat(64))
     data = rows.encode(CcittParams(k: -1, columns: 64)).toBytes
     fax = substr(data.toOpenArrayChar(0, data.high))
-    size = "/Type/XObject/Subtype/Image/Width 64/Height 40"
     packed =
       "/ColorSpace/DeviceGray/BitsPerComponent 1/Filter/CCITTFaxDecode" &
       "/DecodeParms<</K -1/Columns 64>>"
-  proc draw(image, mask: string, pixels: int): Picture =
-    var r = openPdf(
-      fileOf(
-        [
-          "<</Type/Catalog/Pages 2 0 R>>",
-          "<</Type/Pages/Kids[3 0 R]/Count 1>>",
-          "<</Type/Page/Parent 2 0 R/MediaBox[0 0 64 40]/Contents 4 0 R" &
-            "/Resources<</XObject<</Scan 5 0 R>>>>>>",
-          streamObject("", "64 0 0 40 0 0 cm /Scan Do"),
-          image,
-          mask,
-        ]
-      )
-    )
-    let
-      list = r.drawList(r.page(r.readPages, 0)).list
-      scale = pixels / 64
-      view = PictureView(
-        toPixels: [scale, 0, 0, -scale, 0, 40 * scale],
-        width: pixels,
-        height: pixels * 5 div 8,
-      )
-    var images: PageImages
-    images.load(r, list, list.shown([]), view)
-    doAssert 0 in images, images.refusal(0)
-    result = list.draw(images, view)
-    doAssert result.skipped[dkImage] == 0
-
   for pixels in [128, 64, 16]:
     let
-      whole = streamObject(size & packed, fax).draw("null", pixels)
-      half = streamObject(size & packed, fax[0 ..< 3] & "\0\0\0").draw("null", pixels)
-      masked = streamObject(size & Gray8 & "/SMask 6 0 R", "\0".repeat(64 * 40)).draw(
-          streamObject(size & packed, fax), pixels
-        )
+      whole = streamObject(ScanSize & packed, fax).draw("null", pixels)
+      half =
+        streamObject(ScanSize & packed, fax[0 ..< 3] & "\0\0\0").draw("null", pixels)
+      masked = streamObject(ScanSize & Gray8 & "/SMask 6 0 R", "\0".repeat(64 * 40))
+        .draw(streamObject(ScanSize & packed, fax), pixels)
     for y in 0 ..< pixels * 5 div 8:
       for x in 0 ..< pixels:
         let
@@ -1488,6 +1501,32 @@ block faxOnAPage:
         doAssert masked.rgba[at + 3] == gray, $(pixels, x, y)
     doAssert half.alpha(pixels, 0, 0) == 255
     doAssert half.alpha(pixels, 0, pixels * 5 div 8 - 1) == 0, "made up"
+
+block jbig2OnAPage:
+  # The same page packed as JBIG2, with its letter among the shared ones, and what is left out.
+  let
+    letter = Letter(width: 32, height: 20, pixels: blank(32, 20, 1))
+    layout = Layout(corner: 1)
+    data =
+      info(64, 40) &
+      segment(
+        6,
+        2,
+        layout.textHeader(64, 40, 1) & layout.encodeText([letter], [(0, 0, 0)]),
+        @[1],
+      )
+    letters = streamObject("", dictionary(1, [letter]))
+    packed =
+      "/ColorSpace/DeviceGray/BitsPerComponent 1/Filter/JBIG2Decode" &
+      "/DecodeParms<</JBIG2Globals 6 0 R>>"
+  for pixels in [128, 64, 16]:
+    let whole = streamObject(ScanSize & packed, data).draw(letters, pixels)
+    for y in 0 ..< pixels * 5 div 8:
+      for x in 0 ..< pixels:
+        let
+          at = 4 * (y * pixels + x)
+          gray = if 2 * x < pixels and 16 * y < 5 * pixels: 0'u8 else: 255'u8
+        doAssert whole.rgba[at .. at + 3] == [gray, gray, gray, 255], $(pixels, x, y)
 
 # On the page
 

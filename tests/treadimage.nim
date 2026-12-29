@@ -35,6 +35,15 @@
 ## those, no rows below the image, `/Rows` without `/EndOfBlock` and only one above 0, the
 ## image's height, its size: `faxesOfAnotherSize`; the word on its bits: `faxesOfOtherColours`;
 ## its count and limit, no more rows than the data has bits: `limitsOfAFax`.
+## JBIG2 data, which was refused by name before `scans`. A stencil of it: `packedOtherwise`;
+## letters under `/JBIG2Globals` that are no stream or an image, and the note:
+## `scansWithoutTheirLetters`; the page's height, rows below the image, wider rows:
+## `scansOfAnotherSize`; more pages than one: `scansOutOfTheOrdinary`; rows that are not
+## certain, and that perhaps cut is not cut: `scansCutAndDamaged`; nothing decoded of what
+## is refused by name: `scansRefusedAtOnce`; letters decoded once for the
+## images in a row, counted, and dropped: `scansOfOneBook`; a pixel that counts as a byte, what
+## a refused page and refused letters count, both forgotten together, the count of the
+## rows: `limitsOfAScan`.
 ## A refused image forgotten whole, its data: `sameImageAgain`, `paletteRefused`; its
 ## colours: `sameImageAgain`; when the count refuses it: `coloursThatDoNotFit`.
 
@@ -45,7 +54,9 @@ import nimPDFio/doc/pages
 import nimPDFio/draw/[interpret, list, readimage]
 import nimPDFio/images/[ccitt, dct, raw]
 import nimPDFio/paint/[color, images]
-import ./faxencoder
+import ./[faxencoder, timagejbig2text]
+from ./timagejbig2generic import blank, info, region
+from ./timagejbig2symbols import Letter, dictionary, header, segment, usual, word
 from ./fuzz/fdocpages import fileOf
 from ./fuzz/fdrawpage import limited, pageFile
 from ./fuzz/freadimage import checkImage, imageSeeds, slowMeans, streamObject
@@ -462,20 +473,17 @@ block jpegsCutAndDamaged:
     read(entries, whole[0 ..< scan + 10], 64, 48)
 
 block packedOtherwise:
-  for (filter, feature) in [
-    ("/JPXDecode", "JPXDecode"),
-    ("/JBIG2Decode", "JBIG2Decode"),
-    ("/FooDecode", "FooDecode"),
-  ]:
+  for (filter, feature) in [("/JPXDecode", "JPXDecode"), ("/FooDecode", "FooDecode")]:
     var name = ""
     try:
       discard read("/Filter" & filter, "\x00", 1, 1)
     except PdfUnsupportedError as error:
       name = error.feature
     doAssert name == feature
-  # A stencil of fax data is not read yet.
-  leftOut PdfUnsupportedError, "CCITTFaxDecode":
-    read("/Filter/CCITTFaxDecode", "\x00", 1, 1, isStencil = true)
+  # A stencil of fax or JBIG2 data is not read yet.
+  for filter in ["CCITTFaxDecode", "JBIG2Decode"]:
+    leftOut PdfUnsupportedError, "PDF feature: " & filter:
+      read("/Filter/" & filter, "\x00", 1, 1, isStencil = true)
 
 func size(width, height: int): string =
   "/Width " & $width & "/Height " & $height
@@ -750,6 +758,334 @@ block limitsOfAFax:
   # Refused before any row is decoded.
   limited("maxDecodedStreamBytes"):
     discard readFax("/K -1/Columns 2147483647", data, width = 60_000, height = 60_000)
+
+const
+  ScanWidth = 60
+  ScanHeight = 40
+  Upright = Layout(corner: 1)
+  Shared = "/JBIG2Globals 3 0 R"
+  Line = [(0, 1, 2), (1, 7, 2), (2, 17, 2), (3, 27, 2), (4, 29, 16), (0, 3, 30)]
+    ## Six letters of `word`, as a scanner's program puts them on a page.
+
+let
+  letters = dictionary(1, word) ## What a book has under `/JBIG2Globals`.
+  black = Upright.paint(word, Line, ScanWidth, ScanHeight) ## Where 1 is black.
+  scanInfo = info(ScanWidth, ScanHeight)
+  textPart = segment(
+    6,
+    2,
+    Upright.textHeader(ScanWidth, ScanHeight, Line.len) & Upright.encodeText(word, Line),
+    @[1],
+  )
+  genericPart = segment(38, 3, black.region(usual(0)))
+  scan = scanInfo & textPart
+  drawn = scanInfo & genericPart ## The same page, which needs no letters.
+
+proc scanned(width = ScanWidth, height = ScanHeight, ink = 0'u8): seq[byte] =
+  ## The grays of the page, cut off at this size.
+  result = @[]
+  for row in black[0 ..< height]:
+    for pixel in row[0 ..< width]:
+      result.add(
+        if pixel == 1:
+          ink
+        else:
+          255 - ink
+      )
+
+func jbig2(parms = Shared, entries = Bit): string =
+  entries & "/Filter/JBIG2Decode/DecodeParms<<" & parms & ">>"
+
+proc readScan(
+    data: string,
+    parms = Shared,
+    entries = Bit,
+    width = ScanWidth,
+    height = ScanHeight,
+    halvings = 0,
+    globals = streamObject("", letters),
+    limits = PdfLimits(),
+): ReducedImage =
+  read(jbig2(parms, entries), data, width, height, halvings, [globals], limits = limits)
+
+block scans:
+  # With and without the shared letters, whole and halved.
+  for (parms, data) in [
+    (Shared, scan), ("", drawn), ("", scanInfo & letters & textPart), (Shared, drawn)
+  ]:
+    for halvings in [0, 1, 3]:
+      let image = readScan(data, parms, halvings = halvings)
+      doAssert image.colour.bytes == scanned().slowMeans(ScanWidth, 1, halvings)
+      doAssert image.rows == ScanHeight and image.faults == {}
+  doAssert readScan(scan, entries = Bit & "/Decode[1 0]").colour.bytes ==
+    scanned(ink = 255)
+  for (space, dark, light) in [
+    ("[/Indexed/DeviceRGB 1<0A141EFF8000>]", [10'u8, 20, 30], [255'u8, 128, 0]),
+    (
+      "[/Separation/Spot/DeviceRGB<</FunctionType 2/Domain[0 1]/N 1/C0[1 1 1]/C1[1 0 0]>>]",
+      [255'u8, 255, 255],
+      [255'u8, 0, 0],
+    ),
+  ]:
+    var wanted: seq[byte] = @[]
+    for gray in scanned():
+      wanted.add(if gray == 0: dark else: light)
+    let image = readScan(scan, entries = "/ColorSpace" & space & "/BitsPerComponent 1")
+    doAssert image.colour.bytes == wanted and image.faults == {}, space
+
+block scansInAChain:
+  const Last = "/JBIG2Decode]/DecodeParms[null<<" & Shared & ">>]"
+  for (filter, packed) in [
+    ("/ASCIIHexDecode", scan.toHex & ">"), ("/FlateDecode", deflate(scan.bytes).text)
+  ]:
+    let image = read(
+      Bit & "/Filter[" & filter & Last,
+      packed,
+      ScanWidth,
+      ScanHeight,
+      more = [streamObject("/Filter/ASCIIHexDecode", letters.toHex & ">")],
+    )
+    doAssert image.colour.bytes == scanned() and image.faults == {}, filter
+  leftOut PdfUnsupportedError, "JBIG2Decode before another filter":
+    read(Bit & "/Filter[/JBIG2Decode/FlateDecode]", scan, ScanWidth, ScanHeight)
+
+block scansWithoutTheirLetters:
+  # What holds no letters counts as none, with a note: the page that needs none shows.
+  for (parms, globals, notes) in [
+    ("", "null", 0),
+    ("/JBIG2Globals null", "null", 0),
+    (Shared, "null", 1),
+    (Shared, "7", 1),
+    (Shared, "<</A 1>>", 1),
+    ("/JBIG2Globals 9 0 R", "null", 1),
+    ("/JBIG2Globals 7", "null", 1),
+    ("/JBIG2Globals 0 0 R", "null", 0), # The reader gives it as null.
+    ("/JBIG2Globals 2 0 R", "null", 1), # The image itself.
+    (Shared, streamObject("/Filter/DCTDecode", letters), 1),
+  ]:
+    var r = openPdf(imageFile(jbig2(parms), drawn, [globals]))
+    var count = ImageCount()
+    let image =
+      r.readImage(DrawImage(id: Image, width: ScanWidth, height: ScanHeight), 0, count)
+    doAssert image.colour.bytes == scanned() and image.faults == {}, parms & globals
+    doAssert r.notes.len == notes, parms & globals & $r.notes
+    for note in r.notes:
+      doAssert note == PdfNote(what: nkDecodeParms, num: Image.num)
+    doAssert count.globalsBytes == 0
+    leftOut PdfSyntaxError, "no whole row":
+      readScan(scan, parms, globals = globals)
+  # Damaged ones have no letters to use, and their status is the picture's.
+  let cut = streamObject("", letters[0 ..< ^9])
+  doAssert readScan(drawn, globals = cut).faults == {ifSamples}
+  leftOut PdfSyntaxError, "no whole row":
+    readScan(scan, globals = cut)
+  leftOut PdfUnsupportedError, "FooDecode":
+    readScan(scan, globals = streamObject("/Filter/FooDecode", letters))
+
+block scansOfAnotherSize:
+  # A page wider or higher than the image is cut off, whether that is within a byte or not.
+  for (width, height) in [(57, 40), (50, 40), (60, 25), (33, 10)]:
+    let image = readScan(scan, width = width, height = height)
+    doAssert image.colour.bytes == scanned(width, height), $(width, height)
+    doAssert (image.colour.fullWidth, image.colour.fullHeight) == (width, height)
+    doAssert image.rows == height and image.faults == {ifSize}, $(width, height)
+  # A narrower one is as wide as the image, and below a lower one it is open.
+  let narrow = readScan(scan, width = 100)
+  doAssert narrow.colour.bytes == scanned() and narrow.colour.fullWidth == ScanWidth
+  doAssert narrow.faults == {ifSize}
+  for height in [90, 60_000]:
+    let low = readScan(scan, height = height)
+    doAssert low.colour.bytes == scanned() and low.rows == ScanHeight
+    doAssert low.colour.fullHeight == height and low.faults == {ifSize, ifSamples}
+  for (width, height) in [(0, ScanHeight), (ScanWidth, 0)]:
+    leftOut PdfSyntaxError, "size of " & $width & " x " & $height:
+      readScan(scan, width = width, height = height)
+
+block scansOfOtherColours:
+  for (entries, faults) in [
+    ("/ColorSpace/DeviceGray/BitsPerComponent 8", {ifBits}),
+    ("/ColorSpace/DeviceGray", {ifBits}),
+    ("/BitsPerComponent 1", {ifOwnColours}),
+    ("/ColorSpace/DeviceRGB/BitsPerComponent 1", {ifOwnColours}),
+  ]:
+    let image = readScan(scan, entries = entries)
+    doAssert image.colour.bytes == scanned() and image.faults == faults, entries
+
+block scansOutOfTheOrdinary:
+  # The header of a .jb2 file is passed over.
+  let ends = segment(49, 4, "") & segment(51, 5, "")
+  let file = readScan("\x97JB2\r\n\x1a\n\1\0\0\0\1" & scan & ends)
+  doAssert file.colour.bytes == scanned() and file.faults == {}
+  # Of two pages the first shows, and it is told that there was more.
+  var second = [scanInfo, segment(38, 3, blank(20, 20, 1).region(usual(0)))]
+  for part in second.mitems:
+    part[6] = '\2' # The number of the page that a segment belongs to.
+  let two = readScan(scan & second.join)
+  doAssert two.colour.bytes == scanned() and two.faults == {ifSamples}
+  leftOut PdfError, "no page information":
+    readScan("")
+
+block scansRefusedByName:
+  let
+    plain = Upright.textHeader(ScanWidth, ScanHeight, 6)
+    places = plain[0 ..< 17]
+  for (data, message) in [
+    (
+      segment(6, 2, Upright.textHeader(60, 40, 6, flags = 1), @[1]),
+      "JBIG2Decode: text region in Huffman coding",
+    ),
+    (
+      segment(6, 2, Upright.textHeader(60, 40, 6, flags = 2), @[1]),
+      "JBIG2Decode: text region with refinement",
+    ),
+    (segment(38, 2, places & "\1data"), "JBIG2Decode: generic region in MMR"),
+    (segment(22, 2, plain), "JBIG2Decode: halftone region"),
+    (segment(42, 2, plain), "JBIG2Decode: generic refinement region"),
+  ]:
+    leftOut PdfUnsupportedError, message:
+      readScan(scanInfo & data)
+  leftOut PdfUnsupportedError, "JBIG2Decode: symbol dictionary in Huffman coding":
+    readScan(scan, globals = streamObject("", segment(0, 1, header(usual(0), 1, 1, 1))))
+
+block scansRefusedAtOnce:
+  # The region and the letters are too large, which only decoding them would tell. So the
+  # refusal names the kind behind them, and the image counts only its packed data.
+  let
+    halftone = segment(22, 4, Upright.textHeader(ScanWidth, ScanHeight, 6))
+    data = info(ScanWidth, ScanHeight) & genericPart.repeat(3) & halftone
+    small = PdfLimits(maxDecodedStreamBytes: ScanWidth * ScanHeight)
+    wide = dictionary(1, [Letter(width: 61, height: 40, pixels: blank(61, 40, 1))])
+  var r = openPdf(imageFile(jbig2(""), data, []), small)
+  var count = ImageCount()
+  leftOut PdfUnsupportedError, "JBIG2Decode: halftone region":
+    r.readImage(DrawImage(id: Image, width: ScanWidth, height: ScanHeight), 0, count)
+  doAssert count.bytes == data.len, $count.bytes
+  leftOut PdfUnsupportedError, "JBIG2Decode: pattern dictionary":
+    readScan(
+      scan, globals = streamObject("", wide & segment(16, 5, "data")), limits = small
+    )
+
+block scansCutAndDamaged:
+  # Without its end the data may be whole or not. What shows is told as uncertain.
+  let noEnd = black.region(usual(0))[0 ..< ^2]
+  let unsure = readScan(scanInfo & segment(38, 3, noEnd))
+  doAssert unsure.colour.bytes == scanned() and unsure.faults == {ifUncertain}
+  # Not when the image ends above the first row that is not certain.
+  let below = segment(38, 3, black.region(usual(0), y = 40)[0 ..< ^2])
+  let above = info(ScanWidth, 80) & genericPart & below
+  doAssert readScan(above).faults == {ifSize}
+  doAssert readScan(above, height = 41).faults == {ifSize, ifUncertain}
+  # Rows that are missing are left open, and told as well.
+  let cut = readScan(drawn[0 ..< ^60])
+  doAssert cut.rows in 1 .. 39 and cut.faults == {ifSamples, ifUncertain}
+  # A letter that the dictionary does not have: this is damage.
+  let odd =
+    Upright.textHeader(ScanWidth, ScanHeight, 2) &
+    Upright.encodeText(word, [(0, 1, 2), (7, 9, 2)])
+  doAssert readScan(scanInfo & segment(6, 2, odd, @[1])).faults ==
+    {ifSamples, ifUncertain}
+
+block scanMasks:
+  let image = read(
+    Gray8 & "/SMask 3 0 R",
+    '\x40'.repeat(ScanWidth * ScanHeight),
+    ScanWidth,
+    ScanHeight,
+    more = [
+      streamObject(size(ScanWidth, ScanHeight) & jbig2("/JBIG2Globals 4 0 R"), scan),
+      streamObject("", letters),
+    ],
+  )
+  doAssert image.alpha.bytes == scanned() and image.faults == {}
+  let keyed = readScan(scan, entries = Bit & "/Mask[0 0]")
+  doAssert keyed.alpha.bytes == scanned() and keyed.alphaIsShape
+
+block scansOfOneBook:
+  # The letters are decoded for the first image, and again only after others were.
+  const Pages = 200
+  var bodies = @["<</Type/Catalog>>"]
+  for i in 0 ..< Pages:
+    bodies.add streamObject(jbig2("/JBIG2Globals " & $(Pages + 2) & " 0 R"), scan)
+  bodies.add streamObject("", letters)
+  bodies.add streamObject("", letters & letters)
+  bodies.add streamObject(jbig2("/JBIG2Globals " & $(Pages + 3) & " 0 R"), scan)
+  var r = openPdf(fileOf(bodies))
+  var count = ImageCount()
+  func page(num: int): DrawImage =
+    DrawImage(id: PdfRef(num: int32(num)), width: ScanWidth, height: ScanHeight)
+
+  const Each = ScanHeight * 8 # Bytes of a page, more than it has packed.
+  for i in 0 ..< Pages:
+    let image = r.readImage(page(i + 2), 0, count)
+    doAssert image.colour.bytes == scanned() and image.faults == {}
+    doAssert count.bytes == count.globalsBytes + (i + 1) * Each, "decoded again"
+  let first = count.globalsBytes
+  doAssert first > letters.len
+  # Others take their place.
+  discard r.readImage(page(Pages + 4), 0, count)
+  let second = count.globalsBytes
+  doAssert second > first
+  doAssert count.bytes == first + second + (Pages + 1) * Each
+  # The image that had them decoded before counts them once, another one anew.
+  discard r.readImage(page(2), 0, count)
+  doAssert count.globalsBytes == first
+  doAssert count.bytes == first + second + (Pages + 1) * Each
+  count.dropGlobals()
+  doAssert count.globalsBytes == 0
+  discard r.readImage(page(3), 0, count)
+  doAssert count.bytes == 2 * first + second + (Pages + 1) * Each
+
+block limitsOfAScan:
+  # A pixel counts as a byte here, and the bytes of the rows for the page.
+  const Pixels = ScanWidth * ScanHeight
+  limited("maxDecodedStreamBytes"):
+    discard readScan(drawn, "", limits = PdfLimits(maxDecodedStreamBytes: Pixels - 1))
+  let enough = PdfLimits(maxDecodedStreamBytes: Pixels)
+  doAssert readScan(drawn, "", limits = enough).rows == ScanHeight
+  # The letters have a limit of their own, and each that is refused counts what it cost.
+  var bodies = @["<</Type/Catalog>>"]
+  bodies.add streamObject(jbig2("/JBIG2Globals 4 0 R"), drawn)
+  bodies.add streamObject(jbig2(""), info(60_000, 60_000) & genericPart)
+  bodies.add streamObject(
+    "", dictionary(1, [Letter(width: 61, height: 40, pixels: blank(61, 40, 1))])
+  )
+  let small = PdfLimits(maxDecodedStreamBytes: Pixels)
+  for num in [2, 3]:
+    var r = openPdf(fileOf(bodies), small)
+    var count = ImageCount()
+    for i in 1 .. 2:
+      let before = count.bytes
+      limited("maxDecodedStreamBytes"):
+        discard r.readImage(
+          DrawImage(id: PdfRef(num: int32(num)), width: ScanWidth, height: ScanHeight),
+          0,
+          count,
+        )
+      doAssert count.bytes - before >= Pixels, "a refusal costs nothing"
+  # One refused for its data is forgotten with its letters: decoded again, they count again.
+  let wide = info(ScanWidth + 1, ScanHeight) & genericPart
+  var r = openPdf(imageFile(jbig2(), wide, [streamObject("", letters)]), small)
+  var count = ImageCount()
+  for i in 1 .. 2:
+    let before = count.bytes
+    limited("maxDecodedStreamBytes"):
+      discard r.readImage(
+        DrawImage(id: Image, width: ScanWidth, height: ScanHeight), 0, count
+      )
+    doAssert count.bytes == before + Pixels + wide.len + count.globalsBytes, "forgotten"
+    count.dropGlobals()
+  # 60,000 by 60,000 claimed by the page: refused before memory is taken.
+  limited("maxDecodedStreamBytes"):
+    discard readScan(info(60_000, 60_000) & genericPart, "")
+  # The page's limit, for the letters and for the rows.
+  let all = readScan(scan, limits = PdfLimits(maxImageBytes: 100_000))
+  doAssert all.rows == ScanHeight
+  limited("maxImageBytes"):
+    discard readScan(scan, limits = PdfLimits(maxImageBytes: letters.len))
+  limited("maxImageBytes"):
+    discard readScan(drawn, "", limits = PdfLimits(maxImageBytes: 8 * ScanHeight - 1))
+  doAssert readScan(drawn, "", limits = PdfLimits(maxImageBytes: 8 * ScanHeight)).rows ==
+    ScanHeight
 
 block masks:
   for entry in ["/Mask 3 0 R", "/Mask 9 0 R", "/Mask/None", "/Mask 7"]:

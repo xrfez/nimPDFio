@@ -30,7 +30,8 @@ export report
 export infojoin.InfoPlace, infojoin.Standard, infojoin.StandardClaim
 export color.Rgb
 export limits except checkStop, limitError, syntaxError
-export reader except addNote, entryOf, isProtected, keepSpace, memoryBytes, peek, spaces
+export reader except
+  addNote, entryOf, isProtected, keepSpace, memoryBytes, opening, peek, spaces
 export
   annotations, bookmarks, catalog, filters, info, layers, mapposition, mapread,
   pagelabels, pages

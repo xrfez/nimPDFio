@@ -41,7 +41,11 @@ type
     ## It holds no `ref`, so it may pass between threads. Any number of them may draw from one
     ## that no thread is changing: keep `load` apart from them with a lock.
     sources: Table[int, Loaded] ## By the index in the list.
-    count: ImageCount ## One for the page, however often a view changes.
+    opening: uint64
+      ## The reader the sources were loaded for. 0 is a default, which no reader has.
+    count: ImageCount
+      ## One for the page, however often a view changes. It holds the dictionaries that JBIG2
+      ## images share.
     heldBytes: int64
     visit: uint64
     looked: int ## Copies looked at to make room: the cost that tests bound.
@@ -245,6 +249,12 @@ func extraFor(
   while result < MaxHalvings and not images.fits(list, wanted, result, limit, estimate):
     inc result
 
+proc forgetOtherReader(images: var PageImages, r: PdfReader) =
+  ## Lets go of what was held for another reader, whose numbers mean nothing here. A default
+  ## has 0, which no reader has, so the first reader is not skipped and loses nothing.
+  if images.opening != r.opening:
+    images = PageImages(opening: r.opening)
+
 proc forgetStrangers(images: var PageImages, list: DrawList) =
   ## Lets go of what was held for a source that this list does not have at the same place.
   var strangers: seq[int] = @[]
@@ -417,7 +427,8 @@ proc load*(
   ## Sizes the images of a page for the whole window before calling `picture` for any tile.
   ## Each visible image and its mask are halved until 2 to 4 cells lie under a pixel of the
   ## largest place that shows them. A coarser copy is made in place. A missing or finer copy
-  ## is read from the file. Use one `PageImages` for each page of a reader.
+  ## is read from the file. Use one `PageImages` for each page of a reader. Given another
+  ## reader, what was held is let go of and read anew, as its numbers mean nothing there.
   ##
   ## Images in the visible contents of soft masks are included.
   ##
@@ -426,6 +437,12 @@ proc load*(
   ## If the visible images alone cost too much, each takes the same fewest extra halvings
   ## that fit. `isCoarser` reports this. With a nonpositive limit, or if even the smallest
   ## copies exceed it, they are still held at the most halvings possible.
+  ##
+  ## The symbol dictionaries that JBIG2 images name under `/JBIG2Globals` are decoded once for
+  ## the images that follow one another with the same ones. The last are held for the next
+  ## `load` of the same reader, also one with the list of another page of the same file, as
+  ## long as the images
+  ## leave room for them under `maxHeldBytes`. No image is held coarser for their sake.
   ##
   ## The workspace for reading one image is outside this limit. The read can hold the
   ## packed data, one unpacked image and mask (each up to `maxDecodedStreamBytes`), and the
@@ -442,6 +459,7 @@ proc load*(
   ## returns true. The scan of visible soft-mask contents also checks `stop`.
   ## One image read runs to completion. Completed images remain usable.
   stop.checkStop()
+  images.forgetOtherReader(r)
   images.forgetStrangers(list)
   inc images.visit
   let
@@ -451,6 +469,9 @@ proc load*(
       else:
         ShownImages()
     limit = max(0, maxHeldBytes).int64
+  defer:
+    if images.heldBytes + images.count.globalsBytes > limit:
+      images.count.dropGlobals()
   var budget = HeldBudget(
     limit: limit, estimated: images.extraFor(list, wanted, limit, estimate = true)
   )

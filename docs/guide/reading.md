@@ -251,7 +251,7 @@ The six before these belong to protected files.
 | `nkDataCut`, `nkDataDamaged` | Unpacks what comes before the cut or the damage, and runs the filters that follow on it. |
 | `nkFlateFrame` | Uses Flate data whole, although its zlib header or checksum is missing or wrong. For a table, only the checksum may be. |
 | `nkPredictorZero` | Reads `/Predictor 0` as no prediction. |
-| `nkDecodeParms` | Gives one dictionary to each of several filters. Ignores parameters that are neither a dictionary nor null, or a reference to nothing, and such an entry in the parameters of a fax image that is read. |
+| `nkDecodeParms` | Gives one dictionary to each of several filters. Ignores parameters that are neither a dictionary nor null, or a reference to nothing, and such an entry in the parameters of a fax image that is read, or a `/JBIG2Globals` without a stream of dictionaries. |
 
 The end of a stream is found in this order:
 
@@ -457,7 +457,7 @@ and the literals of a program are strings: to compare them, view the string with
 | `FlateDecode` | `Fl` | With PNG and TIFF predictors. |
 | `LZWDecode` | `LZW` | With the same predictors. `/EarlyChange` counts as 1, its default, unless it is 0. |
 | `ASCII85Decode`, `ASCIIHexDecode`, `RunLengthDecode` | `A85`, `AHx`, `RL` | |
-| `DCTDecode`, `JPXDecode`, `CCITTFaxDecode`, `JBIG2Decode` | `DCT`, `CCF` | Left to an image decoder. [`picture`](draw-a-page.md#the-page-as-a-picture) has one for the first and the third. |
+| `DCTDecode`, `JPXDecode`, `CCITTFaxDecode`, `JBIG2Decode` | `DCT`, `CCF` | Left to an image decoder. [`picture`](draw-a-page.md#the-page-as-a-picture) has one for all but `JPXDecode`. |
 | `Crypt` | | Named `Identity`, or with no name, changes nothing and is passed over. Any other name raises `PdfUnsupportedError`, and `feature` is that name. In a protected file it is passed over whatever its name, as `load` has decrypted the data. |
 
 `/Filter` can be a name or an array, and `/DecodeParms`, or `/DP` in its place, a

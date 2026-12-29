@@ -120,6 +120,8 @@ type
     start: int64 ## Where the coded symbols begin.
 
   Walk = object ## What the segments read so far say.
+    isChecking: bool
+      ## Only the headers are read, to refuse what cannot be decoded. Nothing is decoded.
     hasPage: bool
     page: Page
     faults: set[Jbig2Fault]
@@ -455,10 +457,6 @@ proc takeGeneric(
   ## Uses a generic region that ends at `stop`, or with the input when that comes first.
   var region = src.regionAt(segment.start)
   let header = src.genericAt(segment.start)
-  if header.isMmr:
-    refuseFeature("generic region in MMR")
-  if header.hasMoreMovable:
-    refuseFeature("generic region with 12 movable pixels")
   var dataEnd = min(stop, src.len)
   if segment.len == Unknown and stop <= src.len:
     dataEnd -= 4
@@ -492,10 +490,6 @@ proc takeText(
   ## Uses a text region that ends at `stop`, or with the input when that comes first.
   let region = src.regionAt(segment.start)
   let header = src.textAt(segment.start)
-  if header.isHuffman:
-    refuseFeature("text region in Huffman coding")
-  if header.isRefined:
-    refuseFeature("text region with refinement")
   let dataEnd = min(stop, src.len)
   # Of an intermediate region nothing is drawn: all that could use one is refused.
   if not segment.isIntermediate:
@@ -538,10 +532,6 @@ proc takeDictionary(
   ## Uses a symbol dictionary that ends at `stop`, or leaves it out when the input ends
   ## before that.
   let header = src.dictionaryAt(segment.start)
-  if header.isHuffman:
-    refuseFeature("symbol dictionary in Huffman coding")
-  if header.isRefined:
-    refuseFeature("symbol dictionary with refinement")
   var outcome = doLeftOut
   if stop > src.len or header.start > stop:
     walk.symbols.leaveOut(segment.number)
@@ -563,6 +553,48 @@ proc takeDictionary(
     walk.faults.incl {jfSegmentMissing, jfDictionaryLeftOut}
   of doLeftOut:
     walk.faults.incl jfDictionaryLeftOut
+
+proc refuseUnread(src: openArray[byte], segment: Segment) =
+  ## Refuses a dictionary or a region whose flags ask for a coding that is not built.
+  case segment.kind
+  of Kind.SymbolDictionary:
+    let header = src.dictionaryAt(segment.start)
+    if header.isHuffman:
+      refuseFeature("symbol dictionary in Huffman coding")
+    if header.isRefined:
+      refuseFeature("symbol dictionary with refinement")
+  of Kind.TextRegion:
+    let header = src.textAt(segment.start)
+    if header.isHuffman:
+      refuseFeature("text region in Huffman coding")
+    if header.isRefined:
+      refuseFeature("text region with refinement")
+  else:
+    let header = src.genericAt(segment.start)
+    if header.isMmr:
+      refuseFeature("generic region in MMR")
+    if header.hasMoreMovable:
+      refuseFeature("generic region with 12 movable pixels")
+
+proc decode(
+    walk: var Walk,
+    src: openArray[byte],
+    segment: Segment,
+    stop: int64,
+    maxPixels: Natural,
+    globals: SymbolStore,
+) =
+  ## Uses a segment that holds pixels, or only checks that it can be decoded.
+  if walk.isChecking:
+    src.refuseUnread(segment)
+  else:
+    case segment.kind
+    of Kind.SymbolDictionary:
+      walk.takeDictionary(src, segment, stop, globals)
+    of Kind.TextRegion:
+      walk.takeText(src, segment, stop, maxPixels, globals)
+    else:
+      walk.takeGeneric(src, segment, stop, maxPixels)
 
 proc endStripe(page: var Page, rows: int64) =
   page.stripeRows = rows
@@ -600,10 +632,7 @@ proc take(
     # Common viewers draw a region whatever its page number is. It is another page's only
     # when there is one, or when this one has ended.
     if isOfPage or not (walk.page.isOver or jfPageRepeated in walk.faults):
-      if segment.kind == Kind.TextRegion:
-        walk.takeText(src, segment, stop, maxPixels, globals)
-      else:
-        walk.takeGeneric(src, segment, stop, maxPixels)
+      walk.decode(src, segment, stop, maxPixels, globals)
     else:
       walk.faults.incl jfSegmentSkipped
   of Kind.Reserved:
@@ -611,7 +640,7 @@ proc take(
   else:
     discard
 
-proc readSegments(
+proc passSegments(
     walk: var Walk,
     src: openArray[byte],
     maxPixels: Natural,
@@ -620,7 +649,6 @@ proc readSegments(
 ) =
   ## Goes from segment to segment up to the end of the data, an end-of-file segment or one
   ## that cannot be passed.
-  walk.allowance = initAllowance(maxPixels)
   var at = walk.passFileHeader(src)
   var ending = dsWhole
   var isDone = false
@@ -639,7 +667,7 @@ proc readSegments(
     elif segment.kind in Unbuilt and segment.len != Unknown:
       refuseFeature($segment.kind)
     elif segment.kind == Kind.SymbolDictionary:
-      walk.takeDictionary(src, segment, stop, globals)
+      walk.decode(src, segment, stop, maxPixels, globals)
     elif stop <= src.len or segment.kind in Drawn:
       walk.take(src, segment, stop, maxPixels, globals)
     if stop > src.len:
@@ -649,6 +677,20 @@ proc readSegments(
   # What follows the end of the page takes nothing from it.
   walk.status = if walk.hasPage and walk.page.isOver: dsWhole else: ending
   walk.status = max(walk.status, walk.regionStatus)
+
+proc readSegments(
+    walk: var Walk,
+    src: openArray[byte],
+    maxPixels: Natural,
+    globals: SymbolStore,
+    inGlobals: bool,
+) =
+  ## Reads the data after a first walk over its headers alone: a last segment that is refused
+  ## would else cost all the pixels before it. One allowance serves both walks.
+  var check = Walk(isChecking: true, allowance: initAllowance(maxPixels))
+  check.passSegments(src, maxPixels, globals, inGlobals)
+  walk.allowance = check.allowance
+  walk.passSegments(src, maxPixels, globals, inGlobals)
 
 func image(page: Page, height: int64, status: DecodeStatus): RawImage =
   ## The page as a PDF has it, where 0 is black. What no region reached has its colour.
@@ -678,15 +720,20 @@ proc readGlobals*(src: openArray[byte], maxPixels: Natural): Jbig2Globals =
   ##
   ## Raises `PdfUnsupportedError`, whose `feature` is "JBIG2Decode: " and the kind, for a
   ## symbol dictionary in Huffman coding or with refinement, a pattern dictionary, a code
-  ## table and a file in random-access order. Raises `PdfLimitError` when a symbol has more
-  ## than `maxPixels` pixels or is higher than that, when all symbols together have more than
-  ## twice as many, and when there are more than `maxPixels div 32 + 65_536` symbols. Each
-  ## symbol that one dictionary takes from another counts as one more, and so do a class of
-  ## heights and a run of exports; the contexts of a dictionary count as up to 1,024.
+  ## table and a file in random-access order, before anything is decoded. Raises
+  ## `PdfLimitError` when a symbol has more than `maxPixels` pixels or is higher than that,
+  ## when all symbols together have more than twice as many, and when there are more than
+  ## `maxPixels div 32 + 65_536` symbols. Each symbol that one dictionary takes from another
+  ## counts as one more, and so do a class of heights and a run of exports; the contexts of a
+  ## dictionary count as up to 1,024.
   var walk = Walk()
   walk.readSegments(src, maxPixels, SymbolStore(), inGlobals = true)
   result =
     Jbig2Globals(symbols: move walk.symbols, faults: walk.faults, status: walk.status)
+
+func bytes*(globals: Jbig2Globals): int =
+  ## About the memory that the dictionaries take.
+  globals.symbols.bytes
 
 proc jbig2Decode*(
     src: openArray[byte], maxPixels: Natural, globals = Jbig2Globals()
@@ -722,7 +769,8 @@ proc jbig2Decode*(
   ##
   ## Raises `PdfUnsupportedError`, whose `feature` is "JBIG2Decode: " and the kind, for any other
   ## region, a generic one in MMR or with 12 movable pixels, a text region in Huffman coding or
-  ## with refinement, what `readGlobals` raises it for and a page whose height nothing tells.
+  ## with refinement and what `readGlobals` raises it for, all before anything is decoded, and
+  ## for a page whose height nothing tells.
   ## Raises `PdfError` when there is no page information, or a region before it, and when the
   ## page has no width or height. Raises `PdfLimitError` when the page has more than `maxPixels`
   ## pixels, or its regions and symbols more than twice as many in all, before memory is taken

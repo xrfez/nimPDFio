@@ -34,12 +34,14 @@ type
   ImageFault* = enum
     ## What was worked around in an image. `$` gives a sentence for a user.
     ifSamples = "the image's data is cut or damaged"
+    ifUncertain =
+      "parts of the image may be wrong: its data does not end as it should, and may be cut"
     ifSize = "the image's data has another size than its dictionary says"
     ifBits =
-      "the image has no usable /BitsPerComponent and is read with 8, or fax data with 1"
+      "the image has no usable /BitsPerComponent: read with 8, or fax and JBIG2 data with 1"
     ifColourSpace = "the image's colour space was repaired or approximated"
     ifOwnColours =
-      "the image's /ColorSpace does not fit, so its JPEG or fax data says the colours"
+      "the image's /ColorSpace does not fit: JPEG data says its colours, other data is gray"
     ifDecode = "the image's /Decode is too short or no list of numbers, and is not used"
     ifColours = "the image has tints for which its colour space gives no colour"
     ifMask = "the image has a mask, which is not used"

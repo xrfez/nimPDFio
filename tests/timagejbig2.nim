@@ -10,6 +10,10 @@
 ## is not zero or too long; no page; no height; the status of the globals; stripes below the
 ## page; the sizes of page numbers and references with both their borders; the long count, its
 ## bits and its mask; the bit of the colour; and each fault that is told.
+## With each segment refused when its turn came, what stood before it was decoded first, 4 s
+## for 120 bytes: `refusedBeforeDecoding` failed at the limit of pixels for each kind, in
+## globals too, and `lastOfManyRefused` behind its 998 regions. With pixels decoded in the walk
+## over the headers as well, all three blocks from `refusedBeforeDecoding` on failed.
 ##
 ## The segments of JBIG2 pictures (`nimPDFio/images/jbig2`) in the page and in the globals,
 ## and the page that is made from them. All data is put together here. What a generic region
@@ -19,6 +23,9 @@ import std/[assertions, random, strutils]
 import nimPDFio/[limits, objects]
 import nimPDFio/images/[jbig2, raw]
 import ./fuzz/fjbig2
+from ./timagejbig2generic import blank, encode
+from ./timagejbig2symbols import dictionary, letters, usual, word
+from ./timagejbig2text import Layout, encodeText, textHeader
 
 const
   NoLimit = 1 shl 24
@@ -197,6 +204,66 @@ block genericRegions:
       "generic region stands before the page", region.decode(globals = globals(small))
     )
     small.decode(globals = globals(region)).check({jfSegmentSkipped})
+
+func region(width, height: int64, flags = 0, data = "data"): string =
+  ## A generic region, with its four movable pixels where they usually are.
+  const Movable = "\x03\xff\xfd\xff\x02\xfe\xfe\xfe"
+  segment(
+    38, bytes(width, 4) & bytes(height, 4) & bytes(0, 9) & char(flags) & Movable & data
+  )
+
+func unread(): seq[tuple[feature, data: string]] =
+  ## A segment of each kind that is not read, by its type or by its flags.
+  result = @[]
+  for (kind, name) in Kinds:
+    result.add (name, segment(kind, "data"))
+  for (flags, name) in {1: "in Huffman coding", 2: "with refinement"}:
+    let text = Layout().textHeader(16, 8, 1, flags = flags)
+    result.add ("text region " & name, segment(6, text))
+    result.add ("symbol dictionary " & name, segment(0, bytes(flags, 2) & "data"))
+  result.add ("generic region in MMR", region(16, 8, 1))
+  result.add ("generic region with 12 movable pixels", region(16, 8, 16))
+
+block refusedBeforeDecoding:
+  # The region alone passes the limit, and so do the letters: decoding would tell of that.
+  let tooMuch = small & region(100_000, 100_000)
+  passesLimit tooMuch.decode
+  let letters = dictionary(1, word)
+  passesLimit globals(letters, room = 1)
+  for (feature, data) in unread():
+    lacks(feature, (tooMuch & data).decode)
+    lacks(feature, (small & letters & data).decode(room = 128))
+    if "region" notin feature:
+      lacks(feature, globals(letters & data, room = 1))
+  let short = tooMuch & segment(22, repeat('\0', 38))
+  doAssert short.len == 120, $short.len
+  lacks("halftone region", short.decode)
+
+block lastOfManyRefused:
+  # Any three of the regions pass the limit.
+  let many = small & repeat(region(16, 8), 998)
+  passesLimit many.decode(room = 128)
+  lacks("halftone region", (many & segment(22, "data")).decode(room = 128))
+
+block decodedOnce:
+  # As many pixels as the limit has room for: a second time would pass it.
+  let
+    black = region(16, 8, data = blank(16, 8, 1).encode(usual(0)))
+    three = letters(5, [(4, 5), (5, 5), (6, 5)])
+    shared = dictionary(1, three)
+    layout = Layout(corner: 1)
+    text = layout.textHeader(16, 8, 1) & layout.encodeText(three, [(0, 0, 0)])
+    # Refers to segment 1.
+    line = bytes(2, 4) & "\6\x20\1\1" & bytes(text.len, 4) & text
+  let twoRegions = (small & black & black).decode(room = 128)
+  doAssert twoRegions.image.samples == repeat('\0', 16) and twoRegions.faults == {}
+  passesLimit (small & black & black).decode(room = 127)
+  # The letters have 75 pixels, and the page 128 in its text and 128 in its other region.
+  let page = small & shared & line & black
+  doAssert page.decode(room = 166).image.samples == repeat('\0', 16)
+  passesLimit page.decode(room = 165)
+  discard globals(shared, room = 38)
+  passesLimit globals(shared, room = 37)
 
 block headerSizes:
   # A field of the wrong size moves the segment behind it.
