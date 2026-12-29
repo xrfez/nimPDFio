@@ -2,13 +2,19 @@
 ##
 ## Each was taken out of pagetext.nim alone, and the block named here failed:
 ##
+## numberOfAPage: the number that `text` looks up, that a page without one gets 0, and in
+##   find.nim the number of the page in a match
+## textThatIsSkipped: the count of `dfText`, and what of it is not missing: text that
+##   clips, and letters without a shape, unless they are not painted
+## contentThatIsSkipped: the count of `dfContent`
 ## examplesAsWritten: the number of a page, and that of a place
 ## pageThatFails: the next page after one that fails, and why it failed
 ## hiddenLayer: the states of the layers, and the search for unlisted ones, in both calls
 ## lookOfAnAnnotation: the looks, with `auNone`
 ## offThePage: the box of the page, and the rules that a search passes on
 ## searches: the rules of the search
-## stopped: `stop` for the list, for the words and in a search, and that it is raised
+## stopped: `stop` for the list, for the words, for what is missing and in a search, and
+##   that it is raised
 ## limitOfText: the limits of the reader, and that a passed one is raised
 ## manyPages: one page at a time. With all of them kept, 35 MB more were held at the end.
 
@@ -132,11 +138,90 @@ block partsOfAPage:
   var r = openPdf(pagesFile([stream(Two & " " & Two)]))
   let alone = r.text(r.first)
   for page in r.pageTexts:
-    doAssert page.content == alone
-    doAssert page.text == alone.text and page.words == alone.words
-    doAssert page.lines == alone.lines and page.notes == alone.notes
+    doAssert page == alone
     doAssert page.words.len == 2 and page.lines.len == 1
     doAssert $page.notes[0].kind == "letters printed twice, given once"
+
+block numberOfAPage:
+  let file = pagesFile([stream(Two), stream(Two)])
+  var r = openPdf(file)
+  let second = r.text(r.page(r.readPages, 1))
+  doAssert second.page == 1
+  doAssert second.findText("two")[0].page == 1
+  doAssert r.text(r.first).page == 0
+  # A list does not say which page it is of.
+  let list = r.drawList(r.page(r.readPages, 1)).list
+  doAssert list.pageText(list.shown([])).page == 0
+
+  # The second page is the first one again, and the third has no object of its own.
+  r = openPdf(
+    file.replace("/Kids[4 0 R 6 0 R ]", "/Kids[4 0 R 4 0 R<</Contents 5 0 R>>]")
+  )
+  var numbers, alone: seq[int] = @[]
+  for page in r.pageTexts:
+    doAssert page.text == "one two"
+    numbers.add page.page
+    alone.add r.text(r.page(r.readPages, page.page)).page
+  doAssert numbers == @[0, 1, 2], $numbers
+  doAssert alone == @[0, 0, 0], $alone
+
+func skipped(page: PageText): int =
+  result = 0
+  for note in page.notes:
+    if note.kind == tnSkipped:
+      result = note.count
+
+proc skippedOf(r: var PdfReader): int =
+  ## The count of the first page, the same by both calls.
+  result = r.text(r.first).skipped
+  for page in r.pageTexts:
+    if page.page == 0:
+      doAssert page.skipped == result, $page.notes
+
+block textThatIsSkipped:
+  # The font F has an encoding that nobody knows, and N is no name of a font.
+  const Bad = "<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Nobody>>"
+  for (content, expected, count) in [
+    ("BT /C 10 Tf 10 80 Td (one) Tj /N 10 Tf (two) Tj (three) Tj ET", "one", 2),
+    ("BT /C 10 Tf 10 80 Td (one) Tj /F 10 Tf (two) Tj ET", "one", 1),
+    ("BT 10 80 Td (one) Tj ET", "", 1),
+    ("BT /N 10 Tf 3 Tr 10 80 Td (one) Tj ET", "", 1),
+    # What the list lacks of these is no text: the shapes of a font that is not in the
+    # file, and the clip.
+    ("BT /C 10 Tf 10 80 Td (one) Tj ET", "one", 0),
+    ("BT /C 10 Tf 3 Tr 10 80 Td (one) Tj ET", "one", 0),
+    ("BT /C 10 Tf 7 Tr 10 80 Td (one) Tj ET", "one", 0),
+    ("BT /C 10 Tf 3 Tr 10 80 Td (one) Tj /N 10 Tf (two) Tj ET", "one", 1),
+    ("BT /C 10 Tf 4 Tr 10 80 Td (one) Tj /N 10 Tf (two) Tj ET", "one", 1),
+  ]:
+    var r = openPdf(
+      pagesFile([stream(content)], more = [Bad]).replace(
+        "<</C 3 0 R>>", "<</C 3 0 R/F 4 0 R>>"
+      )
+    )
+    doAssert r.text(r.first).text == expected, content
+    doAssert r.skippedOf == count, content & ": " & $r.skippedOf
+  doAssert $tnSkipped == "texts or streams of content that could not be read, left out"
+
+block contentThatIsSkipped:
+  # One of two streams of the page, and a form.
+  const Damaged = "/Filter/FooDecode"
+  var r = openPdf(
+    pagesFile([stream(Two)], more = [stream(Two, Damaged)]).replace(
+      "/Contents 6 0 R", "/Contents[4 0 R 6 0 R]"
+    )
+  )
+  doAssert r.textsOf == @["one two"]
+  doAssert r.skippedOf == 1
+  r = openPdf(
+    pagesFile(
+      [stream("/X Do " & Two)],
+      page = "/Resources<</Font<</C 3 0 R>>/XObject<</X 4 0 R>>>>",
+      more = [stream(Two, "/Subtype/Form/BBox[0 0 9 9]" & Damaged)],
+    )
+  )
+  doAssert r.textsOf == @["one two"]
+  doAssert r.skippedOf == 1
 
 block pageThatFails:
   # A filter that nobody knows refuses the second page.
@@ -294,7 +379,8 @@ block stopped:
   discard
     list.pageText(list.shown([]), page = list.clips[0].box, stop = stopAfter(-1, each))
   doAssert byList > 1 and each[] > byList + 1
-  doAssert after[0] == each[], $after & " and " & $each[]
+  # The letters are gone through once more for what is missing, as none has a shape.
+  doAssert after[0] > each[], $after & " and " & $each[]
 
   for asks in [(after[1] + after[2]) div 2, after[1] + byList + 2]:
     var

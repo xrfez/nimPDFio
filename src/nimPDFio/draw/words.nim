@@ -5,8 +5,6 @@
 ## right. Text in the cell of a pattern, in a soft mask or in the drawing of a Type 3 glyph
 ## is paint, not text of the page, and is left out.
 
-include ../buildmode
-
 import std/[algorithm, sequtils, strbasics]
 import ../[geometry, limits]
 import ./[list, pieces]
@@ -41,13 +39,18 @@ type
 
   PageText* = object
     ## The text of one page. Nothing in it refers to the reader or the list.
+    page*: int
+      ## Counted from 0, as in `page(r, pages, i)`. `pageText` leaves it 0, as a drawing
+      ## list does not say which page it is of.
     text*: string
       ## UTF-8 as the file says it. A blank parts words, a tab the lines of one row, a line
       ## feed the lines of a group, an empty line the groups. A code that stands for
       ## several characters gives them all, a blank among them too.
     words*: seq[Word] ## In the order of `text`.
     lines*: seq[TextLine] ## In the order of `text`.
-    notes*: seq[TextNote] ## Each kind at most once.
+    notes*: seq[TextNote] ## Each kind at most once, in the order of `TextNoteKind`.
+    failed*: string
+      ## Why the page could not be read, empty when it could. Only `pageTexts` sets it.
 
 const GroupStep = 1.5 ## In em from one baseline to the next.
 
@@ -339,6 +342,9 @@ proc pageText*(
   ##
   ## Text in Hebrew or Arabic is given from left to right, as it is seen, with the note
   ## `tnAsSeen`.
+  ##
+  ## Text that could not be read is not in the list, and no note tells of it here. The
+  ## notes of `drawList` do, and so does `text` of a reader, with `tnSkipped`.
   ##
   ## Raises `PdfLimitError` when `text` passes `limits.maxTextBytes`, to which the letters of
   ## the words that are left out count too, second prints and unseen words alike, and

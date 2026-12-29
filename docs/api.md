@@ -1426,6 +1426,7 @@ What counts as the same text. The default finds the most.
 
 ```text
 TextMatch = object
+  page*: int                 ## That of the `PageText`, counted from 0.
   first*, len*: int32        ## Its bytes in `PageText.text`. A ligature that it touches is in it whole.
   quads*: seq[Quad]          ## One for each line it stands on, around the whole words that it touches there.
 ```
@@ -1488,7 +1489,8 @@ TextNoteKind = enum
   tnTurned = "lines at an angle, each for itself",
   tnOverprint = "lines over other text, given apart",
   tnAsSeen = "lines of right-to-left letters, given in the order seen",
-  tnVertical = "letters of vertical writing, one a line"
+  tnVertical = "letters of vertical writing, one a line",
+  tnSkipped = "texts or streams of content that could not be read, left out"
 ```
 
 What the text of a page lacks or gives otherwise. `$` names it.
@@ -1537,12 +1539,15 @@ Words on one baseline with no gap of an em or more. A blank that the file writes
 
 ```text
 PageText = object
+  page*: int ## Counted from 0, as in `page(r, pages, i)`. `pageText` leaves it 0, as a drawing
+             ## list does not say which page it is of.
   text*: string ## UTF-8 as the file says it. A blank parts words, a tab the lines of one row, a line
                 ## feed the lines of a group, an empty line the groups. A code that stands for
                 ## several characters gives them all, a blank among them too.
   words*: seq[Word]          ## In the order of `text`.
   lines*: seq[TextLine]      ## In the order of `text`.
-  notes*: seq[TextNote]      ## Each kind at most once.
+  notes*: seq[TextNote]      ## Each kind at most once, in the order of `TextNoteKind`.
+  failed*: string            ## Why the page could not be read, empty when it could. Only `pageTexts` sets it.
 ```
 
 The text of one page. Nothing in it refers to the reader or the list.
@@ -1565,6 +1570,8 @@ A letter that lies more than 0.2 em over the one before it starts another word, 
 A word is left out when all of it lies outside `page` or outside the box around its clip. By default no page box is known, and only clips count. What a clip leaves visible within its box is not looked at, nor what is painted over a word.
 
 Text in Hebrew or Arabic is given from left to right, as it is seen, with the note `tnAsSeen`.
+
+Text that could not be read is not in the list, and no note tells of it here. The notes of `drawList` do, and so does `text` of a reader, with `tnSkipped`.
 
 Raises `PdfLimitError` when `text` passes `limits.maxTextBytes`, to which unseen words that are left out count too, and `PdfStoppedError` when `stop` says so.
 
@@ -2549,28 +2556,6 @@ Raises nothing.
 
 ## nimPDFio/pagetext
 
-### `FilePageText`
-
-```text
-FilePageText = object
-  page*: int                 ## Counted from 0, as in `page(r, pages, i)`.
-  content*: PageText         ## `text`, `words`, `lines` and `notes` give its parts too.
-  failed*: string            ## Why the page could not be read. Empty when it could.
-```
-
-The text of a page of a file, as `pageTexts` gives it.
-
-### `FileTextMatch`
-
-```text
-FileTextMatch = object
-  page*: int                 ## Counted from 0, as in `page(r, pages, i)`.
-  first*, len*: int32        ## Its bytes in the `text` of the page, as in `TextMatch`.
-  quads*: seq[Quad]          ## One for each line it stands on, around the whole words that it touches there.
-```
-
-One place in a file where a text stands.
-
 ### `text`
 
 ```text
@@ -2580,7 +2565,9 @@ proc text(r: var PdfReader; page: PdfPage; rules = TextRules();
 
 The words and lines of a page as a viewer shows it at first: with the layers that the file switches on, and with the text of stamps, filled form fields and other annotations that show on the screen, after that of the page. `page` must come from the same reader.
 
-A page without text, such as a scan, gives an empty `text` and no error. `notes` tells what is guessed or left out, but not of text whose font cannot be read, which is missing. `drawList` counts that as `dfText`.
+A page without text, such as a scan, gives an empty `text` and no error. `notes` tells what is guessed or left out. `tnSkipped` counts each operator whose text has no usable font, and each stream or form that cannot be unpacked, which may hold text or not. It does not count damaged operators, a form that draws itself or an annotation without a look: the notes of `drawList` do.
+
+`page` of the result is found by the page's `id`: of a page that is listed twice it is the first, and it is 0 for one that has no object of its own.
 
 Looks through all pages of the file for its layers each time. `pageTexts` does so once.
 
@@ -2591,7 +2578,7 @@ Raises: PdfError, PdfLimitError, PdfStoppedError, PdfSyntaxError, PdfUnsupported
 ### `pageTexts`
 
 ```text
-iterator pageTexts(r: var PdfReader; rules = TextRules(); stop: PdfStop = nil): FilePageText
+iterator pageTexts(r: var PdfReader; rules = TextRules(); stop: PdfStop = nil): PageText
 ```
 
 The text of each page in turn, as `text` gives it, holding one page at a time.
@@ -2600,62 +2587,11 @@ A page that cannot be read comes without text and says why in `failed`, and the 
 
 Raises: PdfError, PdfLimitError, PdfStoppedError, PdfSyntaxError, PdfUnsupportedError.
 
-### `text`
-
-```text
-func text(p: FilePageText): lent string
-```
-
-The text of the page, as in `PageText`.
-
-Raises nothing.
-
-### `words`
-
-```text
-func words(p: FilePageText): lent seq[Word]
-```
-
-The words in the order of the text.
-
-Raises nothing.
-
-### `lines`
-
-```text
-func lines(p: FilePageText): lent seq[TextLine]
-```
-
-The lines in the order of the text.
-
-Raises nothing.
-
-### `notes`
-
-```text
-func notes(p: FilePageText): lent seq[TextNote]
-```
-
-What is guessed, left out or given otherwise.
-
-Raises nothing.
-
-### `findText`
-
-```text
-func findText(p: FilePageText; what: string; find = FindRules()): seq[
-    FileTextMatch]
-```
-
-Every place of `what` on the page, by the rules of `findText` for a `PageText`.
-
-Raises nothing.
-
 ### `findText`
 
 ```text
 proc findText(r: var PdfReader; what: string; find = FindRules();
-              rules = TextRules(); stop: PdfStop = nil): seq[FileTextMatch]
+              rules = TextRules(); stop: PdfStop = nil): seq[TextMatch]
 ```
 
 Every place of `what` in the file, page by page. Reads all pages: to find several texts, go through `pageTexts` once and search each page.

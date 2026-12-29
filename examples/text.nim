@@ -7,7 +7,7 @@ import nimPDFio
 if paramCount() notin 1 .. 2:
   quit("Usage: text FILE [TEXT]", 1)
 
-proc warn(page: FilePageText, what: string) =
+proc warn(page: PageText, what: string) =
   stderr.writeLine "page ", page.page + 1, ": ", what.splitLines.join(" ")
 
 try:

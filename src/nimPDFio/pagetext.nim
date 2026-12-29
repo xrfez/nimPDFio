@@ -4,25 +4,46 @@ import ./[geometry, limits, objects, reader]
 import ./doc/[layers, pages]
 import ./draw/[find, interpret, list, words]
 
-type
-  FilePageText* = object ## The text of a page of a file, as `pageTexts` gives it.
-    page*: int ## Counted from 0, as in `page(r, pages, i)`.
-    content*: PageText ## `text`, `words`, `lines` and `notes` give its parts too.
-    failed*: string ## Why the page could not be read. Empty when it could.
+proc isTold(l: DrawList, run: GlyphRun, stop: PdfStop, work: var int): bool =
+  ## Whether `dfText` counts a text although its letters are in the list: one that should
+  ## clip what follows it, or that paints a letter whose shape is not known, as in any font
+  ## that is not in the file. That such a text also lost a letter, as one placed too far
+  ## out for a float32, cannot be told from the list.
+  const Unpainted = 3
+  result = run.mode > Unpainted
+  if run.mode < Unpainted:
+    var i = run.first
+    while not result and i < run.first + run.count:
+      stop.checkStop(work)
+      inc work
+      result = l.glyphInfo[l.glyphs[i].info].outline < 0
+      inc i
 
-  FileTextMatch* = object ## One place in a file where a text stands.
-    page*: int ## Counted from 0, as in `page(r, pages, i)`.
-    first*, len*: int32 ## Its bytes in the `text` of the page, as in `TextMatch`.
-    quads*: seq[Quad]
-      ## One for each line it stands on, around the whole words that it touches there.
+proc skipped(l: DrawList, notes: openArray[DrawNote], stop: PdfStop): int =
+  ## How many texts and streams of content `drawList` left out.
+  result = 0
+  for note in notes:
+    if note.feature in {dfText, dfContent}:
+      result += note.count
+  if result > 0:
+    var work = 0
+    for run in l.runs:
+      result -= l.isTold(run, stop, work).int
 
 proc textOf(
     r: var PdfReader, page: PdfPage, layers: PdfLayers, rules: TextRules, stop: PdfStop
 ): PageText =
-  let list = r.drawList(page, layers, stop = stop).list
-  result = list.pageText(
-    list.shown(layers.states), rules, list.clips[WholePage.int].box, r.limits, stop
+  let drawing = r.drawList(page, layers, stop = stop)
+  result = drawing.list.pageText(
+    drawing.list.shown(layers.states),
+    rules,
+    drawing.list.clips[WholePage.int].box,
+    r.limits,
+    stop,
   )
+  let count = drawing.list.skipped(drawing.notes, stop)
+  if count > 0:
+    result.notes.add TextNote(kind: tnSkipped, count: count)
 
 proc text*(
     r: var PdfReader, page: PdfPage, rules = TextRules(), stop: PdfStop = nil
@@ -32,14 +53,20 @@ proc text*(
   ## that show on the screen, after that of the page. `page` must come from the same reader.
   ##
   ## A page without text, such as a scan, gives an empty `text` and no error. `notes` tells
-  ## what is guessed or left out, but not of text whose font cannot be read, which is
-  ## missing. `drawList` counts that as `dfText`.
+  ## what is guessed or left out. `tnSkipped` counts each operator whose text has no usable
+  ## font, and each stream or form that cannot be unpacked, which may hold text or not. It
+  ## does not count damaged operators, a form that draws itself or an annotation without a
+  ## look: the notes of `drawList` do.
+  ##
+  ## `page` of the result is found by the page's `id`: of a page that is listed twice it is
+  ## the first, and it is 0 for one that has no object of its own.
   ##
   ## Looks through all pages of the file for its layers each time. `pageTexts` does so once.
   ##
   ## Every error is a `PdfError`: `PdfLimitError` when the text passes `maxTextBytes` or
   ## the page another limit, and `PdfStoppedError` when `stop` returns true.
   result = r.textOf(page, r.layers, rules, stop)
+  result.page = max(0, r.readPages.find(page.id))
 
 proc readText(
     r: var PdfReader,
@@ -48,20 +75,20 @@ proc readText(
     layers: PdfLayers,
     rules: TextRules,
     stop: PdfStop,
-): FilePageText =
-  result = FilePageText(page: i)
+): PageText =
   try:
-    result.content = r.textOf(r.page(pages, i), layers, rules, stop)
+    result = r.textOf(r.page(pages, i), layers, rules, stop)
   except PdfLimitError:
     raise
   except PdfStoppedError:
     raise # Not joined with the one above: `Exception` would be inferred then.
   except PdfError as error:
-    result.failed = error.msg
+    result = PageText(failed: error.msg)
+  result.page = i
 
 iterator pageTexts*(
     r: var PdfReader, rules = TextRules(), stop: PdfStop = nil
-): FilePageText =
+): PageText =
   ## The text of each page in turn, as `text` gives it, holding one page at a time.
   ##
   ## A page that cannot be read comes without text and says why in `failed`, and the next
@@ -74,37 +101,13 @@ iterator pageTexts*(
   for i in 0 ..< pages.pageCount:
     yield r.readText(pages, i, layers, rules, stop)
 
-func text*(p: FilePageText): lent string {.inline.} =
-  ## The text of the page, as in `PageText`.
-  result = p.content.text
-
-func words*(p: FilePageText): lent seq[Word] {.inline.} =
-  ## The words in the order of the text.
-  result = p.content.words
-
-func lines*(p: FilePageText): lent seq[TextLine] {.inline.} =
-  ## The lines in the order of the text.
-  result = p.content.lines
-
-func notes*(p: FilePageText): lent seq[TextNote] {.inline.} =
-  ## What is guessed, left out or given otherwise.
-  result = p.content.notes
-
-func findText*(p: FilePageText, what: string, find = FindRules()): seq[FileTextMatch] =
-  ## Every place of `what` on the page, by the rules of `findText` for a `PageText`.
-  result = @[]
-  for match in p.content.findText(what, find):
-    result.add FileTextMatch(
-      page: p.page, first: match.first, len: match.len, quads: match.quads
-    )
-
 proc findText*(
     r: var PdfReader,
     what: string,
     find = FindRules(),
     rules = TextRules(),
     stop: PdfStop = nil,
-): seq[FileTextMatch] =
+): seq[TextMatch] =
   ## Every place of `what` in the file, page by page. Reads all pages: to find several
   ## texts, go through `pageTexts` once and search each page.
   ##

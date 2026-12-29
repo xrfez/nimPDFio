@@ -58,9 +58,9 @@ Results
 - `page.notes` tells what the text lacks or guesses.
 - `page.words` and `page.lines` tell where each word and line stands.
 
-For one page, `r.text(r.page(r.readPages, 0))` gives the same text, words, lines and notes,
-and raises an error when the page cannot be read. Take `pageTexts` for many pages: `text`
-looks through the whole file for its layers each time.
+For one page, `r.text(r.page(r.readPages, 0))` gives the same, and raises an error when the
+page cannot be read. Take `pageTexts` for many pages: `text` looks through the whole file for
+its layers each time.
 
 The text is that of the page as a viewer shows it when it opens the file. Layers that the file
 switches off are left out. Stamps, filled form fields and other annotations that show on the
@@ -151,7 +151,7 @@ place of each cell, to tell its column.
 |---|---|---|
 | No text, and `failed` is empty | The page is a scan: a picture of letters, not letters. | The library does not recognise letters in pictures. |
 | U+FFFD (�) in place of letters, or wrong letters | The file says how a letter looks but not which one it is. Notes: `tnNoText` and `tnGuessed`. | Nothing in the file helps. A viewer copies the same. |
-| A word is missing that a viewer shows | Its font cannot be read. | `drawList` counts it as `dfText`. See [the drawing list](draw-a-page.md#text). |
+| A word is missing that a viewer shows | Its font cannot be read, or a part of the page's content cannot be unpacked. The note `tnSkipped` counts both. | Nothing gives the word. The `notes` of `drawList` say more, also of damaged operators and of stamps and form fields without a look, which `tnSkipped` leaves out. See [what is missing](draw-a-page.md#what-is-missing). |
 | A word is missing that you know is in the file | It lies off the page, is cut away (`tnUnseen`) or is in a layer that is off. | `TextRules(keepUnseen: true)` for the first two, and [a drawing list](#from-a-drawing-list) for the layers. |
 | Text that no viewer shows | It is there but not painted (`tnUnpainted`), as behind a scan whose letters another program recognised. | `unpainted` of a word tells. |
 | Two columns run into each other | With `toPosition` each row goes across the page. | Take the default, `toContent`, which keeps the order of the file. |
@@ -198,4 +198,6 @@ let
 echo text.text
 ```
 
-It prints `Map 4`. Pass the box of the page as `page` to leave out what lies off it.
+It prints `Map 4`. Pass the box of the page as `page` to leave out what lies off it. A list
+does not say which page it is of, so `page` of the text is 0. Nor does it hold what could not
+be read: look at the `notes` that `drawList` gives beside it, as `tnSkipped` is not set here.
