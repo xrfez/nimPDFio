@@ -39,9 +39,9 @@ type
 
   PageText* = object
     ## The text of one page. Nothing in it refers to the reader or the list.
-    page*: int
-      ## Counted from 0, as in `page(r, pages, i)`. `pageText` leaves it 0, as a drawing
-      ## list does not say which page it is of.
+    page*: int = -1
+      ## Counted from 0, as in `page(r, pages, i)`, or -1 where it is not known. `pageText`
+      ## leaves it -1, as a drawing list does not say which page it is of.
     text*: string
       ## UTF-8 as the file says it. A blank parts words, a tab the lines of one row, a line
       ## feed the lines of a group, an empty line the groups. A code that stands for

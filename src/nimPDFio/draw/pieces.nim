@@ -161,6 +161,7 @@ func between*(a, b: float32): float64 {.inline.} =
   b.float64 - a.float64
 
 func isComparable*(a, b: Extent): bool {.inline.} =
+  ## Whether the letters of one are at most twice as large as those of the other.
   max(a.tall, b.tall).float64 <= LargerMost * min(a.tall, b.tall)
 
 func isLevel(a, b: Extent): bool {.inline.} =
@@ -168,12 +169,16 @@ func isLevel(a, b: Extent): bool {.inline.} =
   abs(between(a.base, b.base)) <= RaisedMost * max(a.tall, b.tall)
 
 func shareRow*(a, b: Extent): bool =
+  ## Whether two stand on one row. Letters of comparable size may be raised by up to
+  ## 0.6 em of the larger, others only by 0.1 em of the smaller.
   if isComparable(a, b):
     isLevel(a, b)
   else:
     abs(between(a.base, b.base)) <= RowSlack * min(a.tall, b.tall)
 
 func incl*(span: var Extent, more: Extent) {.inline.} =
+  ## Widens `span` to take in `more`, with the larger em. The baseline and the height are
+  ## those of the taller of the two, of `span` when they are as tall.
   span.start = min(span.start, more.start)
   span.stop = max(span.stop, more.stop)
   span.em = max(span.em, more.em)

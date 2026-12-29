@@ -18,7 +18,8 @@ type
       ## a word, so `known` finds a part of `well-known`.
 
   TextMatch* = object ## One place where the text stands.
-    page*: int ## That of the `PageText`, counted from 0.
+    page*: int = -1
+      ## That of the `PageText`: counted from 0, or -1 where it is not known.
     first*, len*: int32
       ## Its bytes in `PageText.text`. A ligature that it touches is in it whole.
     quads*: seq[Quad]

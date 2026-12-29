@@ -1,6 +1,7 @@
 # The text of a page
 
-`import nimPDFio` is enough for everything here but the last section.
+`import nimPDFio` is enough for everything here but marking a place in a
+picture and the last section.
 
 ## A file as plain text
 
@@ -51,7 +52,8 @@ Results
 (7 letters printed twice, given once)
 ```
 
-- `page.page` counts from 0.
+- `page.page` counts from 0. It is -1 where the number is not known.
+- A reader belongs to [one thread at a time](draw-a-page.md#what-the-list-holds).
 - `page.text` is one string in UTF-8. A blank parts words, a line feed the lines, an empty
   line the paragraphs, and a tab the cells that stand beside each other.
 - `page.failed` says why a page could not be read. The loop goes on with the next page.
@@ -105,7 +107,8 @@ A page that cannot be read has no places, and `findText` does not say so. `faile
 `pageTexts` does. To look for several words, go through `pageTexts` once and call
 `page.findText` for each.
 
-To mark a place in a picture of the page, take each corner through `page.toPixels(scale)`. See
+To mark a place in a picture of the page, take each corner through `page.toPixels(scale)`, a matrix
+whose `apply` comes with `import nimPDFio/geometry`. See
 [the page as a picture](draw-a-page.md#the-page-as-a-picture) for the picture, and
 [where an annotation is on the screen](annotations.md#where-an-annotation-is-on-the-screen)
 for the matrix.
@@ -152,7 +155,7 @@ place of each cell, to tell its column.
 |---|---|---|
 | No text, and `failed` is empty | The page is a scan: a picture of letters, not letters. | The library does not recognise letters in pictures. |
 | U+FFFD (�) in place of letters, or wrong letters | The file says how a letter looks but not which one it is. Notes: `tnNoText` and `tnGuessed`. | Nothing in the file helps. A viewer copies the same. |
-| A word is missing that a viewer shows | Its font cannot be read, or a part of the page's content cannot be unpacked. The note `tnSkipped` counts both, also in a layer that is switched off. | Nothing gives the word. The `notes` of `drawList` say more, also of damaged operators and of stamps and form fields without a look, which `tnSkipped` leaves out. See [what is missing](draw-a-page.md#what-is-missing). |
+| A word is missing that a viewer shows | Its font cannot be read, its letters all lie too far out for a `float32`, or a part of the page's content cannot be unpacked. The note `tnSkipped` counts each, also in a layer that is switched off. | Nothing gives the word. The `notes` of `drawList` say more, also of damaged operators and of stamps and form fields without a look, which `tnSkipped` leaves out. See [what is missing](draw-a-page.md#what-is-missing). |
 | A word is missing that you know is in the file | It lies off the page, is cut away (`tnUnseen`) or is in a layer that is off. | `TextRules(keepUnseen: true)` for the first two, and [a drawing list](#from-a-drawing-list) for the layers. |
 | Text that no viewer shows | It is there but not painted (`tnUnpainted`), as behind a scan whose letters another program recognised. | `unpainted` of a word tells. |
 | Two columns run into each other | With `toPosition` each row goes across the page. | Take the default, `toContent`, which keeps the order of the file. |
@@ -206,5 +209,5 @@ echo text.text
 ```
 
 It prints `Map 4`. Pass the box of the page as `page` to leave out what lies off it. A list
-does not say which page it is of, so `page` of the text is 0. Nor does it hold what could not
+does not say which page it is of, so `page` of the text is -1. Nor does it hold what could not
 be read: look at the `notes` that `drawList` gives beside it, as `tnSkipped` is not set here.

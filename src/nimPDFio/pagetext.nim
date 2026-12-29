@@ -54,19 +54,20 @@ proc text*(
   ##
   ## A page without text, such as a scan, gives an empty `text` and no error. `notes` tells
   ## what is guessed or left out. `tnSkipped` counts each operator whose text has no usable
-  ## font, and each stream or form that cannot be unpacked, which may hold text or not,
+  ## font or whose letters all lie too far out for a `float32`, and each stream or form
+  ## that cannot be unpacked, which may hold text or not,
   ## also in a layer that is switched off. It does not count damaged operators, a form that
   ## draws itself or an annotation without a look: the notes of `drawList` do.
   ##
   ## `page` of the result is found by the page's `id`: of a page that is listed twice it is
-  ## the first, and it is 0 for one that has no object of its own.
+  ## the first, and it is -1 for one that has no object of its own.
   ##
   ## Looks through all pages of the file for its layers each time. `pageTexts` does so once.
   ##
   ## Every error is a `PdfError`: `PdfLimitError` when the text passes `maxTextBytes` or
   ## the page another limit, and `PdfStoppedError` when `stop` returns true.
   result = r.textOf(page, r.layers, rules, stop)
-  result.page = max(0, r.readPages.find(page.id))
+  result.page = r.readPages.find(page.id)
 
 proc readText(
     r: var PdfReader,

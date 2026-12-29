@@ -1426,7 +1426,7 @@ What counts as the same text. The default finds the most.
 
 ```text
 TextMatch = object
-  page*: int                 ## That of the `PageText`, counted from 0.
+  page*: int = -1            ## That of the `PageText`: counted from 0, or -1 where it is not known.
   first*, len*: int32        ## Its bytes in `PageText.text`. A ligature that it touches is in it whole.
   quads*: seq[Quad]          ## One for each line it stands on, around the whole words that it touches there.
 ```
@@ -1538,8 +1538,8 @@ Words on one baseline with no gap of an em or more. A blank that the file writes
 
 ```text
 PageText = object
-  page*: int ## Counted from 0, as in `page(r, pages, i)`. `pageText` leaves it 0, as a drawing
-             ## list does not say which page it is of.
+  page*: int = -1 ## Counted from 0, as in `page(r, pages, i)`, or -1 where it is not known. `pageText`
+                  ## leaves it -1, as a drawing list does not say which page it is of.
   text*: string ## UTF-8 as the file says it. A blank parts words, a tab the lines of one row, a line
                 ## feed the lines of a group, an empty line the groups. A code that stands for
                 ## several characters gives them all, a blank among them too, and so does a text that
@@ -2568,9 +2568,9 @@ proc text(r: var PdfReader; page: PdfPage; rules = TextRules();
 
 The words and lines of a page as a viewer shows it at first: with the layers that the file switches on, and with the text of stamps, filled form fields and other annotations that show on the screen, after that of the page. `page` must come from the same reader.
 
-A page without text, such as a scan, gives an empty `text` and no error. `notes` tells what is guessed or left out. `tnSkipped` counts each operator whose text has no usable font, and each stream or form that cannot be unpacked, which may hold text or not, also in a layer that is switched off. It does not count damaged operators, a form that draws itself or an annotation without a look: the notes of `drawList` do.
+A page without text, such as a scan, gives an empty `text` and no error. `notes` tells what is guessed or left out. `tnSkipped` counts each operator whose text has no usable font or whose letters all lie too far out for a `float32`, and each stream or form that cannot be unpacked, which may hold text or not, also in a layer that is switched off. It does not count damaged operators, a form that draws itself or an annotation without a look: the notes of `drawList` do.
 
-`page` of the result is found by the page's `id`: of a page that is listed twice it is the first, and it is 0 for one that has no object of its own.
+`page` of the result is found by the page's `id`: of a page that is listed twice it is the first, and it is -1 for one that has no object of its own.
 
 Looks through all pages of the file for its layers each time. `pageTexts` does so once.
 

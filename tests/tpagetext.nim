@@ -2,8 +2,9 @@
 ##
 ## Each was taken out of pagetext.nim alone, and the block named here failed:
 ##
-## numberOfAPage: the number that `text` looks up, that a page without one gets 0, and in
-##   find.nim the number of the page in a match
+## numberOfAPage: the number that `text` looks up, that a page without one gets -1, the
+##   default -1 of `PageText` and of `TextMatch`, and in find.nim the number of the page in a
+##   match
 ## textThatIsSkipped: the count of `dfText`, and what of it is not missing: text that
 ##   clips, and letters without a shape, unless they are not painted
 ## contentThatIsSkipped: the count of `dfContent`
@@ -155,7 +156,10 @@ block numberOfAPage:
   doAssert r.text(r.first).page == 0
   # A list does not say which page it is of.
   let list = r.drawList(r.page(r.readPages, 1)).list
-  doAssert list.pageText(list.shown([])).page == 0
+  let byHand = list.pageText(list.shown([]))
+  doAssert byHand.page == -1
+  doAssert byHand.findText("two")[0].page == -1
+  doAssert PageText().page == -1 and TextMatch().page == -1
 
   # The second page is the first one again, and the third has no object of its own.
   r = openPdf(
@@ -167,7 +171,7 @@ block numberOfAPage:
     numbers.add page.page
     alone.add r.text(r.page(r.readPages, page.page)).page
   doAssert numbers == @[0, 1, 2], $numbers
-  doAssert alone == @[0, 0, 0], $alone
+  doAssert alone == @[0, 0, -1], $alone
 
 func skipped(page: PageText): int =
   result = 0
@@ -253,7 +257,7 @@ block noPages:
 block noLetters:
   var r = openPdf(pagesFile([stream("0 0 9 9 re f"), stream("")]))
   doAssert r.textsOf == @["", ""]
-  doAssert r.text(r.first) == PageText()
+  doAssert r.text(r.first) == PageText(page: 0)
   doAssert r.findText("two").len == 0
 
 block protectedFile:
