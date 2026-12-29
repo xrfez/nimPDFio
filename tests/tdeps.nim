@@ -5,10 +5,12 @@
 ## lines inside lists handled, the recorded nimble file present;
 ## and `deps add`'s report on a package's own requirements; deps.unused excusing a locked
 ## package's requirement, never the project's own, and failing when stale.
-## A line of nim.cfg outside the Atlas section must be in the lock's copy too: `atlas rep` puts
-## that copy in nim.cfg's place, and CI lost `--path:"src"` when the lock held the section alone.
-## Seen to fail: without the outside-section comparison in check (check passes); without pinning
-## the whole file in regen or in add (the lock's copy is the section alone).
+## A line of nim.cfg outside the Atlas section must be in the lock's copy too: `atlas rep` would
+## put the lock's lines in nim.cfg's place; `nim r tools/deps.nim regen` takes nim.cfg's into the
+## lock. CI lost `--path:"src"` when the lock held the section alone.
+## Seen to fail: without those both-ways words in check; without the outside-section comparison
+## in check (check passes); without pinning the whole file in regen or in add (the lock's copy
+## is the section alone).
 ## A lock whose copy has no section: without writeCfg's return, each regen adds the lock's
 ## lines to nim.cfg again; without check's test for the section, check fails after regen.
 ## Without the return only for a nim.cfg that is there, `regen` does not write a missing one.
@@ -32,6 +34,15 @@
 ## Removing the upper bound of an xrfez dependency makes the next-minor check fail.
 
 import std/[json, os, osproc, sequtils, strscans, strutils]
+
+block regenHeader:
+  const source = staticRead("../tools/deps.nim")
+  doAssert "takes nim.cfg's lines outside the Atlas section into" in source,
+    "regen's header does not say whose lines count"
+  doAssert "the section comes from the lock" in source,
+    "regen's header drops the section"
+  doAssert "`atlas rep` would put the lock's lines in nim.cfg's place" in source,
+    "regen's header drops what atlas rep would do"
 
 block siblingVersionBounds:
   const nimble = staticRead("../nimPDFio.nimble")
@@ -286,7 +297,9 @@ proc main() =
       let whole = "# ours\n--path:\"src\"\n\n" & section & "\n--define:after\n"
       writeFile(root / "nim.cfg", whole)
       (o, c) = run("check --root:" & quoteShell(root))
-      doAssert c == 1 and "outside the Atlas section" in o,
+      doAssert c == 1 and "outside the Atlas section" in o and
+        "`atlas rep` would put the lock's lines in nim.cfg's place" in o and
+        "`nim r tools/deps.nim regen` takes nim.cfg's into the lock" in o,
         "lines the lock does not have:\n" & o
       (o, c) = run("regen --root:" & quoteShell(root))
       doAssert c == 0 and readFile(root / "nim.cfg") == whole,

@@ -7,7 +7,8 @@
 ## Without `--noNimblePath` in compilerPaths the installed package is found; without
 ## `--skipParentCfg` the nim.cfg above the consumer is read. With the path of a feature's
 ## package given unasked, the consumer that imports bearssl compiles; with it left out when
-## asked, the same consumer is refused.
+## asked, the same consumer is refused. Without keeping a package a plain `requires` names,
+## that package is left out when a feature names it too.
 ## Restoring mapread's math import brings back an unused import warning.
 ##
 ## The guard is promised for the root module and for each part that the README or the guide
@@ -23,6 +24,7 @@
 import
   std/[algorithm, assertions, os, osproc, parseutils, sequtils, strutils, tempfiles]
 import ./compilerpaths
+import ../tools/deps
 
 const Root = currentSourcePath().parentDir.parentDir
 const BackendError = "nimPDFio builds with C or C++, not JavaScript."
@@ -107,6 +109,19 @@ proc notRefused(source, backend: string, options: openArray[string]) =
   doAssert BackendError notin output and MemoryError notin output,
     command & ":\n" & output
 
+proc checkPlainAndFeature() =
+  ## A package a plain `requires` names stays, also when an unasked feature names it too.
+  let reqs = @[
+    Requirement(text: "https://github.com/status-im/nim-bearssl >= 0.3.1", feature: ""),
+    Requirement(
+      text: "https://github.com/status-im/nim-bearssl >= 0.3.1", feature: "signatures"
+    ),
+    Requirement(text: "https://github.com/a/onlyfeature >= 1", feature: "signatures"),
+  ]
+  let left = packagesLeftOut(reqs, [])
+  doAssert "nim-bearssl" notin left, "a plain requires was left out: " & $left
+  doAssert "onlyfeature" in left, "a feature-only package stayed: " & $left
+
 proc checkFeaturePackage(scratch: string) =
   ## A feature's package is found only by a consumer that asks for the feature.
   let source = scratch / "feature.nim"
@@ -165,6 +180,7 @@ proc main() =
   writeFile(source, "import nimPDFio/doc/pages\n")
   check(source, "js", [], BackendError)
   checkNothingElseFound(scratch)
+  checkPlainAndFeature()
   checkFeaturePackage(scratch)
 
 main()
