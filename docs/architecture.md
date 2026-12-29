@@ -154,6 +154,7 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5, SHA-1 and SHA-2 from
 - `src/nimPDFio/draw/textstate.nim` works out where each glyph of a page's text goes.
 - `src/nimPDFio/draw/visibility.nim` tells which layers each part of a page belongs to.
 - `src/nimPDFio/draw/words.nim`: the words and lines of a page, from its drawing list.
+- `src/nimPDFio/draw/pieces.nim`: the pieces of a page's text, in the order of the content.
 - `src/nimPDFio/draw/find.nim`: the places of a text in the words of a page.
 - `src/nimPDFio/draw/prints.nim`: the letters of a page, to find those printed twice.
 - `src/nimPDFio/draw/seen.nim`: which text lies in the boxes of the page and its clips.
