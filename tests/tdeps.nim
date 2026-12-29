@@ -5,10 +5,14 @@
 ## lines inside lists handled, the recorded nimble file present;
 ## and `deps add`'s report on a package's own requirements; deps.unused excusing a locked
 ## package's requirement, never the project's own, and failing when stale.
-## A line of nim.cfg outside the Atlas section must be in the lock's copy too: `atlas rep` puts
-## that copy in nim.cfg's place, and CI lost `--path:"src"` when the lock held the section alone.
-## Seen to fail: without the outside-section comparison in check (check passes); without pinning
-## the whole file in regen (the lock's copy is the section alone).
+## A line of nim.cfg outside the Atlas section must be in the lock's copy too: `atlas rep` would
+## put the lock's lines in nim.cfg's place; `nim r tools/deps.nim regen` takes nim.cfg's into the
+## lock. CI lost `--path:"src"` when the lock held the section alone.
+## Seen to fail: without those both-ways words in check; without the outside-section comparison
+## in check (check passes); without pinning the whole file in regen or in add (the lock's copy
+## is the section alone).
+## A lock whose copy has no section: without the refusal, each regen adds the lock's lines to
+## nim.cfg again.
 ## The path regressions fail if a bare tilde ends a target, `~=` stays attached to a target,
 ## or backslashes stop delimiting names.
 ## Under AddressSanitizer, returning a slice of the stripped target leaked the original
@@ -123,11 +127,15 @@ proc testNewClones(tool: Tool, p: Package, root: string) =
   let added = root & "-added"
   createDir(added / "deps")
   writeFile(added / "atlas.lock", "{}")
+  writeFile(added / "nim.cfg", "--path:\"src\"\n")
   (o, c) = tool("add " & quoteShell(p.vendor) & " --dry", added)
   doAssert c == 0 and toSeq(walkDir(added / "deps")).len == 0, o
   (o, c) = tool("add " & quoteShell(p.vendor), added)
   doAssert c == 0 and readFile(added / "deps/vendor/csrc/code.c") == "two", o
   doAssert readFile(added / "deps/vendor/csrc/nested/n.c") == "inner", o
+  let locked = parseFile(added / "atlas.lock")["nimcfg"].getElems.mapIt(it.getStr)
+  doAssert locked == readFile(added / "nim.cfg").splitLines and
+    "--path:\"src\"" in locked, "the lock's copy of nim.cfg: " & $locked
   (o, c) = tool("check", added)
   doAssert c == 0, "a package just added:\n" & o
 
@@ -191,6 +199,19 @@ proc testFailedFetch(tool: Tool, p: Package, root: string) =
   (o, c) = tool("sync", root)
   doAssert c == 1 and "submodule update" in o, o
   tool.checkNames(root, "-" & p.code & " csrc")
+
+proc testUnmarkedCfg(tool: Tool, root: string) =
+  ## A lock whose copy of nim.cfg has no Atlas section is refused; both files stay.
+  createDir(root)
+  let cfg = "--define:ours\n"
+  let lock = $ %*{"items": {}, "nimcfg": cfg.splitLines}
+  writeFile(root / "nim.cfg", cfg)
+  writeFile(root / "atlas.lock", lock)
+  for command in ["regen", "check"]:
+    let (o, c) = tool(command, root)
+    doAssert c == 1 and "has no Atlas section" in o, command & ":\n" & o
+    doAssert readFile(root / "nim.cfg") == cfg and readFile(root / "atlas.lock") == lock,
+      command & " wrote a file"
 
 proc main() =
   let fx = getTempDir() / "nimPDFio-tdeps-" & $getCurrentProcessId()
@@ -263,7 +284,9 @@ proc main() =
       let whole = "# ours\n--path:\"src\"\n\n" & section & "\n--define:after\n"
       writeFile(root / "nim.cfg", whole)
       (o, c) = run("check --root:" & quoteShell(root))
-      doAssert c == 1 and "outside the Atlas section" in o,
+      doAssert c == 1 and "outside the Atlas section" in o and
+        "`atlas rep` would put the lock's lines in nim.cfg's place" in o and
+        "`nim r tools/deps.nim regen` takes nim.cfg's into the lock" in o,
         "lines the lock does not have:\n" & o
       (o, c) = run("regen --root:" & quoteShell(root))
       doAssert c == 0 and readFile(root / "nim.cfg") == whole,
@@ -455,6 +478,7 @@ proc main() =
     testExistingFolder(onProject, package, fx / "existing")
     testNoSubmodules(onProject, package, fx.replace('\\', '/') & "/plain")
     testFailedFetch(onProject, package, fx / "failed")
+    testUnmarkedCfg(onProject, fx / "unmarked")
   finally:
     removeDir(fx)
 

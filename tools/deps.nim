@@ -15,7 +15,9 @@
 ##   nim r tools/deps.nim sync     # clone or check out each unmounted entry at its locked commit
 ##   nim r tools/deps.nim check    # nim.cfg matches the lock, paths exist, nimble copy current,
 ##                                 # every `requires` locked (transitively), every entry required
-##   nim r tools/deps.nim regen    # rewrite nim.cfg's Atlas section and the lock's copies of both files
+##   nim r tools/deps.nim regen    # takes nim.cfg's lines outside the Atlas section into
+##                                 # the lock, and the section comes from the lock;
+##                                 # `atlas rep` would put the lock's lines in nim.cfg's place
 ##   nim r tools/deps.nim add <git-url> [--ref:TAG|COMMIT] [--dir:NAME] [--path:SUBDIR] [--dry]
 ##
 ## `add` clones the package into `deps/`, pins its commit in the lock, adds its
@@ -113,7 +115,9 @@ proc cfgLines(c: Ctx): seq[string] =
   let all = c.lock["nimcfg"].getElems.mapIt(it.getStr)
   let first = all.find(beginMark)
   if first < 0:
-    result = all
+    # Only an edit by hand leaves it so, and then no line is known to be the lock's.
+    fail "the nimcfg of " & lockName & " has no Atlas section: put the two marker lines " &
+      "back around its --noNimblePath and --path lines"
   else:
     for line in all[first .. ^1]:
       result.add line
@@ -634,8 +638,9 @@ proc check(c: Ctx): bool =
     echo "nim.cfg's Atlas section differs from the lock's nimcfg (fix: deps regen)"
     result = false
   elif c.wholeCfg != c.lock["nimcfg"].getElems.mapIt(it.getStr):
-    echo "nim.cfg differs from the lock's nimcfg outside the Atlas section, and `atlas rep`",
-      " would put the lock's in its place (fix: deps regen)"
+    echo "nim.cfg differs from the lock's nimcfg outside the Atlas section: ",
+      "`atlas rep` would put the lock's lines in nim.cfg's place; ",
+      "`nim r tools/deps.nim regen` takes nim.cfg's into the lock"
     result = false
   for p in c.pathLines:
     let dir = p["--path:".len .. ^1].strip(chars = {'"'})
