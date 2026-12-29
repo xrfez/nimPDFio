@@ -331,6 +331,17 @@ proc startWhole(e: var PdfEdit, accept: set[SaveLoss]): WholeSave =
   result.digest.update(result.oldId.original)
   result.digest.update(result.oldId.current)
 
+proc namedCatalog(e: var PdfEdit, value: PdfObject): PdfObject =
+  ## A catalog written anew. `/Type` becomes `/Catalog` when it is missing or wrong, also
+  ## through a reference, which is where the reader had to guess. No other entry changes.
+  let kind = e.follow(value.dictVal.getOrDefault("Type")).value
+  if kind.kind == pkName and string(kind.nameVal) == "Catalog":
+    result = value
+  else:
+    var dict = value.dictVal
+    dict["Type"] = toPdf(PdfName("Catalog"))
+    result = toPdf(dict)
+
 proc writeObject(save: var WholeSave, e: var PdfEdit, at: PdfRef) =
   ## Writes one object. They come in the order of their new numbers, so the writer gives
   ## each the number that the walk gave it.
@@ -339,7 +350,10 @@ proc writeObject(save: var WholeSave, e: var PdfEdit, at: PdfRef) =
       let dict = renumbered(e.changes[at].streamDict, save.walk.numbers)
       discard save.writer.add(dict, e.changes[at].streamData)
     else:
-      discard save.writer.add(renumbered(e.changes[at], save.walk.numbers))
+      var value = e.changes[at]
+      if at == save.walk.root.id:
+        value = e.namedCatalog(value)
+      discard save.writer.add(renumbered(value, save.walk.numbers))
   else:
     let stored = e.readUnchanged(at)
     if stored.value.kind == pkStream:
@@ -347,7 +361,10 @@ proc writeObject(save: var WholeSave, e: var PdfEdit, at: PdfRef) =
       discard
         save.writer.add(dict, e.reader.bytes.toOpenArray(stored.data.a, stored.data.b))
     else:
-      discard save.writer.add(renumbered(stored.value, save.walk.numbers))
+      var value = stored.value
+      if at == save.walk.root.id:
+        value = e.namedCatalog(value)
+      discard save.writer.add(renumbered(value, save.walk.numbers))
 
 proc newRef(save: var WholeSave, value: PdfObject): PdfRef =
   ## Returns the new reference for an entry of the trailer. A value that stands in the
@@ -367,7 +384,7 @@ proc writeEnd(save: var WholeSave, e: var PdfEdit): string =
     if save.walk.root.id.num != 0:
       save.newRef(toPdf(save.walk.root.id))
     else:
-      save.newRef(save.walk.root.value)
+      save.newRef(e.namedCatalog(save.walk.root.value))
   let info = save.newRef(e.reader.trailer.getOrDefault("Info"))
   result = save.writer.take
   save.digest.update(result)
@@ -421,7 +438,8 @@ iterator wholeFile*(e: var PdfEdit, accept: set[SaveLoss] = {}): string =
   ## that nothing refers to are left out.
   ## A reference to an object that is null or absent becomes null, and one to an object that
   ## is itself a reference leads to where that one led. When `/Root` leads to no catalog,
-  ## the one that `catalog` finds is taken. Data of streams is written as stored.
+  ## the one that `catalog` finds is taken, and one whose `/Type` is missing or wrong is
+  ## written with `/Type /Catalog`. Data of streams is written as stored.
   ##
   ## The header states version 2.0 when the header or the catalog of the old file does, and
   ## 1.7 otherwise. The first half of `/ID` stays. The second is the MD5 digest of both old
