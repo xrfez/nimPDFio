@@ -9,7 +9,8 @@
 ## package given unasked, the consumer that imports bearssl compiles; with it left out when
 ## asked, the same consumer is refused. With a path of the lock in neither list of
 ## compilerpaths, or a path in them that the lock lacks, checkLockPaths fails.
-## Restoring mapread's math import brings back an unused import warning.
+## Restoring an unused import, such as infowrite's `limits` or mapread's math, brings back
+## its warning, and `check` fails on any warning of a program that imports nimPDFio.
 ##
 ## The guard is promised for the root module and for each part that the README or the guide
 ## names (docs/limits.md says so). Reading the files proves where it stands: Nim compiles an
@@ -92,9 +93,7 @@ proc check(source, backend: string, options: openArray[string], error = "") =
   let (command, output, code) = compile(source, backend, options)
   if error.len == 0:
     doAssert code == 0, command & ":\n" & output
-    for line in output.splitLines:
-      doAssert not (" Warning: " in line and "src/nimPDFio" in line.replace('\\', '/')),
-        output
+    doAssert " Warning: " notin output, command & ":\n" & output
   else:
     doAssert code != 0, command & " unexpectedly compiled " & readFile(source)
     for line in output.splitLines:
@@ -166,8 +165,13 @@ proc main() =
   let scratch = createTempDir("nimPDFio-buildmodes-", "")
   defer:
     removeDir(scratch)
+  # The compiler prints the warnings of a module only when it belongs to the program's own
+  # package. In a folder with this nimble file the program is in nimPDFio's package, so the
+  # warnings of the library show, as they do in the project. The program uses the library,
+  # so its own import is not an unused one.
+  writeFile(scratch / "nimPDFio.nimble", "")
   let source = scratch / "consumer.nim"
-  writeFile(source, "import nimPDFio\n")
+  writeFile(source, "import nimPDFio\ndiscard initPdfDocument()\n")
   check(source, "cpp", ["--compileOnly", "--os:windows", "--mm:arc"])
   check(source, "objc", ["--compileOnly", "--os:macosx", "--mm:atomicArc"])
   check(source, "c", ["--mm:refc"], MemoryError)

@@ -2,7 +2,7 @@
 ## Both are made from the same fields, so that they say the same.
 
 import std/[options, strutils, unicode]
-import ../[limits, objects, textstring]
+import ../[objects, textstring]
 
 type InfoFields* = object ## Every text is UTF-8 and empty when not given.
   title*, subject*, keywords*, creator*, language*: string
