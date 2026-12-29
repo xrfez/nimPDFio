@@ -39,7 +39,8 @@
 ## letters under `/JBIG2Globals` that are no stream or an image, and the note:
 ## `scansWithoutTheirLetters`; the page's height, rows below the image, wider rows:
 ## `scansOfAnotherSize`; more pages than one: `scansOutOfTheOrdinary`; rows that are not
-## certain, and that perhaps cut is not cut: `scansCutAndDamaged`; letters decoded once for the
+## certain, and that perhaps cut is not cut: `scansCutAndDamaged`; nothing decoded of what
+## is refused by name: `scansRefusedAtOnce`; letters decoded once for the
 ## images in a row, counted, and dropped: `scansOfOneBook`; a pixel that counts as a byte, what
 ## a refused page and refused letters count, both forgotten together, the count of the
 ## rows: `limitsOfAScan`.
@@ -945,6 +946,24 @@ block scansRefusedByName:
       readScan(scanInfo & data)
   leftOut PdfUnsupportedError, "JBIG2Decode: symbol dictionary in Huffman coding":
     readScan(scan, globals = streamObject("", segment(0, 1, header(usual(0), 1, 1, 1))))
+
+block scansRefusedAtOnce:
+  # The region and the letters are too large, which only decoding them would tell. So the
+  # refusal names the kind behind them, and the image counts only its packed data.
+  let
+    halftone = segment(22, 4, Upright.textHeader(ScanWidth, ScanHeight, 6))
+    data = info(ScanWidth, ScanHeight) & genericPart.repeat(3) & halftone
+    small = PdfLimits(maxDecodedStreamBytes: ScanWidth * ScanHeight)
+    wide = dictionary(1, [Letter(width: 61, height: 40, pixels: blank(61, 40, 1))])
+  var r = openPdf(imageFile(jbig2(""), data, []), small)
+  var count = ImageCount()
+  leftOut PdfUnsupportedError, "JBIG2Decode: halftone region":
+    r.readImage(DrawImage(id: Image, width: ScanWidth, height: ScanHeight), 0, count)
+  doAssert count.bytes == data.len, $count.bytes
+  leftOut PdfUnsupportedError, "JBIG2Decode: pattern dictionary":
+    readScan(
+      scan, globals = streamObject("", wide & segment(16, 5, "data")), limits = small
+    )
 
 block scansCutAndDamaged:
   # Without its end the data may be whole or not. What shows is told as uncertain.

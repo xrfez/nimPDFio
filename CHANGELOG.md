@@ -7,8 +7,6 @@
 - When painting a `drawList` yourself, handle `ckMask` links and read the mask content
   from `partItems`. To drop a mask, use the parent of the innermost `ckMask` link.
   The `DrawBuilder.removeMask` procedure is gone. See [Forms](docs/guide/draw-a-page.md#forms).
-- A `case` that names every `PdfNoteKind` needs the new `nkAnnotationList` or an `else`, and
-  one that names every `ImageFault` the new `ifUncertain`.
 - When the lists of named places alone pass `maxTargetBytes`, a later `target` that
   needs no name still works. Before, every later lookup raised. See
   [where a bookmark leads](docs/guide/bookmarks.md#where-a-bookmark-leads).
@@ -17,6 +15,8 @@
   `annotations = auNone` for the list of before. A `case` that names every `DrawFeature`
   needs the new `dfAnnotation` or an `else`. See
   [Annotations](docs/guide/draw-a-page.md#annotations).
+- A `case` that names every `PdfNoteKind` needs the new `nkAnnotationList` or an `else`, and
+  one that names every `ImageFault` the new `ifUncertain`.
 
 ### Writing
 
