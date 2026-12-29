@@ -5,14 +5,16 @@ import ../draw/[list, readimage]
 from ../objects import PdfError
 from ../doc/pages import PdfPage, toPixels
 from ./curves import Vec, linear
+from ./stroke import ThinLines
 
-export planes
+export planes, ThinLines
 
 type
   PictureView* = object
     ## The page-to-pixel transform and the output dimensions in pixels.
     toPixels*: Matrix ## The origin is at the top left and y increases downwards.
     width*, height*: int
+    thinLines*: ThinLines ## How strongly `picture` paints lines less than a pixel wide.
 
   PictureTile* = object
     ## A part of a picture, in pixels from the top left corner of the whole.
@@ -62,7 +64,7 @@ type
     outside: seq[tuple[visit: uint64, index: int]]
 
 func initPictureView*(
-    page: PdfPage, scale = 1.0, tile = none(PictureTile)
+    page: PdfPage, scale = 1.0, tile = none(PictureTile), thinLines = tlVisible
 ): PictureView =
   ## Returns the view of a page as a viewer shows it, `scale` pixels a point, through
   ## `page.toPixels`. Its width and height are those of the turned crop box, rounded up to
@@ -70,8 +72,9 @@ func initPictureView*(
   ## `tile` the view is that part of the whole, which may be smaller than the page and may
   ## reach beyond it. Call `load` once each time the window changes, with its view, itself a
   ## tile, then paint that window's tiles from the same images: not the whole page, and not
-  ## each tile. Raises `ValueError` as `toPixels` does, and when a side of the whole has
-  ## more than `int32.high` pixels.
+  ## each tile. `thinLines` says how strongly `picture` paints lines less than a pixel wide.
+  ## Raises `ValueError` as `toPixels` does, and when a side of the whole has more than
+  ## `int32.high` pixels.
   let
     m = page.toPixels(scale)
     across = page.cropBox.right - page.cropBox.left
@@ -82,7 +85,10 @@ func initPictureView*(
     raise newException(ValueError, "picture dimensions exceed the pixel or byte limit")
   # The products are rounded, and that must not add a column or a row.
   result = PictureView(
-    toPixels: m, width: int(ceil(width - 1e-6)), height: int(ceil(height - 1e-6))
+    toPixels: m,
+    width: int(ceil(width - 1e-6)),
+    height: int(ceil(height - 1e-6)),
+    thinLines: thinLines,
   )
   if tile.isSome:
     let part = tile.get

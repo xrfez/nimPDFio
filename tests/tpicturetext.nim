@@ -22,9 +22,10 @@
 ##   left out for the want of one of its two paints
 ## farZoom: the place of a letter left out of its contours, the box of a letter that a
 ##   hairline does not grow, not grown for its rounding
-## outlines: the box of a letter not grown by the pen, nor the place where letters are looked
-##   for, the pen bent by the matrix of the text, a letter outlined before it is filled, the
-##   colour of the fill taken for the outline
+## outlines: a thin outline widened as `thinLines` says for a path, the box of a letter
+##   not grown by the pen, nor the place where letters are looked for, the pen bent by the
+##   matrix of the text, a letter outlined before it is filled, the colour of the fill taken
+##   for the outline
 ## outlineOpacity: the opacity of the fill taken for the outline
 ## outlinesMissing: a pattern, a pen that the list lacks or an invalid pen not looked for,
 ##   the letters counted of a run that paints nothing
@@ -528,13 +529,17 @@ proc checkedOutline(
     alpha = 1'f32,
     clip: Contour = @[],
 ): seq[byte] =
-  ## The text in the upright view, found equal to its paths in both views. A line as long
+  ## The text in the upright view, found equal to its paths in both views. The paths are
+  ## painted by `tlArea`: letters keep to it, whatever the view says. A line as long
   ## as its pen is wide can turn a corner in two ways, and rounding would choose for the
   ## path and the letter apart, so no pen here meets one.
   for view in [Turned, View]:
     result = letters.outlined(true, mode, outline, m, alpha, clip).draw(view)
     doAssert result.ink > 0, "some of it shows"
-    doAssert result == letters.outlined(false, mode, outline, m, alpha, clip).draw(view),
+    var byArea = view
+    byArea.thinLines = tlArea
+    doAssert result ==
+      letters.outlined(false, mode, outline, m, alpha, clip).draw(byArea),
       "a letter is outlined as a path is: " & $(mode, outline, m)
 
 func rgb(rgba: openArray[byte], x, y: int): array[3, byte] =

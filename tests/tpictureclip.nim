@@ -1414,7 +1414,9 @@ proc lay(list: DrawList, view: PictureView): tuple[c: Coverage, drawn: int] =
     s: Stroker
     points: seq[Vec] = @[]
   c.begin(c.pixels, list.clips[item.clip.int].box)
-  s.stroke(c, list, item, view.toPixels, view.width, view.height, points)
+  s.stroke(
+    c, list, item, view.toPixels, view.width, view.height, points, view.thinLines
+  )
   result = (c, s.drawn)
 
 proc sums(list: DrawList, view: PictureView): seq[int64] =
