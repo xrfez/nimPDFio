@@ -356,7 +356,7 @@ func shownOn*(operators: string, faces: openArray[FontFace] = []): seq[Shown] =
 func near*(a, b: float64): bool =
   abs(a - b) <= 1e-6 * max(1, abs(a))
 
-proc checkDrawn*(lines: seq[TextLine], width: float64) =
+proc checkDrawn*(lines: seq[textlayout.TextLine], width: float64) =
   ## Draws the lines and holds the page against them.
   var c: Content
   let below = c.draw(lines, 30, 700, width, taCentre)

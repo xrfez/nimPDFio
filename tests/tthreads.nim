@@ -140,6 +140,13 @@ proc listsPageWithFont(r: var PdfReader, page: PdfPage, file: string) {.anyThrea
     some(initStandIn(file, wish.styles))
   discard r.drawList(page, fonts = fonts)
 
+proc readsTexts(r: var PdfReader, page: PdfPage) {.anyThread.} =
+  discard r.text(page).findText("a")
+  for page in r.pageTexts:
+    discard page.text.len + page.words.len + page.lines.len + page.notes.len
+    discard page.findText("a")
+  discard r.findText("a")
+
 proc loadsBundledFonts() {.anyThread.} =
   discard liberationSans()
   discard liberationSerif()
@@ -370,6 +377,8 @@ proc raisesPdfError(e: var PdfEdit) {.raises: [PdfError], used.} =
 proc raisesPdfError(r: var PdfReader) {.raises: [PdfError], used.} =
   discard r.documentInfo
   discard r.xmpPacket
+  discard r.text(r.page(r.readPages, 0))
+  discard r.findText("a")
 
 # Every routine of docs/api.md has a call above
 

@@ -5,6 +5,7 @@
 ## missing parent makes the write failure print a stack trace instead of one line.
 ## Without the page handler, FooDecode stops inspection before the next page. Without stand-ins,
 ## the invoice reports text drawing notes. Printing the stand-in note does the same.
+## Without the branch for `failed` in text.nim, its page that cannot be read is not told.
 ## Without compilerPaths and without a nim.cfg that names src/, compiling an example fails
 ## with "cannot open file: nimPDFio". Without the close of the input in `capture`, input_end
 ## waits until the time limit.
@@ -341,6 +342,42 @@ proc checkInspection(exe, folder: string, paths: array[3, string], invoice: stri
     more[4].text.strip.splitLines.len == 1,
     "An unrepairable cut should give one readable line"
 
+proc checkText(folder: string, chart: string) =
+  let exe = build("text", folder)
+  writeFile(
+    folder / "three pages.pdf",
+    fileOf(
+      [
+        "<</Type/Catalog/Pages 2 0 R>>",
+        "<</Type/Pages/Kids[3 0 R 4 0 R 3 0 R]/Count 3/MediaBox[0 0 72 72]" &
+          "/Resources<</Font<</F<</Type/Font/Subtype/Type1/BaseFont/Courier>>>>>>>>",
+        "<</Type/Page/Parent 2 0 R/Contents 5 0 R>>",
+        "<</Type/Page/Parent 2 0 R/Contents 6 0 R>>",
+        "<</Length 35>>stream\nBT /F 10 Tf 5 9 Td (one two) Tj ET \nendstream",
+        fooStream(),
+      ]
+    ),
+  )
+  let outputs = run(
+    [
+      Command(program: exe, folder: folder, args: @["three pages.pdf"]),
+      Command(program: exe, folder: folder, args: @["three pages.pdf", "TWO"]),
+      Command(program: exe, folder: folder, args: @[chart, "garden"]),
+      Command(program: exe, folder: folder, args: @["missing file.pdf"]),
+      Command(program: exe, folder: folder),
+    ]
+  )
+  const Refused = "page 2: not read: unsupported PDF feature: FooDecode as a filter"
+  outputs[0].reports(["one two", Refused])
+  outputs[1].reports(["page 1: 29.0, 6.5", Refused])
+  outputs[2].reports([])
+  doAssert outputs[2].text.count("page 1: ") == 3, outputs[2].text
+  doAssert outputs[3].code == 1 and
+    outputs[3].text.strip.startsWith("Cannot read the file: ") and
+    outputs[3].text.strip.splitLines.len == 1, outputs[3].text
+  doAssert outputs[4].code == 1 and outputs[4].text.strip == "Usage: text FILE [TEXT]",
+    outputs[4].text
+
 proc checkWriters(folder: string): tuple[paths: array[3, string], invoice: string] =
   var
     defaults, custom: seq[Command]
@@ -498,6 +535,7 @@ try:
   createDir(work)
   checkRefusedPage(inspect, work)
   checkEmbedded(inspect, work)
+  checkText(work, paths[1])
   checkInspection(inspect, work, paths, invoice)
 finally:
   removeDir(folder)

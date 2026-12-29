@@ -363,49 +363,9 @@ for item in page.items:
 
 ### Words and lines
 
-`pageText` in `nimPDFio/draw/words` joins the letters of a list to words and lines. It
-takes the layers that show from `shown`:
-
-```nim
-import nimPDFio
-import nimPDFio/reader
-import nimPDFio/doc/[layers, pages]
-import nimPDFio/draw/[interpret, list, words]
-
-var c: Content
-c.text(10, 60, sfHelvetica, 12, "Depth 10 m")
-c.text(10.5, 59.5, sfHelvetica, 12, "Depth 10 m") # The same again, for a bold look.
-var report = initPdfDocument()
-report.addPage(PageSize(width: 100, height: 100), c)
-report.finish()
-
-var r = openPdf(report.take())
-let
-  drawing = r.drawList(r.page(r.readPages, 0), r.layers).list
-  text = drawing.pageText(drawing.shown([]))
-echo text.text
-for note in text.notes:
-  echo note.count, " ", note.kind
-```
-
-It prints:
-
-```text
-Depth 10 m
-8 letters printed twice, given once
-```
-
-- A word that is printed twice in one place comes once. A word that differs from the one
-  under it in a letter or a digit is given too, so `16` printed over `10` gives both.
-- When a file prints each letter of a word twice before the next letter, the word comes in
-  pieces: `ab` comes as `a`, `ab` and `b`.
-- An accent that the file sets over a letter by itself stays in the word, before or after
-  its letter as in the file.
-- Letters set more than 0.2 em into each other come apart.
-- Words outside the box around their clip are left out. So are those off the page when
-  you pass its box as `page`.
-
-`TextRules(keepTwice: true)` and `TextRules(keepUnseen: true)` give what is left out.
+`text(r, page)` and `pageTexts(r)` join the letters to words and lines, and `findText` finds
+a word. See [the text of a page](text.md), also for
+[a list that you hold already](text.md#from-a-drawing-list).
 
 ### Fonts that the file lacks
 
