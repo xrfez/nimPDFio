@@ -19,27 +19,38 @@ type
     color*: Option[Rgb] ## Of the title. None when the file gives no usable one.
     target*: Target ## Where it leads.
 
-  Part = object ## A piece of the list.
-    value: PdfObject
-    num: int32 ## For notes: its own number, or that of the object it stands in.
+  OutlinePart* = object
+    ## The root of the list, a bookmark, or an end that hides what follows.
+    value*: PdfObject ## The dictionary, or null for such an end.
+    id*: PdfRef ## The object that it is. Its number is 0 when it is written in place.
+    num*: int32 ## For notes: its own number, or that of the object it stands in.
+    level*: int ## As in `Bookmark`, and -1 for the root.
+    link*: PdfObject
+      ## For an end that hides what follows: the value that leads there. Otherwise null.
 
-  Step = object ## A place where the walk goes on.
-    next: Part ## Not yet looked up.
-    level: int
-
-  Walk = object
-    found: seq[Bookmark]
+  OutlineWalk* = object ## The way through the list. Starts empty.
     met: HashSet[PdfRef]
       ## The objects loaded so far as the root or a bookmark, or on the way to one.
-    waiting: seq[Step] ## The next one last, and at most one of each level.
-    seen: Lookups ## What the bookmarks hold besides their targets.
-    names: PdfNames
+    waiting: seq[OutlinePart]
+      ## Where the walk goes on, not yet looked up. The next one last, and at most one of
+      ## each level.
+    seen*: Lookups ## What the bookmarks hold besides their targets.
 
-proc takeDict(walk: var Walk, r: var PdfReader, next: sink Part): Part =
+# The list is walked in any `Source` with the `catalog`, `load`, `peek`, `addNote` and
+# `limits` of a `PdfReader`, so that the bookmarks of a changed file are told by the same
+# rules.
+
+proc takeDict[Source](
+    walk: var OutlineWalk, r: var Source, next: sink OutlinePart
+): OutlinePart =
   ## Looks up the root of the list or a bookmark. It is null where a chain ends: with a
   ## note when what stands there is no dictionary or was used before.
+  mixin load, addNote
   result = next
-  if result.value.kind != pkRef:
+  var link = toPdf()
+  if result.value.kind == pkRef:
+    link = result.value
+  else:
     # It was copied out of all that it stands in.
     walk.seen.count(r, result.value.memoryBytes)
   # Step by step and not by `peek`: an object used before is not loaded again, so that a
@@ -48,7 +59,9 @@ proc takeDict(walk: var Walk, r: var PdfReader, next: sink Part): Part =
   var isRepeated = false
   while result.value.kind == pkRef:
     let at = result.value.refVal
-    result = Part(num: at.num)
+    result.value = toPdf()
+    result.id = at
+    result.num = at.num
     if walk.met.containsOrIncl(at):
       r.addNote(nkBookmarkRepeated, at.num)
       isRepeated = true
@@ -58,21 +71,73 @@ proc takeDict(walk: var Walk, r: var PdfReader, next: sink Part): Part =
         result.value = r.load(at)
       except PdfSyntaxError, PdfLimitError:
         r.addNote(nkObjectUnreadable, at.num)
+        result.link = link
+      except PdfUnsupportedError:
+        when Source is PdfReader:
+          raise
+        else:
+          # Nothing but the bookmarks may need this object.
+          r.addNote(nkObjectUnreadable, at.num)
+          result.link = link
   if result.value.kind == pkNull and not isRepeated:
     # A way to nothing is no bookmark: another one may lead there, and adds no note.
     for at in passed:
       walk.met.excl at
   elif result.value.kind notin {pkNull, pkDict}:
     r.addNote(nkBookmarkList, result.num)
+    result.link =
+      if link.kind == pkRef:
+        link
+      else:
+        move(result.value)
     result.value = toPdf()
 
-proc entry(walk: var Walk, r: var PdfReader, item: Part, key: string): Part =
+func follow(walk: var OutlineWalk, item: OutlinePart, key: string, level: int) =
+  ## Has the walk go on where an entry of `item` leads.
+  if item.value.kind == pkDict:
+    let value = item.value.dictVal.getOrDefault(key)
+    if value.kind != pkNull:
+      walk.waiting.add OutlinePart(value: value, num: item.num, level: level)
+
+proc startOutline*[Source](walk: var OutlineWalk, r: var Source): OutlinePart =
+  ## Returns the root of the list, whose `value` is null when the file has none, and has
+  ## `nextPart` begin below it. Raises like `bookmarks`.
+  mixin catalog
+  let catalog = r.catalog
+  let outlines = catalog.dict.getOrDefault("Outlines")
+  result =
+    walk.takeDict(r, OutlinePart(value: outlines, num: catalog.id.num, level: -1))
+  walk.follow(result, "First", 0)
+
+proc nextPart*[Source](
+    walk: var OutlineWalk, r: var Source, part: var OutlinePart
+): bool =
+  ## Takes the next bookmark, by the rules of `bookmarks`, or an end that hides what
+  ## follows: an object that is unreadable or no bookmark, or one that lies too deep.
+  ## Returns false when there is none left.
+  mixin addNote, limits
+  result = false
+  while not result and walk.waiting.len > 0:
+    part = walk.waiting.pop()
+    if part.level < r.limits.maxDepth:
+      part = walk.takeDict(r, move(part))
+      # The last one added is taken next: what stands below a bookmark comes first.
+      walk.follow(part, "Next", part.level)
+      walk.follow(part, "First", part.level + 1)
+    else:
+      r.addNote(nkBookmarkDepth, part.num)
+      part.link = move(part.value)
+    result = part.value.kind == pkDict or part.link.kind != pkNull
+
+proc entry[Source](
+    walk: var OutlineWalk, r: var Source, item: OutlinePart, key: string
+): OutlinePart =
   var found = walk.seen.peek(r, item.value.dictVal.getOrDefault(key))
-  result = Part(value: move(found.value), num: item.num)
+  result = OutlinePart(value: move(found.value), num: item.num)
   if found.id.num != 0:
     result.num = found.id.num
 
-proc readTitle(walk: var Walk, r: var PdfReader, item: Part): string =
+proc readTitle(walk: var OutlineWalk, r: var PdfReader, item: OutlinePart): string =
   let title = walk.entry(r, item, "Title")
   result = ""
   if title.value.kind == pkString:
@@ -83,8 +148,11 @@ proc readTitle(walk: var Walk, r: var PdfReader, item: Part): string =
   elif title.value.kind != pkNull:
     r.addNote(nkBookmarkEntry, title.num)
 
-proc readNumber(walk: var Walk, r: var PdfReader, item: Part, key: string): int64 =
+proc readNumber*[Source](
+    walk: var OutlineWalk, r: var Source, item: OutlinePart, key: string
+): int64 =
   ## Reads a whole number. One that is missing or unusable is 0.
+  mixin addNote
   let value = walk.entry(r, item, key)
   let number = value.value.wholeNumber
   result = number.get(0)
@@ -101,7 +169,9 @@ func share(value: PdfObject): float64 =
   else:
     -1
 
-proc readColor(walk: var Walk, r: var PdfReader, item: Part): Option[Rgb] =
+proc readColor(
+    walk: var OutlineWalk, r: var PdfReader, item: OutlinePart
+): Option[Rgb] =
   let color = walk.entry(r, item, "C")
   result = none(Rgb)
   var noted = color.num
@@ -119,32 +189,27 @@ proc readColor(walk: var Walk, r: var PdfReader, item: Part): Option[Rgb] =
   if result.isNone and color.value.kind != pkNull:
     r.addNote(nkBookmarkEntry, noted)
 
-proc read(walk: var Walk, r: var PdfReader, pages: PdfPages, item: Part, level: int) =
-  ## Adds a bookmark to the list.
+proc read(
+    walk: var OutlineWalk,
+    r: var PdfReader,
+    pages: PdfPages,
+    names: var PdfNames,
+    item: OutlinePart,
+): Bookmark =
   const
     Italic = 1
     Bold = 2
   let style = walk.readNumber(r, item, "F")
-  let bookmark = Bookmark(
+  result = Bookmark(
     title: walk.readTitle(r, item),
-    level: level,
+    level: item.level,
     isOpen: walk.readNumber(r, item, "Count") > 0,
     bold: (style and Bold) != 0,
     italic: (style and Italic) != 0,
     color: walk.readColor(r, item),
-    target: r.target(pages, walk.names, item.value.dictVal),
+    target: r.target(pages, names, item.value.dictVal),
   )
-  walk.seen.count(r, sizeof(Bookmark) + bookmark.title.len + bookmark.target.textBytes)
-  walk.found.add bookmark
-
-proc follow(walk: var Walk, r: var PdfReader, item: Part, key: string, level: int) =
-  ## Has the walk go on where an entry of `item` leads, unless that is too deep.
-  let value = item.value.dictVal.getOrDefault(key)
-  if value.kind != pkNull:
-    if level < r.limits.maxDepth:
-      walk.waiting.add Step(next: Part(value: value, num: item.num), level: level)
-    else:
-      r.addNote(nkBookmarkDepth, item.num)
+  walk.seen.count(r, sizeof(Bookmark) + result.title.len + result.target.textBytes)
 
 proc bookmarks*(r: var PdfReader, pages: PdfPages): seq[Bookmark] =
   ## Lists the bookmarks from the catalog's `/Outlines` in the order in which a viewer
@@ -160,18 +225,10 @@ proc bookmarks*(r: var PdfReader, pages: PdfPages): seq[Bookmark] =
   ## Raises `PdfLimitError` when the list with all that was looked up for it exceeds
   ## `maxTargetBytes`, or when that is so for its targets, `PdfSyntaxError` when the file
   ## has no catalog, and `PdfUnsupportedError` like `lookUp`.
-  var walk = Walk()
-  let catalog = r.catalog
-  let outlines = catalog.dict.getOrDefault("Outlines")
-  let root = walk.takeDict(r, Part(value: outlines, num: catalog.id.num))
-  if root.value.kind == pkDict:
-    walk.follow(r, root, "First", 0)
-  while walk.waiting.len > 0:
-    let step = walk.waiting.pop()
-    let item = walk.takeDict(r, step.next)
-    if item.value.kind == pkDict:
-      walk.read(r, pages, item, step.level)
-      # The last one added is taken next: what stands below a bookmark comes first.
-      walk.follow(r, item, "Next", step.level)
-      walk.follow(r, item, "First", step.level + 1)
-  result = move(walk.found)
+  result = @[]
+  var walk = OutlineWalk()
+  var names = PdfNames()
+  var part = walk.startOutline(r)
+  while walk.nextPart(r, part):
+    if part.value.kind == pkDict:
+      result.add walk.read(r, pages, names, part)

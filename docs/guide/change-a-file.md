@@ -59,13 +59,69 @@ What comes out:
   from the page tree above it now stands in the page.
 - A page that you name twice is copied. The copy refers to the same content, images and
   annotations, so it adds little to the file.
-- Bookmarks, links and named places stay. Those that led to a removed page lead nowhere.
+- A bookmark that led to a removed page is taken out, unless one below it stays. See
+  [Bookmarks of removed pages](#bookmarks-of-removed-pages).
+- Links and named places stay. Those that led to a removed page lead nowhere.
 - Each page keeps its label, such as iv or A-3, and a copy has the same one. In a file
   without labels the pages count from 1 again.
 - Title, author, layers and attachments stay.
 
 `pageCount(e)` counts the pages as they stand now, and `page(e, i)` gives the object of one.
 After `selectPages`, the numbers of the next call count in the new order.
+
+## Bookmarks of removed pages
+
+A bookmark goes with its page. A chapter whose page goes while a section below it stays is
+kept as a heading that leads nowhere. `selectPages` returns how many bookmarks that was,
+which you can also ignore. This program makes a chapter with two sections, keeps the page of
+the second one, and prints `1 removed, 1 leads nowhere: Chapter, Section 2`:
+
+```nim
+import std/[sequtils, strutils]
+import nimPDFio
+
+var made = initPdfDocument(title = "Three pages")
+for number in 1 .. 3:
+  made.addPage(PageLetter, "")
+made.finish()
+var e = editPdf(made.take())
+
+proc bookmark(title: string, page: int, above: PdfRef): PdfDict =
+  let place = @[toPdf(e.page(page)), toPdf(PdfName("Fit"))]
+  initPdfDict(@{"Title": toPdf(title), "Parent": toPdf(above), "Dest": toPdf(place)})
+
+# Each names the ones around it, so all four get their numbers first.
+let ids = newSeqWith(4, toPdf(e.add(toPdf())))
+var chapter = bookmark("Chapter", 0, ids[0].refVal)
+chapter["First"] = ids[2]
+chapter["Last"] = ids[3]
+var first = bookmark("Section 1", 1, ids[1].refVal)
+first["Next"] = ids[3]
+var second = bookmark("Section 2", 2, ids[1].refVal)
+second["Prev"] = ids[2]
+let list = initPdfDict(@{"First": ids[1], "Last": ids[1]})
+for i, dict in [list, chapter, first, second]:
+  e.put(ids[i].refVal, toPdf(dict))
+let root = e.reader.trailer["Root"].refVal
+var catalog = e.load(root)
+catalog.dictVal["Outlines"] = ids[0]
+e.put(root, catalog)
+
+let lost = e.selectPages([2])
+var saved = ""
+for part in e.wholeFile:
+  saved.add part
+var r = openPdf(saved)
+let titles = r.bookmarks(r.readPages).mapIt(it.title)
+echo lost.removed, " removed, ", lost.leadNowhere, " leads nowhere: ", titles.join(", ")
+```
+
+All other bookmarks keep their title, colour and place in the list, and lead to the page
+they led to, or to its first copy. That holds also for one that names its page by a number,
+which counts from another start in the new file. A bookmark without a target, or to a web
+address, another file or a page that was missing before, stays too.
+What `bookmarks` cannot follow in a damaged list is left as it is, and `e.notes` tells of
+it: see [What can go wrong](bookmarks.md#what-can-go-wrong).
 
 ## Split a file
 
@@ -175,7 +231,7 @@ Accept what you can live with, such as `e.wholeFile({lossSignature})`.
 secret out of one. Only the removed pages and what nothing else leads to are left out. What
 a removed page showed can stay in the saved file, where a PDF tool or a text editor finds it:
 the value of a form field, text in the structure tree of a tagged file, the title of a
-bookmark, an attachment or the metadata of the whole document, and fonts, images and forms in
+bookmark that is kept as a heading, an attachment or the metadata of the whole document, and fonts, images and forms in
 `/Resources` that a kept page has too. `losses` names none of it: an empty set means that
 saving loses nothing, not that nothing of the removed pages is left.
 To pass on only what the kept pages show, use a program made for redaction, or make a new
@@ -186,7 +242,7 @@ file from pictures of the pages.
 | Error | When |
 |---|---|
 | `PdfValueError` | `selectPages` or `turnPages` names no page, or one that is not there: `no page 4 (from 0) among 4 PDF pages`. Or a change leaves the file without a catalog. |
-| `PdfUnsupportedError` | The file is protected, with a password or without one. It opens with `editPdf(openPdf(data, password = "..."))`, but `losses` and `wholeFile` refuse it. Or `selectPages` would have to change a catalog that is written in the trailer, for the pages or their labels: a rare fault of the program that made the file. |
+| `PdfUnsupportedError` | The file is protected, with a password or without one. It opens with `editPdf(openPdf(data, password = "..."))`, but `losses` and `wholeFile` refuse it. Or `selectPages` would have to change a catalog that is written in the trailer, for the pages, their labels or the bookmarks: a rare fault of the program that made the file. |
 | `PdfLossError` | Saving would lose something, as told above. |
 | `PdfSyntaxError`, `PdfLimitError` | As for [reading](../limits.md#the-errors). |
 

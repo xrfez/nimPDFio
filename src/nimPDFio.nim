@@ -36,7 +36,8 @@ export geometry.Quad
 export limits except checkStop, limitError, syntaxError
 export reader except
   addNote, entryOf, isProtected, keepSpace, memoryBytes, opening, peek, spaces
-export annotations, bookmarks, catalog, filters, layers, mapposition, mapread, pagetext
+export annotations, catalog, filters, layers, mapposition, mapread, pagetext
+export bookmarks except OutlinePart, OutlineWalk, nextPart, readNumber, startOutline
 export pagelabels except
   LabelRange, LabelStyle, labelRanges, lsDecimal, lsLowerLetters, lsLowerRoman, lsNone,
   lsUpperLetters, lsUpperRoman
@@ -44,12 +45,12 @@ export info except toDocumentDate
 export pages except
   EntryState, InheritedKeys, PageLeaf, PageNode, entryState, esAbsent, esUsable,
   esWrong, faultOf, leaves, listPages, nodes, pageDict
-export targets except startPage, textBytes
+export targets except isCounted, readTarget, startPage, textBytes
 export
   annotwalk.AnnotationFault, annotwalk.AnnotationFlag, annotwalk.AnnotationKind,
   annotwalk.AppearanceState
 export find, words
 export edit except
-  Stored, addNote, change, changes, endUndo, findRoot, limits, lookUp, pageList, peek,
-  readUnchanged, startUndo
+  Stored, addNote, catalog, change, changes, endUndo, findRoot, limits, lookUp,
+  pageList, peek, readUnchanged, startUndo
 export pagepicks, whole

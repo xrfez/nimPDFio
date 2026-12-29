@@ -118,8 +118,8 @@ proc nextPairs*[Source](
               value: move(part.value.arrayVal[i]), num: part.num
             )
 
-proc readNameTree*(
-    r: var PdfReader, seen: var Lookups, root: sink PdfObject, holder: int32
+proc readNameTree*[Source](
+    r: var Source, seen: var Lookups, root: sink PdfObject, holder: int32
 ): Table[string, PdfObject] =
   ## Returns the values of a name tree by the bytes of their names, as they stand there:
   ## a reference is not followed. `holder` is the number of the object that has the root.
@@ -127,6 +127,7 @@ proc readNameTree*(
   ## names counts. Every node is read once, whatever the depth. What is no node or name,
   ## or is met again, is left out with a note. Raises `PdfLimitError` past
   ## `maxTargetBytes`, and `PdfUnsupportedError` like `lookUp`.
+  mixin addNote
   result = initTable[string, PdfObject]()
   var walk = initTreeWalk(root, holder, "Names", nkNamesWrong, nkNamesRepeated)
   var names = TreePart()

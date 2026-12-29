@@ -6,7 +6,9 @@ import ../objects
 import ../doc/pages
 from ../reader import PdfFound
 from ../xref import refuse
-import ./[edit, labels]
+import ./[edit, labels, outlines]
+
+export outlines.LostBookmarks
 
 type
   PageTurn* = enum
@@ -144,8 +146,10 @@ proc putTree(e: var PdfEdit, root: PdfRef, kids: sink seq[PdfObject]) =
     dict["Pages"] = toPdf(root)
     e.put(catalog.id, toPdf(dict))
 
-proc flatten(e: var PdfEdit, picks: openArray[int]) =
-  ## Makes the flat tree of these pages. Any step can fail, also after the first change.
+proc flatten(e: var PdfEdit, picks: openArray[int]): seq[PdfRef] =
+  ## Makes the flat tree of these pages, and returns the object that each of them is now.
+  ## Any step can fail, also after the first change.
+  result = newSeqOfCap[PdfRef](picks.len)
   var flat = e.startFlattening
   let root = e.findTree(flat.old)
   # In a damaged tree the catalog can be a page. It stays the catalog whatever is picked.
@@ -157,16 +161,19 @@ proc flatten(e: var PdfEdit, picks: openArray[int]) =
     if id.num == 0 or kept.containsOrIncl(id):
       id = e.add(toPdf())
     kids.add toPdf(id)
+    result.add id
     pages.add flat.flatPage(e, pick, root)
   for leaf in flat.old.leaves:
     # A page that is written inside the tree goes with the old `/Kids`.
     if leaf.id.num != 0 and leaf.id notin kept:
       e.put(leaf.id, toPdf())
   for i, page in pages.mpairs:
-    e.put(kids[i].refVal, toPdf(move(page)))
+    e.put(result[i], toPdf(move(page)))
   e.putTree(root, kids)
 
-proc selectPages*(e: var PdfEdit, picks: openArray[int]) =
+proc selectPages*(
+    e: var PdfEdit, picks: openArray[int]
+): LostBookmarks {.discardable.} =
   ## Keeps these pages in this order, counted from 0 as they stand now, and removes all
   ## others. A page named once stays the object it was. Named again, or listed twice in the
   ## file, it is copied: the copy refers to the same content streams, resources and
@@ -177,29 +184,38 @@ proc selectPages*(e: var PdfEdit, picks: openArray[int]) =
   ## reader. A box that a page lacks everywhere stays missing. Entries of the tree that
   ## `pageCount` does not count are left out.
   ##
-  ## The object of a removed page becomes null, so bookmarks, links and named places that
-  ## lead to it stay, and lead nowhere. Each page keeps the label that `pageLabels` of the
-  ## reader gave it, a copy too, though the file counts labels by position: `/PageLabels`
-  ## is written anew. A file without any gets none, so its pages count from 1 again, and
-  ## one that is no dictionary stays, with a note.
+  ## A bookmark that led to a removed page is taken out, unless one below it stays: then it
+  ## stays too, without a target. The result counts both. All other bookmarks stay, also
+  ## those that led to no page of this file, and one that gives its page by a number gets
+  ## the page itself. An outline of which nothing is left stays, empty. What `bookmarks` of
+  ## the reader cannot follow is left as it is, with the same note.
+  ##
+  ## The object of a removed page becomes null, so links and named places that lead to it
+  ## stay, and lead nowhere. Each page keeps the label that `pageLabels` of the reader gave
+  ## it, a copy too, though the file counts labels by position: `/PageLabels` is written
+  ## anew. A file without any gets none, so its pages count from 1 again, and one that is no
+  ## dictionary stays, with a note.
   ## Nothing else of the file is removed. What only a removed page showed stays in the
   ## saved file wherever something else leads to it: the value of a form field, the
-  ## structure tree, the title of a bookmark, an attachment, and fonts, images and forms in
-  ## `/Resources` that a kept page has too. `losses` does not name it, so this is no way to
-  ## take something secret out of a file.
+  ## structure tree, the title of a bookmark that has others below it, an attachment, and
+  ## fonts, images and forms in `/Resources` that a kept page has too. `losses` does not
+  ## name it, so this is no way to take something secret out of a file.
   ##
   ## Raises `PdfValueError` for no pick or for a page that is not there, what `pageCount`
-  ## raises, and `PdfLimitError` when a new object would exceed `maxObjects` or the labels
-  ## `maxTargetBytes`. Raises `PdfUnsupportedError` when `/Pages` or `/PageLabels` has to
-  ## change in a catalog that is written in the trailer. After an error the changes are
-  ## what they were before the call, also in a damaged file where a later step fails.
-  ## What the reader noted or corrected meanwhile stays, so `losses` can name more.
+  ## raises, and `PdfLimitError` when a new object would exceed `maxObjects`, or the labels
+  ## or the bookmarks `maxTargetBytes`. Raises `PdfUnsupportedError` when `/Pages`,
+  ## `/PageLabels` or an `/Outlines` that is no object of its own has to change in a catalog
+  ## that is written in the trailer. After an error the changes are what they were before
+  ## the call, also in a damaged file where a later step fails. What the reader noted or
+  ## corrected meanwhile stays, so `losses` can name more.
   e.checkPicks(picks)
   e.startUndo
   try:
-    # Read first: the changes can take away what the labels are read from.
+    # Read first: the changes can take away what the labels and bookmarks are read from.
     let labels = e.pickedLabels(picks)
-    e.flatten(picks)
+    let outline = e.pickedOutline(picks)
+    let pages = e.flatten(picks)
+    result = e.putOutline(outline, pages)
     e.putLabels(labels)
     e.endUndo(takeBack = false)
   except PdfError:
@@ -243,7 +259,7 @@ proc turn(e: var PdfEdit, picks: seq[int], by: PageTurn) =
   ## Writes the new `/Rotate` of these pages. `picks` are ascending and name each once.
   ## Any step can fail, also after the first change.
   if e.pageList.needsOwnObjects(picks):
-    e.flatten(toSeq(0 ..< e.pageCount))
+    discard e.flatten(toSeq(0 ..< e.pageCount))
   let pages = e.pageList
   var flat = Flattening()
   # A node stands behind its parent, so each is judged once for all the pages below it.

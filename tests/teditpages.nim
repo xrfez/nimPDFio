@@ -546,18 +546,14 @@ block whatStays:
   doAssert e.losses(saveWhole) == {} and "Secret" notin e.save
 
 block deadPointers:
-  # All that leads to a removed page stays, with null in the place of the page.
+  # Links and named places that lead to a removed page stay, with null in its place.
   # `comparePages` checks pages alone, so the catalog is compared here, but for the labels
-  # of the pages: tests/teditlabels.nim.
+  # of the pages, tests/teditlabels.nim, and the bookmarks, tests/teditoutlines.nim.
   let pdf = plainFile(
     2,
     "/OpenAction[12 0 R/Fit]/Dests<</a[12 0 R/Fit]/b[11 0 R/Fit]>>" &
-      "/PageLabels<</Nums[0<</S/r>>1<</S/D>>]>>/Outlines 30 0 R",
-    @[
-      (30, "<</First 31 0 R/Last 31 0 R/Count 1>>"),
-      (31, "<</Title(Second)/Parent 30 0 R/Dest[12 0 R/Fit]>>"),
-      (32, "<</Type/Annot/Subtype/Link/Rect[0 0 9 9]/Dest[12 0 R/XYZ 0 0 0]>>"),
-    ],
+      "/PageLabels<</Nums[0<</S/r>>1<</S/D>>]>>",
+    @[(32, "<</Type/Annot/Subtype/Link/Rect[0 0 9 9]/Dest[12 0 R/XYZ 0 0 0]>>")],
     "/Annots[32 0 R]",
   )
   let saved = pdf.picked([0])

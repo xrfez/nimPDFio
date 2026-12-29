@@ -1708,6 +1708,18 @@ Adds a new object and returns its reference, of generation 0. For objects that r
 
 Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError.
 
+## nimPDFio/edit/outlines
+
+### `LostBookmarks`
+
+```text
+LostBookmarks = object
+  removed*: int              ## Taken out, as nothing below them stays.
+  leadNowhere*: int          ## Kept without a target, as others below them stay. They are headings now.
+```
+
+What `selectPages` did to bookmarks that led to removed pages.
+
 ## nimPDFio/edit/pages
 
 ### `PageTurn`
@@ -1742,16 +1754,18 @@ Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError, PdfValueEr
 ### `selectPages`
 
 ```text
-proc selectPages(e: var PdfEdit; picks: openArray[int])
+proc selectPages(e: var PdfEdit; picks: openArray[int]): LostBookmarks
 ```
 
 Keeps these pages in this order, counted from 0 as they stand now, and removes all others. A page named once stays the object it was. Named again, or listed twice in the file, it is copied: the copy refers to the same content streams, resources and annotations.
 
 The page tree becomes flat, below its old root. The resources, media box, crop box and rotation that a page inherits are put into the page, by the rules of `page` of the reader. A box that a page lacks everywhere stays missing. Entries of the tree that `pageCount` does not count are left out.
 
-The object of a removed page becomes null, so bookmarks, links and named places that lead to it stay, and lead nowhere. Each page keeps the label that `pageLabels` of the reader gave it, a copy too, though the file counts labels by position: `/PageLabels` is written anew. A file without any gets none, so its pages count from 1 again, and one that is no dictionary stays, with a note. Nothing else of the file is removed. What only a removed page showed stays in the saved file wherever something else leads to it: the value of a form field, the structure tree, the title of a bookmark, an attachment, and fonts, images and forms in `/Resources` that a kept page has too. `losses` does not name it, so this is no way to take something secret out of a file.
+A bookmark that led to a removed page is taken out, unless one below it stays: then it stays too, without a target. The result counts both. All other bookmarks stay, also those that led to no page of this file, and one that gives its page by a number gets the page itself. An outline of which nothing is left stays, empty. What `bookmarks` of the reader cannot follow is left as it is, with the same note.
 
-Raises `PdfValueError` for no pick or for a page that is not there, what `pageCount` raises, and `PdfLimitError` when a new object would exceed `maxObjects` or the labels `maxTargetBytes`. Raises `PdfUnsupportedError` when `/Pages` or `/PageLabels` has to change in a catalog that is written in the trailer. After an error the changes are what they were before the call, also in a damaged file where a later step fails. What the reader noted or corrected meanwhile stays, so `losses` can name more.
+The object of a removed page becomes null, so links and named places that lead to it stay, and lead nowhere. Each page keeps the label that `pageLabels` of the reader gave it, a copy too, though the file counts labels by position: `/PageLabels` is written anew. A file without any gets none, so its pages count from 1 again, and one that is no dictionary stays, with a note. Nothing else of the file is removed. What only a removed page showed stays in the saved file wherever something else leads to it: the value of a form field, the structure tree, the title of a bookmark that has others below it, an attachment, and fonts, images and forms in `/Resources` that a kept page has too. `losses` does not name it, so this is no way to take something secret out of a file.
+
+Raises `PdfValueError` for no pick or for a page that is not there, what `pageCount` raises, and `PdfLimitError` when a new object would exceed `maxObjects`, or the labels or the bookmarks `maxTargetBytes`. Raises `PdfUnsupportedError` when `/Pages`, `/PageLabels` or an `/Outlines` that is no object of its own has to change in a catalog that is written in the trailer. After an error the changes are what they were before the call, also in a damaged file where a later step fails. What the reader noted or corrected meanwhile stays, so `losses` can name more.
 
 Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 

@@ -67,7 +67,7 @@ import nimPDFio/edit/[edit, whole]
 import nimPDFio/images/jbig2
 import nimPDFio/fonts/[cff, cffsubset, sfnt]
 import ./fuzz/[ffontsfnt, fpng, fsignchain]
-import ./compilerpaths
+import ./[compilerpaths, mutoolplaces]
 import ./makex509 except name
 from ./timagejbig2generic import jbig2Page
 from ./fuzz/fdocpages import fileOf
@@ -1002,22 +1002,6 @@ proc linkFile(): string =
     "<</Root 1 0 R/Size 6>>",
   )
 
-proc mutoolLink(
-    line: string, r: var PdfReader, pages: PdfPages, names: var PdfNames
-): string =
-  ## The place mutool printed, as a page from 1 or a web address. A name is the
-  ## page that name leads to. What follows `&` is how to show the page.
-  let head = line.split('&')[0]
-  const Mark = "#nameddest="
-  let at = head.find(Mark)
-  if at >= 0:
-    let name = head[at + Mark.len .. ^1]
-    let found = r.target(pages, names, initPdfDict(@{"Dest": toPdf(name)}))
-    doAssert found.kind == tgPage and found.page.isSome, name
-    result = head[0 ..< at] & "#page=" & $(found.page.get + 1)
-  else:
-    result = head
-
 proc checkLinks(dir: string, programs: Table[string, string]) =
   ## Holds the boxes and targets of links against what other programs say of them.
   const Script = """
@@ -1079,8 +1063,7 @@ proc checkLinks(dir: string, programs: Table[string, string]) =
     var theirs: seq[string] = @[]
     for line in shown.splitLines:
       if line.len > 0 and line[0] in Digits:
-        # What follows `&` is how to show the page. A name is the page it leads to.
-        theirs.add mutoolLink(line, r, pages, names)
+        theirs.add mutoolPlace(line, r, pages, names)
     doAssert theirs == ours, shown
 
 proc checkTrust(openssl, dir: string) =

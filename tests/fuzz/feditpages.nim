@@ -1,11 +1,12 @@
 ## Picks and turns pages of a file whose objects the fuzzer writes, saves it and reads it
-## again, with the labels of its pages.
+## again, with the labels of its pages and its bookmarks.
 ##
 ## Build and run it with `nim fuzz feditpages`.
 ## Fuzz settings: release, max_len=4096, timeout=5
 
 import std/[options, sequtils, strutils]
 import nimPDFio
+from nimPDFio/doc/pages as pagetree import leaves
 import ./fdocpages
 
 const
@@ -37,11 +38,72 @@ func editSeeds*(): seq[string] =
     "<</Type/Page>>", "<</Nums[2<</S/D/P(A-)/St 8>>1<</S/A/St 0/P<FEFFD800>>>]>>",
   ].join(Separator)
 
-proc savedWith(file: string, picks: openArray[int]): Option[string] {.raises: [].} =
+  # Chapters with sections, whose places are an array, a number, a name and an action.
+  result.add [
+    "<</Type/Catalog/Pages 2 0 R/Outlines 6 0 R/Dests<</b[4 0 R/Fit]>>>>",
+    "<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R]/Count 3/MediaBox[0 0 9 9]>>",
+    "<</Type/Page>>", "<</Type/Page>>", "<</Type/Page>>",
+    "<</First 7 0 R/Last 9 0 R/Count 3>>",
+    "<</Title(A)/Dest[3 0 R/Fit]/First 8 0 R/Last 8 0 R/Count 1/Next 9 0 R>>",
+    "<</Title(B)/Dest/b/Next 7 0 R>>",
+    "<</Title(C)/A<</S/GoTo/D[2/XYZ 1 2 3]>>/First<</Title(D)/Dest[1/FitH 5]>>/Count -1>>",
+  ].join(Separator)
+
+func isSame(pages: PdfPages, a, b: int): bool =
+  ## Checks whether two places in the list of pages hold the same page.
+  a == b or (pages.leaves[a].id.num != 0 and pages.leaves[a].id == pages.leaves[b].id)
+
+proc leftOf*(
+    before: seq[Bookmark], pages: PdfPages, picks: openArray[int]
+): tuple[list: seq[Bookmark], lost: LostBookmarks] =
+  ## What picking these of `pages` has to make of a list of bookmarks. `isOpen` is false
+  ## for one that has none below it, as the file need not say it there.
+  result = (@[], LostBookmarks())
+  for i in countdown(before.high, 0):
+    var left = before[i]
+    var isGone = false
+    if left.target.kind == tgPage and left.target.page.isSome:
+      var position = -1
+      for at, pick in picks:
+        if position < 0 and pages.isSame(pick, left.target.page.get):
+          position = at
+      isGone = position < 0
+      if isGone:
+        left.target = Target(kind: tgNone)
+      else:
+        left.target.page = some(position)
+    # Those that stay among the ones below it are the first of the list by now.
+    let hasMore = result.list.len > 0 and result.list[0].level > left.level
+    left.isOpen = left.isOpen and hasMore
+    if isGone and not hasMore:
+      inc result.lost.removed
+    else:
+      result.lost.leadNowhere += ord(isGone)
+      result.list.insert(left, 0)
+
+func told*(list: openArray[Bookmark]): seq[string] =
+  ## Everything of the bookmarks, but for the faults of a place, which can be mended, and
+  ## the state of one that has none below it.
+  result = @[]
+  for i, bookmark in list:
+    var one = bookmark
+    if one.target.kind == tgPage:
+      one.target.faults = {}
+    let hasMore = i < list.high and list[i + 1].level > one.level
+    let isOpen = one.isOpen and hasMore
+    result.add ".".repeat(one.level) & one.title & " " & $isOpen & $one.bold &
+      $one.italic & $one.color & " " & (
+      if one.target.kind == tgPage: $one.target.page & $one.target.place
+      else: $one.target
+    )
+
+proc savedWith(
+    file: string, picks: openArray[int], lost: var LostBookmarks
+): Option[string] {.raises: [].} =
   ## The new file, or none when something is refused.
   try:
     var e = editPdf(file, Limits)
-    e.selectPages(picks)
+    lost = e.selectPages(picks)
     doAssert e.pageCount == picks.len, "other pages than picked"
     var saved = ""
     for part in e.wholeFile(Everything):
@@ -115,13 +177,47 @@ proc checkLabels(file, saved: string, count: int, picks: openArray[int]) =
       for i, pick in picks:
         doAssert after.get.texts[i] == before.get.texts[pick], "another label"
 
+type Listed = object ## The bookmarks of a file.
+  list: seq[Bookmark]
+  pages: PdfPages
+  isWhole: bool ## Whether nothing can stand behind them that is not in the list.
+
+proc bookmarksOf(file: string): Option[Listed] {.raises: [].} =
+  const Hiding = {nkBookmarkList, nkBookmarkDepth, nkObjectUnreadable}
+  try:
+    var r = openPdf(file, Limits)
+    var listed = Listed(pages: r.readPages)
+    listed.list = r.bookmarks(listed.pages)
+    listed.isWhole = not r.notes.anyIt(it.what in Hiding)
+    result = some(listed)
+  except PdfError:
+    result = none(Listed)
+
+proc checkBookmarks(
+    file, saved: string, count: int, picks: openArray[int], lost: LostBookmarks
+) =
+  ## Those stay that have to, and each leads where it did.
+  let before = file.bookmarksOf
+  let after = saved.bookmarksOf
+  if before.isSome and after.isSome and before.get.pages.pageCount == count:
+    let expected = before.get.list.leftOf(before.get.pages, picks)
+    if before.get.isWhole:
+      doAssert after.get.list.told == expected.list.told, "other bookmarks"
+      doAssert lost == expected.lost, "bookmarks wrongly counted"
+    else:
+      # A chapter with something below it that cannot be read stays too.
+      doAssert after.get.list.len >= expected.list.len, "a bookmark is lost"
+      doAssert lost.removed <= expected.lost.removed, "too many bookmarks removed"
+
 proc checkPicks(file: string, count: int, picks: openArray[int]) =
-  let saved = file.savedWith(picks)
+  var lost = LostBookmarks()
+  let saved = file.savedWith(picks, lost)
   if saved.isSome:
     let before = file.pagesOf
     let after = saved.get.pagesOf
     doAssert after.len == picks.len, "the new file has other pages than picked"
     checkLabels(file, saved.get, count, picks)
+    checkBookmarks(file, saved.get, count, picks, lost)
     # A table corrected on the way can bring pages to life that the reader took for null.
     if before.len == count:
       for i, pick in picks:
