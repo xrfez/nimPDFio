@@ -189,8 +189,9 @@ proc imageFile*(
   ## holds them beside the file. A program that packs on other threads calls `pixels` here
   ## and `toPng` there.
   ##
-  ## Takes `image` and raises as `pixels` does, but for JPEG 2000: `PdfSyntaxError` when
-  ## the data does not start as such.
+  ## Takes `image` and raises as `pixels` does. Data that comes as it stands is not
+  ## unpacked, so `maxDecodedStreamBytes` alone bounds it. `PdfSyntaxError` for JPEG 2000
+  ## data that does not start as such.
   var res = initResources(PdfDict())
   let
     dict = res.imageDict(r, image.id)
