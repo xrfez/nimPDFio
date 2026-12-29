@@ -337,8 +337,9 @@ proc readImage*(
   ## half as much again. JPEG data has its own size, which counts, and without a fitting
   ## `/ColorSpace` its own colours, too. Fax and JBIG2 data has one bit a pixel, whatever
   ## `/BitsPerComponent` says, `ifBits`, and without a `/ColorSpace` of one component it is
-  ## gray. A stencil of it needs neither, and neither is looked at. The data has a width of its own, `/Columns` or that of the JBIG2 page: a wider row is cut
-  ## to the image's width, and a narrower one is stretched to it, both `ifSize`. The height is
+  ## gray. A stencil needs neither, and neither is looked at. The data has a width of its
+  ## own, `/Columns` or that of the JBIG2 page: a wider row is cut to the image's width, and
+  ## a narrower one is stretched to it, both `ifSize`. The height is
   ## that of the image; a JBIG2 page of another height has `ifSize` too. An entry of
   ## `/DecodeParms` that is of a wrong kind counts as missing, with the note `nkDecodeParms`.
   ##
