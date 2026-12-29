@@ -13,9 +13,8 @@ const
     ## Bytes past the end of data without a marker up to which instances are kept, as rows of
     ## a generic region are.
   MostInventedAtMark = 2
-    ## What a decoder can need when the marker is there. Any more, and the bits after the last
-    ## instance pass for further ones where a region claims too many: with 4, one region in ten
-    ## that claimed 1 or 2 too many was whole, with 2 one in sixty.
+    ## What a decoder can need when the marker is there: 10 bits at most behind the flush of
+    ## the standard, on 40,000 regions. Any more are bits of instances that the region lacks.
 
 type
   Corner* = enum
@@ -38,8 +37,9 @@ type
   TextRegion* = object
     bitmap*: Bitmap
     isWhole*: bool
-      ## It has as many instances as it claims, and the decoder stopped behind them at the
-      ## marker FF AC. A region that claims none is whole.
+      ## It has as many instances as it claims, the decoder stopped behind them at the marker
+      ## FF AC, and it came to the marker only in the last strip. A region that claims none is
+      ## whole.
     shownRows*: int
       ## Rows from the top that are to be shown: `bitmap.height`, or those down to the lowest
       ## symbol when there are fewer instances than claimed.
@@ -59,7 +59,9 @@ type
     column: int64 ## The one at which the next symbol begins.
     instances: seq[Instance]
     atMark: Option[int]
-      ## The instances down to the first strip after which the decoder stood on the marker.
+      ## The instances read before the first strip that began with the decoder on the marker.
+      ## The decoder has then taken the last byte of the data: what it reads from there on,
+      ## the data cannot tell from a strip that the region does not have.
 
 const NoSymbol = -1
 
@@ -170,16 +172,20 @@ func readInstances(
     Reading(decoder: initArithDecoder(data), numbers: initSymbolContexts(codeLength))
   result.isWhole = false
   try:
+    # The data begins with a number of strips to go back, above the region. Every strip, the
+    # first one too, then tells how far to go on from the one before (T.88 6.4.5).
     r.strip = -r.nextNumber(data, r.stripSteps) * coding.stripRows
     while r.instances.len < coding.instances:
-      r.readStrip(data, coding, symbols, own, globals, allowance)
       if r.atMark.isNone and r.decoder.standsOnEndMark(data):
         r.atMark = some(r.instances.len)
-    result.isWhole = r.decoder.standsOnEndMark(data)
+      r.readStrip(data, coding, symbols, own, globals, allowance)
+    # A sound region ends on the marker, so every instance claimed beyond its own begins
+    # there, and is never called whole. The price: a last strip of the region's own that is
+    # so short that the decoder had the marker before it is kept, and not vouched for.
+    result.isWhole = r.atMark.isNone and r.decoder.standsOnEndMark(data)
   except PdfSyntaxError:
     if r.atMark.isSome:
-      # The claim is wrong. The bits invented after the marker look like more instances, and
-      # nothing tells the first of them from a last short strip of the region's own.
+      # The claim is wrong, so the strips that began on the marker are taken for invented.
       r.instances.setLen(r.atMark.get)
   result.instances = move r.instances
 
@@ -213,9 +219,12 @@ func decodeText*(
   ## that `gather` found in the two stores. It takes memory for all pixels, so check the size
   ## of one from a file.
   ##
-  ## When the region claims more instances than its data holds, those up to the first strip that
-  ## ends at the marker FF AC are drawn, or without a marker those that need no more than 3
-  ## bytes that are not there. Raises `PdfLimitError` when more instances or more pixels of
+  ## When the region claims more instances than its data holds, those of the strips that began
+  ## before the decoder came to the marker FF AC are drawn, or without a marker those that
+  ## need no more than 3 bytes that are not there. A region that has all it claims, but whose
+  ## last strip began on the marker, keeps every instance and is not whole: one instance too
+  ## many reads like that. A claim that is too low is not seen: the instances behind it are
+  ## not read. Raises `PdfLimitError` when more instances or more pixels of
   ## symbols are put down than allowed.
   result = TextRegion(
     bitmap: initBitmap(width, height),

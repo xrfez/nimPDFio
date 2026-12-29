@@ -2,8 +2,9 @@
 ## Each check in it was also taken out alone and a proc here failed: the end of the data, with
 ## 3 in place of 2 bytes behind the marker, and 2 and 4 in place of 3 without it; a number out
 ## of band; a symbol number past the dictionary; an instance too many; the letters after the
-## marker of a region that claims too many, and that only the first strip there ends it; the
-## marker of a whole region; the offsets that only strips of more than one row have; the
+## marker of a region that claims too many, and that only the first strip there ends it; a last
+## strip that begins on the marker, drawn and not whole; the marker of a whole region; the
+## offsets that only strips of more than one row have; the
 ## numbers of a single symbol; each edge of the region, and that a symbol beside it costs
 ## nothing; the pixels pasted and the instances, both counted; a region that claims none; the
 ## rows shown of a cut one. In jbig2.nim: the sign of the gap; both refusals by name; an
@@ -88,10 +89,47 @@ func coordinates(
     else:
       (x, y)
 
-proc encodeText*(
+proc standsOnMark(data: string, shifts: int): bool =
+  ## After `shifts` renormalizations the decoder has FF AC under it. The encoder's shift
+  ## count and the finished bytes say so: the decoder reads two bytes ahead, and is not asked.
+  var pos = 0
+  var bitsLeft = 0
+  proc takeByte() =
+    let cur =
+      if pos < data.len:
+        uint8(data[pos])
+      else:
+        0xFF'u8
+    let next =
+      if pos + 1 < data.len:
+        uint8(data[pos + 1])
+      else:
+        0xFF'u8
+    if cur != 0xFF:
+      inc pos
+      bitsLeft = 8
+    elif next <= 0x8F:
+      inc pos
+      bitsLeft = 7
+    else:
+      bitsLeft = 8
+
+  if data.len > 0:
+    takeByte()
+    bitsLeft -= 7
+    for _ in 1 .. shifts:
+      if bitsLeft == 0:
+        takeByte()
+      dec bitsLeft
+    if pos + 1 < data.len:
+      let here = uint8(data[pos])
+      let next = uint8(data[pos + 1])
+      result = here == 0xFF and next == 0xAC
+
+proc encodeCoded(
     layout: Layout, symbols: openArray[Letter], placed: openArray[Placed]
-): string =
-  ## The coded data by the steps of the standard. Those of one strip keep their order.
+): tuple[data: string, lastOnMark: bool] =
+  ## The coded data, and whether its last strip begins with the decoder on the marker.
   let rows = 1 shl layout.logRows
   var order: seq[tuple[strip, index: int]] = @[]
   for i, p in placed:
@@ -102,6 +140,13 @@ proc encodeText*(
   var strip = -3
   s.e.encodeInteger(s.strips, 3)
   var first, current = 0
+  var shiftsBefore = 0
+  var noted = false
+  let lastStrip =
+    if placed.len > 0:
+      order[^1].strip
+    else:
+      0
   for i, (own, index) in order:
     let p = placed[index]
     let (along, across) = layout.coordinates(symbols, p)
@@ -120,6 +165,9 @@ proc encodeText*(
     if i == 0 or own != strip:
       if i > 0:
         s.e.encodeOutOfBand(s.steps)
+      if own == lastStrip and not noted:
+        shiftsBefore = s.e.shiftsTaken
+        noted = true
       s.e.encodeInteger(s.strips, own - strip)
       strip = own
       s.e.encodeInteger(s.starts, begin - first)
@@ -132,7 +180,22 @@ proc encodeText*(
     current = begin + length
   if placed.len > 0:
     s.e.encodeOutOfBand(s.steps)
-  result = s.finish()
+  for value in s.e.finish():
+    result.data.add char(value)
+  result.lastOnMark = noted and standsOnMark(result.data, shiftsBefore)
+
+proc encodeText*(
+    layout: Layout, symbols: openArray[Letter], placed: openArray[Placed]
+): string =
+  ## The coded data by the steps of the standard. Those of one strip keep their order.
+  result = layout.encodeCoded(symbols, placed).data
+
+proc lastStripBeginsOnMark(
+    layout: Layout, symbols: openArray[Letter], placed: openArray[Placed]
+): bool =
+  ## The decoder already has the marker before the last strip. Worked out by the encoder, so
+  ## a region told cut is one the rule names, not any region the decoder happens to doubt.
+  result = placed.len > 0 and layout.encodeCoded(symbols, placed).lastOnMark
 
 func textHeader*(
     layout: Layout,
@@ -236,9 +299,35 @@ proc scannedBook() =
   both.put(Upright.paint(word, [(4, 30, 2)], 60, 40), 2, 20, 0)
   (page & segment(6, 2, text(line), @[1]) & second).decode.check(both)
 
+proc checkText(
+    picture: Jbig2Picture,
+    shown: Pixels,
+    layout: Layout,
+    symbols: openArray[Letter],
+    placed: openArray[Placed],
+    what = "",
+    faults: set[Jbig2Fault] = {},
+    status = dsWhole,
+    decoded = -1,
+    certain = -1,
+) =
+  ## A region at the top of the page whose last strip begins on the marker keeps its letters
+  ## and is told cut. A caller that already names a status keeps it, and the cut joins it.
+  let rows = if decoded < 0: shown.len else: decoded
+  var noted = faults
+  var ending = status
+  var known = if certain < 0: rows else: certain
+  if layout.lastStripBeginsOnMark(symbols, placed):
+    noted.incl jfRegionCut
+    if ending == dsWhole:
+      ending = dsCut
+      known = 0
+  picture.check(shown, noted, ending, rows, what = what, certain = known)
+
 proc everyLayout() =
   ## Each corner, transposed or not, with each height of a strip and with each operator,
-  ## letters over each other, over the edges and out of order.
+  ## letters over each other, over the edges and out of order. A tiny last strip that begins
+  ## on the marker is told cut; the letters are the same.
   var rng = initRand(3)
   for corner in 0 .. 3:
     for isTransposed in [false, true]:
@@ -257,8 +346,10 @@ proc everyLayout() =
             placed.add (rng.rand(word.high), rng.rand(-20 .. 60), rng.rand(-20 .. 45))
           let data = layout.textHeader(60, 40, placed.len)
           # The order in which they are put matters for no operator but among equal strips.
-          (page & segment(6, 2, data & layout.encodeText(word, placed), @[1])).decode.check(
-            layout.paint(word, placed, 60, 40), what = $layout
+          let picture =
+            (page & segment(6, 2, data & layout.encodeText(word, placed), @[1])).decode
+          picture.checkText(
+            layout.paint(word, placed, 60, 40), layout, word, placed, $layout
           )
 
 proc combining() =
@@ -340,8 +431,10 @@ proc smallDictionaries() =
     let some = word[0 ..< count]
     let placed = [(0, 2, 2), (count - 1, 12, 2), (0, 2, 20)]
     let data = Upright.textHeader(60, 40, 3) & Upright.encodeText(some, placed)
-    (page & segment(6, 2, data, @[1])).decode(globals = dictionary(1, some)).check(
-      Upright.paint(some, placed, 60, 40), what = $count & " symbols"
+    let picture =
+      (page & segment(6, 2, data, @[1])).decode(globals = dictionary(1, some))
+    picture.checkText(
+      Upright.paint(some, placed, 60, 40), Upright, some, placed, $count & " symbols"
     )
   let odd = letters(5, [(0, 0), (4, 0), (0, 6), (5, 6)])
   let placed = [(0, 1, 1), (3, 1, 1), (1, 9, 1), (2, 13, 1), (3, 20, 1), (0, 5, 9)]
@@ -349,9 +442,9 @@ proc smallDictionaries() =
     for isTransposed in [false, true]:
       let layout = Layout(corner: corner, isTransposed: isTransposed)
       let data = layout.textHeader(60, 40, 6) & layout.encodeText(odd, placed)
-      (page & segment(6, 2, data, @[1])).decode(globals = dictionary(1, odd)).check(
-        layout.paint(odd, placed, 60, 40), what = $layout
-      )
+      let picture =
+        (page & segment(6, 2, data, @[1])).decode(globals = dictionary(1, odd))
+      picture.checkText(layout.paint(odd, placed, 60, 40), layout, odd, placed, $layout)
   # Without instances the data says nothing, and need not be there.
   for isBlack in [false, true]:
     let empty = Layout(corner: 1, isBlack: isBlack)
@@ -362,8 +455,15 @@ proc smallDictionaries() =
       )
   # Of none, but named.
   let data = Upright.textHeader(60, 40, 1) & Upright.encodeText([], [(0, 1, 1)])
-  (page & segment(6, 2, data, @[1])).decode(globals = dictionary(1, [])).check(
-    blank(60, 40, 0), {jfInstanceLeftOut}, dsDamaged, certain = 0
+  let named = [(0, 1, 1)]
+  (page & segment(6, 2, data, @[1])).decode(globals = dictionary(1, [])).checkText(
+    blank(60, 40, 0),
+    Upright,
+    [],
+    named,
+    faults = {jfInstanceLeftOut},
+    status = dsDamaged,
+    certain = 0,
   )
 
 proc pastTheDictionary() =
@@ -374,7 +474,16 @@ proc pastTheDictionary() =
       var shown = blank(60, 60, 0)
       shown.put(layout.paint(word, placed, 60, 40), 0, 10, 0)
       let data = info(60, 60) & segment(6, 2, text(placed, layout, y = 10), @[1])
-      data.decode.check(shown, {jfInstanceLeftOut}, dsDamaged, 50, certain = 10)
+      data.decode.checkText(
+        shown,
+        layout,
+        word,
+        placed,
+        faults = {jfInstanceLeftOut},
+        status = dsDamaged,
+        decoded = 50,
+        certain = 10,
+      )
 
 proc missingDictionaries() =
   let whole = segment(6, 9, text(line, y = 10), @[1])
@@ -479,9 +588,13 @@ proc cutData() =
 
 proc endsOfData() =
   ## Small regions of one to four lines: whole, without the marker, and with claims that are
-  ## wrong. The bits invented after the end must not pass for letters.
+  ## wrong. The rule: of all claims for the same data at most one is whole, and never one
+  ## beyond the letters that the data has, so no invented letter passes as the region's own.
+  ## What it cannot see: where the decoder has the marker before the last line, the data is
+  ## that of a region without the line as well. With the line it is told as perhaps cut, every
+  ## letter drawn, and a claim that leaves the line out is whole.
   var rng = initRand(8)
-  var whole, lines, lost = 0
+  var unvouched, tooLow, lines, lost = 0
   const rounds = 400
   for round in 1 .. rounds:
     let layout = Layout(corner: rng.rand(3), logRows: rng.rand(3))
@@ -494,7 +607,24 @@ proc endsOfData() =
     let data = text(placed, layout)
     let shown = layout.paint(word, placed, 60, 40)
     let what = "round " & $round
-    (page & segment(6, 2, data, @[1])).decode.check(shown, what = what)
+    let sound = (page & segment(6, 2, data, @[1])).decode
+    let isVouched = jfRegionCut notin sound.faults
+    if isVouched:
+      sound.check(shown, what = what)
+    else:
+      sound.check(shown, {jfRegionCut}, dsCut, certain = 0, what = what & ", last line")
+      inc unvouched
+    var wholeClaims = 0
+    for claimed in 1 .. placed.len + 3:
+      let claim = text(placed, layout, claimed = claimed)
+      if (page & segment(6, 2, claim, @[1])).decode.image.status == dsWhole:
+        doAssert claimed <= placed.len, what & ": whole with a claim of " & $claimed
+        inc wholeClaims
+        if claimed < placed.len:
+          doAssert not isVouched and claimed == ends[^2],
+            what & ": whole with " & $claimed
+          inc tooLow
+    doAssert wholeClaims <= 1, what & ": " & $wholeClaims & " claims are whole"
     (page & segment(6, 2, data[0 ..< ^2], @[1])).decode.check(
       shown, {jfRegionCut}, dsCut, certain = 0, what = what & " without the marker"
     )
@@ -508,10 +638,8 @@ proc endsOfData() =
     doAssert found >= 0, what & ": the letters are not those of its first lines"
     lines += ends.high
     lost += ends.high - found
-    # One too many can look right, when the invented bits are a letter and its end.
-    let more = text(placed, layout, claimed = placed.len + 1)
-    whole += ord((page & segment(6, 2, more, @[1])).decode.image.status == dsWhole)
-  doAssert whole <= rounds div 16, $whole & " wrong claims pass as right"
+  doAssert unvouched <= rounds div 16, $unvouched & " sound regions are not vouched for"
+  doAssert tooLow in 1 .. unvouched, $tooLow & " claims without the last line are whole"
   doAssert lost <= lines div 10, $lost & " of " & $lines & " lines are lost"
 
 proc wrongNumbers() =
@@ -609,24 +737,34 @@ proc onThePage() =
 
 proc limits() =
   let block10 = letters(7, [(10, 10)])
-  proc read(places: openArray[(int, int)], room = 100): Jbig2Picture =
-    var placed: seq[Placed] = @[]
+  let layout = Layout(corner: 1, operator: 2)
+  proc placedOf(places: openArray[(int, int)]): seq[Placed] =
+    result = @[]
     for (x, y) in places:
-      placed.add (0, x, y)
-    let layout = Layout(corner: 1, operator: 2)
+      result.add (0, x, y)
+
+  proc read(places: openArray[(int, int)], room = 100): Jbig2Picture =
+    let placed = placedOf(places)
     let data =
       layout.textHeader(10, 10, placed.len) & layout.encodeText(block10, placed)
     (info(10, 10) & segment(6, 2, data, @[1])).decode(room, dictionary(1, block10))
 
   # 8 times the pixels of the page. One that is only partly on the region counts whole, and
-  # one beside it does not count.
-  read(newSeq[(int, int)](8)).check(blank(10, 10, 0))
+  # one beside it does not count. A last strip on the marker is told cut, letters unchanged.
+  proc checkRead(places: openArray[(int, int)]) =
+    read(places).checkText(blank(10, 10, 0), layout, block10, placedOf(places))
+
+  checkRead(newSeq[(int, int)](8))
   passesLimit read(newSeq[(int, int)](9))
   passesLimit read(newSeq[(int, int)](8) & (9, 9))
-  read(newSeq[(int, int)](8) & @[(10, 0), (-10, 0), (0, 10), (0, -10)]).check(
-    blank(10, 10, 0)
-  )
-  doAssert read([(0, 0)], high(int)).faults == {}
+  checkRead(newSeq[(int, int)](8) & @[(10, 0), (-10, 0), (0, 10), (0, -10)])
+  let alone = [(0, 0)]
+  let faults =
+    if layout.lastStripBeginsOnMark(block10, placedOf(alone)):
+      {jfRegionCut}
+    else:
+      {}
+  doAssert read(alone, high(int)).faults == faults
   # The regions of a page count together, each with its own pixels.
   let one = segment(6, 2, text(line), @[1])
   (page & one & one).decode(2400).check(lined())

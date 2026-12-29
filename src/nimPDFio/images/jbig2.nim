@@ -43,7 +43,9 @@ type
       ## none of the region's rows is certain, and every one may still be right.
       ##
       ## A text region also has this when it claims more or fewer symbols than its data
-      ## holds. What the data does not hold is not drawn, nor what goes beyond the claim.
+      ## holds, or when the decoder came to the marker before its last strip: that strip is
+      ## drawn, and may be one that only the claim adds. What the data does not hold is not
+      ## drawn, nor what goes beyond the claim.
     jfInstanceLeftOut
       ## A text region names a symbol by a number that its dictionaries do not have. All
       ## others are drawn.
@@ -706,8 +708,10 @@ proc jbig2Decode*(
   ## because its place is not known. Up to three zeros after the last segment are padding. A
   ## picture is as cut or damaged as its globals.
   ##
-  ## A region is whole only when its decoder stopped at FF AC. Otherwise the data was cut, its
-  ## encoder left the end out, or other bytes stand where the end should be, which cannot be
+  ## A region is whole only when its decoder stopped at FF AC. A text region is whole only when,
+  ## as well, the decoder was not already on that marker before its last strip: the strip is
+  ## drawn and not vouched for. When the decoder did not stop at the marker, the data was cut,
+  ## its encoder left the end out, or other bytes stand where the end should be, which cannot be
   ## told apart (`jfRegionCut`, perhaps cut): rows are drawn as decoded up to 3 bytes that are
   ## not there, and any row of the region may hold wrong pixels. Every one may still be right.
   ## The page shows below the rows that were drawn.

@@ -24,6 +24,7 @@ type
   ArithEncoder* = object ## An encoder with the names of the standard's flow charts.
     a, c: uint32
     ct: int
+    shifts: int ## Renormalization shifts so far, so a test can place the decoder.
     bytes: seq[byte] ## The first one is no data: a carry never reaches it.
 
   Row = tuple[qe: uint32, nmps, nlps, switch: int]
@@ -90,6 +91,11 @@ proc learn(context: var EncoderContext, bit: int) =
 proc initArithEncoder*(): ArithEncoder =
   result = ArithEncoder(a: 0x8000, ct: 12, bytes: @[0'u8])
 
+func shiftsTaken*(e: ArithEncoder): int {.inline.} =
+  ## Renormalization shifts since the encoder started. A test uses it to see whether the
+  ## decoder, reading ahead in the finished bytes, already stands on the marker.
+  result = e.shifts
+
 proc byteOut(e: var ArithEncoder) =
   if e.bytes[^1] != 0xff and e.c >= 0x8000000'u32:
     inc e.bytes[^1]
@@ -122,6 +128,7 @@ proc encodeBit*(
       e.a = e.a shl 1
       e.c = e.c shl 1
       dec e.ct
+      inc e.shifts
       if e.ct == 0:
         e.byteOut()
 
