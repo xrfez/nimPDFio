@@ -7,7 +7,8 @@
 - When painting a `drawList` yourself, handle `ckMask` links and read the mask content
   from `partItems`. To drop a mask, use the parent of the innermost `ckMask` link.
   The `DrawBuilder.removeMask` procedure is gone. See [Forms](docs/guide/draw-a-page.md#forms).
-- A `case` that names every `PdfNoteKind` needs the new `nkAnnotationList` or an `else`.
+- A `case` that names every `PdfNoteKind` needs the new `nkAnnotationList` or an `else`, and
+  one that names every `ImageFault` the new `ifUncertain`.
 - When the lists of named places alone pass `maxTargetBytes`, a later `target` that
   needs no name still works. Before, every later lookup raised. See
   [where a bookmark leads](docs/guide/bookmarks.md#where-a-bookmark-leads).
@@ -61,8 +62,9 @@
   a CFF program in a composite font (`/Type0`) or in an OpenType file. In a composite font
   `/CIDToGIDMap` counts for a CFF program in an OpenType file too, unless the program is
   keyed by CID. See [the guide](docs/guide/draw-a-page.md).
-- `picture` shows images packed as fax data (`CCITTFaxDecode`), as in scanned documents.
-  0.3.0 left them out. See [the guide](docs/guide/draw-a-page.md#the-page-as-a-picture).
+- `picture` shows images packed as fax data (`CCITTFaxDecode`) or as JBIG2 (`JBIG2Decode`),
+  as in scanned documents. 0.3.0 left them out. See
+  [the guide](docs/guide/draw-a-page.md#the-page-as-a-picture).
 
 ## 0.3.0
 

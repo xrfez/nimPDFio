@@ -41,7 +41,9 @@ type
     ## It holds no `ref`, so it may pass between threads. Any number of them may draw from one
     ## that no thread is changing: keep `load` apart from them with a lock.
     sources: Table[int, Loaded] ## By the index in the list.
-    count: ImageCount ## One for the page, however often a view changes.
+    count: ImageCount
+      ## One for the page, however often a view changes. It holds the dictionaries that JBIG2
+      ## images share.
     heldBytes: int64
     visit: uint64
     looked: int ## Copies looked at to make room: the cost that tests bound.
@@ -427,6 +429,11 @@ proc load*(
   ## that fit. `isCoarser` reports this. With a nonpositive limit, or if even the smallest
   ## copies exceed it, they are still held at the most halvings possible.
   ##
+  ## The symbol dictionaries that JBIG2 images name under `/JBIG2Globals` are decoded once for
+  ## the images that follow one another with the same ones. The last are held for the next
+  ## `load`, also one with the list of another page of the same file, as long as the images
+  ## leave room for them under `maxHeldBytes`. No image is held coarser for their sake.
+  ##
   ## The workspace for reading one image is outside this limit. The read can hold the
   ## packed data, one unpacked image and mask (each up to `maxDecodedStreamBytes`), and the
   ## cells being built. A predictor can hold two copies of unpacked data, and a JPEG can
@@ -451,6 +458,9 @@ proc load*(
       else:
         ShownImages()
     limit = max(0, maxHeldBytes).int64
+  defer:
+    if images.heldBytes + images.count.globalsBytes > limit:
+      images.count.dropGlobals()
   var budget = HeldBudget(
     limit: limit, estimated: images.extraFor(list, wanted, limit, estimate = true)
   )

@@ -688,6 +688,10 @@ proc readGlobals*(src: openArray[byte], maxPixels: Natural): Jbig2Globals =
   result =
     Jbig2Globals(symbols: move walk.symbols, faults: walk.faults, status: walk.status)
 
+func bytes*(globals: Jbig2Globals): int =
+  ## About the memory that the dictionaries take.
+  globals.symbols.bytes
+
 proc jbig2Decode*(
     src: openArray[byte], maxPixels: Natural, globals = Jbig2Globals()
 ): Jbig2Picture =

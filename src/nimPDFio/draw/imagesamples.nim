@@ -3,9 +3,9 @@
 
 import std/[options, tables]
 import ../[filters, limits, objects, reader]
-import ../images/[ccitt, dct, raw]
+import ../images/[ccitt, dct, jbig2, raw]
 import ../paint/[color, planes]
-from ../read/unpack import imageFilterOf
+from ../read/unpack import FilterKind, imageFilterOf
 from ../xref import refuse
 from ./list import DrawImage
 from ./resources import
@@ -22,7 +22,8 @@ type
     isStencil*: bool
 
   Samples* = object ## What a file holds for an image, unpacked but not converted.
-    layout*: RawImage ## How the samples lie. Those of a JPEG or a fax are in it.
+    layout*: RawImage
+      ## How the samples lie. Those of JPEG, fax and JBIG2 data are in it.
     bytes*: seq[byte] ## All others. The layout then holds none.
     colours*: Colours
     faults*: set[ImageFault] ## What was worked around so far.
@@ -30,21 +31,33 @@ type
   ImagePart* = enum ## What is unpacked for an image.
     ipData ## Its own stream.
     ipColours ## What its colour space needs, such as the table of a palette.
+    ipGlobals
+      ## The symbol dictionaries of JBIG2 data, when they were read for this image.
 
   Owner* = tuple[image: PdfRef, isMask: bool]
     ## What a stream is unpacked for: an image itself, or its soft mask. A mask counts for
     ## each image that names it, as each of them unpacks it.
 
   Counted* = tuple[owner: Owner, part: ImagePart]
-    ## The parts count apart: either can be refused where the other was read, and a JPEG or
-    ## a fax is unpacked before its colour space is read, other data after it.
+    ## The parts count apart: either can be refused where the other was read, and JPEG,
+    ## fax and JBIG2 data is unpacked before its colour space is read, other data after it.
+
+  SharedGlobals = object ## The symbol dictionaries that JBIG2 images name.
+    id: PdfRef
+      ## The reference under `/JBIG2Globals`. Its number is 0 when none are held.
+    value: Jbig2Globals
+    bytes: int
 
   ImageCount* = object
     ## What the images of one page have unpacked to, held against `maxImageBytes`. Start one
     ## for each page, and hand it to every `readImage` of that page for as long as the page
     ## is shown.
+    ##
+    ## The pages of a scanned book share symbol dictionaries, so the last ones that were
+    ## decoded are held here for the next image that names them.
     sizes: Table[Counted, int] ## The unpacked bytes of each part that was read.
     bytes: int64 ## Their sum, and what refused parts had unpacked.
+    globals: SharedGlobals
 
 func imageError*(message: string): ref PdfSyntaxError =
   result = newException(PdfSyntaxError, "PDF image: " & message)
@@ -56,12 +69,20 @@ func bytes*(count: ImageCount): int64 {.inline.} =
   ## The unpacked bytes counted so far, those of refused images included.
   count.bytes
 
+func globalsBytes*(count: ImageCount): int {.inline.} =
+  ## About the memory of the symbol dictionaries that are held.
+  count.globals.bytes
+
+proc dropGlobals*(count: var ImageCount) =
+  ## Lets go of the symbol dictionaries. The next image that names them decodes them again.
+  count.globals = SharedGlobals()
+
 proc forget(count: var ImageCount, owner: Owner) =
-  ## Drops both parts of a refused image or mask, which then counts again when it is asked
+  ## Drops all parts of a refused image or mask, which then counts again when it is asked
   ## for. A part left behind would be unpacked again and again and count nothing. What was
   ## counted stays. An image that shows without its mask is still one that was read.
-  count.sizes.del((owner, ipData))
-  count.sizes.del((owner, ipColours))
+  for part in ImagePart:
+    count.sizes.del((owner, part))
 
 proc add*(count: var ImageCount, id: Counted, bytes: Natural, limits: PdfLimits) =
   ## Counts what the part `id` unpacks to. Counted again, only what is more than before adds
@@ -88,18 +109,22 @@ proc addRefused(count: var ImageCount, id: Counted, bytes: Natural) =
   count.forget(id.owner)
 
 proc unpacked(
-    r: var PdfReader, id: PdfRef, owner: Owner, sizeHint: Natural, count: var ImageCount
+    r: var PdfReader,
+    id: PdfRef,
+    part: Counted,
+    sizeHint: Natural,
+    count: var ImageCount,
 ): StreamData =
-  ## Undoes the byte filters of the data `id` and counts what they give. Data refused at
-  ## `maxDecodedStreamBytes` had unpacked to that much, which counts as well: a page of
-  ## such images would else never reach `maxImageBytes`.
+  ## Undoes the byte filters of the data `id` and counts what they give for `part`. Data
+  ## refused at `maxDecodedStreamBytes` had unpacked to that much, which counts as well: a
+  ## page of such images would else never reach `maxImageBytes`.
   try:
     result = r.decodedForImage(id, sizeHint)
   except PdfLimitError as error:
     if error.limit == "maxDecodedStreamBytes":
-      count.addRefused((owner, ipData), max(0, r.limits.maxDecodedStreamBytes))
+      count.addRefused(part, max(0, r.limits.maxDecodedStreamBytes))
     raise
-  count.add((owner, ipData), result.data.len, r.limits)
+  count.add(part, result.data.len, r.limits)
 
 # What the dictionary says
 
@@ -213,7 +238,7 @@ proc readPlain(
     result.layout.bitsPerComponent = res.bitsOf(r, dict, result.faults)
   result.colours.decode = res.decodeOf(r, dict, result.layout.components)
   let expected = result.layout.sampleBytes(max(0, r.limits.maxDecodedStreamBytes))
-  result.bytes = r.unpacked(source.id, owner, expected, count).data
+  result.bytes = r.unpacked(source.id, (owner, ipData), expected, count).data
   result.layout.decodedRows =
     min(result.layout.height, result.bytes.len div result.layout.rowBytes)
 
@@ -222,7 +247,7 @@ proc decodeJpeg(
 ): RawImage =
   ## Unpacks and decodes JPEG data within the limits. The packed data is gone afterwards.
   let
-    stream = r.unpacked(id, owner, 0, count)
+    stream = r.unpacked(id, (owner, ipData), 0, count)
     info = jpegInfo(stream.data)
   if info.width * info.height > r.limits.maxDecodedStreamBytes div info.components:
     raise limitError("maxDecodedStreamBytes")
@@ -239,8 +264,8 @@ proc spaceFor(
     count: var ImageCount,
     faults: var set[ImageFault],
 ): ColorSpace =
-  ## The colour space of the dictionary, or that of the JPEG or fax data itself when there is
-  ## none or one of another number of components.
+  ## The colour space of the dictionary, or that of the packed data itself when there is none
+  ## or one of another number of components.
   let
     spec = dict.getOrDefault("ColorSpace")
     isMissing = res.follow(r, spec).kind == pkNull
@@ -327,7 +352,7 @@ proc decodeFax(
 ): RawImage =
   ## Unpacks and decodes the rows of fax data that the image has room for, within the limits.
   ## `samples` ends after them, where `height` says more. The packed data is gone afterwards.
-  let stream = r.unpacked(source.id, owner, 0, count)
+  let stream = r.unpacked(source.id, (owner, ipData), 0, count)
   var params = res.faxParams(r, stream.imageParms, source.id)
   if params.columns < 1:
     raise imageError("fax data with /Columns " & $params.columns)
@@ -345,6 +370,85 @@ proc decodeFax(
   result = ccittDecode(stream.data, params, high(int))
   result.height = source.height
 
+func maxPixels(limits: PdfLimits): int =
+  ## The room of the JBIG2 decoder. A pixel counts as a byte, which it becomes as a cell, and
+  ## not as a bit: a few bytes of data can keep the decoder busy for each pixel that it may.
+  max(0, limits.maxDecodedStreamBytes)
+
+template countingRefusal(
+    count: var ImageCount, part: Counted, limits: PdfLimits, decoded: untyped
+): untyped =
+  ## What the JBIG2 decoder gives. When it stops at its limit, that much work was done, which
+  ## counts.
+  try:
+    decoded
+  except PdfLimitError:
+    count.addRefused(part, limits.maxPixels)
+    raise limitError("maxDecodedStreamBytes")
+
+proc holdGlobals(
+    res: Resources,
+    r: var PdfReader,
+    entry: PdfObject,
+    image: PdfRef,
+    owner: Owner,
+    count: var ImageCount,
+): bool =
+  ## Whether `count` holds the symbol dictionaries under `/JBIG2Globals` now. They are only
+  ## decoded when it held others. What cannot hold any, such as a reference to nothing or to
+  ## an image, counts as missing, with a note.
+  # The reader gives 0 0 R as null, so no reference is that of an empty `count.globals`.
+  result = entry.kind == pkRef and entry.refVal == count.globals.id
+  if not result and entry.kind != pkNull:
+    let found = res.follow(r, entry)
+    if found.kind == pkStream and r.imageFilterOf(found.streamDict).isNone:
+      let
+        part: Counted = (owner, ipGlobals)
+        data = r.unpacked(entry.refVal, part, 0, count).data
+        globals =
+          count.countingRefusal(part, r.limits, readGlobals(data, r.limits.maxPixels))
+        bytes = globals.bytes
+      count.add(part, bytes, r.limits)
+      count.globals = SharedGlobals(id: entry.refVal, value: globals, bytes: bytes)
+      result = true
+    else:
+      r.addNote(nkDecodeParms, image.num)
+
+proc decodeJbig2(
+    res: Resources,
+    r: var PdfReader,
+    source: DrawImage,
+    owner: Owner,
+    count: var ImageCount,
+    faults: var set[ImageFault],
+): RawImage =
+  ## Unpacks and decodes the page of JBIG2 data within the limits, and leaves out its rows
+  ## below the image. The packed data is gone afterwards. In JBIG2 a 1 is black: `jbig2Decode`
+  ## has turned the bits, and its 0 is black as in every other image.
+  let
+    part: Counted = (owner, ipData)
+    stream = r.unpacked(source.id, part, 0, count)
+    globals = stream.imageParms.getOrDefault("JBIG2Globals")
+    isShared = res.holdGlobals(r, globals, source.id, owner, count)
+  var picture = count.countingRefusal(part, r.limits):
+    if isShared:
+      jbig2Decode(stream.data, r.limits.maxPixels, count.globals.value)
+    else:
+      jbig2Decode(stream.data, r.limits.maxPixels)
+  count.add(part, picture.image.samples.len, r.limits)
+  result = move(picture.image)
+  if result.height != source.height:
+    faults.incl ifSize
+    result.height = source.height
+    result.decodedRows = min(result.decodedRows, source.height)
+  if picture.certainRows < result.decodedRows:
+    faults.incl ifUncertain
+  if jfRegionCut in picture.faults and result.status == dsCut:
+    # Perhaps cut and perhaps whole: of the rows that show, `ifUncertain` tells it.
+    result.status = dsWhole
+  if jfPageRepeated in picture.faults:
+    faults.incl ifSamples # The other pages are not shown.
+
 func crop(layout: var RawImage, width: int) =
   ## Leaves the first `width` pixels of each row that is there.
   let before = layout.rowBytes
@@ -355,18 +459,24 @@ func crop(layout: var RawImage, width: int) =
       layout.samples[row * after + i] = layout.samples[row * before + i]
   layout.samples.setLen(layout.decodedRows * after)
 
-proc readFax(
+proc readBits(
     res: var Resources,
     r: var PdfReader,
     source: DrawImage,
+    filter: FilterKind,
     dict: PdfDict,
     owner: Owner,
     count: var ImageCount,
 ): Samples =
-  ## Reads fax data, which has one bit a pixel and its own width. Rows that are wider than
-  ## the image are often only filled up to a whole byte, so what is beyond it is cut off.
+  ## Reads fax or JBIG2 data, which has one bit a pixel and its own width. Rows that are wider
+  ## than the image are often only filled up to a whole byte, so what is beyond it is cut off.
   source.checkSize()
-  result = Samples(layout: res.decodeFax(r, source, owner, count))
+  result = Samples()
+  result.layout =
+    if filter == fkCcitt:
+      res.decodeFax(r, source, owner, count)
+    else:
+      res.decodeJbig2(r, source, owner, count, result.faults)
   if result.layout.width != source.width:
     result.faults.incl ifSize
     if result.layout.width > source.width:
@@ -392,8 +502,8 @@ proc readSamples*(
     result = res.readPlain(r, source, dict, owner, count)
   elif filter.get == fkDct:
     result = res.readJpeg(r, source, dict, owner, count)
-  elif filter.get == fkCcitt and not source.isStencil:
-    result = res.readFax(r, source, dict, owner, count)
+  elif filter.get in {fkCcitt, fkJbig2} and not source.isStencil:
+    result = res.readBits(r, source, filter.get, dict, owner, count)
   else:
     refuse($filter.get)
   result.check(r.limits)

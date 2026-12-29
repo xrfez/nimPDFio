@@ -13,14 +13,19 @@
 ## Making room after every read although nothing can be freed makes limitNothingFits look
 ## at 5,000 copies in its first load, not at most 100. Giving up making room after one try,
 ## also when it left the held copies within the limit, fails heldOutsideTheWindow.
+## Symbol dictionaries that stay although they pass the limit, or go although they do not,
+## fail sharedDictionaries.
 
 import std/[assertions, importutils, strutils]
 import nimPDFio/[geometry, limits, objects, reader]
 import nimPDFio/draw/[build, list]
+from nimPDFio/draw/readimage import bytes, globalsBytes
 import nimPDFio/picture/picture
 import nimPDFio/picture/pageimages {.all.}
 from ./fuzz/fdocpages import fileOf
 from ./fuzz/freadimage import streamObject
+from ./timagejbig2generic import blank, info, region
+from ./timagejbig2symbols import dictionary, segment, usual, word
 
 const
   RGB = "/ColorSpace/DeviceRGB/BitsPerComponent 8"
@@ -53,7 +58,7 @@ func setup(
   for i in 0 ..< count:
     var entries = if rgb: RGB else: Gray
     if i == unsupported:
-      entries.add "/Filter/JBIG2Decode"
+      entries.add "/Filter/JPXDecode"
     if mask.len > 0 and i == 0:
       entries.add "/SMask " & $(count + 2) & " 0 R"
     bodies.add streamObject(
@@ -274,6 +279,54 @@ block packedSamples:
   images.load(r, drawing, drawing.shown([]), window(32), maxHeldBytes = 256)
   doAssert 0 in images and images.refusal(0) == "" and images.held(1) == 256,
     "budgeted halvings happen before allocating the decoded plane"
+
+block sharedDictionaries:
+  # Two pages of one image each, with the same dictionaries.
+  const Side = 32
+  let
+    letters = dictionary(1, word)
+    scan = info(Side, Side) & segment(38, 2, blank(Side, Side, 1).region(usual(0)))
+    entries =
+      "/ColorSpace/DeviceGray/BitsPerComponent 1/Filter/JBIG2Decode" &
+      "/DecodeParms<</JBIG2Globals 4 0 R>>"
+    page = streamObject(entries, scan)
+    file = fileOf(["<</Type/Catalog>>", page, page, streamObject("", letters)])
+    view = window(Side)
+  var pages: seq[DrawList] = @[]
+  for num in [2, 3]:
+    pages.add strip(
+      [DrawImage(id: PdfRef(num: int32(num)), width: Side, height: Side)], Side
+    )
+  privateAccess(PageImages)
+  var
+    r = openPdf(file)
+    images: PageImages
+  images.load(r, pages[0], pages[0].shown([]), view)
+  let size = images.count.globalsBytes
+  doAssert 0 in images and size > letters.len, "held after the load"
+  let before = images.count.bytes
+  images.load(r, pages[1], pages[1].shown([]), view)
+  doAssert 0 in images and images[0].faults == {}
+  doAssert images.count.bytes - before == Side * Side div 8,
+    "not decoded for the next page"
+  # They only take what the images leave of the limit.
+  for (limit, held) in [(Side * Side + size, size), (Side * Side + size - 1, 0)]:
+    images = PageImages()
+    images.load(r, pages[0], pages[0].shown([]), view, maxHeldBytes = limit)
+    doAssert images.count.globalsBytes == held, $limit
+    doAssert images.held(1) == Side * Side and not images.isCoarser(0),
+      "the image stays"
+  # Also when the load ends early.
+  images = PageImages()
+  images.load(r, pages[0], pages[0].shown([]), view)
+  var polls = 0
+  proc stop(): bool {.gcsafe, raises: [].} =
+    inc polls
+    polls == 2
+
+  doAssertRaises PdfStoppedError:
+    images.load(r, pages[0], pages[0].shown([]), view, maxHeldBytes = 0, stop = stop)
+  doAssert images.count.globalsBytes == 0, "a stop left them past the limit"
 
 block refused:
   let (drawing, pdf) = setup(3, 16, unsupported = 0)

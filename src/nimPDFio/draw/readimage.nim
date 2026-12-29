@@ -11,7 +11,7 @@ from ./list import DrawImage
 from ./resources import Resources, budget, find, follow, initResources, number, whole
 
 export planes
-export ImageCount, bytes
+export ImageCount, bytes, dropGlobals, globalsBytes
 
 const BandPixels = 64 * 1024
   ## Pixels converted at a time, so that they stay in the cache.
@@ -304,21 +304,28 @@ proc readImage*(
   ## A colour key, an array under `/Mask`, gives an alpha as well, of the size of the image: 0
   ## where every sample of a pixel lies in the range of its component, 255 elsewhere, and
   ## sets `ReducedImage.alphaIsShape`. The samples are those of the file, before `/Decode` and
-  ## before any halving, all 16 bits of them; those of a JPEG or a fax as they are decoded. Of
-  ## an Indexed space it is the index. A key that no sample can meet hides nothing, and the
-  ## image then has no alpha. One with numbers too many, or with reals, which are taken as they
-  ## are, has the fault `ifMaskMended`; one with too few, an odd count, or anything else in it
-  ## is not used: `ifMask`. So is a stencil mask, a stream under `/Mask`, which is not read yet.
-  ## Beside `/SMask`, used or not, `/Mask` does not count.
+  ## before any halving, all 16 bits of them; those of JPEG, fax and JBIG2 data as they are
+  ## decoded. Of an Indexed space it is the index. A key that no sample can meet hides
+  ## nothing, and the image then has no alpha. One with numbers too many, or with reals, which
+  ## are taken as they are, has the fault `ifMaskMended`; one with too few, an odd count, or
+  ## anything else in it is not used: `ifMask`. So is a stencil mask, a stream under `/Mask`,
+  ## which is not read yet. Beside `/SMask`, used or not, `/Mask` does not count.
   ##
   ## The unpacked image and its unpacked mask are held once during the call, beside the
   ## packed data and the cells; one that a predictor packed is held twice, and a JPEG takes
   ## half as much again. JPEG data has its own size, which counts, and without a fitting
-  ## `/ColorSpace` its own colours, too. So does fax data, which is gray with one bit a pixel,
-  ## whatever `/BitsPerComponent` says, `ifBits`. It has a width of its own, `/Columns`: a wider
-  ## row is cut to the image's width, and a narrower one is the whole width of the image, both
-  ## `ifSize`. The height is that of the image. An entry of its `/DecodeParms` that is of a
-  ## wrong kind counts as missing, with the note `nkDecodeParms`.
+  ## `/ColorSpace` its own colours, too. Fax and JBIG2 data has one bit a pixel, whatever
+  ## `/BitsPerComponent` says, `ifBits`, and without a `/ColorSpace` of one component it is
+  ## gray. It has a width of its own, `/Columns` or that of the JBIG2 page: a wider row is cut
+  ## to the image's width, and a narrower one is stretched to it, both `ifSize`. The height is
+  ## that of the image; a JBIG2 page of another height has `ifSize` too. An entry of
+  ## `/DecodeParms` that is of a wrong kind counts as missing, with the note `nkDecodeParms`.
+  ##
+  ## JBIG2 data that does not end as it should may be cut or whole, which cannot be told. Its
+  ## rows are used, with `ifUncertain`. Of data with more than one page the first counts, with
+  ## `ifSamples`. `count` holds the symbol dictionaries under `/JBIG2Globals` that were used
+  ## last, for the next image that names them; `globalsBytes` says how much that takes, and
+  ## `dropGlobals` lets go of them. What they take counts for the image they were decoded for.
   ##
   ## `count` adds up what the images of one page unpack to: start an `ImageCount` for each
   ## page. An image counts the first time that it is read, so that reading it again, halved
@@ -330,14 +337,16 @@ proc readImage*(
   ## space that a reference leads to, as `readSpace` says.
   ##
   ## Raises a `PdfError` for an image that is to be left out; others can still be read. That is
-  ## `PdfUnsupportedError` for JPEG 2000 and JBIG2 data and for a stencil of fax data, whose
-  ## `feature` is the name of the filter, and like `decodedForImage` and `readSpace` for other
-  ## filters and colour spaces.
+  ## `PdfUnsupportedError` for JPEG 2000 data and for a stencil of fax or JBIG2 data, whose
+  ## `feature` is the name of the filter, for the kinds of JBIG2 data that `jbig2Decode` cannot
+  ## decode, whose `feature` names the kind, and like `decodedForImage` and `readSpace` for
+  ## other filters and colour spaces.
   ## `PdfSyntaxError` when no whole row can be read, and without a size or a colour space.
   ## `PdfLimitError` for the image whose data or colour space takes `count` past
   ## `maxImageBytes`, and from then on for each image not read before, which is then not
   ## unpacked; when a row takes more than `maxPredictorRowBytes` with 8 bits a component;
-  ## and when the samples or the cells take more than `maxDecodedStreamBytes`. Samples
+  ## and when the samples or the cells take more than `maxDecodedStreamBytes`, where each
+  ## pixel of JBIG2 data counts as a byte, as it can take long to decode. Samples
   ## refused at that limit count with it, each time that they are asked for, and so does
   ## what a colour space had unpacked when it was refused. An image refused for its data or
   ## its colour space, or one that no longer fits the count, is forgotten whole.

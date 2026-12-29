@@ -122,6 +122,16 @@ func initSymbolStore*(globals = SymbolStore()): SymbolStore =
   ## An empty one, for the segments that are read after those of `globals`.
   result = SymbolStore(first: globals.bitmaps.len)
 
+func bytes*(store: SymbolStore): int =
+  ## About the memory that it takes.
+  result = 0
+  for bitmap in store.bitmaps:
+    result += EntryBytes + bitmap.bits.len
+  for dictionary in store.dictionaries:
+    result +=
+      EntryBytes + dictionary.symbols.len * sizeof(int) +
+      dictionary.contexts.len * sizeof(ArithContext)
+
 func addSymbols(
     store: SymbolStore, dictionary: int, places: var seq[int], allowance: var Allowance
 ): bool =
