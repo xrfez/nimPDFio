@@ -27,7 +27,7 @@ message starts with `unsupported PDF encryption: ` instead.
 | such as `FooDecode` or `predictor 7` | A filter or predictor that this library does not know | Leave the stream out if possible, or repack it. |
 | `JBIG2Decode: halftone region`, for example | A JBIG2 image with a part that is not decoded. The picture lacks it, and `images.refusal(i)` has the message. | Another program may repack the image. |
 | `/F` | Data in another file | That file is never opened. |
-| `DCTDecode`, for example | A filter for pictures | If it is the last filter, `decodedForImage` leaves the data packed. `picture` shows JPEG, fax and JBIG2 images. See the [filter table](guide/reading.md#the-data-of-a-stream). |
+| `DCTDecode`, for example | A filter for pictures | If it is the last filter, `decodedForImage` leaves the data packed. `picture` shows JPEG, fax and JBIG2 images, and `pixels` reads them. `imageFile` gives JPEG 2000 data, `JPXDecode`, as a file of its own. See the [filter table](guide/reading.md#the-data-of-a-stream). |
 
 Not every such part ends the call. A page with one content stream with an unknown filter beside one
 that can be read is drawn from the other, and the `notes` of the drawing count the first.
@@ -159,7 +159,7 @@ Any other is fixed, or a parameter of the call that takes it.
 | `maxResourceValues` | Pages with very many forms or layers |
 | `maxColourBytes` | Pages with very many spot colours or large palettes, for paths and text as for images |
 | `maxTintEvaluations` | Photographs of very many pixels in a mix of inks, or spot colours with very long functions. At the default a hostile page can keep the functions of its content busy for about 155 s, and those of its images for as long once more. A lower value shortens both. `stop` ends `drawList` within them, but `load` asks it only between images, and one image can take the whole time. A picture lacks an image past the limit, and its `images.refusal(i)` says `PDF limit exceeded: maxTintEvaluations`. |
-| `maxImageBytes` | Pages with very many or very large images. `readImage` adds them up in the `ImageCount` it is given: six images of 100 bytes pass a limit of 350 on one count, and none does with a count started for each page. A soft mask of 20 bytes under three such images adds 60, a colour key nothing. A JBIG2 image also counts a byte for every 8 pixels that were decoded for it or put on its text regions: a scan that is one region counts about twice its unpacked size. A picture lacks an image past the limit: `images.refusal(i)` of its `PageImages`, with `i` the index of its source, then says `PDF limit exceeded: maxImageBytes`. |
+| `maxImageBytes` | Pages with very many or very large images. `readImage` adds them up in the `ImageCount` it is given: six images of 100 bytes pass a limit of 350 on one count, and none does with a count started for each page. `pixels` and `imageFile` start one for each call, so it bounds a single image there. A soft mask of 20 bytes under three such images adds 60, a colour key nothing. A JBIG2 image also counts a byte for every 8 pixels that were decoded for it or put on its text regions: a scan that is one region counts about twice its unpacked size. A picture lacks an image past the limit: `images.refusal(i)` of its `PageImages`, with `i` the index of its source, then says `PDF limit exceeded: maxImageBytes`. |
 | `maxPoolLen` | Dense maps |
 | `maxLayers` | Files with more layers |
 | `maxLayerDepth` | Deeply nested panels |

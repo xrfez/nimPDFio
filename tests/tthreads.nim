@@ -151,6 +151,8 @@ proc listsImages(r: var PdfReader, page: PdfPage) {.anyThread.} =
   discard r.images(page).page
   for page in r.pageImages:
     discard page.images.len + page.notes.len + page.failed.len
+    for image in page.images:
+      discard r.pixels(image).pixels.len + r.imageFile(image).bytes.len
 
 proc loadsBundledFonts() {.anyThread.} =
   discard liberationSans()
@@ -388,6 +390,8 @@ proc raisesPdfError(r: var PdfReader) {.raises: [PdfError], used.} =
   discard r.xmpPacket
   discard r.text(r.page(r.readPages, 0))
   discard r.findText("a")
+  discard r.pixels(PdfImage())
+  discard r.imageFile(PdfImage())
 
 # Every routine of docs/api.md has a call above
 

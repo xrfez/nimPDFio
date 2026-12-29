@@ -12,7 +12,9 @@ import nimPDFio/[objects, serialize, filewriter, document, stdfonts, content]
 import nimPDFio/write/[fontface, image, layer, report]
 import nimPDFio/paint/color
 import nimPDFio/images/pixels
-import nimPDFio/[filters, geometry, imagelist, limits, mapposition, pagetext, reader]
+import
+  nimPDFio/
+    [filters, geometry, imagefile, imagelist, limits, mapposition, pagetext, reader]
 import nimPDFio/draw/[find, words]
 import
   nimPDFio/doc/[
@@ -39,7 +41,9 @@ export geometry.Quad
 export limits except checkStop, limitError, syntaxError
 export reader except
   addNote, entryOf, isProtected, keepSpace, memoryBytes, opening, peek, spaces
-export annotations, catalog, filters, imagelist, layers, mapposition, mapread, pagetext
+export
+  annotations, catalog, filters, imagefile, imagelist, layers, mapposition, mapread,
+  pagetext
 export bookmarks except OutlinePart, OutlineWalk, nextPart, readNumber, startOutline
 export pagelabels except
   LabelRange, LabelStyle, labelRanges, lsDecimal, lsLowerLetters, lsLowerRoman, lsNone,
