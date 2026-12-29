@@ -1894,6 +1894,10 @@ PdfLimits = object
                                      ## object counts each time it is read, with all it holds.
   maxColourBytes*: int = 67108864 ## Memory for the colour spaces of one page, above all for the functions of its spot
                                   ## colours.
+  maxTintEvaluations*: int = 200000000 ## Calls of the functions of spot colours for one page: for a colour of its content,
+                                       ## for each entry of a palette and, for its images together, for each pixel of a mix
+                                       ## of inks that differs from the one before. A long function counts as one more for
+                                       ## each 32 steps. The images count apart from the content.
   maxImageBytes*: int64 = 4294967296 ## Unpacked data of all images of one page, each counted once, and a byte for every 8
                                      ## pixels that JBIG2 data had decoded.
   maxPoolLen*: int = 20000000 ## Entries in one list of a page's drawing, such as its points.

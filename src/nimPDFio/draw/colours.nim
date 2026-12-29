@@ -4,8 +4,8 @@
 import ../[limits, objects, reader]
 import ./[list, resources, scan, spaces]
 from ../paint/color import
-  DeviceCmyk, DeviceGray, DeviceRgb, MaxColorants, Rgb, componentCount, initialValue,
-  toRgb
+  DeviceCmyk, DeviceGray, DeviceRgb, MaxColorants, Rgb, TintBudget, componentCount,
+  initialValue, toRgb
 
 const Unset = -1'i32
 
@@ -45,7 +45,9 @@ func componentCount(colour: Colour): int =
   of scRead: colour.space.value.componentCount
   of scPattern: 0
 
-proc convert(colour: var Colour, components: openArray[float64]): bool =
+proc convert(
+    colour: var Colour, components: openArray[float64], tints: TintBudget
+): bool =
   ## Takes the colour of the space in force with these components. False when the function
   ## of a spot colour has no value for them: `toRgb` says what is shown then.
   var shown = Rgb()
@@ -58,7 +60,7 @@ proc convert(colour: var Colour, components: openArray[float64]): bool =
     of scCmyk:
       DeviceCmyk.toRgb(components, shown)
     of scRead:
-      colour.space.value.toRgb(components, shown)
+      colour.space.value.toRgb(components, shown, tints)
     of scPattern:
       true
   let rgb = [shown.red.toByte, shown.green.toByte, shown.blue.toByte]
@@ -66,11 +68,12 @@ proc convert(colour: var Colour, components: openArray[float64]): bool =
     colour.rgb = rgb
     colour.paint = Unset
 
-proc show(colour: var Colour, components: openArray[float64]): bool =
-  ## Like `convert`, but a tint that is in force already is not converted again.
+proc show(colour: var Colour, components: openArray[float64], tints: TintBudget): bool =
+  ## Like `convert`, but a tint that is in force already is not converted again, and does
+  ## not count in `tints` either.
   result = components[0] == colour.tint
   if not result:
-    result = colour.convert(components)
+    result = colour.convert(components, tints)
     # A tint without a value is told each time.
     colour.tint =
       if result and components.len == 1:
@@ -78,27 +81,29 @@ proc show(colour: var Colour, components: openArray[float64]): bool =
       else:
         NaN
 
-proc showNumbers(colour: var Colour, s: ContentScanner, count: int): bool =
+proc showNumbers(
+    colour: var Colour, s: ContentScanner, count: int, tints: TintBudget
+): bool =
   ## Takes the last `count` numbers before the operator as a colour, like `show`.
   var components {.noinit.}: Components
   for i in 0 ..< count:
     components[i] = s.number(count - i)
-  result = colour.show(components.toOpenArray(0, count - 1))
+  result = colour.show(components.toOpenArray(0, count - 1), tints)
 
-proc showInitial(colour: var Colour): bool =
+proc showInitial(colour: var Colour, tints: TintBudget): bool =
   ## Takes the colour that the space of the file starts with, like `show`.
   let count = colour.componentCount
   var components: Components
   for i in 0 ..< count:
     components[i] = colour.space.value.initialValue(i)
-  result = colour.show(components.toOpenArray(0, count - 1))
+  result = colour.show(components.toOpenArray(0, count - 1), tints)
 
 proc setDevice*(colour: var Colour, space: SpaceChoice, s: ContentScanner, count: int) =
   ## Sets a device space and the last `count` numbers as a colour in it. A page can put a
   ## space of its own in its place, such as /DefaultRGB. That is not looked at here.
   colour.choice = space
   colour.tint = NaN
-  discard colour.showNumbers(s, count) # Only a function can fail.
+  discard colour.showNumbers(s, count, nil) # Only a function can fail, or counts.
 
 proc selectSpace*(
     colour: var Colour,
@@ -112,7 +117,7 @@ proc selectSpace*(
   ## that cannot be used leaves space and colour as they were. `counts` tells of that, and
   ## of a space that is not shown just as the file means it. False without a name.
   ##
-  ## Raises `PdfLimitError` like `readSpace`.
+  ## Raises `PdfLimitError` like `readSpace` and `toRgb`, and `PdfStoppedError`.
   result = s.readName(1, name)
   if result:
     var sound = false
@@ -122,8 +127,10 @@ proc selectSpace*(
       colour.space = space
       colour.tint = NaN
       # Marks in inks that are all called None should not show, but are painted.
-      sound = colour.showInitial() and not space.adjusted and space.paints
+      sound = colour.showInitial(res.tints) and not space.adjusted and space.paints
     except PdfLimitError:
+      raise
+    except PdfStoppedError:
       raise
     except PdfUnsupportedError as error:
       # The space below a pattern, which gives the colour of an uncoloured one, is not read.
@@ -138,12 +145,15 @@ proc selectSpace*(
 proc setColour*(
     colour: var Colour,
     s: ContentScanner,
+    tints: TintBudget,
     name: var string,
     counts: var array[DrawFeature, int],
 ): bool =
   ## Carries out `sc` and `scn`, whose operands depend on the colour space. False when they
   ## are too few or of another kind, which leaves the colour as it was, and when others
   ## stand before those that count. `counts` tells of a spot colour whose function has no value.
+  ##
+  ## Raises `PdfLimitError` like `toRgb`, and `PdfStoppedError`.
   if colour.patterned:
     # The numbers before the name are its tint and no surplus.
     result = s.readName(1, name)
@@ -151,6 +161,6 @@ proc setColour*(
     let needed = colour.componentCount
     result = s.numbers >= needed
     if result:
-      if not colour.showNumbers(s, needed):
+      if not colour.showNumbers(s, needed, tints):
         inc counts[dfColourSpace]
       result = s.count == needed

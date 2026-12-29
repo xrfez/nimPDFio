@@ -13,7 +13,8 @@
 ## the full length, the finiteness, the digit before it and an exponent of any length, and the
 ## length limit of both forms: `calculatorPostScriptNumbers`; the end of a word at a
 ## vertical tab: `calculatorSyntax`; reading a program whose computed count can never fit:
-## `calculatorStackCheck`.
+## `calculatorStackCheck`; for the work of a call the count of a `roll` behind a jump, that
+## of one no run gets to, and the most that a run may take: `workOfACall`.
 
 import std/[assertions, math, strutils]
 import nimPDFio/[limits, objects, parser]
@@ -971,3 +972,32 @@ block fuzzTwin:
         var damaged = seed
         damaged[at] = c
         checkFunction(damaged.toOpenArrayByte(0, damaged.high))
+
+block workOfACall:
+  # Known without a call, so that nothing in a program can hide it.
+  proc program(source: string): int =
+    function("<</FunctionType 4/Domain[0 1]/Range[0 1]>>", source).work
+
+  doAssert program("{}") == 0
+  doAssert program("{1 mul}") == 2
+  # Both branches count: unless, a, jump, b.
+  doAssert program("{0.5 gt {1} {0} ifelse}") == 6
+  # `roll` turns 3 values, as many as the stack can hold when the count is worked out, and
+  # so it does when a branch was passed on the way to it.
+  doAssert program("{dup dup 3 1 roll}") == 5 + 3
+  doAssert program("{dup dup 2 1 add 1 roll}") == 7 + 5
+  doAssert program("{dup dup 0.5 gt {3} {1} ifelse 1 roll}") == 10 + 4
+  # One that no run gets to turns nothing.
+  doAssert program("{0.5 gt {pop pop pop 1 1 roll} {1} ifelse}") == 11
+  doAssert program("{" & "1 ".repeat(90) & "90 1 roll ".repeat(2000) & "}") ==
+    MaxCalculatorWork
+  const Line = "<</FunctionType 2/Domain[0 1]/N 1/C0[0 0 0]/C1[1 1 1]>>"
+  doAssert function(Line).work == 3
+  doAssert function(
+    "<</FunctionType 3/Domain[0 1]/Bounds[]/Encode[0 1]/Functions[" & Line & "]>>"
+  ).work == 4 + 3
+  # Four corners of three samples.
+  doAssert function(
+    "<</FunctionType 0/Domain[0 1 0 1]/Range[0 1 0 1 0 1]/Size[2 2]/BitsPerSample 8>>",
+    "123456789abc",
+  ).work == 12

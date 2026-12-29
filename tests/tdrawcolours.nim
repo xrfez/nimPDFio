@@ -7,21 +7,25 @@
 ## Guards of draw/colours.nim, each removed alone, and the block that then failed: that `cs`
 ## takes a name, that there are enough numbers, the word on a surplus: `operands`; that a
 ## pattern takes a name: `patterns`; the word on a tint without a value, also on the first
-## one, and that such a tint is not kept: `tintWithoutValue`; that a tint past
-## `MaxCalculatorWork` is shown as zeros and does not end the page: `tooMuchWork`,
-## which failed when `tintToRgb` raised that limit; the word on a space that was
+## one, and that such a tint is not kept: `tintWithoutValue`; the word on a space that was
 ## adjusted: `numbers`, and on the ink None: `inkNone`; the colour kept for a space of no
 ## use, and that only "Pattern" is a pattern: `unusableSpaces`; that a limit goes through:
 ## `limitsOfSpaces`; the kept tint forgotten with its space, for a device space and for a
 ## mix of inks: `sameTintAgain`; the paint looked up anew for another colour: `everyPlace`.
 ## Without the check in `colourInSpace` of draw/interpret.nim `stopped` failed.
+##
+## Of the tints that a page may work out: that a tint in force is not counted again, that a
+## palette counts, that a page past its limit is no fault of the palette, the budget handed
+## on by `cs` and by `sc`: `tintsOfAPage`; the budget of the colour behind a mask and of its
+## `/TR`: `tintsOfSoftMasks`; that `cs` and a mask pass `PdfStoppedError` on:
+## `stoppedInAPalette`, `tintsOfSoftMasks`.
 
 import std/[assertions, options, sequtils, strformat, strutils]
 import nimPDFio/[geometry, limits, objects, reader]
 import nimPDFio/doc/pages
 import nimPDFio/draw/[interpret, list]
 import nimPDFio/picture/picture
-import ./fuzz/fdrawpage
+import ./fuzz/[fdocpages, fdrawpage]
 
 const
   D65 = "/WhitePoint[0.9505 1 1.089]"
@@ -225,23 +229,26 @@ block tintWithoutValue:
   check("/Failing cs 0.9 scn 0.4 scn", "237,28,36", "2 colour spaces")
 
 block tooMuchWork:
-  # 1,100 rolls of 97 pass MaxCalculatorWork for this tint alone.
-  const Rolls = "7 ".repeat(97) & "97 1 roll ".repeat(1100)
+  # 1,100 rolls of 97 pass MaxCalculatorWork for this tint alone. Without the branch for
+  # PdfLimitError in `tintToRgb` the colour was that of zeros.
+  const Rolls = "{" & "7 ".repeat(97) & "97 1 roll ".repeat(1100) & "}"
 
-  proc drawn(content: string): PageDrawing =
-    var more = objects()
-    more.add stream("/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1]", "{" & Rolls & "}")
+  proc drawn(content: string) =
+    let more =
+      objects() & stream("/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1]", Rolls)
+    const Heavy = "[/Separation/Ink/DeviceRGB 15 0 R]"
     var r = openPdf(
-      pageFile([content], resources("/Heavy[/Separation/Ink/DeviceRGB 15 0 R]"), more)
+      pageFile(
+        [content],
+        resources("/Heavy" & Heavy & "/Palette[/Indexed" & Heavy & " 0<00>]"),
+        more,
+      )
     )
-    result = r.drawList(r.page(r.readPages, 0))
+    discard r.drawList(r.page(r.readPages, 0))
 
-  let fill = drawn("/Heavy cs 0.5 scn 0 0 9 9 re f 0 1 0 rg 1 0 1 1 re f")
-  doAssert fill.colours == "0,0,0 0,255,0", fill.colours
-  doAssert fill.told == "2 colour spaces", fill.told
-  let stroke = drawn("/Heavy CS 0.5 SCN 0 0 1 1 re S 0 1 0 RG 1 0 1 1 re S")
-  doAssert stroke.colours == "0,0,0 0,255,0", stroke.colours
-  doAssert stroke.told == "2 colour spaces", stroke.told
+  for content in ["/Heavy cs", "/Heavy CS", "/Palette cs"]:
+    limited("maxCalculatorWork"):
+      drawn(content)
 
 block sameTintAgain:
   # A colour in force is not converted again, but only while it is in force.
@@ -377,3 +384,156 @@ block stopped:
   let none = asked("")
   for content in ["/Spot cs ", "/Spot CS ", "1 sc ", "1 scn ", "1 SC ", "1 SCN "]:
     doAssert asked(content.repeat(100)) == none + 100, content
+
+const
+  Rolls = "{" & "7 ".repeat(97) & "97 1 roll ".repeat(900) & "}"
+    ## Just below what one run may take: 97 numbers, 900 times three steps and 97 values.
+  HeavyCall = 1 + (97 + 900 * (3 + 97)) div 32 ## What a call of it counts as.
+  Colour = "/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1]"
+
+func pagesFile(contents: openArray[string], function: string): string =
+  ## A file with a page for each content. Both of its spaces stand under a reference:
+  ## /Ink goes through `function`, and /Table is a palette of 256 tints of it.
+  var
+    kids = ""
+    pages: seq[string] = @[]
+    streams: seq[string] = @[]
+    table = ""
+  for i in 0 .. 255:
+    table.add i.toHex(2)
+  for i, content in contents:
+    kids.add $(6 + i) & " 0 R "
+    pages.add "<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]/Contents " &
+      $(6 + contents.len + i) &
+      " 0 R/Resources<</ColorSpace<</Ink 4 0 R/Table 5 0 R>>>>>>"
+    streams.add stream("", content)
+  result = fileOf(
+    @[
+      "<</Type/Catalog/Pages 2 0 R>>",
+      "<</Type/Pages/Kids[" & kids & "]/Count " & $contents.len & ">>",
+      function,
+      "[/Separation/Ink/DeviceRGB 3 0 R]",
+      "[/Indexed 4 0 R 255<" & table & ">]",
+    ] & pages & streams
+  )
+
+block tintsOfAPage:
+  proc draw(contents: openArray[string], function: string, most: int): seq[string] =
+    ## All pages, one after another, with one reader.
+    var r = openPdf(contents.pagesFile(function), PdfLimits(maxTintEvaluations: most))
+    let pages = r.readPages
+    result = @[]
+    for i in 0 ..< contents.len:
+      result.add r.drawList(r.page(pages, i)).colours
+
+  let heavy = stream(Colour, Rolls)
+  # The first colour of the space and one tint, which is not counted again while it is in
+  # force. Areas and lines count together.
+  doAssert draw(["/Ink cs " & "0.5 scn ".repeat(1000) & Line & "f"], Legend, 2) ==
+    @["128,0,128"]
+  limited("maxTintEvaluations"):
+    discard draw(["/Ink cs 0.5 scn 0.6 scn"], Legend, 2)
+  limited("maxTintEvaluations"):
+    discard draw(["/Ink cs /Ink CS 0.5 SCN"], Legend, 2)
+  # The colours of the device call nothing.
+  doAssert draw(["0.5 g 1 0 0 rg 0 0 0 1 k" & Line & "f"], Legend, 0) == @["35,31,32"]
+
+  # A long function counts for more, before it is called.
+  doAssert draw(["/Ink cs"], heavy, HeavyCall) == @[""]
+  limited("maxTintEvaluations"):
+    discard draw(["/Ink cs"], heavy, HeavyCall - 1)
+  var many = "/Ink cs "
+  for i in 1 .. 100_000:
+    many.add $(i / 100_000) & " scn "
+  limited("maxTintEvaluations"):
+    discard draw([many], heavy, 40 * HeavyCall)
+
+  # A palette counts each of its colours, once.
+  doAssert draw(["/Table cs ".repeat(1000)], heavy, 256 * HeavyCall) == @[""]
+  limited("maxTintEvaluations"):
+    discard draw(["/Table cs"], heavy, 256 * HeavyCall - 1)
+
+  # Each page counts anew, and what the reader kept of the first one costs the second
+  # nothing: its palette and two more tints would pass the limit.
+  const Tints = "/Ink cs 0.5 scn"
+  doAssert draw([Tints, Tints, Tints], Legend, 2) == @["", "", ""]
+  doAssert draw(["/Table cs", "/Table cs " & Tints], Legend, 256) == @["", ""]
+
+  # That a page is past its limit says nothing about the palette, which the next one uses.
+  var r = openPdf(
+    ["/Ink cs /Table cs", "/Table cs 255 sc" & Line & "f"].pagesFile(Legend),
+    PdfLimits(maxTintEvaluations: 256),
+  )
+  let pages = r.readPages
+  limited("maxTintEvaluations"):
+    discard r.drawList(r.page(pages, 0))
+  doAssert r.drawList(r.page(pages, 1)).colours == "255,0,0"
+
+proc askedOnce(r: var PdfReader, page: PdfPage, at: int): int =
+  ## Draws the page with a `stop` that says true at one call alone, the `at`th, which must
+  ## end it all the same. Returns how often it was asked, without an end.
+  var calls = 0
+  try:
+    discard r.drawList(
+      page,
+      stop = proc(): bool {.gcsafe, raises: [].} =
+        inc calls
+        calls == at,
+    )
+    doAssert calls < at, "a page went on after it was stopped"
+  except PdfStoppedError:
+    doAssert calls == at
+  result = calls
+
+block stoppedInAPalette:
+  # 256 tints of a heavy function take 0.2 s.
+  var r = openPdf(["/Table cs", ""].pagesFile(stream(Colour, Rolls)))
+  let pages = r.readPages
+  let
+    page = r.page(pages, 0)
+    none = r.askedOnce(r.page(pages, 1), int.high)
+  doAssert r.askedOnce(page, none + 50) == none + 50
+  # The reader has nothing half made of it: the palette is read whole now, and then kept.
+  let whole = r.askedOnce(page, int.high)
+  doAssert whole in none + 100 .. none + 257, $whole
+  doAssert r.askedOnce(page, int.high) == none + 1
+
+block tintsOfSoftMasks:
+  # The colour behind a mask, the palette that its group names, and the function that changes
+  # its values.
+  proc maskFile(name, colour, transfer: string): string =
+    var table = ""
+    for i in 0 .. 255:
+      table.add i.toHex(2)
+    const
+      Group = "/Subtype/Form/BBox[0 0 9 9]/Group<</S/Transparency/CS "
+      Mask = "<</SMask<</S/Luminosity/G "
+    pageFile(
+      ["/" & name & " gs"],
+      "<</ExtGState<</Behind" & Mask & "10 0 R/BC[0.5]>>>>/Changed" & Mask &
+        "12 0 R/TR 9 0 R>>>>/Table" & Mask & "13 0 R>>>>>>>>",
+      [
+        stream(Colour, colour),
+        stream("/FunctionType 4/Domain[0 1]/Range[0 1]", transfer),
+        stream(Group & "11 0 R>>", ""),
+        "[/Separation/Ink/DeviceRGB 8 0 R]",
+        stream(Group & "/DeviceGray>>", ""),
+        stream(Group & "14 0 R>>", ""),
+        "[/Indexed 11 0 R 255<" & table & ">]",
+      ],
+    )
+
+  for (name, count) in [("Behind", 1), ("Changed", 256), ("Table", 256)]:
+    proc draw(most: int) =
+      var r = openPdf(
+        maskFile(name, "{dup dup}", "{0.5 mul}"), PdfLimits(maxTintEvaluations: most)
+      )
+      discard r.drawList(r.page(r.readPages, 0))
+
+    draw(count)
+    limited("maxTintEvaluations"):
+      draw(count - 1)
+
+  for name in ["Changed", "Table"]:
+    var r = openPdf(maskFile(name, Rolls, Rolls))
+    discard r.askedOnce(r.page(r.readPages, 0), 50)

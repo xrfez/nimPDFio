@@ -234,7 +234,11 @@ func initColorKey(
     mends.incl imColorKey
 
 proc paint(
-    image: var DecodedImage, first: int, space: ColorSpace, values: openArray[byte]
+    image: var DecodedImage,
+    first: int,
+    space: ColorSpace,
+    values: openArray[byte],
+    tints: TintBudget,
 ): int =
   # Sets the pixels from `first` on. Returns how many the space had no colour for.
   let start = first * image.channels
@@ -243,15 +247,20 @@ proc paint(
     copyMem(addr image.pixels[start], addr values[0], values.len)
   else:
     let size = values.len div space.componentCount * image.channels
-    result = space.toRgb8(values, image.pixels.toOpenArray(start, start + size - 1))
+    result =
+      space.toRgb8(values, image.pixels.toOpenArray(start, start + size - 1), tints)
 
 proc paintBytes(
-    image: var DecodedImage, space: ColorSpace, key: ColorKey, samples: openArray[byte]
+    image: var DecodedImage,
+    space: ColorSpace,
+    key: ColorKey,
+    samples: openArray[byte],
+    tints: TintBudget,
 ): int =
   # The whole picture at once: `toRgb8` works out the colours of a palette or a tint once a call.
   if key.len > 0:
     key.mask(samples, image.alpha.toOpenArray(0, samples.len div key.len - 1))
-  result = image.paint(0, space, samples)
+  result = image.paint(0, space, samples, tints)
 
 proc paintBands[T: byte | uint16](
     image: var DecodedImage,
@@ -260,6 +269,7 @@ proc paintBands[T: byte | uint16](
     space: ColorSpace,
     scales: openArray[Scale],
     key: ColorKey,
+    tints: TintBudget,
     sampleType: typedesc[T],
 ): int =
   # As many rows at a time as fit the cache. `T` holds a sample.
@@ -294,7 +304,7 @@ proc paintBands[T: byte | uint16](
       way.apply(
         i, components, samples.toOpenArray(0, last), values.toOpenArray(0, last)
       )
-    result += image.paint(first, space, values.toOpenArray(0, last))
+    result += image.paint(first, space, values.toOpenArray(0, last), tints)
 
 func fill(bytes: var seq[byte], first: int, value: byte) =
   for i in first ..< bytes.len:
@@ -305,6 +315,7 @@ proc decodeImage*(
     space: ColorSpace,
     decode, colorKey: openArray[float64],
     maxPixels: Natural,
+    tints: TintBudget = nil,
 ): DecodedImage =
   ## Returns the pixels of an image whose samples are colours of `space`. DeviceGray stays gray,
   ## every other space becomes red, green and blue (`toRgb8`).
@@ -323,7 +334,8 @@ proc decodeImage*(
   ## Raises `PdfValueError` when a side of `raw` is below 1, its samples have less than 1 or
   ## more than 16 bits, its `components` are not those of `space`, or `samples` is not as long
   ## as all that asks for. Raises `PdfLimitError` for more than `maxPixels` pixels. Both come
-  ## before memory is taken.
+  ## before memory is taken. Raises like `toRgb`, too, whose calls of
+  ## functions count in `tints`.
   raw.check(space.componentCount, maxPixels)
   var mends: set[ImageMend] = {}
   let highest = (1 shl raw.bitsPerComponent) - 1
@@ -342,13 +354,13 @@ proc decodeImage*(
   if rows > 0:
     let failed =
       if raw.bitsPerComponent > 8:
-        result.paintBands(raw, rows, space, scales, key, uint16)
+        result.paintBands(raw, rows, space, scales, key, tints, uint16)
       elif scales.keepsBytes:
         result.paintBytes(
-          space, key, raw.samples.toOpenArrayByte(0, rows * raw.rowBytes - 1)
+          space, key, raw.samples.toOpenArrayByte(0, rows * raw.rowBytes - 1), tints
         )
       else:
-        result.paintBands(raw, rows, space, scales, key, byte)
+        result.paintBands(raw, rows, space, scales, key, tints, byte)
     if failed > 0:
       mends.incl imColors
   result.pixels.fill(rows * raw.width * channels, White)

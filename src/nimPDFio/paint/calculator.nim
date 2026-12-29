@@ -81,6 +81,7 @@ type
 
   Calculator* = object ## A program read by `parseCalculator`.
     steps: seq[Step]
+    work: int # The most that one run can take, counted as for `MaxCalculatorWork`.
 
   Stack = object
     values: array[MaxCalculatorStack, Value]
@@ -362,23 +363,34 @@ proc mostAfter(
   # A run stops at this many. Without the cap, doubling at every `copy` would overflow.
   result = min(result, MaxCalculatorStack)
 
-proc checkStack(c: Calculator, inputCount, outputCount, sourceLen: int) =
+func mostRolled(c: Calculator, at, straightFrom, most: int): int =
+  # The most values that the `roll` at a step can turn on a stack of at most `most`.
+  let count = c.literalCount(at, straightFrom).get(float64(most))
+  result = int(clamp(count, 0.0, float64(most)))
+
+proc checkStack(c: var Calculator, inputCount, outputCount, sourceLen: int) =
   # Refuses a program that no way through can finish with enough values, as far as that shows
   # without running it. A branch with a step that finds too few is left to the run, which may
-  # never take it.
+  # never take it. Adds up the work on the way, both branches of a conditional included.
   var most = inputCount # -1 where no run arrives.
   var straightFrom = 0
   var mostByJump = newSeqWith(c.steps.len + 1, -1)
   var failure: ref PdfSyntaxError = nil
-  for at, step in c.steps:
+  c.work = 0
+  for at in 0 ..< c.steps.len:
+    let step = c.steps[at]
     if mostByJump[at] >= 0:
       most = max(most, mostByJump[at])
       straightFrom = at
+    inc c.work
+    if step.op == opRoll and most > 0:
+      c.work += c.mostRolled(at, straightFrom, most)
     most = c.mostAfter(at, straightFrom, most, failure)
     if step.op in {opJump, opJumpUnless}:
       mostByJump[step.target] = max(mostByJump[step.target], most)
     if step.op == opJump:
       most = -1 # The next step is reached by a jump alone.
+  c.work = min(c.work, MaxCalculatorWork)
   let atEnd = max(most, mostByJump[^1])
   if atEnd < 0:
     raise failure
@@ -414,6 +426,10 @@ proc parseCalculator*(
 func len*(c: Calculator): int {.inline.} =
   ## Returns how many of the allowed operators and numbers the program takes up.
   c.steps.len
+
+func work*(c: Calculator): int {.inline.} =
+  ## Returns the most work that one `run` can take, counted as for `MaxCalculatorWork`.
+  c.work
 
 # The stack
 

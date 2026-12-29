@@ -19,6 +19,7 @@ type
     key*: seq[float64]
       ## The samples that are seen through, as `decodeImage` takes them. Empty when it would
       ## leave out none.
+    tints*: TintBudget ## Counts the calls of the function of `space`.
     isStencil*: bool
 
   Samples* = object ## What a file holds for an image, unpacked but not converted.
@@ -52,13 +53,18 @@ type
 
   ImageCount* = object
     ## What the images of one page have unpacked to, with the pixels that JBIG2 data kept its
-    ## decoder busy for, held against `maxImageBytes`. Start one for each page, and hand it
-    ## to every `readImage` of that page for as long as the page is shown.
+    ## decoder busy for, held against `maxImageBytes`, and what the functions of their colours
+    ## took of `maxTintEvaluations`. Start one for each page, and hand it to every `readImage`
+    ## of that page for as long as the page is shown.
     ##
     ## The pages of a scanned book share symbol dictionaries, so the last ones that were
     ## decoded are held here for the next image of the same reader that names them.
     sizes: Table[Counted, int] ## What each part that was read counts.
     bytes: int64 ## Their sum, and what refused parts had cost.
+    tints: Table[PdfRef, int]
+      ## For each image that was read, what the functions of its colours and those of its
+      ## mask took of `maxTintEvaluations`.
+    tintsUsed: int ## Their sum, and what refused images took.
     globals: SharedGlobals
 
 func imageError*(message: string): ref PdfSyntaxError =
@@ -109,6 +115,20 @@ proc addRefused(count: var ImageCount, id: Counted, bytes: Natural) =
   ## remembered as read: asked for again, it counts again.
   count.bytes += min(int64(bytes), high(int64) - count.bytes) # No limit can overflow it.
   count.forget(id.owner)
+
+func tintBudget*(count: ImageCount, image: PdfRef, limits: PdfLimits): TintBudget =
+  ## What the page has left for the functions of the image's colours. An image that was
+  ## read before may take as much again: it counts once, as its bytes do.
+  let others = count.tintsUsed - count.tints.getOrDefault(image)
+  TintBudget(most: limits.maxTintEvaluations - others)
+
+proc add*(count: var ImageCount, image: PdfRef, tints: TintBudget, isRead: bool) =
+  ## Counts what the functions of the image's colours took. A refused image is not
+  ## remembered: asked for again, it counts again.
+  let before = count.tints.getOrDefault(image)
+  count.tintsUsed += max(0, tints.used - before)
+  if isRead:
+    count.tints[image] = max(tints.used, before)
 
 proc unpacked(
     r: var PdfReader,

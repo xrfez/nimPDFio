@@ -66,6 +66,8 @@
 - `annotations` lists the links, form fields, stamps and notes of a page, each with its
   box, flags, target, text, author, date, colour and the full name of a form field. See
   [annotations](docs/guide/annotations.md).
+- `maxTintEvaluations` of `PdfLimits` ends a page whose spot colours take too much work with
+  a `PdfLimitError`. See [what it takes](docs/guide/draw-a-page.md#what-it-takes).
 
 ### Examples
 

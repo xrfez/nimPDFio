@@ -15,7 +15,9 @@
 ## outputs set back, the failure told, counted and noted for a table, the first pixel without a
 ## neighbour: `failingTint`; the clamp of mixed inks: `fourInks`; NaN on the curve of a screen:
 ## `encodedForScreens`; comparing whole neighbours and rounding inks: `pixelsAreColors`; the
-## counts of numbers, samples and pixels: `wrongLengths`.
+## counts of numbers, samples and pixels: `wrongLengths`; that a limit is no failed function:
+## `limitInATint`; the room for a call, what a long one counts, and that no budget is needed:
+## `countedTints`.
 
 import std/[assertions, math, random, sequtils, strutils]
 import nimPDFio/[limits, objects, parser]
@@ -382,6 +384,76 @@ block failingTint:
   doAssert pixels == @[0'u8, 0, 0, 0, 0, 0, 255, 0, 255, 0, 0, 0]
   doAssert initIndexed(failing, 1, [0'u8, 255]).mends == {cmTableTint}
   doAssert initIndexed(failing, 1, [0'u8, 1]).mends == {}
+
+block limitInATint:
+  # A limit is no missing value: it is raised by its name from every way to a colour, also
+  # from below another tint space.
+  let
+    heavy = spot(
+      calculator("{" & "7 ".repeat(97) & "97 1 roll ".repeat(1100) & "}"), DeviceRgb
+    )
+    full = spot(calculator("{" & "dup ".repeat(100) & "}"))
+  var
+    color = Rgb()
+    pixels = newSeq[byte](3)
+  for (space, limit) in [
+    (heavy, "maxCalculatorWork"),
+    (spot(calculator("{}", 1), heavy), "maxCalculatorWork"),
+    (full, "maxCalculatorStack"),
+  ]:
+    limited(limit):
+      discard space.toRgb([0.5], color)
+    limited(limit):
+      discard space.toRgb8([128'u8], pixels)
+    limited(limit):
+      discard initIndexed(space, 0, [128'u8])
+
+block countedTints:
+  proc taken(run: proc(tints: TintBudget)): int =
+    ## What a conversion counts. It passes a limit of that, and none that is one less.
+    let free = TintBudget(most: int.high)
+    run(free)
+    result = free.used
+    run(TintBudget(most: result))
+    if result > 0:
+      limited("maxTintEvaluations"):
+        run(TintBudget(most: result - 1))
+
+  let
+    light = spot(calculator(Spread))
+    pair = initTintSpace(@["A", "B"], DeviceRgb, calculator("{0}", domain = "0 1 0 1"))
+    # 100 steps and three values turned: one call and three times 32 of them.
+    long = spot(calculator("{dup dup " & "pop dup ".repeat(47) & "1 mul 3 1 roll}"))
+    palette = initIndexed(light, 255, newSeq[byte](256))
+  proc single(space: ColorSpace, components: seq[float64]): int =
+    taken(
+      proc(tints: TintBudget) =
+        var color = Rgb()
+        discard space.toRgb(components, color, tints)
+    )
+
+  proc row(space: ColorSpace, samples: seq[byte]): int =
+    taken(
+      proc(tints: TintBudget) =
+        var pixels = newSeq[byte](samples.len div space.componentCount * 3)
+        discard space.toRgb8(samples, pixels, tints)
+    )
+
+  doAssert light.single(@[0.5]) == 1
+  doAssert long.single(@[0.5]) == 4
+  # Each space that a colour goes through counts.
+  doAssert spot(calculator("{}", 1), light).single(@[0.5]) == 2
+  for space in [DeviceGray, DeviceRgb, DeviceCmyk, initLab(D50), palette]:
+    let components = newSeq[float64](space.componentCount)
+    doAssert space.single(components) == 0, $space.kind
+    doAssert space.row(newSeq[byte](components.len)) == 0, $space.kind
+  # A row of one ink calls for each tint once, one of two for each change.
+  doAssert light.row(@[1'u8, 2, 1, 2, 1, 1]) == 2
+  doAssert pair.row(@[1'u8, 2, 1, 2, 3, 4, 1, 2]) == 3
+  doAssert taken(
+    proc(tints: TintBudget) =
+      discard initIndexed(light, 2, [1'u8, 1, 1], tints)
+  ) == 3
 
 block fourInks:
   # Colours drawn by Poppler: the sixteen corners, first cyan, then some between. The formula
