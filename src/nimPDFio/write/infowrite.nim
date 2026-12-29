@@ -31,7 +31,8 @@ iterator texts(fields: InfoFields): (string, string) =
 
 func isLanguageTag(tag: string): bool =
   ## A tag such as `de-CH`: 2 or 3 letters, or `x` or `i` with a subtag. Each later
-  ## subtag is 1 to 8 letters or digits; the last has at least 2, or 1 after `x`.
+  ## subtag is 1 to 8 letters or digits; the last has at least 2, or 1 after `x`, and so
+  ## does a subtag that follows a one-letter subtag other than `x`, as in an extension.
   let parts = tag.split('-')
   result = parts.len > 0 and parts[0].len > 0 and parts[0].allCharsInSet(Letters)
   if result:
@@ -39,10 +40,19 @@ func isLanguageTag(tag: string): bool =
     let privateUse = head.len == 1 and head[0].toLowerAscii in {'x', 'i'}
     result = head.len in 2 .. 3 or (privateUse and parts.len > 1)
     var afterX = head.len == 1 and head[0].toLowerAscii == 'x'
+    var afterSingleton = head.len == 1 and not afterX
     for i in 1 ..< parts.len:
       let part = parts[i]
-      let low = if i < parts.len - 1 or afterX: 1 else: 2
+      let low =
+        if afterX:
+          1
+        elif i < parts.len - 1 and not afterSingleton:
+          1
+        else:
+          2
       result = result and part.len in low .. 8 and part.allCharsInSet(Letters + Digits)
+      afterSingleton =
+        part.len == 1 and part[0].isAlphaAscii and part[0].toLowerAscii != 'x'
       if part.len == 1 and part[0].toLowerAscii == 'x':
         afterX = true
 
@@ -71,15 +81,20 @@ func check*(fields: InfoFields) =
 
 const AuthorBlanks = Whitespace + {'\0'}
 
+func isAndWord(name: string): bool =
+  ## The word `and`, alone or before a blank. The reader takes it for a join only before
+  ## a blank; `andrea` is a name of its own.
+  name.startsWith("and") and (name.len == 3 or name[3] in AuthorBlanks)
+
 func infoAuthors(authors: openArray[string]): string =
-  ## Several authors in one text. A later name that starts with `&` or `and` is
-  ## quoted, so a join is not read as cutting that name.
+  ## Several authors in one text. A later name that starts with `&`, or is the word
+  ## `and`, is quoted, so a join is not read as cutting that name.
   var parts: seq[string] = @[]
   var seen = 0
   for author in authors:
     let name = author.strip(chars = AuthorBlanks)
     if name.len > 0:
-      if seen > 0 and (name.startsWith("&") or name.startsWith("and")):
+      if seen > 0 and (name.startsWith("&") or name.isAndWord):
         parts.add "\"" & name & "\""
       else:
         parts.add author
@@ -88,7 +103,8 @@ func infoAuthors(authors: openArray[string]): string =
 
 func infoDict*(fields: InfoFields): PdfDict =
   ## The `/Info` dictionary. Several authors stand in one text, with semicolons. A
-  ## later name that starts with `&` or `and` is quoted, so it is read as one name.
+  ## later name that starts with `&`, or is the word `and`, is quoted, so it is read as
+  ## one name.
   result = PdfDict()
   for (key, text) in {
     "Title": fields.title,

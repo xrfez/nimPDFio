@@ -31,8 +31,8 @@ The title is the one given to `initPdfDocument` or `initReport`.
 
 The file says these things twice, the same in both places: in its `/Info` dictionary,
 which viewers show, and in an XMP packet, which archives read. In `/Info` several authors
-stand in one text with semicolons between them; a later name that starts with `&` or
-`and` is quoted, so it is read as one name. The packet lists them one by one. The
+stand in one text with semicolons between them; a later name that starts with `&`, or is
+the word `and`, is quoted, so it is read as one name. The packet lists them one by one. The
 language is the catalog's `/Lang` and also stands in the packet. A file of which no more
 than the title and the date of making is said has no packet.
 
@@ -40,4 +40,4 @@ than the title and the date of making is said has no packet.
 nothing: text that is not UTF-8 or holds U+001B, and, when there is a packet, U+0000 and
 the other control characters except tab and line ends, U+FFFE and U+FFFF. `language` is
 2 or 3 letters, or `x` or `i` with a subtag, then 1 to 8 letters or digits; the last has
-at least 2, or 1 after `x`.
+at least 2, or 1 after `x`, and one after a one-letter subtag other than `x` has at least 2.
