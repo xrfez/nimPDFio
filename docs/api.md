@@ -1673,6 +1673,7 @@ PdfLimits = object
   maxFontEntries*: int = 1000000 ## Entries read from the lists of one font.
   maxCmapEntries*: int = 262144 ## Mappings and code space ranges in one character map.
   maxCmapTextBytes*: int = 16777216 ## UTF-8 bytes of all texts in one character map.
+  maxTextBytes*: int = 16777216 ## UTF-8 bytes in the text of one page, with what stands between its words.
   maxSigners*: int = 100     ## Signers in the data of one signature.
   maxCertificates*: int = 100 ## Certificates in the data of one signature.
   maxAttributes*: int = 1000 ## Attributes of all signers in the data of one signature together.
@@ -1727,7 +1728,7 @@ Neither the password given nor the empty one opens a protected file.
 PdfStoppedError = object of PdfError
 ```
 
-The caller stopped drawing, loading images or painting a page.
+The caller stopped drawing, loading images, painting a page or taking its text.
 
 ### `PdfStop`
 

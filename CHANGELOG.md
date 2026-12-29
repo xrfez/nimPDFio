@@ -34,6 +34,7 @@
   wrong bytes. See [files with a password](docs/guide/reading.md#files-with-a-password).
 - `annotations` lists the links, form fields, stamps and notes of a page, each with its
   box, flags and target. See [annotations](docs/guide/annotations.md).
+- `pageText` of `nimPDFio/draw/words` gives the words and lines of a drawing list.
 
 ### Examples
 

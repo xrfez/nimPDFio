@@ -70,7 +70,7 @@ the whole reading.
 |---|---|---|---|
 | `PdfSyntaxError` | The bytes are no PDF, or the data you asked for is too damaged to use. `no PDF header in the first 1024 bytes at byte 0` | The file. Or the program, when it passed a path or a web page. | Look for `%PDF-` in the first bytes. When `offset` gives a location, it counts bytes from 0 in the input. `-1` means no byte location, as in `composite font without a usable /Encoding`. |
 | `PdfLimitError` | Something is larger or nested deeper than allowed. `PDF limit exceeded: maxPages` | A limit. The file is unusually large, or made to exhaust the reader. | `limit` is the name. If it is a field in [the table below](#the-limits) and you trust the file, raise that field; else refuse the file. |
-| `PdfStoppedError` | `stop` returned true during `drawList`, `load` of page images or `picture`. Unpacking one stream, font or image, and one sweep over the pixels, run to their end. | The caller ended the work. | Use the same reader, drawing list and loaded images to try again. |
+| `PdfStoppedError` | `stop` returned true during `drawList`, `load` of page images, `picture` or `pageText`. Unpacking one stream, font or image, and one sweep over the pixels, run to their end. | The caller ended the work. | Use the same reader, drawing list and loaded images to try again. |
 | `PdfUnsupportedError` | The file or font uses an unsupported feature. Examples are `unsupported PDF feature: encryption` and `unsupported font feature: GBK-EUC-H`, a predefined font encoding. | Nobody's. The file may be sound. | `feature` is the name to show to a user. The tables above say what helps with the common ones. |
 | `PdfValueError` | A value cannot be written, or a call does not fit the drawing. `PDF red component outside 0.0..1.0: 255.0` | The program, or the text, font, picture or object it passed. | Correct the value that the message names; for an object out of a file, ask its `kind` first. |
 
@@ -161,6 +161,7 @@ For a file you trust, raise just the field it exceeds. For example,
 | `maxFontEntries` | Fonts with very long width lists |
 | `maxCmapEntries` | Fonts with a longer table from codes to characters |
 | `maxCmapTextBytes` | The same |
+| `maxTextBytes` | A page with more than 16 MB of text |
 | `maxSigners` | A signature by more signers |
 | `maxCertificates` | A signature that carries more certificates |
 | `maxAttributes` | A signature with very many attributes |

@@ -51,7 +51,7 @@ import std/[assertions, atomics, monotimes, options, os, sequtils, strutils, tim
 import nimPDFio
 import nimPDFio/[geometry, lexer, parser, textstring]
 import nimPDFio/crypto/[chain, cms, x509]
-import nimPDFio/draw/[build, interpret, list, resources, spaces]
+import nimPDFio/draw/[build, interpret, list, resources, spaces, words]
 import nimPDFio/edit/[edit, update]
 import nimPDFio/images/[ccitt, dct, jbig2, png, raw]
 import nimPDFio/paint/[color, functions, images]
@@ -155,6 +155,7 @@ proc readsList(list: DrawList, id: PathId) {.anyThread.} =
   discard list.points(id).len + list.verbs(id).len
   for item in list.pick(list.shown([true]), list.box(id)):
     discard item.kind
+  discard list.pageText(list.shown([true]))
 
 proc paints(list: DrawList, view: PictureView): Picture {.anyThread.} =
   list.picture(list.shown([true]), view, 10_000)
