@@ -26,6 +26,7 @@ import nimPDFio/draw/[interpret, list]
 import nimPDFio/edit/edit
 import nimPDFio/picture/[pageimages, picture]
 import nimPDFio/standins
+import ./fuzz/feditpages
 
 privateAccess(PdfEdit)
 
@@ -695,3 +696,7 @@ block manyPages:
   doAssert first == "BT /F 24 Tf 20 20 Td (Word" & $Count & ") Tj ET"
   echo Count, " pages: ", seconds.formatFloat(ffDecimal, 1), " s"
   doAssert seconds < 60, $seconds & " s"
+
+block fuzzSeeds:
+  for seed in editSeeds():
+    checkEdit(seed)
