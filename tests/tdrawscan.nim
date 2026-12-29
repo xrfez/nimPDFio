@@ -15,6 +15,9 @@
 ## behind a key without a value, `maxStringBytes`
 ## noAllocation: a new buffer for each string
 ## stopInALongArray: the question in skipOperand left off for an array
+## stopInALongString: the question in scanLongString, and in readHexString
+## stopAmongManyOperands: askForOperands left out
+## longStrings: the rest of a long string not scanned
 
 import std/[assertions, random, strutils]
 import nimPDFio/[limits, objects, parser]
@@ -217,6 +220,48 @@ block stopInALongDictionary:
   later.stop = stopped
   doAssertRaises PdfStoppedError:
     discard later.readEntry(1, "K", bytes)
+
+block stopInALongString:
+  # Removed alone, each fails this block: the question while a literal string is passed
+  # over, and the one while a hex string is read.
+  let stopped: PdfStop = proc(): bool {.gcsafe, raises: [].} =
+    true
+  var s = scanner("(" & "a".repeat(70_000) & ") q")
+  s.stop = stopped
+  doAssertRaises PdfStoppedError:
+    discard s.nextOperator()
+  var
+    hex = scanner("<" & "61".repeat(70_000) & "> Tj")
+    bytes: seq[byte] = @[]
+  doAssert hex.nextOperator() == op"Tj"
+  hex.stop = stopped
+  doAssertRaises PdfStoppedError:
+    discard hex.readString(1, bytes)
+
+block stopAmongManyOperands:
+  var calls = 0
+  let counted: PdfStop = proc(): bool {.gcsafe, raises: [].} =
+    inc calls
+    false
+  var s = scanner("1 ".repeat(255) & "q " & "/a ".repeat(2000) & "q")
+  s.stop = counted
+  doAssert s.nextOperator() == op"q" and calls == 0, $calls
+  # The count goes on over an operator: 2255 operands are eight times 256.
+  doAssert s.nextOperator() == op"q" and calls == 8, $calls
+
+block longStrings:
+  # A batch ends inside an escape, at a parenthesis that opens and at one that closes.
+  for tail in ["\\)b", "(b)", "b"]:
+    for before in 65_533 .. 65_537:
+      let
+        inside = "a".repeat(before) & tail
+        hex = "61".repeat(before)
+      var
+        s = scanner("(" & inside & ") <" & hex & "> q")
+        bytes: seq[byte] = @[]
+      doAssert s.nextOperator() == op"q" and s.count == 2 and not s.damaged
+      doAssert s.readString(2, bytes) and bytes.len >= before + 1, $before
+      doAssert s.readString(1, bytes) and bytes.len == before, $before
 
 block farNumbers:
   check("[(A) 9999999999 (B)]", "(A) 9999999999.0 (B)")

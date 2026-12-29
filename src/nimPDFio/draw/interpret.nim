@@ -712,7 +712,9 @@ proc drawList*(
   ## Inside a long text or dash array it is asked every 256 codes or
   ## numbers. In a `TJ` array each member counts as well as each code.
   ## A long array that is only passed over, a dictionary inside one, and the
-  ## pass over an array before it is read, are asked every 256 tokens.
+  ## pass over an array before it is read, are asked every 256 tokens. It is also asked
+  ## every 256 operands, every 64 kB of a literal string that is passed over, and every
+  ## 64 kB of bytes that a hex string gives.
   ## Unpacking one stream or font runs to completion.
   stop.checkStop()
   let budget =

@@ -8,7 +8,8 @@
 ## member poll and the skip before the array, about 1560 calls. With the number poll
 ## in readNumbers removed, one dash array of 200,000 numbers returned a list. With
 ## the question in skipOperand left off for an array, drawSkippedArray asked only the
-## calls that were already there.
+## calls that were already there. With the question in scanLongString or in
+## askForOperands removed, drawLongStrings counted a handful of calls.
 
 ## Omitting the operator polls in mask forms or either stop-aware pass over their
 ## items makes the soft-mask regression return before the requested poll.
@@ -143,6 +144,18 @@ block drawSkippedArray:
   doAssert nested > 1_000, "a dictionary in an array asked " & $nested
   let dash = countStops(pageFile(["[" & "1 ".repeat(1_000_000) & "] 0 d"]))
   doAssert dash > 6_000, "the skip before a dash array asked " & $dash
+
+block drawLongStrings:
+  # A long string, one as /ActualText too, and operands outside an array ask on the way.
+  # Without these questions drawList asks a handful of times.
+  for content in [
+    "(" & "a".repeat(10_000_000) & ") q",
+    "/S<</ActualText(" & "a".repeat(10_000_000) & ")>>BDC EMC",
+  ]:
+    let asked = countStops(pageFile([content]))
+    doAssert asked > 100, "a long string asked " & $asked
+  let operands = countStops(pageFile(["[1] ".repeat(1_000_000) & "q"]))
+  doAssert operands > 3_000, "operands asked " & $operands
 
 block drawTextPolls:
   let content = "BT /T5 12 Tf [" & "(A)".repeat(200_000) & "] TJ ET"

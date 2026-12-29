@@ -9,7 +9,9 @@
 import std/[algorithm, math]
 import ../[lexer, limits]
 
-const KeptOperands = 64 ## No operator read here takes more. A power of two.
+const
+  KeptOperands = 64 ## No operator read here takes more. A power of two.
+  StringBatch = 65_536 ## The bytes of a string between two questions to `stop`.
 
 type
   OperatorCode* = uint32 ## The bytes of an operator as one number, made by `op`.
@@ -38,9 +40,12 @@ type
     pos: int
     operands: array[KeptOperands, Operand] ## A ring that holds the last ones.
     count: int
+    unasked: uint8 ## Operands since `stop` was asked for them. Wraps to 0 after 256.
     numbers: int ## How many of the last operands are numbers without a break.
     damaged: bool
-    stop*: PdfStop ## Asked while a long dictionary or array is passed over or read.
+    stop*: PdfStop
+      ## Asked among many operands, and while a long literal string, dictionary or array
+      ## is passed over, or a long array or hex string is read.
 
   MemberKind* = enum
     ## What `nextMember` found.
@@ -187,16 +192,16 @@ func checkStop(s: ContentScanner, entry: int) {.inline.} =
   {.cast(noSideEffect).}:
     s.stop.checkStop(entry)
 
+func checkStop(s: ContentScanner) {.inline.} =
+  {.cast(noSideEffect).}:
+    s.stop.checkStop()
+
 func streamEnd(s: ContentScanner, pos: int): int =
   ## Where the stream that holds `pos` stops.
   s.ends[min(s.ends.upperBound(pos), s.ends.high)]
 
-func skipString(s: ContentScanner, pos: var int): bool =
-  ## Passes over a literal string. One without an end stops with its stream and gives false.
-  let stop = s.streamEnd(pos)
-  var
-    i = pos + 1
-    depth = 1
+func scanString(s: ContentScanner, i, depth: var int, stop: int) {.inline.} =
+  ## Goes on in a literal string up to its end, or else to `stop`.
   while i < stop and depth > 0:
     case char(s.data[i])
     of '\\':
@@ -208,6 +213,22 @@ func skipString(s: ContentScanner, pos: var int): bool =
     else:
       discard
     inc i
+
+func scanLongString(s: ContentScanner, i, depth: var int, stop: int) {.noinline.} =
+  ## The rest of a long string, in batches with a question before each.
+  while i < stop and depth > 0:
+    s.checkStop()
+    s.scanString(i, depth, min(i + StringBatch, stop))
+
+func skipString(s: ContentScanner, pos: var int): bool =
+  ## Passes over a literal string. One without an end stops with its stream and gives false.
+  let stop = s.streamEnd(pos)
+  var
+    i = pos + 1
+    depth = 1
+  s.scanString(i, depth, min(i + StringBatch, stop))
+  if depth > 0 and i < stop:
+    s.scanLongString(i, depth, stop)
   pos = min(i, stop)
   result = depth == 0
 
@@ -287,6 +308,11 @@ func skipOperand(s: ContentScanner, pos: var int): bool =
     if depth == 0:
       return sound
 
+func askForOperands(s: ContentScanner) {.noinline.} =
+  ## Out of line, so that reading an operand pays for one count only.
+  {.cast(noSideEffect).}:
+    s.stop.checkStop()
+
 func put(
     s: var ContentScanner, kind: OperandKind, place = 0 .. -1, number = 0.0
 ) {.inline.} =
@@ -358,6 +384,10 @@ func nextOperator*(s: var ContentScanner): OperatorCode =
         for i in first ..< s.pos:
           result = result shl 8 or uint32(s.data[i])
         return result
+    # Only an operand comes here: an operator has returned.
+    inc s.unasked
+    if s.unasked == 0:
+      s.askForOperands()
 
 func count*(s: ContentScanner): int {.inline.} =
   ## How many operands stand before the operator.
@@ -459,15 +489,21 @@ func readHexString(
   result = place.a < place.b and char(s.data[place.b]) == '>'
   bytes.setLen(0)
   if result:
-    var high = -1 ## The first digit of a pair.
+    var
+      high = -1 ## The first digit of a pair.
+      # The limit, or before it the next question: one comparison for both.
+      bound = min(StringBatch, limits.maxStringBytes)
     for i in place.a + 1 ..< place.b:
       if char(s.data[i]) notin White:
         let digit = max(0, hexValue(char(s.data[i])))
         if high < 0:
           high = digit
-        elif bytes.len >= limits.maxStringBytes:
-          raise limitError("maxStringBytes")
         else:
+          if bytes.len >= bound:
+            if bytes.len >= limits.maxStringBytes:
+              raise limitError("maxStringBytes")
+            s.checkStop()
+            bound = min(bytes.len + StringBatch, limits.maxStringBytes)
           bytes.add byte(high * 16 + digit)
           high = -1
     if high >= 0:
