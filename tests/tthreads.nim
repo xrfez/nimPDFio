@@ -55,7 +55,7 @@ import nimPDFio/draw/[build, interpret, list, resources, spaces, words]
 import nimPDFio/edit/update
 import nimPDFio/images/[ccitt, dct, jbig2, png, raw]
 import nimPDFio/paint/[color, functions, images]
-import nimPDFio/picture/picture
+import nimPDFio/picture/[picture, thumbnail]
 import nimPDFio/standins
 import nimPDFio/text/font
 import nimPDFio/write/report
@@ -171,6 +171,9 @@ proc readsList(list: DrawList, id: PathId) {.anyThread.} =
 
 proc paints(list: DrawList, view: PictureView): Picture {.anyThread.} =
   list.picture(list.shown([true]), view, 10_000)
+
+proc paintsSmall(r: var PdfReader, page: PdfPage) {.anyThread.} =
+  discard r.thumbnail(page, 8)
 
 proc readsFont(r: var PdfReader, value: PdfObject) {.anyThread.} =
   var bytesLeft, valuesLeft = 1_000_000
