@@ -27,9 +27,13 @@
 ## removed only when the file says stale (annotwalk.nim:315): states
 ## removed matrix not flat (appearance.nim:31): looksUnusable
 ## removed placed matrix sound (appearance.nim:31): placementAlone
-## removed form readable (interpret.nim:584): looksUnusable
-## removed form has a box (interpret.nim:584): looksUnusable
-## removed placement there (interpret.nim:586): looksUnusable
+## removed form readable (interpret.nim:612): unpackableWithMore
+## removed form has a box (interpret.nim:608): looksUnusable
+## removed placement there (interpret.nim:610): looksUnusable
+## removed place worked out before the look is read (interpret.nim:610): looksUnusable
+## removed lacking without a place (interpret.nim:611): looksUnusable
+## removed lacking cleared (interpret.nim:615): unpackableWithMore
+## removed left out entry is lacking (interpret.nim:628): looksMended
 ## removed start anew (interpret.nim:589): contentFirst
 ## removed no /OC is no mark (interpret.nim:592): placedByItsBox
 ## removed blend told (interpret.nim:600): blendModes
@@ -40,7 +44,6 @@
 ## removed entry unreadable (interpret.nim:638): packedBeyondReach
 ## removed holder of the entry (interpret.nim:635): notesNameTheObject
 ## removed look told as lacking (interpret.nim:641): looksUnusable
-## removed look that cannot be unpacked told as content (interpret.nim:610): looksUnusable
 ## removed lenient for looks (interpret.nim:703): packedBeyondReach
 ## removed only with annotations (interpret.nim:624): looksBegin
 ## removed defaults of the list (build.nim:89): looksBegin
@@ -260,20 +263,39 @@ block looksUnusable:
     # Scaled to its place, this one is no longer flat to the last bit.
     form(entries = Sheet & "/Matrix[3 15 9 45 0 0]"),
     form(entries = Sheet & "/Filter/Unheard"),
+    form(entries = "/Filter/Unheard"),
+    form(entries = "/BBox[0 0 0 20]/Filter/Unheard"),
+    form(entries = Sheet & "/Matrix[1 0 0 0 0 0]/Filter/Unheard"),
   ]:
     # The others stay, and so does the page. A look that cannot be unpacked is told as
-    # content too: it may hold what a viewer shows, and one without a place shows nowhere.
+    # content, once: it may hold what a viewer shows. One without a place shows nowhere,
+    # and is told as a readable one without a place is.
     let d = page(
       entry() & entry(start = Stamp & Place & "/AP<</N 9 0 R>>") & entry(),
       [form(), look],
       Line,
     )
     let notes =
-      if "Unheard" in look:
-        "1 unreadable content streams, 1 annotations"
+      if look == form(entries = Sheet & "/Filter/Unheard"):
+        "1 unreadable content streams"
       else:
         "1 annotations"
     d.check([Lined, Filled, Filled], notes, look)
+
+block unpackableWithMore:
+  # A note on a turned page and a look with a blend mode of its own would each be told
+  # for more, were their look painted. It is not, so the one note says all.
+  for annot in [entry(start = "/Subtype/Text" & Place & Look), entry("/BM/Multiply")]:
+    var r = openPdf(
+      pageFile(
+        [Line],
+        more = [form(entries = Sheet & "/Filter/Unheard")],
+        page = "/Rotate 90/Annots[" & annot & "]",
+      )
+    )
+    r.drawList(r.page(r.readPages, 0)).check(
+      [Lined], "1 unreadable content streams", annot
+    )
 
 block looksMended:
   page(entry(), [form(entries = Sheet & "/Matrix[2 0 0 2]")]).check(

@@ -33,8 +33,8 @@
 ## noImages: notes with a count of 0
 ## manyPlaces: only the first 65,536 items looked at
 ## ofNoSize: the check of the matrix taken out of draw/interpret.nim
-## lookNotEntered: `dfContent` no longer told for a look that cannot be unpacked
-##   (draw/interpret.nim)
+## lookNotEntered: `dfContent` no longer told for a look that cannot be unpacked, or
+##   told for one that has no place (draw/interpret.nim)
 
 import std/[assertions, math, sequtils, strutils]
 import nimPDFio
@@ -310,6 +310,7 @@ block lookNotEntered:
   for (look, expected) in {
     stream("/B Do", "/Subtype/Form/BBox[0 0 9 9]/Filter/FooDecode"): @[(inSkipped, 1)],
     stream("/B Do", "/Subtype/Form"): @[],
+    stream("/B Do", "/Subtype/Form/Filter/FooDecode"): @[],
   }:
     let page = listed(
       imagesFile(
