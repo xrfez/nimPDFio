@@ -12,7 +12,7 @@ from ../paint/functions import isApproximated, parseFunction
 from ./functionreader import readFunction
 from ./resources import
   Resources, budget, entry, find, follow, keepOwn, lookUps, number, ownSpace,
-  rkColourSpace, takeColour, unpackedColour, whole
+  rkColourSpace, takeColour, tints, unpackedColour, whole
 
 const
   DeviceNames = ["DeviceGray", "DeviceRGB", "DeviceCMYK"]
@@ -338,8 +338,9 @@ proc readIndexed(
     table = res.budget.find(r, move(definition.parts[3]))
     written = res.follow(r, move(definition.parts[2])).whole
     size = base.value.componentCount
+    tints = res.tints
   proc palette(colours: openArray[byte]): ColorSpace =
-    initIndexed(base.value, written.get(colours.len div size - 1), colours)
+    initIndexed(base.value, written.get(colours.len div size - 1), colours, tints)
 
   var space = ColorSpace()
   case table.value.kind
@@ -384,8 +385,9 @@ proc build(
     raise spaceError("PDF has no colour space of the kind /" & definition.family)
 
 template outcome(body: Space): KeptSpace =
-  ## What `body` gives, or the error it raises. `maxResourceValues` and `maxColourBytes`
-  ## say how much one page has read and nothing about the space, so that they go through.
+  ## What `body` gives, or the error it raises. `maxResourceValues`, `maxColourBytes` and
+  ## `maxTintEvaluations` say how much one page has taken and nothing about the space, so
+  ## that they go through.
   try:
     let space = body
     KeptSpace(model: space.model, adjusted: space.adjusted)
@@ -394,7 +396,7 @@ template outcome(body: Space): KeptSpace =
   except PdfUnsupportedError as error:
     refused(error)
   except PdfLimitError as error:
-    if error.limit in ["maxResourceValues", "maxColourBytes"]:
+    if error.limit in ["maxResourceValues", "maxColourBytes", "maxTintEvaluations"]:
       raise
     refused(error)
 
@@ -505,7 +507,9 @@ proc readSpace*(res: var Resources, r: var PdfReader, spec: PdfObject): Space =
   ## fault of an alternate space or a base it raises as for a space that is chosen, and
   ## for one of a function like `readFunction`. Raises `PdfLimitError` past
   ## `maxReferenceHops`, `maxResourceValues`, `maxColourBytes`, `MaxColorants` or
-  ## `MaxTintDepth`. A resource that names another resource counts as a reference.
+  ## `MaxTintDepth`. A resource that names another resource counts as a reference. For the
+  ## colours of a palette it raises like `toRgb` too, whose calls count in `tints` of the
+  ## budget of `res`.
   ##
   ## A table that is a stream is unpacked whole each time that its palette is read, and
   ## raises like `decoded`. It counts towards `maxColourBytes` with its packed or its

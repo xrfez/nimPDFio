@@ -48,6 +48,13 @@ type
     maxColourBytes*: int = 64 * 1024 * 1024
       ## Memory for the colour spaces of one page, above all for the functions of its spot
       ## colours.
+    maxTintEvaluations*: int = 200_000_000
+      ## Calls of the functions of spot colours for one page: for a colour of its content,
+      ## for each entry of a palette and, for its images together, for each pixel of a mix
+      ## of inks that differs from the one before. A long function counts as one more for
+      ## each 32 steps. The images count apart from the content.
+      # An image in two inks that keeps to `maxDecodedStreamBytes` has 134 million pixels
+      # at most, and a photograph of 20 million in eight inks counts about 160 million.
     maxImageBytes*: int64 = 4 * 1024 * 1024 * 1024
       ## Unpacked data of all images of one page, each counted once, and a byte for every 8
       ## pixels that JBIG2 data had decoded.

@@ -258,7 +258,7 @@ runs to completion.
   them once for all images that follow one another with the same ones, and the `PageImages`
   keeps them as long as its images leave room under `maxHeldBytes`. A new `PageImages` decodes
   them again. Given the list of the next page of the same file, the old one need not, but
-  `maxImageBytes` then holds for all those pages together.
+  `maxImageBytes` and `maxTintEvaluations` then hold for all those pages together.
 - Images turned by a quarter and mirrored ones are painted. Those at another angle, skewed
   ones and stencils are not yet, and `skipped[dkImage]` counts them, as it does an image that
   was refused or not loaded.
@@ -797,7 +797,8 @@ drawn. Pass `stop` to end it with `PdfStoppedError` and draw again with the same
 A page that passes one of these fields of `PdfLimits` raises `PdfLimitError`:
 `maxContentBytes`, `maxForms`, `maxFormDepth`, `maxStateDepth`, `maxPoolLen`,
 `maxDecodedStreamBytes`, `maxStringBytes`, `maxResourceValues`, `maxColourBytes`,
-`maxReferenceHops`, `maxLayerDepth` or, for what its annotations hold, `maxTargetBytes`.
+`maxTintEvaluations`, `maxReferenceHops`, `maxLayerDepth` or, for what its annotations
+hold, `maxTargetBytes`.
 [Its fields](../api.md#pdflimits) say what each bounds, and
 [the limits](../limits.md#the-limits) when to raise it. The fonts of a page count together: a
 stream once for each font that names it.

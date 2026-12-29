@@ -159,6 +159,7 @@ proc transfer(r: var PdfReader, budget: ValueBudget, dict: PdfDict, spec: MaskSp
         var output: array[1, float64]
         var identity = true
         for i in 0 .. 255:
+          budget.tints.take(fn)
           fn.eval([i / 255], output)
           values[i] = byte(round(clamp(output[0], 0.0, 1.0) * 255))
           identity = identity and values[i] == byte(i)
@@ -167,6 +168,8 @@ proc transfer(r: var PdfReader, budget: ValueBudget, dict: PdfDict, spec: MaskSp
       else:
         spec.faulty = true
     except PdfLimitError:
+      raise
+    except PdfStoppedError:
       raise
     except PdfError:
       spec.faulty = true
@@ -196,7 +199,7 @@ proc backdrop(
     usable = false
   if usable:
     var rgb: Rgb
-    usable = space.toRgb(components, rgb)
+    usable = space.toRgb(components, rgb, res.tints)
     if usable:
       spec.mask.backdrop =
         byte(round(255 * (0.3 * rgb.red + 0.59 * rgb.green + 0.11 * rgb.blue)))
@@ -237,6 +240,8 @@ proc maskSpec*(
               space = read.value
               result.faulty = result.faulty or read.adjusted
             except PdfLimitError:
+              raise
+            except PdfStoppedError:
               raise
             except PdfError:
               result.faulty = true

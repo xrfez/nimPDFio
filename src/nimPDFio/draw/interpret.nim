@@ -8,6 +8,7 @@ import ../[filters, geometry, limits, objects, reader]
 import ../doc/[annotwalk, layers, nametree, pages]
 from ../fonts/std14 import Std14Font
 import ../text/standin
+from ../paint/color import TintBudget
 import
   ./[
     appearance, build, colours, forms, list, painter, resources, scan, textpainter,
@@ -308,9 +309,9 @@ proc colourInSpace(
   of op"CS":
     p.painter.state.stroke.selectSpace(r, res, s, p.name, p.painter.counts)
   of op"sc", op"scn":
-    p.painter.state.fill.setColour(s, p.name, p.painter.counts)
+    p.painter.state.fill.setColour(s, res.tints, p.name, p.painter.counts)
   else:
-    p.painter.state.stroke.setColour(s, p.name, p.painter.counts)
+    p.painter.state.stroke.setColour(s, res.tints, p.name, p.painter.counts)
 
 func numbersNeeded(operator: OperatorCode): int =
   ## How many numbers an operator takes, or -1 for one that looks at its operands itself.
@@ -690,12 +691,14 @@ proc drawList*(
   ## as it is. No list is left then, and `r` can be used on.
   ## `stop`, when given, is called on this thread. If it returns true, raises
   ## `PdfStoppedError`. The operator loop also asks it inside soft-mask forms,
-  ## and it is asked at each annotation and each `cs`, `sc` and `scn`.
+  ## and it is asked at each annotation and each `cs`, `sc` and `scn`, and between the
+  ## colours of a palette whose function takes long.
   ## Inside a long text or dash array it is asked every 256 codes or
   ## numbers. In a `TJ` array each member counts as well as each code.
   ## Unpacking one stream or font runs to completion.
   stop.checkStop()
-  let budget = ValueBudget()
+  let budget =
+    ValueBudget(tints: TintBudget(most: r.limits.maxTintEvaluations, stop: stop))
   var p = Interpreter(
     painter:
       initPainter(pageBox(page.cropBox), initVisibility(layers, budget), r.limits),

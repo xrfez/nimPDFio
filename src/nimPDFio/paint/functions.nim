@@ -16,6 +16,7 @@ const
   MaxFunctionParts* = 4096
     ## Maximum functions in one function, itself and every stitched part included.
   MaxNumber = 3.4e38 # Products of two such numbers are still finite in a float64.
+  StitchWork = 4 # Choosing a part takes about as long as four steps of a program.
 
 type
   ResolveRef* = proc(target: PdfRef): PdfObject {.closure, gcsafe, raises: [PdfError].}
@@ -35,6 +36,7 @@ type
     range: seq[Interval] # One an output, or empty: the outputs are not clipped.
     outputCount: int
     approximated: bool
+    work: int # What `work` returns.
     case kind: FunctionKind
     of fnSampled:
       sizes: seq[int] # Grid points along each input.
@@ -237,6 +239,7 @@ proc parseSampled(
     range: range,
     outputCount: range.len,
     approximated: p.isCubic(dict), # `eval` interpolates linearly all the same.
+    work: range.len shl sizes.len, # A sample at each corner of a cell.
     sizes: sizes,
     gridEncode: p.mapIntervals(dict, "Encode", domain.len, wholeGrid),
     decode: p.mapIntervals(dict, "Decode", range.len, range),
@@ -314,6 +317,7 @@ proc parseExponential(
     domain: domain,
     range: range,
     outputCount: atZero.len,
+    work: atZero.len,
     atZero: atZero,
     atOne: atOne,
     exponent: exponent,
@@ -417,6 +421,7 @@ proc parseStitching(
     range: range,
     outputCount: parts[0].outputCount,
     approximated: parts.anyIt(it.approximated),
+    work: StitchWork + parts.mapIt(it.work).max,
     bounds: bounds,
     partEncode: partEncode,
     parts: parts,
@@ -463,6 +468,7 @@ proc parseCalculator(
     domain: domain,
     range: range,
     outputCount: range.len,
+    work: program.work,
     program: program,
   )
 
@@ -526,6 +532,11 @@ func isApproximated*(f: PdfFunction): bool {.inline.} =
   ## Returns whether `eval` computes less exactly than the file asks: a sampled function, or one
   ## stitched into this one, asks for cubic interpolation and gets linear interpolation.
   f.approximated
+
+func work*(f: PdfFunction): int {.inline.} =
+  ## Returns the most work that one `eval` can take, in steps of a calculator program, each a
+  ## few nanoseconds. Known before the call, so that a caller can bound its time.
+  f.work
 
 proc eval*(
     f: PdfFunction, inputs: openArray[float64], outputs: var openArray[float64]

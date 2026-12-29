@@ -8,7 +8,8 @@ import ../images/raw
 import ../paint/[color, images, planes]
 import ./imagesamples
 from ./list import DrawImage
-from ./resources import Resources, budget, find, follow, initResources, number, whole
+from ./resources import
+  Resources, ValueBudget, budget, find, follow, initResources, number, whole
 
 export planes
 export ImageCount, bytes, dropGlobals, globalsBytes
@@ -66,6 +67,7 @@ proc converted(samples: var Samples, top, rows: int): DecodedImage =
         samples.colours.decode,
         samples.colours.key,
         high(int),
+        samples.colours.tints,
       )
   if imDecode in result.mends:
     samples.faults.incl ifDecode
@@ -195,13 +197,14 @@ proc readSoftMask(
     image: PdfRef,
     samples: Samples,
     count: var ImageCount,
+    tints: TintBudget,
 ): Samples =
   ## Unpacks the soft mask that `/SMask` of an image leads to. Raises a `PdfError` for one that
   ## cannot be used. That never depends on how small its cells are to be: the mask would
   ## else come and go with the view.
   # Resources of its own: the bytes of a colour space add up in them.
   var
-    res = initResources(PdfDict())
+    res = initResources(PdfDict(), ValueBudget(tints: tints))
     found = res.budget.find(r, entry)
   if found.value.kind != pkStream or found.id == image:
     raise imageError("no soft mask")
@@ -248,15 +251,20 @@ func sidesOf(asked: Fineness, layout: RawImage): PictureSides =
     asked.sides
 
 proc read(
-    r: var PdfReader, image: DrawImage, asked: Fineness, count: var ImageCount
+    r: var PdfReader,
+    image: DrawImage,
+    asked: Fineness,
+    count: var ImageCount,
+    tints: TintBudget,
 ): ReducedImage =
   let owner: Owner = (image.id, false)
   count.add((owner, ipData), 0, r.limits)
-  var res = initResources(PdfDict())
+  var res = initResources(PdfDict(), ValueBudget(tints: tints))
   let dict = res.dictionary(r, image.id)
   var
     samples = res.readSamples(r, image, dict, owner, count)
     mask = Samples()
+  samples.colours.tints = tints
   result = ReducedImage()
   let
     softMask = dict.getOrDefault("SMask")
@@ -267,7 +275,7 @@ proc read(
   elif isMasked:
     try:
       if softMask.kind != pkNull:
-        mask = r.readSoftMask(softMask, image.id, samples, count)
+        mask = r.readSoftMask(softMask, image.id, samples, count, tints)
       else:
         res.readColourKey(r, other, samples)
     except PdfError:
@@ -279,6 +287,18 @@ proc read(
     # Kept with the image, as `rows` is: a later plan must not use `fullHeight`.
     result.maskRows = mask.layout.decodedRows
   result.addFaults(samples, mask)
+
+proc read(
+    r: var PdfReader, image: DrawImage, asked: Fineness, count: var ImageCount
+): ReducedImage =
+  ## Counts what the functions of the colours took, also when the image is refused.
+  let tints = count.tintBudget(image.id, r.limits)
+  var isRead = false
+  try:
+    result = r.read(image, asked, count, tints)
+    isRead = true
+  finally:
+    count.add(image.id, tints, isRead)
 
 proc readImage*(
     r: var PdfReader, image: DrawImage, halvings: Natural, count: var ImageCount
@@ -336,6 +356,9 @@ proc readImage*(
   ## palette, counts with it. JBIG2 data counts a byte more for every 8 pixels that its
   ## decoder worked through, shown or not, also when the image is then refused; those of
   ## symbol dictionaries count for the image that they were decoded for.
+  ## `count` holds the calls of functions for the colours of the images against
+  ## `maxTintEvaluations` in the same way: the entries of a palette and the pixels, each
+  ## image once, with its mask.
   ## Nothing of an image stays in the reader, which only takes the notes and keeps a colour
   ## space that a reference leads to, as `readSpace` says.
   ##
@@ -353,6 +376,8 @@ proc readImage*(
   ## refused at that limit count with it, each time that they are asked for, and so does
   ## what a colour space had unpacked when it was refused. An image refused for its data or
   ## its colour space, or one that no longer fits the count, is forgotten whole.
+  ## `PdfLimitError` as well for an image whose colours take the page past
+  ## `maxTintEvaluations`, or whose function passes a limit of its own.
   r.read(image, Fineness(isCounted: true, halvings: halvings), count)
 
 proc readImage*(

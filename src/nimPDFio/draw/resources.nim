@@ -4,6 +4,7 @@
 import std/[math, options, tables]
 import ../[limits, objects, reader]
 import ../paint/spacecache
+from ../paint/color import TintBudget
 from ../filters import decoded
 import ../text/font
 from ../text/fontparts import name
@@ -70,6 +71,8 @@ type
     ## Counts what is read for a page, which all its resources share.
     valuesRead: int
     colourBytes: int ## What its colour spaces took, for `maxColourBytes`.
+    tints*: TintBudget
+      ## Counts the calls of functions for its colours. nil counts none of them.
     isLenient*: bool
       ## An object in an object stream that cannot be unpacked counts as null, with a note,
       ## as a damaged one always does. Otherwise it ends the page.
@@ -179,6 +182,10 @@ proc unpackedColour*(budget: ValueBudget, r: var PdfReader, id: PdfRef): seq[byt
 func budget*(res: Resources): ValueBudget {.inline.} =
   ## What counts the values read for the page of these resources.
   res.budget
+
+func tints*(res: Resources): lent TintBudget {.inline.} =
+  ## What counts the calls of functions for the colours of the page.
+  res.budget.tints
 
 func owner*(res: Resources): int32 {.inline.} =
   ## Object number of the resources, or of the object that holds them.

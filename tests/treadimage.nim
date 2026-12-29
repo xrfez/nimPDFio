@@ -46,6 +46,8 @@
 ## rows: `limitsOfAScan`; what a page counts for pixels, shown or not: of letters
 ## `scansOfOneBook`, of regions, of one refused behind them, more than the limit when more was
 ## done, and nothing more for one refused at once: `scansOfManyPixels`.
+## The calls of functions: one count for the pixels, `tintsOfAPhotograph`, for the images of a
+## page, each once, also when it is refused, and for a mask: `tintsOfManyImages`.
 ## A refused image forgotten whole, its data: `sameImageAgain`, `paletteRefused`; its
 ## colours: `sameImageAgain`; when the count refuses it: `coloursThatDoNotFit`.
 
@@ -2043,3 +2045,86 @@ block seeds:
       var changed = bytes(seed)
       changed[i] = changed[i] xor 0x11
       checkImage(changed)
+
+block tintsOfAPhotograph:
+  # 4,000 x 4,000 pixels in one ink. The function is called for each tint of a band of 16
+  # rows, not for each pixel: 250 times 256 calls.
+  const
+    Side = 4000
+    Ink = "/BitsPerComponent 8/ColorSpace[/Separation/S/DeviceRGB 3 0 R]"
+    Colour = "/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1]"
+    Rolls = "{" & "7 ".repeat(97) & "97 1 roll ".repeat(900) & "}"
+  var data = newString(Side * Side)
+  for i, sample in data.mpairs:
+    sample = char(i and 255)
+  proc read(program: string, most: int): ReducedImage =
+    read(
+      Ink,
+      data,
+      Side,
+      Side,
+      halvings = 3,
+      more = [streamObject(Colour, program)],
+      limits = PdfLimits(maxTintEvaluations: most),
+    )
+
+  let shown = read("{dup dup}", 250 * 256)
+  doAssert shown.rows == Side and shown.faults == {}
+  limited("maxTintEvaluations"):
+    discard read("{dup dup}", 250 * 256 - 1)
+  limited("maxTintEvaluations"):
+    discard read(Rolls, 250 * 256)
+
+block tintsOfManyImages:
+  const
+    Colour = "/FunctionType 4/Domain[0 1]/Range[0 1 0 1 0 1]"
+    Ink = "[/Separation/S/DeviceRGB 2 0 R]"
+    Spot = "/BitsPerComponent 8/ColorSpace" & Ink
+    Table = "/BitsPerComponent 8/ColorSpace[/Indexed" & Ink & " 3<00112233>]"
+    Four = "\0\1\2\3"
+  let
+    gray = streamObject(Gray8 & "/SMask 8 0 R", Four)
+    file = fileOf(
+      [
+        "<</Type/Catalog>>",
+        streamObject(Colour, "{dup dup}"),
+        streamObject(Spot, Four),
+        streamObject(Spot, Four),
+        streamObject(Spot, Four),
+        streamObject(Table, "\0"), # Its palette is read, and then a row is missing.
+        gray,
+        streamObject(size(2, 2) & Table, Four), # Not gray, so that it is no soft mask.
+      ]
+    )
+  proc page(most: int): (PdfReader, ImageCount) =
+    (openPdf(file, PdfLimits(maxTintEvaluations: most)), ImageCount())
+
+  # Four tints each: two images, read again and again, and no third one on that page.
+  var (r, count) = page(8)
+  for num in [3, 3, 4, 3, 4]:
+    doAssert r.readImage(imageAt(num, 2), 0, count).rows == 2
+  for _ in 1 .. 2:
+    limited("maxTintEvaluations"):
+      discard r.readImage(imageAt(5, 2), 0, count)
+  doAssert r.readImage(imageAt(3, 2), 1, count).rows == 2
+  # The next page counts anew.
+  var next = ImageCount()
+  doAssert r.readImage(imageAt(5, 2), 0, next).rows == 2
+
+  # What a refused image took is gone: here all but one, too few for another.
+  var (strict, spent) = page(3)
+  for num in [3, 4]:
+    limited("maxTintEvaluations"):
+      discard strict.readImage(imageAt(num, 2), 0, spent)
+  var (other, refused) = page(8)
+  for _ in 1 .. 2:
+    leftOut PdfSyntaxError, "no whole row":
+      other.readImage(imageAt(6, 2), 0, refused)
+  limited("maxTintEvaluations"):
+    discard other.readImage(imageAt(6, 2), 0, refused)
+
+  # A mask that is not used took its part, too.
+  var (masked, both) = page(7)
+  doAssert masked.readImage(imageAt(7, 2), 0, both).faults == {ifMask}
+  limited("maxTintEvaluations"):
+    discard masked.readImage(imageAt(3, 2), 0, both)
