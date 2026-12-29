@@ -32,6 +32,11 @@
     }
   },
   "nimcfg": [
+    "# src/ on the import path, so a package-qualified import (`import nimPDFio/sub`) resolves in",
+    "# any direct `nim check` or build from the root, not only in tests/ (tests/config.nims).",
+    "# Nimble would add srcDir itself; --noNimblePath below turns that off.",
+    "--path:\"src\"",
+    "",
     "############# begin Atlas config section ##########",
     "--noNimblePath",
     "--path:\"deps/bearssl\"",
@@ -40,6 +45,7 @@
     "--path:\"deps/nimdeflate/src\"",
     "--path:\"deps/nimjpegio/src\"",
     "############# end Atlas config section   ##########",
+    "",
     ""
   ],
   "nimbleFile": {
