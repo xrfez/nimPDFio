@@ -7,6 +7,7 @@
 | Compiler message | What helps |
 |---|---|
 | `nimPDFio builds with C or C++, not JavaScript.` or `nimPDFio needs --mm:orc, --mm:arc, or --mm:atomicArc.` | Use `nim c` or `nim cpp` with `--mm:orc`, `--mm:arc`, or `--mm:atomicArc`. |
+| `nimPDFio needs a 64-bit target.` | Build for a 64-bit target, such as `--cpu:amd64` or `--cpu:arm64`. |
 
 `import nimPDFio` and each part that the README or the [guide](index.md) names say so before
 anything else. A part that they do not name may stop at another compiler error first.

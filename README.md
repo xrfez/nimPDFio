@@ -15,9 +15,9 @@ The [table guide](docs/guide/write-a-table.md#a-table-with-a-plot) makes this pa
 
 ## Install
 
-Use Nim 2.4.2 or newer with its default ORC memory manager. The `refc` memory manager
-and `nim js` are unsupported. Add this line to your `.nimble` file to read and write PDFs.
-The API may still change.
+Use Nim 2.4.2 or newer with its default ORC memory manager, for a 64-bit target. The `refc`
+memory manager, 32-bit targets and `nim js` are unsupported. Add this line to your `.nimble`
+file to read and write PDFs. The API may still change.
 
 ```text
 requires "https://github.com/xrfez/nimPDFio#v0.3.0"
