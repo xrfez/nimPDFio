@@ -8,7 +8,7 @@ import std/[assertions, bitops, strutils]
 import nimDeflate/deflate
 import nimPDFio/[limits, objects, reader]
 import nimPDFio/draw/[list, readimage]
-import ./fdocpages
+import ./[fccitt, fdocpages]
 
 const
   Separator = "\n\xFF\n"
@@ -197,6 +197,8 @@ func imageSeeds*(): seq[string] =
       "/Width 5/Height 9/ColorSpace/DeviceGray/BitsPerComponent 4/Decode[1 0]" & Data,
     "\x01\x00\x02\x05" & Masked &
       "/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 16/Matte[0]" & Data,
+    "\x01\x00\x18\x0A/BitsPerComponent 1/Filter/CCITTFaxDecode/DecodeParms<</K -1/Columns 24>>" &
+      Separator & Faxes[0].data,
   ]
 
 when isMainModule:

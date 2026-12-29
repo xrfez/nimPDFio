@@ -210,6 +210,13 @@ runs to completion.
 - A colour key, an array under `/Mask`, names the samples that are seen through, such as
   `[1 1 2 2 3 3]` for the colour (1, 2, 3). They are compared as the file holds them, before
   `/Decode` and before the image is halved, and the colour left out does not show in the edge.
+- Images of plain samples, JPEG images and those packed as fax data (`CCITTFaxDecode`, Group 3
+  and Group 4) are read. JPEG 2000 and JBIG2 images are refused, and `refusal` names the
+  filter.
+- Fax data shows with one bit a pixel and `/Columns` pixels a row, whatever the dictionary
+  says. A wider row is cut to the image's width, and a narrower one is stretched to it, both
+  with the fault `ifSize`. Of data that is cut or damaged the rows that can be read are
+  shown, with `ifSamples`.
 - Images turned by a quarter and mirrored ones are painted. Those at another angle, skewed
   ones and stencils are not yet, and `skipped[dkImage]` counts them, as it does an image that
   was refused or not loaded.

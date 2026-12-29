@@ -35,10 +35,11 @@ type
     ## What was worked around in an image. `$` gives a sentence for a user.
     ifSamples = "the image's data is cut or damaged"
     ifSize = "the image's data has another size than its dictionary says"
-    ifBits = "the image has no usable /BitsPerComponent and is read with 8"
+    ifBits =
+      "the image has no usable /BitsPerComponent and is read with 8, or fax data with 1"
     ifColourSpace = "the image's colour space was repaired or approximated"
     ifOwnColours =
-      "the image's /ColorSpace does not fit, so its JPEG data says the colours"
+      "the image's /ColorSpace does not fit, so its JPEG or fax data says the colours"
     ifDecode = "the image's /Decode is too short or no list of numbers, and is not used"
     ifColours = "the image has tints for which its colour space gives no colour"
     ifMask = "the image has a mask, which is not used"

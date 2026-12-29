@@ -29,6 +29,12 @@
 ## number, the word on one too many and on reals, a reference in it, fractions not cut off, one
 ## that hides nothing: `colourKeys`; the word on a masked stencil: `masks`,
 ## `colourKeysOfAnySamples`; the soft mask beside it: `softMasks`, `softMasksNotUsed`.
+## Fax data. A stencil of it: `packedOtherwise`; each entry of its parameters, by reference, a
+## missing one that is no fault, a note on one of a wrong kind, a width below 1:
+## `faxParameters`, some also `faxes`; the width of its own, wider rows cut off and only
+## those, no rows below the image, `/Rows` without `/EndOfBlock` and only one above 0, the
+## image's height, its size: `faxesOfAnotherSize`; the word on its bits: `faxesOfOtherColours`;
+## its count and limit, no more rows than the data has bits: `limitsOfAFax`.
 ## A refused image forgotten whole, its data: `sameImageAgain`, `paletteRefused`; its
 ## colours: `sameImageAgain`; when the count refuses it: `coloursThatDoNotFit`.
 
@@ -37,8 +43,9 @@ import nimDeflate/deflate
 import nimPDFio/[limits, objects, reader]
 import nimPDFio/doc/pages
 import nimPDFio/draw/[interpret, list, readimage]
-import nimPDFio/images/[dct, raw]
+import nimPDFio/images/[ccitt, dct, raw]
 import nimPDFio/paint/[color, images]
+import ./faxencoder
 from ./fuzz/fdocpages import fileOf
 from ./fuzz/fdrawpage import limited, pageFile
 from ./fuzz/freadimage import checkImage, imageSeeds, slowMeans, streamObject
@@ -457,7 +464,6 @@ block jpegsCutAndDamaged:
 block packedOtherwise:
   for (filter, feature) in [
     ("/JPXDecode", "JPXDecode"),
-    ("/CCITTFaxDecode", "CCITTFaxDecode"),
     ("/JBIG2Decode", "JBIG2Decode"),
     ("/FooDecode", "FooDecode"),
   ]:
@@ -467,9 +473,283 @@ block packedOtherwise:
     except PdfUnsupportedError as error:
       name = error.feature
     doAssert name == feature
+  # A stencil of fax data is not read yet.
+  leftOut PdfUnsupportedError, "CCITTFaxDecode":
+    read("/Filter/CCITTFaxDecode", "\x00", 1, 1, isStencil = true)
 
 func size(width, height: int): string =
   "/Width " & $width & "/Height " & $height
+
+const
+  FaxWidth = 61 ## Its rows end inside a byte.
+  FaxHeight = 40
+  Bit = "/ColorSpace/DeviceGray/BitsPerComponent 1"
+
+func drawing(width = FaxWidth, height = FaxHeight): Rows =
+  ## Rings and slanted lines, with short and long runs.
+  result = @[]
+  for y in 0 ..< height:
+    var row = '0'.repeat(width)
+    for x in 0 ..< width:
+      if (x * x + 3 * y * y) mod 97 < 40 or (x + 2 * y) mod 23 < 5:
+        row[x] = '1'
+    result.add row
+
+func grays(rows: Rows, black = 0'u8): seq[byte] =
+  result = @[]
+  for row in rows:
+    for pixel in row:
+      result.add(
+        if pixel == '1':
+          black
+        else:
+          255 - black
+      )
+
+func fax(rows: Rows, k = -1, endOfBlock = true, marking = mkNone): string =
+  let params = CcittParams(k: k, columns: rows[0].len, endOfBlock: endOfBlock)
+  rows.encode(params, marking).toBytes.text
+
+func faxed(parms: string, entries = Bit): string =
+  entries & "/Filter/CCITTFaxDecode/DecodeParms<<" & parms & ">>"
+
+proc readFax(
+    parms, data: string,
+    entries = Bit,
+    width = FaxWidth,
+    height = FaxHeight,
+    halvings = 0,
+    more: openArray[string] = [],
+    limits = PdfLimits(),
+): ReducedImage =
+  read(faxed(parms, entries), data, width, height, halvings, more, limits = limits)
+
+block faxes:
+  let
+    rows = drawing()
+    white = rows.grays
+    g4 = rows.fax
+  const G4 = "/K -1/Columns 61"
+  doAssert white.count(0) in 400 .. 2000
+  # Each kind of coding, whole and halved.
+  for (parms, data) in [
+    (G4, g4),
+    ("/Columns 61", rows.fax(0)),
+    ("/K 4/Columns 61", rows.fax(4)),
+    ("/K 0/Columns 61/EndOfLine true", rows.fax(0, marking = mkBefore)),
+  ]:
+    for halvings in [0, 1, 3]:
+      let image = readFax(parms, data, halvings = halvings)
+      doAssert image.colour.bytes == white.slowMeans(FaxWidth, 1, halvings), parms
+      doAssert image.rows == FaxHeight and image.faults == {}, parms
+  # The way of every image of one bit.
+  for (entries, parms, black) in [
+    (Bit, G4 & "/BlackIs1 true", 255'u8),
+    (Bit & "/Decode[1 0]", G4, 255),
+    (Bit & "/Decode[1 0]", G4 & "/BlackIs1 true", 0),
+    ("/ColorSpace[/ICCBased 3 0 R]/BitsPerComponent 1", G4, 0),
+  ]:
+    let image = readFax(parms, g4, entries, more = [streamObject("/N 1", "")])
+    doAssert image.colour.bytes == rows.grays(black), entries & parms
+  for (space, dark, light) in [
+    ("[/Indexed/DeviceRGB 1<0A141EFF8000>]", [10'u8, 20, 30], [255'u8, 128, 0]),
+    (
+      "[/Separation/Spot/DeviceRGB<</FunctionType 2/Domain[0 1]/N 1/C0[1 1 1]/C1[1 0 0]>>]",
+      [255'u8, 255, 255],
+      [255'u8, 0, 0],
+    ),
+  ]:
+    var wanted: seq[byte] = @[]
+    for gray in white:
+      wanted.add(if gray == 0: dark else: light)
+    let image = readFax(G4, g4, "/ColorSpace" & space & "/BitsPerComponent 1")
+    doAssert image.colour.bytes == wanted and image.faults == {}, space
+
+block faxesInAChain:
+  const Last = "/CCITTFaxDecode]/DecodeParms[null<</K -1/Columns 61>>]"
+  let data = drawing().fax
+  for (filter, packed) in [
+    ("/ASCIIHexDecode", data.toHex & ">"), ("/FlateDecode", deflate(data.bytes).text)
+  ]:
+    let image = read(Bit & "/Filter[" & filter & Last, packed, FaxWidth, FaxHeight)
+    doAssert image.colour.bytes == drawing().grays and image.faults == {}, filter
+  leftOut PdfUnsupportedError, "CCITTFaxDecode before another filter":
+    read(Bit & "/Filter[/CCITTFaxDecode/FlateDecode]", data, FaxWidth, FaxHeight)
+
+block faxParameters:
+  # By reference, and each of a wrong kind, which counts as missing and is noted. The
+  # defaults are those that leave the data as it is.
+  let
+    rows = drawing(1728, 6)
+    g3 = rows.fax(0)
+    g4 = rows.fax
+  proc notes(parms, data: string, black = 0'u8): int =
+    var r = openPdf(imageFile(faxed(parms), data, ["-1", "1728", "true"]))
+    var count = ImageCount()
+    let image = r.readImage(DrawImage(id: Image, width: 1728, height: 6), 0, count)
+    doAssert image.colour.bytes == rows.grays(black), parms
+    result = r.notes.len
+    for note in r.notes:
+      doAssert note == PdfNote(what: nkDecodeParms, num: Image.num), parms
+
+  doAssert notes("", g3) == 0
+  doAssert notes("/K null/Columns null/BlackIs1 null", g3) == 0
+  doAssert notes("/K 3 0 R/Columns 4 0 R/BlackIs1 5 0 R", g4, 255) == 0
+  doAssert notes("/K -1.0/Columns 1728.0", g4) == 0
+  for parms in [
+    "/K/None", "/K .5", "/K 9 0 R", "/Columns(1728)", "/BlackIs1 1", "/EndOfLine 1",
+    "/EncodedByteAlign/true", "/EndOfBlock 0/Rows 2", "/EndOfBlock false/Rows/Two",
+    "/DamagedRowsBeforeError true",
+  ]:
+    doAssert notes(parms, g3) == 1, parms
+  let aligned = rows.encode(CcittParams(k: -1, encodedByteAlign: true)).toBytes.text
+  doAssert notes("/K -1/EncodedByteAlign true", aligned) == 0
+  for columns in ["0", "-61"]:
+    leftOut PdfSyntaxError, "/Columns " & columns:
+      readFax("/K -1/Columns " & columns, g4)
+
+block faxesOfAnotherSize:
+  let rows = drawing()
+  const G4 = "/K -1/Columns 61"
+  # Wider rows are cut off, whether they take as many bytes or more.
+  for wider in [64, 100]:
+    let image = readFax("/K -1/Columns " & $wider, drawing(wider).fax)
+    doAssert image.colour.bytes == rows.grays, $wider
+    doAssert image.colour.fullWidth == FaxWidth and image.faults == {ifSize}, $wider
+  # Narrower ones are as wide as the image.
+  let narrow = readFax("/K -1/Columns 50", drawing(50).fax)
+  doAssert narrow.colour.bytes == drawing(50).grays and narrow.colour.fullWidth == 50
+  doAssert narrow.faults == {ifSize}
+  # More rows than the image has are not looked at, whatever ends the data.
+  let long = drawing(height = 90)
+  for (parms, data) in [
+    (G4, long.fax),
+    (G4 & "/Rows 90/EndOfBlock false", long.fax(endOfBlock = false)),
+    (G4 & "/Rows 0/EndOfBlock false", long.fax(endOfBlock = false)),
+    (G4 & "/Rows -7/EndOfBlock false", long.fax(endOfBlock = false)),
+    # /Rows does not count beside a pattern at the end.
+    (G4 & "/Rows 20", rows.fax),
+  ]:
+    let image = readFax(parms, data)
+    doAssert image.colour.bytes == rows.grays and image.faults == {}, parms
+    doAssert image.colour.fullHeight == FaxHeight, parms
+  # Where the data has fewer, or /Rows ends it, the rest is open and told.
+  for (parms, data) in [
+    (G4, drawing(height = 25).fax),
+    (G4 & "/Rows 25/EndOfBlock false", long.fax(endOfBlock = false)),
+  ]:
+    let image = readFax(parms, data)
+    doAssert image.colour.bytes == drawing(height = 25).grays, parms
+    doAssert image.rows == 25 and image.colour.fullHeight == FaxHeight, parms
+    doAssert image.faults == {ifSamples}, parms
+  for (width, height) in [(0, FaxHeight), (FaxWidth, 0)]:
+    leftOut PdfSyntaxError, "size of " & $width & " x " & $height:
+      readFax(G4, rows.fax, width = width, height = height)
+
+block faxesOfOtherColours:
+  # Its own depth and colours, whatever the dictionary says or lacks.
+  const G4 = "/K -1/Columns 61"
+  let rows = drawing()
+  for (entries, faults) in [
+    ("/ColorSpace/DeviceGray/BitsPerComponent 8", {ifBits}),
+    ("/ColorSpace/DeviceGray/BitsPerComponent/One", {ifBits}),
+    ("/ColorSpace/DeviceGray", {ifBits}),
+    ("/BitsPerComponent 1", {ifOwnColours}),
+    ("/ColorSpace/DeviceRGB/BitsPerComponent 1", {ifOwnColours}),
+  ]:
+    let image = readFax(G4, rows.fax, entries)
+    doAssert image.colour.bytes == rows.grays and image.faults == faults, entries
+  leftOut PdfSyntaxError, "no colour space /Foo":
+    readFax(G4, rows.fax, "/ColorSpace/Foo/BitsPerComponent 1")
+
+block faxesCutAndDamaged:
+  let
+    rows = drawing()
+    white = rows.grays
+    g4 = rows.fax
+    lines = rows.fax(0, marking = mkBefore)
+  const
+    G4 = "/K -1/Columns 61"
+    Lines = "/K 0/Columns 61/EndOfLine true"
+  for (parms, data) in [(G4, g4), (Lines, lines)]:
+    let cut = readFax(parms, data[0 ..< data.len div 2])
+    doAssert cut.rows in 10 .. 30 and cut.faults == {ifSamples}, parms
+    doAssert cut.colour.bytes == white[0 ..< cut.rows * FaxWidth], parms
+  # Group 4 ends at the damage: 16 zeros stand in no code.
+  let half = g4.len div 2
+  let hurt = readFax(G4, g4[0 ..< half] & "\0\0" & g4[half + 2 ..^ 1])
+  doAssert hurt.rows in 10 .. 30 and hurt.faults == {ifSamples}
+  doAssert hurt.colour.bytes == white[0 ..< hurt.rows * FaxWidth]
+  # With codes between the rows, the one above stands in for the damaged row.
+  var bits = rows.encode(CcittParams(k: 0, columns: FaxWidth), mkBefore).split(Mark)
+  bits[11] = "0000001" & bits[11]
+  let passed = readFax(Lines, bits.join(Mark).toBytes.text)
+  doAssert passed.colour.bytes == (rows[0 .. 9] & rows[9] & rows[11 .. ^1]).grays
+  doAssert passed.rows == FaxHeight and passed.faults == {ifSamples}
+  # Data of another kind, none, and none that is a row.
+  doAssert ifSamples in readFax(G4, rows.fax(0)).faults
+  for (parms, data) in [(G4, ""), ("/K 0/Columns 61", g4), ("/K 4/Columns 61", g4)]:
+    leftOut PdfSyntaxError, "no whole row":
+      readFax(parms, data)
+
+block faxMasks:
+  let
+    rows = drawing()
+    entries = size(FaxWidth, FaxHeight) & faxed("/K -1/Columns 61")
+  let image = read(
+    Gray8 & "/SMask 3 0 R",
+    '\x40'.repeat(FaxWidth * FaxHeight),
+    FaxWidth,
+    FaxHeight,
+    more = [streamObject(entries, rows.fax)],
+  )
+  doAssert image.alpha.bytes == rows.grays and image.faults == {}
+  # A colour key holds the bits as they are decoded, black here.
+  let keyed = readFax("/K -1/Columns 61", rows.fax, Bit & "/Mask[0 0]")
+  doAssert keyed.alpha.bytes == rows.grays and keyed.alphaIsShape
+  let other = readFax("/K -1/Columns 61/BlackIs1 true", rows.fax, Bit & "/Mask[0 0]")
+  doAssert other.alpha.bytes == rows.grays(255)
+
+block limitsOfAFax:
+  const
+    Size = 8 * FaxHeight
+    G4 = "/K -1/Columns 61"
+  # Of alike rows, so that it is smaller packed.
+  let data = newSeqWith(FaxHeight, '0'.repeat(30) & '1'.repeat(31)).fax
+  doAssert data.len < Size
+  for (name, small, enough) in [
+    (
+      "maxImageBytes",
+      PdfLimits(maxImageBytes: Size - 1),
+      PdfLimits(maxImageBytes: Size),
+    ),
+    (
+      "maxDecodedStreamBytes",
+      PdfLimits(maxDecodedStreamBytes: Size - 1),
+      PdfLimits(maxDecodedStreamBytes: Size),
+    ),
+  ]:
+    limited(name):
+      discard readFax(G4, data, halvings = 8, limits = small)
+    doAssert readFax(G4, data, halvings = 8, limits = enough).rows == FaxHeight
+  # What it unpacks to counts for the page, and once.
+  var r = openPdf(imageFile(faxed(G4), data))
+  var count = ImageCount()
+  for _ in 1 .. 2:
+    discard
+      r.readImage(DrawImage(id: Image, width: FaxWidth, height: FaxHeight), 0, count)
+    doAssert count.bytes == Size
+  # A size is claimed that little data cannot have. The count is of the memory taken: that
+  # of 800 rows, a bit each, would be 6 MB, and of all that are claimed 450.
+  var huge = openPdf(imageFile(faxed("/K -1/Columns 60000"), "\xAB".repeat(100)))
+  count = ImageCount()
+  let claimed =
+    huge.readImage(DrawImage(id: Image, width: 60_000, height: 60_000), 12, count)
+  doAssert claimed.rows in 1 .. 800 and claimed.faults == {ifSamples}
+  doAssert count.bytes == 800 * 7500
+  # Refused before any row is decoded.
+  limited("maxDecodedStreamBytes"):
+    discard readFax("/K -1/Columns 2147483647", data, width = 60_000, height = 60_000)
 
 block masks:
   for entry in ["/Mask 3 0 R", "/Mask 9 0 R", "/Mask/None", "/Mask 7"]:
