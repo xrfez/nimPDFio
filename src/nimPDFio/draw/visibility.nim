@@ -1,22 +1,29 @@
 ## Tells when each part of a page shows: which marks (`/OC /Name BDC` up to `EMC`) are open
 ## and which forms with an `/OC` entry are being drawn, as one rule of the page's list.
-## A part shows when all of them show.
+## A part shows when all of them show. Of the open marks it also knows the text that one of
+## them puts behind the letters in it.
 
 import std/[algorithm, hashes, options, sequtils, sets, tables]
 import ../[limits, objects, reader]
 import ../doc/layers
 import ./[build, list, resources]
 
-type Visibility* = object ## The open marks of a page. Construct with `initVisibility`.
-  current: VisId
-  outer: seq[VisId] ## The rule before each open mark.
-  floor: int ## How many of `outer` belong to content around the one that is running.
-  budget: ValueBudget
-  listed: HashSet[PdfRef] ## The objects of the file's layers.
-  read: Table[PdfRef, VisId]
-  switches: Table[int32, VisId] ## By the number of the layer.
-  pairs: Table[(int32, int32), VisId] ## Two rules that must both hold, the lower first.
-  combined: Table[(VisOp, seq[VisId]), VisId] ## All other combinations.
+type
+  InForce = object ## What the open marks say together.
+    rule: VisId
+    actual: int32 = -1 ## Index in `actuals` of the list, -1 for none.
+
+  Visibility* = object ## The open marks of a page. Construct with `initVisibility`.
+    current: InForce
+    outer: seq[InForce] ## What was in force before each open mark.
+    floor: int ## How many of `outer` belong to content around the one that is running.
+    budget: ValueBudget
+    listed: HashSet[PdfRef] ## The objects of the file's layers.
+    read: Table[PdfRef, VisId]
+    switches: Table[int32, VisId] ## By the number of the layer.
+    pairs: Table[(int32, int32), VisId]
+      ## Two rules that must both hold, the lower first.
+    combined: Table[(VisOp, seq[VisId]), VisId] ## All other combinations.
 
 func hash(id: VisId): Hash {.borrow.}
 
@@ -28,7 +35,12 @@ proc initVisibility*(layers: PdfLayers, budget: ValueBudget): Visibility =
 
 func current*(v: Visibility): VisId {.inline.} =
   ## The rule for what is drawn now.
-  v.current
+  v.current.rule
+
+func actual*(v: Visibility): int32 {.inline.} =
+  ## Index in `actuals` of the list of the text that an open mark puts behind the letters
+  ## that are drawn now, -1 for none.
+  v.current.actual
 
 # Rules
 
@@ -137,10 +149,13 @@ proc ruleOf*(
 
 # Marks. They are independent of `q` and `Q`, and only content of its own ends them early.
 
-proc open*(v: var Visibility, b: var DrawBuilder, rule = Always) =
-  ## Starts a part that shows only when `rule` does as well.
+proc open*(v: var Visibility, b: var DrawBuilder, rule = Always, actual = -1'i32) =
+  ## Starts a part that shows only when `rule` does as well. `actual` is the text behind
+  ## its letters. That of a mark around it goes first, as it stands for all of the part.
   v.outer.add v.current
-  v.current = v.both(b, v.current, rule)
+  v.current.rule = v.both(b, v.current.rule, rule)
+  if v.current.actual < 0:
+    v.current.actual = actual
 
 proc close*(v: var Visibility): bool =
   ## Ends the innermost part. False when none was started in the same content.
@@ -152,10 +167,11 @@ proc beginForm*(
     v: var Visibility, b: var DrawBuilder, rule: VisId, independent = false
 ): int =
   ## Starts a form, in which no `EMC` ends a mark around it. `endForm` takes the result.
-  ## An independent form starts with only its own visibility rule.
+  ## An independent form starts with only its own visibility rule, and no text of a mark
+  ## around it stands behind its letters.
   if independent:
     v.outer.add v.current
-    v.current = rule
+    v.current = InForce(rule: rule)
   else:
     v.open(b, rule)
   result = v.floor

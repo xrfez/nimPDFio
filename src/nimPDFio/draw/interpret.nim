@@ -11,8 +11,8 @@ import ../text/standin
 from ../paint/color import TintBudget
 import
   ./[
-    appearance, build, colours, forms, list, painter, resources, scan, textpainter,
-    textstate, visibility,
+    actualtext, appearance, build, colours, forms, list, painter, resources, scan,
+    textpainter, textstate, visibility,
   ]
 
 export AnnotationUse, DrawFeature, Std14Font
@@ -76,15 +76,22 @@ proc openMark(
     layers: PdfLayers,
     res: var Resources,
     s: ContentScanner,
-) =
-  ## Carries out `BDC`. Every tag has its `EMC`, though only `/OC` can hide something.
-  var rule = Always
-  if s.readName(2, p.name) and p.name == "OC":
-    if s.readName(1, p.name):
-      rule = p.ruleOf(r, layers, res.mark(r, p.name))
-    else:
-      p.painter.tell(dfLayer)
-  p.painter.marks.open(p.painter.builder, rule)
+): bool =
+  ## Carries out `BDC`. Every tag has its `EMC`, though only `/OC` can hide something and
+  ## only `/Span` puts a text behind letters. False when that text is faulty.
+  var
+    rule = Always
+    actual = -1'i32
+  result = true
+  if s.readName(2, p.name):
+    if p.name == "OC":
+      if s.readName(1, p.name):
+        rule = p.ruleOf(r, layers, res.mark(r, p.name))
+      else:
+        p.painter.tell(dfLayer)
+    elif p.name == "Span" and p.painter.marks.actual < 0:
+      result = p.painter.builder.readActual(r, res, s, p.name, actual)
+  p.painter.marks.open(p.painter.builder, rule, actual)
 
 # Forms and images
 
@@ -483,7 +490,7 @@ proc perform(
     discard
   # Marked content and compatibility
   of op"BDC":
-    p.openMark(r, layers, res, s)
+    result = p.openMark(r, layers, res, s)
   of op"BMC":
     p.painter.marks.open(p.painter.builder)
   of op"EMC":

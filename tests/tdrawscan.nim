@@ -11,6 +11,8 @@
 ## imageAtTheEnd: the last stream taken for a position behind it
 ## limits: `maxStringBytes` for an operand and for a member, for a whole pair of digits
 ## and for a single one, `maxNumberBytes`
+## dictEntries: keys at their places alone, their escapes, null, the last of two, what stands
+## behind a key without a value, `maxStringBytes`
 ## noAllocation: a new buffer for each string
 
 import std/[assertions, random, strutils]
@@ -144,6 +146,44 @@ block arrayMembers:
   check("[(A) } (B)]", "(A) ? (B)", damaged = true)
   # A dictionary's end closes the array for `nextOperator`.
   check("[(A)>>", "(A) ? ?")
+
+func entry(dict: string, limits = PdfLimits()): string =
+  ## What stands beside /K in a dictionary before an operator: `(bytes)`, `?` or nothing.
+  var
+    s = scanner(dict & " BDC (behind) Tj")
+    bytes: seq[byte] = @[]
+  doAssert s.nextOperator() == op"BDC"
+  case s.readEntry(1, "K", bytes, limits)
+  of mkString:
+    "(" & bytes.toText & ")"
+  of mkEnd:
+    ""
+  else:
+    "?"
+
+block dictEntries:
+  for (dict, expected) in {
+    "<</K(a)>>": "(a)",
+    "<< /K (a) >>": "(a)",
+    "<</A 1/B[/K(no)]/C<</K(no)>>/K<6162>/D(no)>>": "(ab)",
+    "<</#4B(a)>>": "(a)",
+    "<</Ka(no)/k(no)>>": "",
+    "<</A/K/K(a)>>": "(a)", # The first /K is the value of /A.
+    "<<1/K(a)>>": "(a)", # No key: passed over alone.
+    "<</K(a)/K(b)>>": "(b)",
+    "<</K 5>>": "?",
+    "<</K(a)/K/b>>": "?",
+    "<</K<<>>>>": "?",
+    "<</K null>>": "",
+    "<</K>>": "",
+    "<<>>": "",
+    "[/K(no)]": "",
+    "(K)": "",
+    "/K": "",
+  }:
+    doAssert entry(dict) == expected, entry(dict) & " from " & dict
+  doAssertRaises PdfLimitError:
+    discard entry("<</K(abc)>>", PdfLimits(maxStringBytes: 2))
 
 block farNumbers:
   check("[(A) 9999999999 (B)]", "(A) 9999999999.0 (B)")

@@ -143,6 +143,14 @@ type
       ## modes 1, 2, 5 and 6 when `stroke` is not -1. Modes 3 and 7 paint nothing. Modes
       ## 4 to 7 also clip what follows, which the list does not hold. Who searches reads
       ## the text in every mode: mode 3 is how a scanned page carries its words.
+    actual*: int32 = -1
+      ## Index in `actuals` of the text that the file puts behind these letters, -1 for
+      ## none. The runs of one mark follow each other and share it: together they read as
+      ## that text, given once. Who draws has no use for it.
+
+  ActualText* = object
+    ## The place of a text among the characters of all such texts. See `actualText`.
+    first*, len*: int32
 
   DrawImage* = object ## The dictionary metadata of an image XObject.
     id*: PdfRef ## The reference that locates the image in its file.
@@ -243,6 +251,8 @@ type
     glyphInfo: seq[GlyphInfo]
     runs: seq[GlyphRun]
     glyphs: seq[Glyph]
+    actuals: seq[ActualText]
+    actualChars: seq[char]
     images: seq[ImagePlace]
     sources: seq[DrawImage]
     # Each span starts a path. The final sentinel gives the end of the last one.
@@ -331,6 +341,22 @@ func runs*(l: DrawList): lent seq[GlyphRun] {.inline.} =
 func glyphs*(l: DrawList): lent seq[Glyph] {.inline.} =
   ## Borrow the placed glyphs of all runs.
   l.glyphs
+
+func actuals*(l: DrawList): lent seq[ActualText] {.inline.} =
+  ## Borrow the texts that the file puts behind letters, `/ActualText`: one for each mark
+  ## that has one and lies in no other such mark. A text that no run refers to stands
+  ## behind something else than letters, such as a path. Marks that name one property list
+  ## share its characters.
+  l.actuals
+
+template actualText*(l: DrawList, index: int32): openArray[char] =
+  ## View the text at this index of `actuals`, in UTF-8. `substr` makes a string of it.
+  ## Bind expensive arguments before calling.
+  toOpenArray(
+    l.actualChars,
+    l.actuals[index].first.int,
+    l.actuals[index].first.int + l.actuals[index].len.int - 1,
+  )
 
 func images*(l: DrawList): lent seq[ImagePlace] {.inline.} =
   ## Borrow the image placements.

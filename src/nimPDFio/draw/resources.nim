@@ -49,6 +49,11 @@ type
     maskSpec*: MaskSpec ## Read when the operator first needs the dictionary.
     faulty*: bool ## The dictionary, or a value in it, is missing or of the wrong kind.
 
+  TextMark* = object ## The `/ActualText` of a property list.
+    value*: PdfObject ## Null when there is none, and once the drawing list has it.
+    index*: int32 = -1 ## In `actuals` of the drawing list, once it is there.
+    faulty*: bool ## It is no string, or one that cannot be read whole.
+
   LayerMark* = object ## The `/OC` entry of an XObject, or what marked content names.
     value*: PdfObject ## As written, since only the reference tells which layer is meant.
     holder*: int32 ## The number of the object that `value` stands in.
@@ -96,6 +101,7 @@ type
     states: Table[string, StateChange]
     objects: Table[string, PlacedObject]
     marks: Table[string, LayerMark]
+    textMarks: Table[string, TextMark]
     lookUps: int
     ownSpaces: Table[SpacePlace, KeptSpace]
       ## The colour spaces that are written in these resources or use their names.
@@ -457,6 +463,16 @@ proc mark*(res: var Resources, r: var PdfReader, name: string): var LayerMark =
     let value = res.named(r, rkMark).values.getOrDefault(name)
     res.marks[name] = LayerMark(value: value, holder: res.named(r, rkMark).holder)
   result = res.marks.mgetOrPut(name)
+
+proc textMark*(res: var Resources, r: var PdfReader, name: string): var TextMark =
+  ## The text of the property list that the operator `BDC` names, looked up once.
+  if name notin res.textMarks:
+    let list = res.find(r, rkMark, name).value
+    var mark = TextMark()
+    if list.kind == pkDict:
+      mark.value = res.follow(r, list.dictVal.getOrDefault("ActualText"))
+    res.textMarks[name] = mark
+  result = res.textMarks.mgetOrPut(name)
 
 # Fonts
 
