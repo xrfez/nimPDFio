@@ -1,12 +1,12 @@
-## Dependency tool for nimPDFio: the stand-in for Atlas inside a development
-## container that bind-mounts sibling repositories.
+## Dependency tool for nimPDFio: the stand-in for Atlas inside the devcontainer.
 ##
 ## `atlas.lock` is the source of truth. This tool reads it and keeps `deps/`
 ## and `nim.cfg` in line with it. It only changes the lock when you run `add`
 ## or `regen`. It never runs Atlas, and it **never touches a bind-mounted
-## dependency**: in a development container that bind-mounts sibling
-## repositories, `deps/<lib>` and `deps/<lib>/deps/<lib>` are the real
-## repositories, possibly with uncommitted work in them.
+## dependency**: in the devcontainer, `deps/<lib>`, `deps/<lib>` and
+## `deps/<lib>/deps/<lib>` are the real repositories, possibly with
+## uncommitted work in them. A symbolic link in `deps/` is somebody's repository
+## too: `sync` leaves it alone.
 ##
 ## Usage, from the repository root (or with `--root:DIR` for another Atlas
 ## project, such as `deps/<lib>`):
@@ -14,10 +14,10 @@
 ##   nim r tools/deps.nim status   # each lock entry: locked vs checked-out commit, mounts, dirt
 ##   nim r tools/deps.nim sync     # clone or check out each unmounted entry at its locked commit
 ##   nim r tools/deps.nim check    # nim.cfg matches the lock, paths exist, nimble copy current,
-##                                 # every `requires` locked (transitively), every entry required
-##   nim r tools/deps.nim regen    # takes nim.cfg's lines outside the Atlas section into
-##                                 # the lock, and the section comes from the lock;
-##                                 # `atlas rep` would put the lock's lines in nim.cfg's place
+##                                 # every `requires` locked (transitively), every entry required;
+##                                 # names each checkout that is not at its locked commit (no failure:
+##                                 # a merge that moves the lock is checked before anybody can sync)
+##   nim r tools/deps.nim regen    # rewrite nim.cfg's Atlas section and the lock's copies of both files
 ##   nim r tools/deps.nim add <git-url> [--ref:TAG|COMMIT] [--dir:NAME] [--path:SUBDIR] [--dry]
 ##
 ## `add` clones the package into `deps/`, pins its commit in the lock, adds its
@@ -29,19 +29,16 @@
 ## lock entry) is reused by the same `add` when its origin is the same URL and
 ## it has no local changes; anything else there is refused, untouched.
 ##
-## Submodules are fetched only in a clone that this run of `sync` or `add` has just
-## made. In a folder that was there before, where your own work may be, both leave them
-## as they are; `check` names each one that is missing or at another commit.
+## Submodules (deps/bearssl has them) are fetched only in a clone that this run of `sync`
+## or `add` has just made. In a folder that was there before, where your own work may be,
+## both leave them as they are; `check` names each one that is missing or at another commit.
+##
+## Paths written to `nim.cfg` and the lock always use `/`, on every OS: Nim
+## reads `\` in a quoted `nim.cfg` string as an escape and stops parsing.
 ##
 ## In both `nim.cfg` and the lock's copy, Atlas marks must be absent or form one
 ## begin/end pair in that order. `check` reports every misplaced set of marks.
 ## `regen` and `add` refuse it before writing or cloning. `add --dry` skips this check.
-## A `nim.cfg` that is missing or emptied (no line with more than blanks) comes back from
-## the lock's copy, and the tool says so. Lines end in LF or CR LF: a file whose lines end
-## in CR alone is not read as lines.
-##
-## Paths written to `nim.cfg` and the lock always use `/`, on every OS: Nim
-## reads `\` in a quoted `nim.cfg` string as an escape and stops parsing.
 ##
 ## `deps.unused` (in the root, tracked; optional) names requirements of LOCKED
 ## packages that this project never builds, such as a GUI library's other
@@ -61,6 +58,7 @@ const
   cfgName = "nim.cfg"
   beginMark = "############# begin Atlas config section ##########"
   endMark = "############# end Atlas config section   ##########"
+  emptySection = [beginMark, "--noNimblePath", endMark, ""]
 
 type Ctx = object
   root: string ## absolute project root
@@ -83,6 +81,17 @@ proc gitOrFail(args: varargs[string]): string =
     fail "git " & args.toSeq.join(" ") & " failed:\n" & output
   output
 
+proc needHeld(abs, dir: string) =
+  ## Before a checkout is moved: a commit that no branch and no tag holds would be lost with it.
+  # By a word of its own: git warns of a broken ref in the same output, and exits 0.
+  let refs = git(
+    "-C", abs, "for-each-ref", "--count=1", "--format=held", "--contains", "HEAD",
+    "refs/heads", "refs/remotes", "refs/tags",
+  ).output
+  if "held" notin refs.splitLines:
+    fail dir & " is at a commit that no branch holds: give it one (git -C " & dir &
+      " branch NAME), then run this again. Nothing was changed"
+
 proc readMounts(): seq[string] =
   ## Mount points from /proc/self/mountinfo (Linux); empty elsewhere.
   if fileExists("/proc/self/mountinfo"):
@@ -98,6 +107,13 @@ func slashed(p: string): string =
 proc isMounted(c: Ctx, dir: string): bool =
   (c.root / dir).normalizedPath in c.mounts
 
+proc isRepo(dir: string): bool =
+  ## A checkout with a `.git` of its own; a copy without one has no commit to compare.
+  dirExists(dir / ".git") or fileExists(dir / ".git")
+
+proc isDangling(path: string): bool =
+  symlinkExists(path) and not dirExists(path)
+
 proc dirOf(item: JsonNode): string =
   ## The entry's checkout directory, relative to the project root.
   item["dir"].getStr.replace("$deps", "deps")
@@ -110,7 +126,7 @@ proc loadLock(root: string): JsonNode =
   if not result.hasKey("items"):
     result["items"] = newJObject()
   if not result.hasKey("nimcfg"):
-    result["nimcfg"] = %*[beginMark, "--noNimblePath", endMark, ""]
+    result["nimcfg"] = %emptySection
 
 proc saveLock(c: Ctx) =
   writeFile(c.root / lockName, c.lock.pretty(2))
@@ -118,19 +134,17 @@ proc saveLock(c: Ctx) =
 proc cfgLines(c: Ctx): seq[string] =
   ## The Atlas section in the lock's copy of nim.cfg, markers included. The copy is the
   ## whole file, as Atlas pins it: `atlas rep` puts it in nim.cfg's place, so a line kept
-  ## only in nim.cfg is lost there. An older lock holds the section alone.
+  ## only in nim.cfg is lost there. An older lock holds the section alone; Atlas pins a
+  ## nim.cfg that has no section as it is, and then the section is an empty one.
   let all = c.lock["nimcfg"].getElems.mapIt(it.getStr)
   let first = all.find(beginMark)
   if first < 0:
-    # Only an edit by hand leaves it so, and then no line is known to be the lock's.
-    fail "the nimcfg of " & lockName & " has no Atlas section: put the two marker lines " &
-      "back around its --noNimblePath and --path lines"
-  else:
-    for line in all[first .. ^1]:
-      result.add line
-      if line == endMark:
-        break
-    result.add ""
+    return @emptySection
+  for line in all[first .. ^1]:
+    result.add line
+    if line == endMark:
+      break
+  result.add ""
 
 proc pathLines(c: Ctx): seq[string] =
   c.cfgLines.filterIt(it.startsWith("--path:"))
@@ -159,7 +173,7 @@ proc cfgSection(c: Ctx): seq[string] =
       inside = true
     if inside:
       result.add line
-    if line == endMark:
+    if inside and line == endMark:
       break
   result.add ""
 
@@ -456,9 +470,10 @@ proc unusedFor(unused: seq[Unused], owner, req: string): int =
   -1
 
 proc requiresAgree(c: Ctx): bool =
-  ## Check that the lock covers the project's unconditional requirements and follows its
-  ## feature requirements when present in the lock. Follow locked packages' unconditional
-  ## and requested feature requirements, check commit pins and report unrequired entries.
+  ## The nimble file's `requires` and the lock agree: every requirement is locked (a locked
+  ## package's own too, with the features asked of it), an explicit commit pin is the locked
+  ## commit, and every lock entry is required. Prints every problem.
+  # A feature of this project counts where the lock has it: deps/bearssl is locked for one.
   var ok = true
   let own = c.ownNimble
   if own.len == 0:
@@ -574,8 +589,13 @@ proc status(c: Ctx) =
     var line =
       key.alignLeft(16) & " " & dir.alignLeft(24) & " lock " &
       locked[0 ..< min(10, locked.len)]
-    if not dirExists(c.root / dir / ".git") and not fileExists(c.root / dir / ".git"):
-      line.add "  MISSING (run sync)"
+    if not isRepo(c.root / dir):
+      line.add(
+        if isDangling(c.root / dir):
+          "  DANGLING LINK (remove it, then run sync)"
+        else:
+          "  MISSING (run sync)"
+      )
     else:
       let head = gitOrFail("-C", c.root / dir, "rev-parse", "HEAD")
       line.add " head " & head[0 ..< 10]
@@ -584,11 +604,17 @@ proc status(c: Ctx) =
         line.add "  [MOUNTED live repo" &
           (if branch.len > 0: ", branch " & branch else: "") & "]"
       elif head != locked:
-        line.add "  MISMATCH (run sync)"
+        line.add(
+          if symlinkExists(c.root / dir):
+            "  MISMATCH (a link: move it yourself)"
+          else:
+            "  MISMATCH (run sync)"
+        )
       if git("-C", c.root / dir, "status", "--porcelain").output.len > 0:
         line.add "  [dirty]"
     echo line
 
+# Ours, submodules: deps/bearssl keeps its C sources in them.
 proc fetchSubmodules(dir: string, run: proc(args: varargs[string])) =
   ## Fetches the submodules of a clone this run has just made, with `run` calling git.
   ## Not for a folder that was there before: git would overwrite files of the user's.
@@ -609,6 +635,9 @@ proc sync(c: Ctx) =
   ## Puts every unmounted entry at its locked commit. Never discards local changes.
   ## Fetches submodules only in a clone it has just made; those of a checkout that was
   ## there stay as they are, even when its commit moves (`check` names what is off).
+  if symlinkExists(c.root / "deps"):
+    fail "deps/ is a symbolic link: its checkouts are another tree's, and sync would move them. " &
+      "Make it a folder of its own first"
   for key, item in c.lock["items"]:
     let dir = item.dirOf
     let abs = c.root / dir
@@ -616,7 +645,13 @@ proc sync(c: Ctx) =
     if c.isMounted(dir):
       echo "skip  ", key, ": ", dir, " is a bind mount (the real repository)"
       continue
-    let fresh = not dirExists(abs / ".git") and not fileExists(abs / ".git")
+    if symlinkExists(abs):
+      if isDangling(abs):
+        fail dir & " is a symbolic link that leads nowhere: remove it, then sync again"
+      echo "skip  ", key, ": ", dir, " is a symbolic link (somebody's repository)"
+      continue
+    # Ours, submodules: only a clone made now is fetched, or git could overwrite files.
+    let fresh = not isRepo(abs)
     if fresh:
       if dirExists(abs) and toSeq(walkDir(abs)).len > 0:
         fail dir & " exists, is not empty and is not a git checkout; move it away first"
@@ -631,6 +666,7 @@ proc sync(c: Ctx) =
       if git("-C", abs, "status", "--porcelain").output.len > 0:
         fail dir &
           " has local changes and is not at the locked commit; commit or move them first"
+      needHeld(abs, dir)
       discard gitOrFail("-C", abs, "checkout", "-q", "--detach", commit)
       echo "moved ", key, " ", head[0 ..< 10], " -> ", commit[0 ..< 10]
     if fresh:
@@ -645,7 +681,6 @@ proc nimbleCopyCurrent(c: Ctx): bool =
   readFile(f).split('\n') == copy
 
 func marksFault(lines: openArray[string], what: string): string =
-  ## What is wrong with the Atlas marks in `lines`; empty when nothing is.
   var marks: seq[int] = @[]
   for i, line in lines:
     if line == beginMark or line == endMark:
@@ -663,9 +698,9 @@ func marksFault(lines: openArray[string], what: string): string =
 
 proc check(c: Ctx): bool =
   ## True when the lock, nim.cfg and deps/ agree; prints every problem.
-  result = true
   let locked = c.lock["nimcfg"].getElems.mapIt(it.getStr)
   let cfg = c.wholeCfg
+  result = true
   for fault in [marksFault(locked, "atlas.lock's nimcfg"), marksFault(cfg, cfgName)]:
     if fault.len > 0:
       echo fault
@@ -675,9 +710,8 @@ proc check(c: Ctx): bool =
       echo "nim.cfg's Atlas section differs from the lock's nimcfg (fix: deps regen)"
       result = false
     elif cfg != locked:
-      echo "nim.cfg differs from the lock's nimcfg outside the Atlas section: ",
-        "`atlas rep` would put the lock's lines in nim.cfg's place; ",
-        "`nim r tools/deps.nim regen` takes nim.cfg's into the lock"
+      echo "nim.cfg differs from the lock's nimcfg outside the Atlas section, and `atlas rep`",
+        " would put the lock's in its place (fix: deps regen)"
       result = false
   for p in c.pathLines:
     let dir = p["--path:".len .. ^1].strip(chars = {'"'})
@@ -687,13 +721,22 @@ proc check(c: Ctx): bool =
         " uses \\ (Nim stops reading nim.cfg there): write it with / in the lock's nimcfg, then deps regen"
       result = false
     if not dirExists(c.root / dir):
-      echo "missing path ", dir, " (fix: deps sync)"
+      var fix = "deps sync"
+      for _, item in c.lock["items"]:
+        if (dir & "/").startsWith(item.dirOf & "/") and isDangling(c.root / item.dirOf):
+          fix =
+            "remove the link " & item.dirOf & ", which leads nowhere, then deps sync"
+      echo "missing path ", dir, " (fix: ", fix, ")"
       result = false
   for key, item in c.lock["items"]:
     let dir = item.dirOf
-    if not c.pathLines.anyIt(dir in it):
+    # Up to the end of the folder's name: deps/foobar is no line of deps/foo.
+    if not c.pathLines.anyIt(
+      it.startsWith("--path:\"" & dir & "\"") or it.startsWith("--path:\"" & dir & "/")
+    ):
       echo "entry ", key, " (", dir, ") has no --path line"
       result = false
+    # Ours, submodules: a missing one breaks the build long after `sync` said nothing.
     for problem in submoduleProblems(c.root / dir):
       echo dir,
         ": submodule missing or not at the package's commit: ", problem, " (fix: move ",
@@ -704,32 +747,77 @@ proc check(c: Ctx): bool =
     result = false
   if not c.requiresAgree:
     result = false
+  var elsewhere, compared = 0
+  for key, item in c.lock["items"]:
+    let dir = item.dirOf
+    if c.isMounted(dir) or not isRepo(c.root / dir):
+      continue
+    # Its own .git, by name: in a damaged checkout git looks further up and answers for the project.
+    let (head, code) = git("--git-dir=" & c.root / dir / ".git", "rev-parse", "HEAD")
+    inc compared
+    if code != 0:
+      inc elsewhere
+      echo "note: ", dir, ": git cannot say its commit: ", head
+    elif cmpIgnoreCase(head, item["commit"].getStr) != 0:
+      inc elsewhere
+      echo "note: ",
+        dir,
+        " is at ",
+        head[0 ..< min(10, head.len)],
+        ", the lock says ",
+        item["commit"].getStr[0 ..< min(10, item["commit"].getStr.len)],
+        if symlinkExists(c.root / dir):
+          " (a link: move it yourself)"
+        else:
+          " (deps sync)"
   if result:
-    echo "deps: lock, nim.cfg, the nimble requires and deps/ agree"
+    echo "deps: lock, nim.cfg, the paths and the nimble requires agree; ",
+      compared - elsewhere,
+      " of ",
+      c.lock["items"].len,
+      " checkouts seen at their locked commit"
 
-proc readyCfg(c: Ctx) =
-  ## Refuses a damaged copy before a rewrite can drop the project's lines; then restores a
-  ## missing or emptied nim.cfg from the lock's copy.
+func ownLines(lines: seq[string]): seq[string] =
+  ## The project's own lines: those outside the Atlas section.
+  var inside = false
+  for line in lines:
+    if line == beginMark:
+      inside = true
+    if not inside:
+      result.add line
+    if line == endMark:
+      inside = false
+
+proc readyCfg(c: Ctx): seq[string] =
+  ## Validate both copies before a rewrite can discard project lines. Restore a
+  ## missing nim.cfg only from a sound lock copy. Returns the project's own lines that the lock
+  ## has and nim.cfg does not: they leave the lock with the rewrite (`saveCfg`).
   let locked = c.lock["nimcfg"].getElems.mapIt(it.getStr)
   let lockFault = marksFault(locked, "atlas.lock's nimcfg")
   if lockFault.len > 0:
     fail lockFault
-  discard c.cfgLines # fails on a copy without a section
-  let cfg = c.wholeCfg
-  # A file of blanks, or of the byte-order mark an editor saves alone, has no line of the
-  # project's to keep: rewritten as it is, the lock would lose the lines it holds for it.
-  if cfg.allIt(it.strip(chars = Whitespace + {'\xEF', '\xBB', '\xBF'}).len == 0):
-    writeFile(c.root / cfgName, locked.join("\n"))
-    echo "deps: ", cfgName, " was missing or empty: it came back from the lock's copy"
-  else:
-    let fault = marksFault(cfg, cfgName)
-    if fault.len > 0:
-      fail fault
+  let path = c.root / cfgName
+  # Blank, or a byte order mark alone, is no nim.cfg either.
+  if c.wholeCfg.join.strip(chars = Whitespace + {'\xEF', '\xBB', '\xBF'}).len == 0:
+    writeFile(path, locked.join("\n"))
+    echo "deps: nim.cfg was missing or empty: it comes back from the lock's copy"
+    return
+  let fault = marksFault(c.wholeCfg, cfgName)
+  if fault.len > 0:
+    fail fault
+  let kept = c.wholeCfg.ownLines
+  result = locked.ownLines.filterIt(it.strip.len > 0 and it notin kept).deduplicate
+
+proc saveCfg(c: var Ctx, leaving: seq[string]) =
+  ## The whole nim.cfg into the lock, and then a word on each line that left the lock by it.
+  c.lock["nimcfg"] = %c.wholeCfg
+  c.saveLock
+  for line in leaving:
+    echo "deps: nim.cfg does not have this line, it left the lock's copy too: ", line
 
 proc regen(c: var Ctx) =
-  c.readyCfg
+  let leaving = c.readyCfg
   c.writeCfg
-  c.lock["nimcfg"] = %c.wholeCfg
   # The recorded nimble file, else the one there now (after a rename).
   let f =
     if fileExists(c.ownNimble):
@@ -739,7 +827,7 @@ proc regen(c: var Ctx) =
   if f.len > 0:
     c.lock["nimbleFile"] =
       %*{"filename": f.lastPathPart, "content": readFile(f).split('\n')}
-  c.saveLock
+  c.saveCfg leaving
   echo "deps: rewrote nim.cfg's Atlas section and the lock's copies of nim.cfg and the nimble file"
 
 proc add(c: var Ctx, url, gitRef, dirArg, pathArg: string, dry: bool) =
@@ -747,12 +835,26 @@ proc add(c: var Ctx, url, gitRef, dirArg, pathArg: string, dry: bool) =
   if c.lock["items"].hasKey(key):
     fail key & " is already in the lock; edit its commit by hand, then deps sync"
   let name = (if dirArg.len > 0: dirArg else: key.normName).slashed.strip(chars = {'/'})
+  if '/' in name or name.startsWith("."):
+    fail "--dir wants the name of one folder in deps/, not " & name
   let dir = "deps/" & name
   let abs = c.root / dir
+  if symlinkExists(abs) and (gitRef.len > 0 or isDangling(abs)):
+    fail dir & " is a symbolic link" & (
+      if isDangling(abs): " that leads nowhere: remove it"
+      else: ": check " & gitRef & " out where it leads, then add without --ref"
+    ) & ". Nothing was changed"
   if c.isMounted(dir):
     fail dir & " is a bind mount"
-  if not dry:
-    c.readyCfg
+  for other, item in c.lock["items"]:
+    if cmpIgnoreCase(item.dirOf, dir) == 0:
+      fail dir & " is the place of " & other &
+        " in the lock: use another --dir:NAME. Nothing was changed"
+  let leaving =
+    if dry:
+      @[]
+    else:
+      c.readyCfg
   var reused = false
   if dirExists(abs) and toSeq(walkDir(abs)).len > 0:
     # Left by an add that stopped before writing the lock? Reuse it only when it is
@@ -773,10 +875,12 @@ proc add(c: var Ctx, url, gitRef, dirArg, pathArg: string, dry: bool) =
         ".old`, or use another " & "--dir:NAME, then run this add again."
     reused = true
     echo "reuse ", dir, " (a clone of ", url, " not yet in the lock)"
-  else:
+  let tmp = c.root / "deps" / ("." & name & ".adding")
+  # Where the package is read: a dry run leaves deps/NAME as it is, its commit too.
+  let at = if dry and (not reused or gitRef.len > 0): tmp else: abs
+  if not reused or at == tmp:
     # Clone beside the target and rename it into place only when everything worked, so a
     # failed clone or checkout leaves no half-made deps/NAME behind.
-    let tmp = c.root / "deps" / ("." & name & ".adding")
     if dirExists(tmp):
       removeDir(tmp) # our own leftover from an earlier failed add
     proc step(args: varargs[string]) =
@@ -785,24 +889,26 @@ proc add(c: var Ctx, url, gitRef, dirArg, pathArg: string, dry: bool) =
         removeDir(tmp)
         fail "git " & args.toSeq.join(" ") & " failed (nothing was changed):\n" & output
 
-    step("clone", "-q", url, tmp)
+    step("clone", "-q", (if reused: abs else: url), tmp)
     if gitRef.len > 0:
       step("-C", tmp, "checkout", "-q", "--detach", gitRef)
-    fetchSubmodules(tmp, step)
-    moveDir(tmp, abs)
-  if reused and gitRef.len > 0:
+    if not dry:
+      fetchSubmodules(tmp, step) # ours, submodules: a failed fetch leaves no deps/NAME
+      moveDir(tmp, abs)
+  elif gitRef.len > 0:
+    needHeld(abs, dir)
     discard gitOrFail("-C", abs, "checkout", "-q", "--detach", gitRef)
-  let commit = gitOrFail("-C", abs, "rev-parse", "HEAD")
-  let tag = git("-C", abs, "describe", "--tags", "--exact-match").output
+  let commit = gitOrFail("-C", at, "rev-parse", "HEAD")
+  let tag = git("-C", at, "describe", "--tags", "--exact-match").output
   # Module root: --path, else the nimble srcDir, else src/ if it has modules, else the root.
   var sub = pathArg
-  let nimble = nimbleFile(abs)
+  let nimble = nimbleFile(at)
   if sub.len == 0 and nimble.len > 0:
     for line in lines(nimble):
       let s = line.strip
       if s.startsWith("srcDir") and '=' in s:
         sub = s.split('=', 1)[1].strip.strip(chars = {'"'})
-  if sub.len == 0 and toSeq(walkFiles(abs / "src" / "*.nim")).len > 0:
+  if sub.len == 0 and toSeq(walkFiles(at / "src" / "*.nim")).len > 0:
     sub = "src"
   sub = sub.slashed.strip(chars = {'/'})
   let modPath =
@@ -840,18 +946,19 @@ proc add(c: var Ctx, url, gitRef, dirArg, pathArg: string, dry: bool) =
       echo "      requires ", req, "  NOT IN THE LOCK"
       missing.add pkg
   if dry:
-    if reused:
-      echo "deps: dry run, nothing written (", dir, " kept: it was there before)"
-    else:
-      removeDir(abs)
-      echo "deps: dry run, nothing written (clone removed)"
+    if at == tmp:
+      removeDir(tmp)
+    echo "deps: dry run, nothing written",
+      if reused:
+        " (" & dir & " kept as it is)"
+      else:
+        " (clone removed)"
     return
   c.lock["items"][key] =
     %*{"dir": "$deps/" & name, "url": url, "commit": commit, "version": ""}
   c.setPathLines(c.pathLines & ("--path:\"" & modPath & "\""))
   c.writeCfg
-  c.lock["nimcfg"] = %c.wholeCfg
-  c.saveLock
+  c.saveCfg leaving
   if missing.len > 0:
     echo "deps: next, add each missing requirement with its git URL (a bare name is in ",
       "https://github.com/nim-lang/packages packages.json): ", missing.join(", ")
@@ -886,6 +993,9 @@ proc main() =
     fail "usage: deps status|sync|check|regen|add <git-url> [--ref:R] [--dir:D] [--path:P] [--dry] [--root:DIR]"
   var c = Ctx(root: absolutePath(root).normalizedPath, mounts: readMounts())
   c.lock = loadLock(c.root)
+  # In a checkout whose .git is damaged git would look further up, find the project itself and
+  # move that: it may not look above deps/.
+  putEnv("GIT_CEILING_DIRECTORIES", c.root / "deps")
   case args[0]
   of "status":
     c.status
