@@ -3,27 +3,12 @@
 
 import std/[options, strutils, tables]
 import ../[objects, reader, textstring]
+import ../places
 import ./[catalog, nametree, pages]
 
+export places except toArray
+
 type
-  PlaceView* = enum ## How a page is brought into the window.
-    pvXyz = "XYZ" ## With `left` and `top` in the window's upper left corner, at `zoom`.
-    pvFit = "Fit" ## The whole page.
-    pvFitH = "FitH" ## Its full width, with `top` at the upper edge of the window.
-    pvFitV = "FitV" ## Its full height, with `left` at the left edge of the window.
-    pvFitR = "FitR" ## The rectangle `left`, `bottom`, `right`, `top`.
-    pvFitB = "FitB" ## The box around all that the page draws.
-    pvFitBH = "FitBH" ## The width of that box, with `top` at the upper edge.
-    pvFitBV = "FitBV" ## The height of that box, with `left` at the left edge.
-
-  PagePlace* = object
-    ## The part of a page to show. By default the window stays as it is.
-    ## The numbers that `view` does not name are none.
-    view*: PlaceView
-    left*, bottom*, right*, top*: Option[float64]
-      ## In the page's own units. None means that the window keeps what it has.
-    zoom*: Option[float64] ## 1 is the natural size. None keeps the zoom.
-
   FilePlace* = object ## A place in another PDF file.
     file*: string
       ## The file's name as written, with `/` between folders. Valid UTF-8 when the file

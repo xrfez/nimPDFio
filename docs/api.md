@@ -1003,33 +1003,6 @@ Raises: ValueError.
 
 ## nimPDFio/doc/targets
 
-### `PlaceView`
-
-```text
-PlaceView = enum
-  pvXyz = "XYZ",            ## With `left` and `top` in the window's upper left corner, at `zoom`.
-  pvFit = "Fit",            ## The whole page.
-  pvFitH = "FitH",          ## Its full width, with `top` at the upper edge of the window.
-  pvFitV = "FitV",          ## Its full height, with `left` at the left edge of the window.
-  pvFitR = "FitR",          ## The rectangle `left`, `bottom`, `right`, `top`.
-  pvFitB = "FitB",          ## The box around all that the page draws.
-  pvFitBH = "FitBH",        ## The width of that box, with `top` at the upper edge.
-  pvFitBV = "FitBV"          ## The height of that box, with `left` at the left edge.
-```
-
-How a page is brought into the window.
-
-### `PagePlace`
-
-```text
-PagePlace = object
-  view*: PlaceView
-  left*, bottom*, right*, top*: Option[float64] ## In the page's own units. None means that the window keeps what it has.
-  zoom*: Option[float64]     ## 1 is the natural size. None keeps the zoom.
-```
-
-The part of a page to show. By default the window stays as it is. The numbers that `view` does not name are none.
-
 ### `FilePlace`
 
 ```text
@@ -2836,6 +2809,35 @@ Rgb = object
 ```
 
 A colour of the screen (sRGB), each part 0 to 1.
+
+## nimPDFio/places
+
+### `PlaceView`
+
+```text
+PlaceView = enum
+  pvXyz = "XYZ",            ## With `left` and `top` in the window's upper left corner, at `zoom`.
+  pvFit = "Fit",            ## The whole page.
+  pvFitH = "FitH",          ## Its full width, with `top` at the upper edge of the window.
+  pvFitV = "FitV",          ## Its full height, with `left` at the left edge of the window.
+  pvFitR = "FitR",          ## The rectangle `left`, `bottom`, `right`, `top`.
+  pvFitB = "FitB",          ## The box around all that the page draws.
+  pvFitBH = "FitBH",        ## The width of that box, with `top` at the upper edge.
+  pvFitBV = "FitBV"          ## The height of that box, with `left` at the left edge.
+```
+
+How a page is brought into the window.
+
+### `PagePlace`
+
+```text
+PagePlace = object
+  view*: PlaceView
+  left*, bottom*, right*, top*: Option[float64] ## In the page's own units. None means that the window keeps what it has.
+  zoom*: Option[float64]     ## 1 is the natural size. None keeps the zoom.
+```
+
+The part of a page to show. By default the window stays as it is. The numbers that `view` does not name are none.
 
 ## nimPDFio/read/unpack
 
