@@ -1,4 +1,5 @@
-## Liberation TrueType fonts for drawing text whose font is missing from a PDF.
+## Liberation TrueType fonts for drawing text whose font is missing from a PDF. To write a PDF
+## with these fonts, see `nimPDFio/liberation`.
 ## Pass `liberationFonts()` as the `fonts` argument to `drawList`, or choose a family
 ## and pass its faces to `standIns`. Keep the result to use on more than one page.
 

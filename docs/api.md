@@ -3080,7 +3080,7 @@ Raises: PdfValueError.
 func textWidth(font: StandardFont; size: float64; s: string): float64
 ```
 
-Returns the advance in points for UTF-8 text at the given point size, without kerning, as `Content.text` draws it. Raises `PdfEncodingError` for an unsupported character and `PdfValueError` for invalid UTF-8 or a size outside 0.000001 to 1e12 points.
+Returns the advance in points for UTF-8 text at the given point size, without kerning, as `Content.text` draws it. Raises `PdfEncodingError` for an unsupported character. The message names a TrueType font to try only for a character one can write: not for a line end or a script `FontFace` refuses. Raises `PdfValueError` for invalid UTF-8 or a size outside 0.000001 to 1e12 points.
 
 Raises: PdfEncodingError, PdfValueError.
 
@@ -3166,7 +3166,7 @@ Raises nothing.
 proc newFontFace(data: sink string; index: Natural = 0): FontFace
 ```
 
-Reads a TrueType font file and keeps its bytes. `index` picks a font of a collection.
+Reads a TrueType font file and keeps its bytes. `index` picks a font of a collection. For the bundled fonts, use `liberationFace` of `nimPDFio/liberation`.
 
 Every glyph is looked at here, so that the font itself cannot fail later. A character whose glyph is damaged counts as one that the font lacks: ask `firstUnencodable`. Reading the same bytes twice gives two fonts, each with bytes of its own. Whether the font may be embedded is not judged: see `embedding`.
 

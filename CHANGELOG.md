@@ -53,6 +53,11 @@
   order, `turnPages` turns them by a quarter or a half, `put` and `add` change its objects,
   and `wholeFile` gives the new file. See
   [change a file](docs/guide/change-a-file.md).
+- Embed bundled Liberation Sans, Serif or Mono in PDFs using `liberationFace` or
+  `liberationTheme`. See [the guide](docs/guide/write-text-in-a-font.md#use-a-bundled-font).
+- The error for a character that a standard font lacks names the bundled fonts and TrueType
+  files, when one of them could write it. See
+  [common mistakes](docs/limits.md#common-mistakes).
 
 ### Reading
 

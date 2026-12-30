@@ -21,3 +21,5 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 The bundled Liberation fonts use the SIL Open Font License 1.1 in src/nimPDFio/standins/LICENSE.
+Distribute the notices and licence in that file with software that bundles the fonts.
+The SIL Open Font License places no conditions on distributing PDFs with embedded fonts.

@@ -5,6 +5,7 @@ from std/strutils import align, parseEnum, strip, toHex
 from std/unicode import Rune, fastRuneAt, runeAt, size, validateUtf8
 import ./objects
 import ./fonts/[encodings, glyphnames, std14]
+import ./scripts
 
 type
   StandardFont* = enum
@@ -150,7 +151,11 @@ func dingbatCode(r: Rune): int {.inline.} =
 
 proc cannotEncode(font: StandardFont, r: Rune) {.noinline, noreturn.} =
   let hex = toHex(int(r)).strip(leading = true, trailing = false, chars = {'0'})
-  let message = $font & " cannot encode U+" & hex.align(4, '0')
+  var message = $font & " cannot encode U+" & hex.align(4, '0')
+  # FontFace refuses these too, so the advice would name a font that fails as well.
+  if not (r.isControl or r.isRightToLeft or r.isJoining):
+    message.add ". Try liberationFace() from nimPDFio/liberation or use newFontFace " &
+      "with a TrueType font that covers it."
   raise (ref PdfEncodingError)(msg: message, rune: r)
 
 template walkCodes(s: string, codeOf: untyped, body: untyped) =
@@ -218,8 +223,9 @@ func checkSize*(size: float64) =
 func textWidth*(font: StandardFont, size: float64, s: string): float64 =
   ## Returns the advance in points for UTF-8 text at the given point size,
   ## without kerning, as `Content.text` draws it.
-  ## Raises `PdfEncodingError` for an unsupported character and `PdfValueError`
-  ## for invalid UTF-8 or a size outside 0.000001 to 1e12 points.
+  ## Raises `PdfEncodingError` for an unsupported character. The message names a TrueType font
+  ## to try only for a character one can write: not for a line end or a script `FontFace` refuses.
+  ## Raises `PdfValueError` for invalid UTF-8 or a size outside 0.000001 to 1e12 points.
   checkSize(size)
   if font in CourierFonts:
     var count = 0

@@ -19,6 +19,7 @@
 import
   std/[assertions, options, os, osproc, random, sequtils, strutils, tempfiles, unicode]
 import nimPDFio
+import nimPDFio/liberation
 import nimPDFio/write/[substitutes, textlayout]
 import ./fuzz/[ffontsfnt, fwritelayout]
 
@@ -29,6 +30,9 @@ const
   Wide = 500.0
   Invisible = ["\u2060", "\uFEFF"]
   LatinFonts = {StandardFont.low .. StandardFont.high} - {sfSymbol, sfZapfDingbats}
+  EncodingAdvice =
+    ". Try liberationFace() from nimPDFio/liberation or use newFontFace " &
+    "with a TrueType font that covers it."
 
 func plain(text: string): TextRun =
   textRun(text, Plain, Size)
@@ -58,6 +62,13 @@ template refused(message: string, body: untyped) =
     body
     doAssert false, "not refused: " & message
   except PdfValueError as error:
+    doAssert error.msg == message, error.msg
+
+template refusedAs(kind: typedesc, message: string, body: untyped) =
+  try:
+    body
+    doAssert false, "not refused: " & message
+  except kind as error:
     doAssert error.msg == message, error.msg
 
 func needs(shown: string, width: float64): string =
@@ -167,7 +178,7 @@ block refusedAccents:
     ("e\u0304", "U+0304"),
     ("\u30AB\u3099", "U+30AB"),
   ]:
-    refused("Helvetica cannot encode " & sign):
+    refused("Helvetica cannot encode " & sign & EncodingAdvice):
       discard wrappedTexts(text, Wide)
 
 block accentInTheNextRun:
@@ -191,16 +202,16 @@ block accentInTheNextRun:
     @["4é-", "b"]
   refused("word \"ae\u0301\"" & needs("aé", 5)):
     discard wrapped([plain("ae"), plain("\u0301")], 5)
-  refused("Helvetica cannot encode U+0301"):
+  refused("Helvetica cannot encode U+0301" & EncodingAdvice):
     discard wrapped([plain("e"), plain("\u0301\u0301")], Wide)
-  refused("Helvetica cannot encode U+0301"):
+  refused("Helvetica cannot encode U+0301" & EncodingAdvice):
     discard wrapped([plain("e\u0301"), plain("\u0301")], Wide)
-  refused("Helvetica cannot encode U+0301"):
+  refused("Helvetica cannot encode U+0301" & EncodingAdvice):
     discard wrapped([plain("e"), plain("\u0301"), plain("\u0301")], Wide)
-  refused("Helvetica-Bold cannot encode U+0301"):
+  refused("Helvetica-Bold cannot encode U+0301" & EncodingAdvice):
     discard wrapped([plain("e"), bold("\u0301")], Wide)
   let face = layoutFace()
-  refused("Helvetica cannot encode U+0301"):
+  refused("Helvetica cannot encode U+0301" & EncodingAdvice):
     discard wrapped([textRun("a", face, Size), plain("\u0301")], Wide)
   doAssert wrapped([plain("a"), textRun("\u0301", face, Size)], Wide).texts ==
     @["a|\u0301"]
@@ -218,11 +229,11 @@ block otherFonts:
     doAssertRaises PdfEncodingError:
       discard wrapped([textRun("a" & sign, bare, Size)], Wide)
     for font in [sfSymbol, sfZapfDingbats]:
-      refused($font & " cannot encode U+" & code):
+      refused($font & " cannot encode U+" & code & EncodingAdvice):
         discard wrapped([textRun(sign, font, Size)], Wide)
     # What is drawn by hand is not looked at.
     var c: Content
-    refused("Helvetica cannot encode U+" & code):
+    refused("Helvetica cannot encode U+" & code & EncodingAdvice):
       c.text(0, 0, Plain, Size, sign)
 
 block textAsGiven:
@@ -344,7 +355,7 @@ block everyPlaceOfAReport:
     doAssert report(Given, Given & numbers) == report(Shown, Shown & numbers), numbers
   # The name of a number ends at a sign that shows nothing.
   doAssert report("a", "$page\u2060s") == report("a", "1s")
-  refused("report footer: Helvetica cannot encode U+0301"):
+  refused("report footer: Helvetica cannot encode U+0301" & EncodingAdvice):
     discard report("a", "x\u0301")
   # Bytes that are no UTF-8 do not become a letter: the second is U+0301, a byte too long.
   for bytes in ["\xFF", "e\xE0\x8C\x81"]:
@@ -352,6 +363,50 @@ block everyPlaceOfAReport:
       discard report("a", bytes)
     doAssertRaises PdfValueError:
       discard wrapped([plain(bytes)], Wide)
+
+block adviceOnlyWhereAFontWrites:
+  # The advice names a font to try. A line end has no font that writes it, and FontFace
+  # refuses right-to-left and joined letters, so their message ends at the character. A line
+  # end in a footer is refused without advice; in a paragraph, heading or table cell it is
+  # taken as a break, which is not refused. Greek and Chinese still get the advice.
+  let face = liberationFace()
+  var c: Content
+  for (text, shown) in [("a\nb", "U+000A"), ("a\tb", "U+0009")]:
+    refusedAs(PdfEncodingError, "Helvetica cannot encode " & shown):
+      c.text(0, 0, Plain, Size, text)
+    refusedAs(PdfEncodingError, "Helvetica cannot encode " & shown):
+      discard measure(text)
+    refusedAs(PdfEncodingError, "report footer: Helvetica cannot encode " & shown):
+      discard report("a", text)
+  refusedAs(PdfEncodingError, "font \"LiberationSans\" cannot encode U+000A"):
+    c.text(0, 0, face, Size, "a\nb")
+  refusedAs(PdfEncodingError, "font \"LiberationSans\" cannot encode U+0009"):
+    discard face.textWidth(Size, "a\tb")
+  for (text, shown) in [
+    ("\u0627", "U+0627"), ("\u05D0", "U+05D0"), ("\u0915", "U+0915")
+  ]:
+    refusedAs(PdfEncodingError, "Helvetica cannot encode " & shown):
+      c.text(0, 0, Plain, Size, text)
+    refusedAs(PdfEncodingError, "Helvetica cannot encode " & shown):
+      discard wrappedTexts(text, Wide)
+    refusedAs(PdfEncodingError, "report footer: Helvetica cannot encode " & shown):
+      discard report("a", text)
+    refusedAs(
+      PdfEncodingError, "report block 1 (page 1): Helvetica-Bold cannot encode " & shown
+    ):
+      discard report(text, "")
+  refusedAs(PdfUnsupportedError, "unsupported text from right to left: U+0627"):
+    c.text(0, 0, face, Size, "\u0627")
+  refusedAs(PdfUnsupportedError, "unsupported text from right to left: U+05D0"):
+    c.text(0, 0, face, Size, "\u05D0")
+  refusedAs(
+    PdfUnsupportedError, "unsupported text whose letters join or change places: U+0915"
+  ):
+    c.text(0, 0, face, Size, "\u0915")
+  for (text, shown) in [("\u03A9", "U+03A9"), ("\u4E2D", "U+4E2D")]:
+    refusedAs(PdfEncodingError, "Helvetica cannot encode " & shown & EncodingAdvice):
+      c.text(0, 0, Plain, Size, text)
+  doAssert c.bytes == "", "a refused text drew something"
 
 proc popplerText(): string =
   ## Poppler's pdftotext, or "" without it. Xpdf's lays text out in another way.

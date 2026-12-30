@@ -192,8 +192,8 @@ r.finish()
 let pdf = r.take()
 ```
 
-`toTextFont(newFontFace(readFile("DejaVuSans.ttf")))` takes a TrueType file, which you need for
-Greek or Cyrillic text, for example: [write text in a TrueType font](write-text-in-a-font.md).
+Use a [bundled Liberation theme](write-text-in-a-font.md#use-a-bundled-font) for Greek and
+Cyrillic text, or set individual faces with `toTextFont(newFontFace(readFile("DejaVuSans.ttf")))`.
 All fields: [ReportTheme](../api.md#reporttheme) and [TableStyle](../api.md#tablestyle).
 
 ## Draw between the blocks
@@ -275,7 +275,7 @@ which shows nothing. A piece without such a place that is wider than its line is
 | The message says | What helps |
 |---|---|
 | `table row 1, column 1: word "Superstructure" needs 72.138 points, the line has 64` | A wider column, or a place to break as above. |
-| `Helvetica cannot encode U+2264` | Another character, such as `<=` for `≤`, or a theme with a [font file](write-text-in-a-font.md). |
+| `Helvetica cannot encode U+2264` | A [bundled Liberation theme or other TrueType font](write-text-in-a-font.md) with that character. |
 | `table row 3: cells given 1, columns 2` | One cell for each column, `""` for an empty one. Rows count from 1, refused ones too. |
 | `table columns need 600.0 points, the page has 425.0` | Narrower columns, a `share`, smaller margins or `PageA4.landscape`. |
 | `picture needs 600.0 points of width, the margins leave 425.0` | A smaller width, or smaller margins. |
