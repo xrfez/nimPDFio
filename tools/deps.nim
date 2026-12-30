@@ -32,8 +32,8 @@
 ## Submodules (deps/bearssl has them) are fetched only in a clone that this run of `sync`
 ## or `add` has just made. In a folder that was there before, where your own work may be,
 ## both leave them as they are; `check` names each one that git says is missing or at
-## another commit. A submodule moved and staged, or a clone without .gitmodules, is told
-## by `depsStatus` as `[dirty]`.
+## another commit. A submodule moved and staged, or a .gitmodules deleted from the clone, is
+## told by `depsStatus` as `[dirty]`.
 ##
 ## Paths written to `nim.cfg` and the lock always use `/`, on every OS: Nim
 ## reads `\` in a quoted `nim.cfg` string as an escape and stops parsing.
