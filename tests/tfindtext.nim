@@ -7,6 +7,9 @@
 ## The full-word, vertical and glyphless replacement cases check existing behavior.
 ## Without the last-part bound, onAPage indexes past the last part. Without the
 ## available-edges check, wordQuadsOnly fails.
+## Counting runes per code breaks joinedUtf8. Advancing past a shared span after
+## the first hit breaks consecutiveCodeHits. Recomputing the word's extent for each
+## hit makes manyHitsInOneWord time out.
 ##
 ## Each check of draw/find.nim was taken out alone, and the block named here failed:
 ##
@@ -224,6 +227,60 @@ block letterQuads:
     check("reader iterator", extracted.findText("H"), [level(26, 32, 50)])
 
   doAssert failed.len == 0, failed.join("\n")
+
+block joinedUtf8:
+  # Counting runes per glyph marks "a" one glyph too far to the left.
+  var b = initDrawBuilder(Box(x1: 100, y1: 100))
+  let font = b.addFont(DrawFont())
+  var glyphs: seq[Glyph]
+  for i, text in ["\xC3", "\xA9", "ab", "\xFF", "c"]:
+    let info = b.addGlyphInfo(
+      GlyphInfo(facts: SimpleCode(text: CodeText(text: text), width: 0.5))
+    )
+    glyphs.add Glyph(x: 10 + 5 * i.float32, y: 50, info: info)
+  let index = b.addGlyphRun(glyphs, GlyphRun(font: font, m: [10, 0, 0, 10]))
+  b.addItem(DrawItem(kind: dkGlyphs, data: index))
+  let page = b.finish().pageText([true])
+  doAssert page.text == "éab\xFFc", page.text.escape
+  doAssert page.findText("a")[0].quads[0] == [
+    Point(x: 20, y: 47.5),
+    Point(x: 25, y: 47.5),
+    Point(x: 25, y: 57.5),
+    Point(x: 20, y: 57.5),
+  ], "a belongs to the code after the joined rune"
+  page.findText("é")[0].quads[0].near(level(10, 20, 50))
+  page.findText("c")[0].quads[0].near(level(30, 35, 50))
+
+block consecutiveCodeHits:
+  # (aa) is one /ActualText span. The first hit must leave it available to the second.
+  let page = read(at(20, 50, "z") & "/Span <</ActualText (aa)>> BDC (bc) Tj EMC (z) Tj")
+  let hits = page.findText("a")
+  doAssert hits.len == 2
+  for hit in hits:
+    doAssert hit.quads == hits[0].quads, "both matches keep the shared span"
+    hit.quads[0].near(level(26, 38, 50))
+
+block manyHitsInOneWord:
+  # Recomputing the word's extent for each hit makes this take quadratic time.
+  var b = initDrawBuilder(Box(x1: 1_000_000, y1: 100))
+  let font = b.addFont(DrawFont())
+  discard
+    b.addGlyphInfo(GlyphInfo(facts: SimpleCode(text: CodeText(text: "a"), width: 0.5)))
+  let count = 100_000
+  var glyphs = newSeq[Glyph](count)
+  for i, glyph in glyphs.mpairs:
+    glyph = Glyph(x: i.float32 * 5, y: 50)
+  let index = b.addGlyphRun(glyphs, GlyphRun(font: font, m: [10, 0, 0, 10]))
+  b.addItem(DrawItem(kind: dkGlyphs, data: index))
+  let page = b.finish().pageText([true])
+  doAssert page.words.len == 1
+  let started = cpuTime()
+  let hits = page.findText("a")
+  doAssert cpuTime() - started < 2, "successive hits must reuse the word's extent"
+  doAssert hits.len == count
+  for i in [0, count div 2, count - 1]:
+    doAssert abs(hits[i].quads[0][0].x - i.float32 * 5) < 0.04
+    doAssert abs(hits[i].quads[0][1].x - (i + 1).float32 * 5) < 0.04
 
 block wordQuadsOnly:
   # A PageText built from public word boxes still has useful hit geometry.

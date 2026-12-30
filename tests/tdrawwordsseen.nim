@@ -561,8 +561,8 @@ block comparisonAsks:
   let ask = proc(): bool =
     inc kept
   discard l.pageText([true], TextRules(keepTwice: true), stop = ask)
-  # Dropping the second print trades its ten span-writing checks for ten comparison checks.
-  doAssert l.asks == kept
+  # Dropping the second print adds ten checks while comparing the two words.
+  doAssert l.asks == kept + 10
 
 # Cut away or off the page
 

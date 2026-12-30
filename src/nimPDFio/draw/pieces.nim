@@ -72,7 +72,6 @@ type
     tall*: float32 ## The same em across the line.
 
   CodeLook = object ## What counts about a code each time it is shown.
-    runes: int ## Number of runes in the extracted text.
     text: int32 ## The same number for all codes with the same text.
     isBlank, isRightToLeft, isGuessed: bool
     isAccent: bool ## An accent by itself, which a file sets over a letter.
@@ -110,10 +109,20 @@ type
     rOver ## Other text that lies over it.
     rApart ## Behind a gap of a word, or before it.
 
+  Edge* = object ## The raw extent shared by the text of one code or /ActualText.
+    start*, stop*: float32 ## Along the writing frame.
+    bytes*: int32 ## Its byte count in the joined text.
+
+  MatchCursor* = object
+    ## Remembers the current word's extent and the next span to check between hits.
+    wordAfter*: int ## Zero until the first word.
+    edge*, byte*: int
+    left*, right*: float32
+
   Part* = object ## Letters that touch: a word, or a piece of one.
     span*: Extent
     first*, len*: int32 ## Its bytes in `letters`.
-    edgeFirst*: int32 ## Offset of its first rune in `edges`.
+    edgeFirst*: int32 ## Index of its first code in `edges`.
     letters: int32 ## How many codes these are.
     noText*, guessed*, twice*: int32 ## How many of its letters the notes count.
     unpainted*, rightToLeft*, isSeen*: bool
@@ -131,7 +140,7 @@ type
   Pieces* = object ## The letters of a page as the content has them.
     frames*: seq[Frame] ## In the order of the content.
     letters*: string
-    edges*: seq[array[2, float32]] ## Start and end along the frame, one pair per rune.
+    edges*: seq[Edge] ## One span per code or /ActualText replacement.
     parts*: seq[Part]
     pieces*: seq[Piece]
     last: Letter
@@ -226,16 +235,15 @@ proc look(text: CodeText, number: int32, stop: PdfStop): CodeLook =
     isAccent: text.text.isAccent,
     takesAccent: text.text.isLetter,
   )
-  var i = 0
+  var i, runes = 0
   while i < text.text.len:
-    stop.checkStop(result.runes)
-    inc result.runes
+    stop.checkStop(runes)
+    inc runes
     let rune = text.text.nextRune(i)
     # Hebrew to Arabic Extended-A, then the ready-made shapes of both.
     if rune.int32 in 0x0590'i32 .. 0x08FF'i32 or rune.int32 in 0xFB1D'i32 .. 0xFDFF'i32 or
         rune.int32 in 0xFE70'i32 .. 0xFEFC'i32:
       result.isRightToLeft = true
-  result.runes = max(result.runes, 1) # A code without text gives U+FFFD.
 
 func frameOf(
     p: var Pieces, known: var Table[int32, int32], run: GlyphRun, vertical: bool
@@ -350,12 +358,7 @@ func add(piece: var Piece, at: Extent) =
   piece.blankAfter = false
 
 proc addLetter(
-    p: var Pieces,
-    letter: Letter,
-    text: string,
-    frame: int32,
-    unpainted: bool,
-    stop: PdfStop,
+    p: var Pieces, letter: Letter, text: string, frame: int32, unpainted: bool
 ) =
   let
     at = letter.at
@@ -373,9 +376,7 @@ proc addLetter(
       span: at, first: first, edgeFirst: p.edges.len.int32, unpainted: true
     )
     inc p.pieces[^1].count
-  for i in 0 ..< letter.look.runes:
-    stop.checkStop(i)
-    p.edges.add [at.start, at.stop]
+  p.edges.add Edge(start: at.start, stop: at.stop, bytes: p.letters.len.int32 - first)
   p.pieces[^1].add at
   p.parts[^1].add(letter, text.len > 0, unpainted)
   p.parts[^1].len = p.letters.len.int32 - p.parts[^1].first
@@ -459,7 +460,6 @@ proc addRun(p: var Pieces, l: DrawList, show: Show, stop: PdfStop) =
         info.facts.text.text,
         show.frame,
         show.isUnpainted,
-        stop,
       )
 
 proc look(p: var Pieces, text: CodeText, stop: PdfStop): CodeLook =
@@ -493,7 +493,7 @@ proc giveCovered(p: var Pieces, l: DrawList, stop: PdfStop) =
     if letter.look.isBlank:
       p.addBlank(letter, covered.frame)
     else:
-      p.addLetter(letter, p.behind[n].text, covered.frame, covered.isUnpainted, stop)
+      p.addLetter(letter, p.behind[n].text, covered.frame, covered.isUnpainted)
 
 # Whole words
 
@@ -585,6 +585,8 @@ proc gather*(
   ## the words that are printed twice.
   # A word tells its bytes with an int32.
   result = Pieces(rules: rules, maxBytes: min(maxBytes, int32.high.int))
+  # Each span contributes at least one byte and covers at least one glyph.
+  result.edges = newSeqOfCap[Edge](min(l.glyphs.len, max(0, result.maxBytes)))
   result.readLooks(l, stop)
   var
     windows = @[page.known]
