@@ -1,9 +1,40 @@
 # Write text in a TrueType font
 
 The standard fonts of `Content.text` write Western European letters, and the signs of
-`sfSymbol` and `sfZapfDingbats`. For Greek words, Cyrillic and most other scripts, or for
-another look, read a TrueType font file into a
-`FontFace` and give that to `text` instead.
+`sfSymbol` and `sfZapfDingbats`. For Greek words and Cyrillic, use the bundled
+Liberation fonts. For other scripts or a different typeface, use a TrueType file that
+covers the characters you need.
+
+## Use a bundled font
+
+Import `nimPDFio/liberation` and keep the face to use across documents or threads.
+
+```nim
+import nimPDFio
+import nimPDFio/liberation
+
+let font = liberationFace(lfSans)
+var c: Content
+c.text(72, 700, font, 14, "Größe in µm, Ωμέγα, Русский текст")
+var doc = initPdfDocument()
+doc.addPage(PageLetter, c)
+doc.finish()
+let pdf = doc.take()
+doAssert pdf.len > 0
+```
+
+The families are `lfSans`, `lfSerif` and `lfMono`. The styles are `lsRegular`, `lsBold`,
+`lsItalic` and `lsBoldItalic`. `liberationFace()` gives regular Sans.
+
+For reports, `liberationTheme(lfSerif)` supplies a theme with regular, bold and italic
+faces, including the table headings and page numbers. For a bold italic run, use
+`textRun("Текст", liberationFace(lfSerif, lsBoldItalic), 11)` and keep the face if other
+runs use it.
+
+The [SIL Open Font License 1.1](../../src/nimPDFio/standins/LICENSE) permits embedding
+Liberation fonts in PDFs and requires no notices or other action when you share those PDFs.
+
+## Use a font file
 
 This program reads a font file of yours, so the tests compile it and do not run it:
 
@@ -63,7 +94,8 @@ Each letter stands for itself, from left to right, without kerning or ligatures.
 leaves the page as it was:
 
 - A character that the font lacks raises `PdfEncodingError`. A line end is one too: `text`
-  draws a single line. `firstUnencodable` finds such a character beforehand.
+  draws a single line. `firstUnencodable` finds such a character beforehand. For example,
+  for U+4E2D in Liberation Sans, provide a TrueType font that covers it.
 - Hebrew, Arabic and other scripts written from right to left, and those whose letters
   join or change places, such as Devanagari, raise `PdfUnsupportedError` of
   `nimPDFio/limits`.

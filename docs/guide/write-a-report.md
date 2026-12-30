@@ -192,8 +192,8 @@ r.finish()
 let pdf = r.take()
 ```
 
-`toTextFont(newFontFace(readFile("DejaVuSans.ttf")))` takes a TrueType file, which you need for
-Greek or Cyrillic text, for example: [write text in a TrueType font](write-text-in-a-font.md).
+Use a [bundled Liberation theme](write-text-in-a-font.md#use-a-bundled-font) for Greek and
+Cyrillic text, or set individual faces with `toTextFont(newFontFace(readFile("DejaVuSans.ttf")))`.
 All fields: [ReportTheme](../api.md#reporttheme) and [TableStyle](../api.md#tablestyle).
 
 ## Draw between the blocks

@@ -23,8 +23,9 @@
 ## made: the three refusals on the root, one on a part in a subfolder, `nim e`, and two allowed
 ## builds that each carry a backend, a platform and a memory manager (C++ with arc for
 ## Windows, Objective-C with atomicArc for macOS). The suite builds the root with orc and C.
-## Nothing is linked here: these runs stop after code generation. The CI workflow links and
-## runs a test with C++ and one with arc.
+## The backend probes stop after code generation. The binary probe finds Liberation's
+## font bytes when the consumer calls liberationFace, and fails if that call is included
+## in the root-only consumer. CI links and runs a test with C++ and one with arc.
 
 import
   std/
@@ -174,6 +175,31 @@ proc checkNothingElseFound(scratch: string) =
   writeFile(source, "when defined(readFromAbove):\n  {.error: \"read\".}\n")
   check(source, "check", [])
 
+proc checkBundledFontBytes(source: string) =
+  let
+    binary = source.changeFileExt(ExeExt)
+    fontDir = Root / "src" / "nimPDFio" / "standins"
+    options = ["-d:release", "--opt:size", "--out:" & binary]
+  var fingerprints: seq[string] = @[]
+  for path in walkFiles(fontDir / "*.ttf"):
+    fingerprints.add readFile(path)[0 ..< 128]
+  doAssert fingerprints.len == 12
+  const
+    RootOnly = "import nimPDFio\necho sfHelvetica.textWidth(10, \"Test\")\n"
+    OneFace = "import nimPDFio/liberation\necho liberationFace().name\n"
+  writeFile(source, RootOnly & OneFace)
+  check(source, "c", options)
+  let withFont = readFile(binary)
+  doAssert fingerprints.countIt(it in withFont) == 1, "one face should link one font"
+
+  writeFile(source, RootOnly)
+  check(source, "c", options)
+  let rootOnlyBinary = readFile(binary)
+  doAssert fingerprints.countIt(it in rootOnlyBinary) == 0,
+    "root-only binary contains Liberation"
+  echo "Root-only binary ",
+    rootOnlyBinary.len, " bytes, with one face ", withFont.len, " bytes"
+
 proc main() =
   doAssert doorsGuarded() == doorsNamed(),
     "guarded: " & $doorsGuarded() & "\nnamed in the README and the guide: " &
@@ -205,5 +231,6 @@ proc main() =
   checkNothingElseFound(scratch)
   checkLockPaths()
   checkFeaturePackage(scratch)
+  checkBundledFontBytes(source)
 
 main()

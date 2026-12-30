@@ -197,6 +197,7 @@ The message is what the compiler or the library says. "Nothing" means that it ru
 | `fonts.ask = proc(wish: FontWish): Option[StandIn] = some(initStandIn(readFile(path)))` | `.raise effects differ` | Put `try` around it and `except IOError`: [`ask`](guide/draw-a-page.md#fonts-that-the-file-lacks) may raise `PdfError` alone. |
 | The same with a font from a global variable | `Pragma mismatch: got '{..}', but expected '{.gcsafe.}'.` | Set `ask` in a proc that gets the font as a parameter. |
 | `c.text(72, 72, ...)` for a line at the top | Nothing. It is at the bottom. | `c.text(72, height - 72, ...)`: y counts from the bottom edge, upwards. |
+| `c.text(72, 700, liberationFace(), 12, "中")` | `font "LiberationSans" cannot encode U+4E2D. Use a TrueType font that covers it.` | A [TrueType font file](guide/write-text-in-a-font.md#use-a-font-file) with that character. |
 | `c.text(72, 700, sfHelvetica, 12, "n ≤ 10")` | `Helvetica cannot encode U+2264` | Another text, or a font file: [write text in a TrueType font](guide/write-text-in-a-font.md). `U+000A` is a line end: call `text` once for each line. |
 | `c.image(photo, 72, 72, 4000, 3000)` for 4000 by 3000 pixels | Nothing. The page shows only its lower left corner. | `c.image(photo, 72, 72, 400, 300)`: the size is in points, 72 to an inch. |
 | `c.setFill(rgb(1, 0, 0))` on its own | `change PDF graphics state inside saved` | Put it, and what it is for, into a `c.saved:` block. |

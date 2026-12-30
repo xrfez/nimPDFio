@@ -3166,7 +3166,7 @@ Raises nothing.
 proc newFontFace(data: sink string; index: Natural = 0): FontFace
 ```
 
-Reads a TrueType font file and keeps its bytes. `index` picks a font of a collection.
+Reads a TrueType font file and keeps its bytes. `index` picks a font of a collection. For the bundled fonts, use `liberationFace` of `nimPDFio/liberation`.
 
 Every glyph is looked at here, so that the font itself cannot fail later. A character whose glyph is damaged counts as one that the font lacks: ask `firstUnencodable`. Reading the same bytes twice gives two fonts, each with bytes of its own. Whether the font may be embedded is not judged: see `embedding`.
 
