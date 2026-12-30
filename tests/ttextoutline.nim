@@ -104,6 +104,16 @@ block codeWithAGlyph:
   let map = streamOf("\0\0\0\3\0\1")
   loaded(composite("/CIDToGIDMap 3 0 R"), streamOf(onlyA), map).shows(pair(2), onlyA, 1)
 
+block noWidthsCounted:
+  var tables = glyphFontTables(glyphs)
+  for table in tables.mitems:
+    if table.tag == "hhea":
+      table.bytes[34 .. 35] = be16(0)
+  let cmap = (tag: "cmap", bytes: cmapTable([(3, 1, characters(0x41, 1))]))
+  let file = fontFile(@[cmap] & tables)
+  loaded(simple(), streamOf(file)).shows(letter(65), file, 1)
+  loaded(composite(), streamOf(file)).shows(pair(1), file, 1)
+
 block openTypeFile:
   # A TrueType program can also stand in an OpenType file.
   let font =

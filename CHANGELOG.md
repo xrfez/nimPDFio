@@ -234,6 +234,9 @@
   A wrong generation number for that dictionary is accepted with a note. A
   damaged file whose trailer does not lead to the known dictionary is refused.
   See [damaged files](docs/guide/reading.md#damaged-files).
+- A TrueType font whose `hhea` table counts no glyph widths gives its letters: a page that
+  embeds one is drawn with them, where 0.3.0 had none. `newFontFace` still refuses to write
+  with it. See [text](docs/guide/draw-a-page.md#text).
 - When one operator fills and strokes a path with partial opacity or a blend
   mode, the stroke now hides the fill where they overlap.
 

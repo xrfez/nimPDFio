@@ -6,7 +6,8 @@
 ##
 ## Damage in a required table raises `PdfSyntaxError`, but an hmtx that is too short or runs
 ## past the end of the file is read as far as it goes. A missing left side bearing raises
-## when it is read.
+## when it is read. An hhea that counts no widths is damage that does not raise either: every
+## glyph then has a width and a left side bearing of 0, as FreeType has it.
 ##
 ## The glyphs can be sound without the tables name, post, OS/2 and cmap, so damage in these
 ## never raises. Of name and cmap only the damaged records and character tables are left out,
@@ -71,6 +72,7 @@ type
       ## the characters concerned.
       ## hmtx is shorter than hhea claims or runs past the end of the file. Glyphs without a
       ## width then have the last one it holds, or 0. A missing bearing raises when read.
+      ## hhea is listed when it counts no widths: all widths and bearings are then 0.
     data: string
     tables: Table[string, int] ## Where each tag's entry stands in the table directory.
     hmtx: Slice[int]
@@ -257,8 +259,9 @@ proc readHorizontal(f: var SfntFont) =
   f.descent = i16At(f.data, hhea, 6)
   f.lineGap = i16At(f.data, hhea, 8)
   let claimed = u16At(f.data, hhea, 34)
+  # The shapes are sound without widths: a PDF has its own, so the letters are not refused.
   if claimed == 0:
-    raise syntaxError(hhea.a + 34, "font without glyph widths")
+    f.damagedTables.add "hhea"
   f.requireTable("hmtx")
   let (hmtx, cut) = f.presentPart("hmtx")
   f.hmtx = hmtx
@@ -467,7 +470,8 @@ func advanceWidth*(f: SfntFont, glyph: Natural): int =
     result = u16At(f.data, f.hmtx, 4 * min(glyph, f.advanceCount - 1))
 
 func leftSideBearing*(f: SfntFont, glyph: Natural): int =
-  ## The glyph's left side bearing in font units, 0 when the font has no such glyph.
+  ## The glyph's left side bearing in font units, 0 when the font has no such glyph or hhea
+  ## counts no widths.
   ##
   ## Raises `PdfSyntaxError` when the bearing's two bytes are missing.
   if glyph < f.glyphCount and f.hMetricCount > 0:
@@ -544,8 +548,9 @@ func hasCmap*(f: SfntFont, platform, encoding: int): bool =
 proc parseSfnt*(data: sink string, maxGlyphs: Natural, index: Natural = 0): SfntFont =
   ## Reads a font file and keeps `data`. `index` picks a font of a collection.
   ##
-  ## Damage in name, post, OS/2 or cmap does not raise, nor do widths missing from hmtx or a
-  ## file that ends inside one of these five: see `SfntFont.damagedTables`.
+  ## Damage in name, post, OS/2 or cmap does not raise, nor do widths missing from hmtx, an
+  ## hhea that counts none, or a file that ends inside hmtx or one of those four: see
+  ## `SfntFont.damagedTables`.
   ##
   ## Raises `PdfSyntaxError` for a damaged table directory, a missing or damaged required
   ## table or an `index` that the file does not have, `PdfLimitError` for more than

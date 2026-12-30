@@ -457,6 +457,31 @@ block wrongDigit:
     doAssert d.list.glyphInfo.mapIt(it.code.value) == @[0x41'u32, 0x42, 0x04, 0x30]
     doAssert d.list.run.count == 4
 
+block noWidthsCounted:
+  # The shapes are the program's, the places those of /Widths and /W.
+  var tables =
+    @[(tag: "cmap", bytes: charTable({0x41: 1}))] & glyphFontTables(["", triangle(500)])
+  for table in tables.mitems:
+    if table.tag == "hhea":
+      table.bytes[34 .. 35] = be16(0)
+  let fonts = [
+    "<</Subtype/TrueType/BaseFont/S/Encoding/WinAnsiEncoding/FirstChar 65" &
+      "/Widths[700]/FontDescriptor<</Flags 32/FontFile2 10 0 R>>>>",
+    "<</Subtype/Type0/BaseFont/C/Encoding/Identity-H/DescendantFonts[<<" &
+      "/Subtype/CIDFontType2/W[1[700]]/FontDescriptor<</Flags 4/FontFile2 10 0 R>>>>]>>",
+    stream(fontFile(tables)),
+  ]
+  for (show, font) in [("(AA) Tj", "A"), ("<00010001> Tj", "B")]:
+    var r = openPdf(
+      pageFile(
+        [&"BT /{font} 20 Tf 80 100 Td {show} ET"], fontNames("/A 8 0 R/B 9 0 R"), fonts
+      )
+    )
+    let d = r.drawList(r.page(r.readPages, 0))
+    doAssert d.shown.len == 1 and d.shown[0].endsWith(" 80 94"), $d.shown
+    let outline = PathId(d.list.glyphInfo[0].outline)
+    doAssert d.list.text(outline) == "0 0 m 0.5 0 l 0 0.5 l h"
+
 block noShapes:
   for name in ["P", "T1", "C1", "T3"]:
     let d = page([At & &"/{name} 20 Tf (AA) Tj (A) Tj ET"])

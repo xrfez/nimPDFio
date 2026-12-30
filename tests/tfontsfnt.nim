@@ -22,6 +22,8 @@
 ## code of two ranges twice, yielding a range whose codes are all behind it, a surrogate, a code
 ## past U+10FFFF or a character without a glyph fails there, and so do an unread format that
 ## counts as no characters and codes asked for behind the last glyph.
+## While hhea's count of 0 refused the font, noWidthsCounted failed, and without the listing of
+## hhea it fails too.
 ## While `cffTable` did not look for a glyf table, or not at the version, cffTables failed.
 
 import std/[assertions, options, random, strutils]
@@ -132,6 +134,21 @@ block missingWidths:
   doAssert widths(whole.with("hmtx", be16(1, 0, 2, 0, 3, 0, 4, 0))) == [1, 2, 3, 4, 0]
   doAssert widths(whole) == [500, 600, 30, 30, 0]
 
+block noWidthsCounted:
+  # hmtx then has bearings alone, or nothing, or what a sound font has. None of it is read.
+  let tables = requiredTables().with("hhea", bytesOf("hhea").patched(34, be16(0)))
+  for hmtx in [be16(10, 20, 30, 40), "", be16(500, 10, 600, 20, 30, 40)]:
+    let font = parseSfnt(fontFile(tables.with("hmtx", hmtx)), NoLimit)
+    doAssert font.damagedTables == @["hhea"], $font.damagedTables
+    for glyph in 0 .. font.glyphCount:
+      doAssert font.advanceWidth(glyph) == 0
+      doAssert font.leftSideBearing(glyph) == 0
+  var without: seq[FontTable] = @[]
+  for table in tables:
+    if table.tag != "hmtx":
+      without.add table
+  refused("without the table \"hmtx\"", fontFile(without))
+
 block moreWidthsThanGlyphs:
   let hhea = bytesOf("hhea").patched(34, be16(5))
   let hmtx = be16(1, 0, 2, 0, 3, 0, 4, 0, 5, 0)
@@ -181,9 +198,6 @@ block missingTables:
 block damagedRequiredTables:
   refused("zero units", fontWith("head", bytesOf("head").patched(18, be16(0))))
   refused("without glyphs", fontWith("maxp", be32(0x10000) & be16(0)))
-  refused(
-    "without glyph widths", fontWith("hhea", bytesOf("hhea").patched(34, be16(0)))
-  )
   for tag in ["head", "hhea", "maxp"]:
     refused("ends early", fontWith(tag, ""))
 
