@@ -49,6 +49,7 @@
 ## removed word outside not judged (cmap.nim:491): failed with not read(who ... (test:340)
 ## removed CIDSystemInfo word (cmap.nim:486): failed with not read(whole).r ... (test:340)
 ## removed WMode range (cmap.nim:500): failed with odd.wmode == 0 and odd.r ... (test:191)
+## /WMode left last after its number: `taken.usecmap == ""` WMode (writingMode)
 ## removed WMode value (cmap.nim:513): failed with odd.wmode == 0 and odd.r ... (test:191)
 ## removed hex string outside a block (cmap.nim:519): failed with read(inMa ... (test:360)
 ## removed brace or > inside (cmap.nim:520): failed with read(inMap(body)). ... (test:293)
@@ -190,6 +191,9 @@ block writingMode:
   let odd = read("begincmap /WMode 7 def endcmap")
   doAssert odd.wmode == 0 and odd.repaired
   doAssert read("begincmap /WMode def endcmap").repaired
+  # The name before a number that was taken is no parent's.
+  let taken = read("begincmap /WMode 0 usecmap endcmap")
+  doAssert taken.usecmap == "" and taken.repaired, taken.usecmap
 
 block parents:
   let parent = read(

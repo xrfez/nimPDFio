@@ -11,7 +11,7 @@ import ./sfntcmap
 type
   CffIndex* = object
     ## A numbered list of byte strings, which the format calls an INDEX. The default is empty.
-    count*: int
+    count*: int ## Strings in the list.
     offsetSize*: int ## Bytes in one offset.
     offsets: int ## Where the first of `count + 1` offsets stands in the data.
 
@@ -23,13 +23,15 @@ type
 
 const
   OpEscape* = 12 ## The first byte of an operator of two bytes.
-  NoBytes* = 0 .. -1
+  NoBytes* = 0 .. -1 ## The place of a string that is not there.
 
   LastOperator = 27 ## The bytes above start a number.
   MaxOperands = 48 ## The format allows no more.
   MaxRealLength = 64 ## Characters of a real number. Sound ones have fewer than 20.
 
 func u8At*(data: string, table: Slice[int], pos: int64): int =
+  ## Reads the byte at `pos` bytes into the table. Raises `PdfSyntaxError` when the table
+  ## ends before it.
   requireBytes(table, pos, 1)
   result = ord(data[table.a + int(pos)])
 
@@ -42,6 +44,7 @@ func offsetAt*(data: string, index: CffIndex, number: int): int64 =
     result = result shl 8 or int64(ord(data[i]))
 
 func stringsBase*(index: CffIndex): int64 =
+  ## Where the byte before the first string stands in the data: the offsets count from it.
   index.offsets + (index.count + 1) * index.offsetSize - 1
 
 func readIndex*(data: string, start: int): CffIndex =
@@ -78,6 +81,7 @@ func entry*(
       result.bytes = int(index.stringsBase + start) ..< int(index.stringsBase + past)
 
 func isSound*(data: string, index: CffIndex): bool =
+  ## Whether `entry` finds every string of the list sound.
   result = true
   for i in 0 ..< index.count:
     if not entry(data, index, i).sound:
@@ -217,6 +221,8 @@ proc whole*(dict: var Dict, operator, default: int): int =
       dict.lose operator
 
 proc requiredOffset*(dict: var Dict, operator: int, part: string): int =
+  ## Returns the offset that an entry gives. Raises `PdfSyntaxError`, naming `part` as what
+  ## the font lacks, when there is no such entry, or its number is 0 or no offset.
   result = dict.whole(operator, 0)
   if result == 0:
     raise syntaxError(0, "CFF font without " & part)
