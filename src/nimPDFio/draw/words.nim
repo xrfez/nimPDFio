@@ -39,7 +39,7 @@ type
 
   PageText* = object
     ## The text of one page. Nothing in it refers to the reader or the list.
-    ## Extracted pages keep two 32-bit coordinates per rune for search highlights.
+    ## The text of a code or /ActualText replacement shares one span for search highlights.
     page*: int = -1
       ## Counted from 0, as in `page(r, pages, i)`, or -1 where it is not known. `pageText`
       ## leaves it -1, as a drawing list does not say which page it is of.
@@ -48,8 +48,8 @@ type
       ## feed the lines of a group, an empty line the groups. A code that stands for
       ## several characters gives them all, a blank among them too, and so does a text that
       ## the file puts behind letters.
-    edges: seq[array[2, float32]]
-      # One pair per rune, as fractions across its word's quad. Separators have no box.
+    edges: seq[Edge]
+    wordEdges: seq[int32] # Start of each word's spans, followed by the end of the last.
     words*: seq[Word] ## In the order of `text`.
     lines*: seq[PageLine] ## In the order of `text`.
     notes*: seq[TextNote] ## Each kind at most once, in the order of `TextNoteKind`.
@@ -246,15 +246,6 @@ func separator(a, b: Line): string =
       step <= GroupStep * max(a.span.tall, b.span.tall):
     result = "\n"
 
-proc finishWord(page: var PageText, first: int, span: Extent, stop: PdfStop) =
-  ## Store the endpoints relative to the quad, so clipping also works at any angle.
-  # The tiny addend keeps zero widths finite and cannot change a nonzero float32 span.
-  let width = between(span.start, span.stop) + 1e-100
-  for i in first ..< page.edges.len:
-    stop.checkStop(i - first)
-    for at in page.edges[i].mitems:
-      at = float32(between(span.start, at) / width)
-
 proc addWords(
     page: var PageText, p: var Pieces, line: Line, stop: PdfStop, work: var int
 ) =
@@ -262,17 +253,14 @@ proc addWords(
   var
     span = Extent()
     isAsSeen = false
-    edgeFirst = page.edges.len
   for n, startsWord in p.parts(line):
     stop.checkStop(work)
     inc work
     let part = p.parts[n]
     if startsWord:
       if n != p.pieces[line.head].first:
-        page.finishWord(edgeFirst, span, stop)
         page.text.add ' ' # Of no word. The limit counts it with the next one.
-        page.edges.add [0'f32, 0'f32]
-        edgeFirst = page.edges.len
+      page.wordEdges.add page.edges.len.int32
       page.words.add Word(
         first: page.text.len.int32, line: page.lines.len.int32, unpainted: true
       )
@@ -296,7 +284,6 @@ proc addWords(
     p.counts[tnGuessed] += part.guessed
     p.counts[tnTwice] += part.twice
     p.counts[tnVertical] += frame.vertical.int # Each letter is a part.
-  page.finishWord(edgeFirst, span, stop)
   p.counts[tnAsSeen] += isAsSeen.int
 
 proc write(
@@ -306,6 +293,8 @@ proc write(
   # Room for the most there can be: growing would hold millions of words twice.
   result = PageText(
     text: newStringOfCap(p.letters.len + p.parts.len),
+    edges: newSeqOfCap[Edge](p.edges.len),
+    wordEdges: newSeqOfCap[int32](p.parts.len + 1),
     words: newSeqOfCap[Word](p.parts.len),
     lines: newSeqOfCap[PageLine](lines.len),
   )
@@ -317,7 +306,6 @@ proc write(
     if i > 0:
       let between = separator(lines[order[i - 1]], line)
       result.text.add between # Of no word. The limit counts it with the next one.
-      result.edges.setLen(result.edges.len + between.len)
       group += int32(between == "\n\n")
     let first = result.words.len.int32
     result.addWords(p, line, stop, work)
@@ -331,6 +319,8 @@ proc write(
       quad: line.span.quad(frame),
     )
     p.counts[tnTurned] += int(frame.quarters != 0)
+  if result.words.len > 0:
+    result.wordEdges.add result.edges.len.int32
   for n, word in result.words:
     stop.checkStop(n)
     p.counts[tnUnpainted] += word.unpainted.int
@@ -398,34 +388,56 @@ proc pageText*(
   result = pieces.write(lines, order, stop)
   stop.checkStop()
 
-func matchQuad*(
-    page: PageText, word: Word, first, stop: int, cursor: var tuple[byte, rune: int]
-): Quad =
-  ## Clips a word to the runes of a match. The cursor follows successive nonoverlapping
-  ## matches through the UTF-8 text.
+func startWord(page: PageText, n: int): MatchCursor =
+  let first = page.wordEdges[n].int
+  result = MatchCursor(
+    wordAfter: n + 1,
+    edge: first,
+    byte: page.words[n].first,
+    left: page.edges[first].start,
+    right: page.edges[first].stop,
+  )
+  for span in page.edges.toOpenArray(first + 1, page.wordEdges[n + 1] - 1):
+    result.left = min(result.left, span.start)
+    result.right = max(result.right, span.stop)
+
+func matchQuad*(page: PageText, n, first, stop: int, cursor: var MatchCursor): Quad =
+  ## Clips word `n` to the bytes of a hit. The cursor follows nonoverlapping hits in order.
+  let word = page.words[n]
   result = word.quad
-  let
-    start = max(first, word.first)
-    last = min(stop, word.first + word.len)
-  while cursor.byte < start:
-    discard page.text.nextRune(cursor.byte)
-    inc cursor.rune
-  let edgeFirst = cursor.rune
-  while cursor.byte < last:
-    discard page.text.nextRune(cursor.byte)
-    inc cursor.rune
-  if cursor.rune <= page.edges.len:
-    var left = 1'f32
-    var right = 0'f32
-    for i in edgeFirst ..< cursor.rune:
-      left = min(left, page.edges[i][0])
-      right = max(right, page.edges[i][1])
+  if n + 1 < page.wordEdges.len:
+    if n + 1 != cursor.wordAfter:
+      cursor = page.startWord(n)
+    let
+      start = max(first, word.first)
+      last = min(stop, word.first + word.len)
+    # Search reads the joined UTF-8. A rune split across two codes touches both spans.
+    while cursor.byte + page.edges[cursor.edge].bytes <= start:
+      inc cursor.byte, page.edges[cursor.edge].bytes
+      inc cursor.edge
+    var
+      edge = cursor.edge
+      at = cursor.byte
+      left = cursor.right
+      right = cursor.left
+    while at < last:
+      let span = page.edges[edge]
+      left = min(left, span.start)
+      right = max(right, span.stop)
+      inc at, span.bytes
+      inc edge
+
     func along(a, b: Point, t: float64): Point =
       Point(x: bounded(a.x * (1 - t) + b.x * t), y: bounded(a.y * (1 - t) + b.y * t))
 
+    # Keep fractions finite even when the word has no width.
+    let
+      width = between(cursor.left, cursor.right) + 1e-100
+      lo = float32(between(cursor.left, left) / width)
+      hi = float32(between(cursor.left, right) / width)
     result = [
-      along(word.quad[0], word.quad[1], left),
-      along(word.quad[0], word.quad[1], right),
-      along(word.quad[3], word.quad[2], right),
-      along(word.quad[3], word.quad[2], left),
+      along(word.quad[0], word.quad[1], lo),
+      along(word.quad[0], word.quad[1], hi),
+      along(word.quad[3], word.quad[2], hi),
+      along(word.quad[3], word.quad[2], lo),
     ]

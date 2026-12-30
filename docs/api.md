@@ -1532,7 +1532,7 @@ PageText = object
   failed*: string            ## Why the page could not be read, empty when it could. Only `pageTexts` sets it.
 ```
 
-The text of one page. Nothing in it refers to the reader or the list. Extracted pages keep two 32-bit coordinates per rune for search highlights.
+The text of one page. Nothing in it refers to the reader or the list. The text of a code or /ActualText replacement shares one span for search highlights.
 
 ### `pageText`
 
@@ -2320,6 +2320,8 @@ PdfLimits = object
   maxCmapTextBytes*: int = 16777216 ## UTF-8 bytes of all texts in one character map.
   maxTextBytes*: int = 16777216 ## UTF-8 bytes in the text of one page, with what stands between its words. The
                                 ## letters of words left out count too, second prints and unseen words alike.
+                                ## Each stored span covers at least one of these bytes. All bytes from the same
+                                ## code or /ActualText replacement share its span.
   maxSigners*: int = 100     ## Signers in the data of one signature.
   maxCertificates*: int = 100 ## Certificates in the data of one signature.
   maxAttributes*: int = 1000 ## Attributes of all signers in the data of one signature together.

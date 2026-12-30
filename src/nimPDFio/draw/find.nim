@@ -9,7 +9,7 @@ import std/[fenv, math, unicode]
 from std/strutils import Whitespace, continuesWith, toLowerAscii
 import ../geometry
 import ./words
-from ./pieces import nextRune
+from ./pieces import MatchCursor, nextRune
 
 type
   FindRules* = object ## What counts as the same text. The default finds the most.
@@ -313,7 +313,7 @@ func around(a, b, line: Quad): Quad =
   [corner(start, below), corner(stop, below), corner(stop, above), corner(start, above)]
 
 func quadsOf(
-    t: PageText, first, stop: int32, word: var int, cursor: var tuple[byte, rune: int]
+    t: PageText, first, stop: int32, word: var int, cursor: var MatchCursor
 ): seq[Quad] =
   ## One quad per line over `first ..< stop`. `word` moves on to the first word touched.
   while word < t.words.len and t.words[word].first + t.words[word].len <= first:
@@ -323,7 +323,7 @@ func quadsOf(
     n = word
     line = -1'i32
   while n < t.words.len and t.words[n].first < stop:
-    let quad = t.matchQuad(t.words[n], first, stop, cursor)
+    let quad = t.matchQuad(n, first, stop, cursor)
     if t.words[n].line == line:
       result[^1] = around(result[^1], quad, t.lines[line].quad)
     else:
@@ -366,7 +366,7 @@ func findText*(t: PageText, what: string, rules = FindRules()): seq[TextMatch] =
     var
       behind = 0'i32 ## Where the last match ends.
       word, misfit = 0
-      cursor: tuple[byte, rune: int]
+      cursor: MatchCursor
     for place in page.places(needle):
       # Asked first, as comparing the gaps takes longer.
       if page.chars[page.keys[place].at].first >= behind:

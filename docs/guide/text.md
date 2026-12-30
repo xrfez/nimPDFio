@@ -112,8 +112,9 @@ It prints `page 1, 42.22 to the right, 57.5 up`.
 
 A page that cannot be read has no places, and `findText` does not say so. `failed` of
 `pageTexts` does. To look for several words, go through `pageTexts` once and call
-`page.findText` for each. Each extracted page keeps two 32-bit coordinates per rune
-for search highlights, so it can be searched after the drawing list has been freed.
+`page.findText` for each. Each extracted page keeps one span for the text of each code
+or `/ActualText` replacement, so it can be searched after the drawing list has been freed.
+Each span covers at least one byte counted by `maxTextBytes`.
 
 To mark a place in a picture of the page, take each corner through `page.toPixels(scale)`, a matrix
 whose `apply` comes with `import nimPDFio/geometry`. See

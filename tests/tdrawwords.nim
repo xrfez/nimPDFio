@@ -1,5 +1,6 @@
 ## The words and lines of a page. The texts and corners expected here are worked out by hand
 ## from the content: Courier's letters and its blank are 0.6 em wide.
+## Recording one span per rune instead of per code breaks spansOfLongCode.
 ##
 ## Each rule and each check of draw/words.nim was taken out alone, and the block named here
 ## failed:
@@ -33,7 +34,7 @@
 import std/[algorithm, assertions, math, random, strutils]
 import nimPDFio/[geometry, limits, reader]
 import nimPDFio/doc/[layers, pages]
-import nimPDFio/draw/[build, find, interpret, list, words]
+import nimPDFio/draw/[build, find, interpret, list, pieces, words]
 import ./fuzz/[fdrawpage, fdrawwords]
 
 func stream(data: string): string =
@@ -455,6 +456,18 @@ proc scattered(places: openArray[Point], infos = 1, text = "a"): DrawList =
   b.addItem(DrawItem(kind: dkGlyphs, data: run))
   b.finish()
 
+block spansOfLongCode:
+  # With one span per rune, gather keeps 16 million spans instead of 1,000.
+  var places = newSeq[Point](1_000)
+  for i, place in places.mpairs:
+    place.x = 0.5 * i.float32
+  let
+    l = scattered(places, text = "a".repeat(16_000))
+    gathered = l.gather([true], TextRules(), EmptyBox, PdfLimits().maxTextBytes, nil)
+  doAssert gathered.edges.len == 1_000, "one span per code"
+  doAssert gathered.letters.len == 16_000_000
+  doAssert l.pageText([true]).text.len == 16_000_000
+
 func down(count: int): seq[Point] =
   ## Places below each other, each a line.
   for i in 0 ..< count:
@@ -476,10 +489,9 @@ block everyStepAsks:
     one = @[Point()]
     same = newSeq[Point](Many)
   doAssert scattered(one).asks == Ends
-  # The codes, and a code that stands for many runes: reading, recording their spans
-  # and writing them in word order each asks.
+  # Reading many codes or many runes of one code asks. Their spans are per code.
   doAssert scattered(one, infos = Many).asks == Ends + 10
-  doAssert scattered(one, text = "a".repeat(Many)).asks == Ends + 30
+  doAssert scattered(one, text = "a".repeat(Many)).asks == Ends + 10
   # The letters of a run, which all print the first one again. They are read, compared as
   # words, each with the first, and dropped.
   doAssert scattered(same).asks == Ends + 4 * 10 - 1
