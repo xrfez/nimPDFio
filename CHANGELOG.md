@@ -56,6 +56,8 @@
 
 ### Reading
 
+- `displaySize` gives the cropped, rotated page dimensions in points. See
+  [the pages guide](docs/guide/pages.md#the-pages).
 - `readImage` reads a stencil (`/ImageMask true`) packed as fax or JBIG2 data, which 0.3.0
   refused. See
   [the width of fax data](docs/guide/draw-a-page.md#the-page-as-a-picture).

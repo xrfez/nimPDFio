@@ -6,19 +6,15 @@ import ./images/[pixels, png]
 import ./write/[fontface, fontobjects, image, infowrite, layer]
 import ./fonts/[encodings, glyphnames]
 import nimDeflate/deflate
+from ./geometry import PageSize
+
+export geometry.PageSize
 
 const
   MaxKids = 32
   FilterEntry = "/Filter/FlateDecode" # What a packed stream adds to its dictionary.
 
 type
-  PageSize* = object
-    ## Page dimensions in points (1/72 inch). A page of any side above 0 is written,
-    ## within the 0.000001 to 1e12 points that `addPage` takes. The format's older
-    ## rule and Acrobat stop at 200 inches (14,400 points, 5,080 mm) a side; other
-    ## viewers show larger pages.
-    width*, height*: float64
-
   PageNode = object
     id: PdfRef
     kids: seq[PdfObject]

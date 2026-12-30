@@ -14,17 +14,13 @@ export pixels
 func viewOf(page: PdfPage, width: Positive, maxPixels: Natural): PictureView =
   ## The whole page, `width` pixels wide.
   let
-    crop = page.cropBox
-    sides = [crop.right - crop.left, crop.top - crop.bottom]
-    isTurned = page.rotation in [90, 270]
-    across = sides[ord(isTurned)]
-    up = sides[ord(not isTurned)]
+    size = page.displaySizeInUnits
     # Rounded as `initPictureView` does it, which can come to no row at all.
-    height = max(1.0, ceil(width.float * (up / across) - 1e-6))
+    height = max(1.0, ceil(width.float * (size.height / size.width) - 1e-6))
   # `picture` asks too, but only after the page and its images were read.
   if width.float * height > maxPixels.float:
     raise limitError("maxPixels")
-  result = initPictureView(page, width.float / across / page.userUnit)
+  result = initPictureView(page, width.float / size.width / page.userUnit)
   result.height = height.int
 
 func onWhite(painted: Picture, view: PictureView): string =

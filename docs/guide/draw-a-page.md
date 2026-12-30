@@ -184,9 +184,8 @@ for i in 0 ..< page.sources.len:
       echo "not exact: ", fault
 ```
 
-`initPictureView` shows the page as a viewer does: the part inside `cropBox`, turned by
-`rotation`, with units of `userUnit` points, `scale` pixels a point. The width and height are
-rounded up to whole pixels. The window on the screen is itself a tile of that picture and may
+`initPictureView` shows the page at `scale` pixels a point, with the width and height
+of its [display size](pages.md#the-pages) rounded up to whole pixels. The window on the screen is itself a tile of that picture and may
 be smaller than the page. Call `load` once with the window, then paint its tiles from the
 same images: not the whole page, and not each tile. Above, `window` is that window and
 `west` and `east` are two tiles of it, in pixels of the whole picture. `some` is from
