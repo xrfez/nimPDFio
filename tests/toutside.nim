@@ -995,7 +995,7 @@ proc linkFile(): string =
   result = fileOf(
     [
       "<</Type/Catalog/Pages 2 0 R/Names<</Dests 5 0 R>>>>",
-      "<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 300 300]>>",
+      "<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2/MediaBox[0 0 300 300]/Resources<<>>>>",
       "<</Type/Page/Parent 2 0 R/Annots[" & annots[0] & "]>>",
       "<</Type/Page/Parent 2 0 R/Annots[" & annots[1] & "]>>",
       "<</Names[(first)[3 0 R/Fit](second)[4 0 R/Fit]]>>",
