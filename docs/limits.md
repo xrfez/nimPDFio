@@ -22,7 +22,7 @@ message starts with `unsupported PDF encryption: ` instead.
 |---|---|---|
 | `encryption` | A protected file whose tables are lost and whose last trailer does not lead to its `/Encrypt` dictionary, or an older lock that an update dropped | For a lost trailer, an older copy of the file: `qpdf` and Poppler do not open one either. After a dropped lock the older texts stay unreadable in the output of `qpdf --decrypt` as well. |
 | `/Filter /Adobe.PubSec`, for example | Protection by certificates, or another kind that is not known | A program that holds the certificate can remove it. `qpdf --decrypt` refuses such a file. |
-| `cross-reference stream` or `object stream` | Compressed objects, and a damaged table that says where they are | Another program may mend it, such as `mutool clean in.pdf out.pdf`. |
+| `cross-reference stream` or `object stream` | Compressed objects, and no sound table that says where they are. One that is only not where the file says [is found](guide/reading.md#files-with-packed-objects). | Another program may mend it, such as `mutool clean in.pdf out.pdf`. |
 | `LZWDecode` or `LZW` | A cross-reference stream packed with LZW. Every other stream packed so is read. | Another program may repack it, such as `qpdf in.pdf out.pdf`. |
 | such as `FooDecode` or `predictor 7` | A filter or predictor that this library does not know | Leave the stream out if possible, or repack it. |
 | `JBIG2Decode: halftone region`, for example | A JBIG2 image with a part that is not decoded. The picture lacks it, and `images.refusal(i)` has the message. | Another program may repack the image. |
@@ -178,7 +178,8 @@ Any other is fixed, or a parameter of the call that takes it.
 | `maxCachedBytes` | Speed, when a program loads the same objects again and again |
 
 The note `nkRebuiltTooLarge` says that the tables at the end of the file passed a limit, and that
-`openPdf` scanned the file for its objects instead.
+`openPdf` scanned the file for its objects instead. A file with compressed objects has the note
+`nkTableFound` then, or is refused.
 
 ## Common mistakes
 

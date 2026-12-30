@@ -35,7 +35,8 @@ type
     tablePosition*: int
       ## Where the last `startxref` leads to, counted from the start of the file. So
       ## `/Prev` of an update is `tablePosition - base`, but not when `rebuilt`: the table
-      ## there is a wrong one. -1 when the tables could not be read at opening.
+      ## there is a wrong one, or one that no `startxref` leads to and a search found. -1
+      ## when no table could be read at opening.
     highestNum*: int32
       ## The highest object number in the tables, free ones included. `/Size` can say
       ## another, and has no part in it.
@@ -47,6 +48,6 @@ type
       ## or `/W`.
     rebuilt*: bool
       ## The tables of the file are wrong or missing, and the reader made or corrected its
-      ## own. An update then needs a whole new table.
+      ## own, or had to search for them. An update then needs a whole new table.
     places*: seq[PdfObjectPlace]
       ## Every object that can be reached, ascending by number. Empty unless `rebuilt`.

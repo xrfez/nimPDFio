@@ -13,12 +13,13 @@ const
   EndMark = "%%EOF"
   HeaderWindow = 1024 ## Bytes that may stand before the header.
   StartWindow = 2048 ## Bytes at the end of the file that are searched for `startxref`.
-  MaxGap = 16 ## Bytes that may stand between the place given for a table and `xref`.
+  MaxGap* = 16 ## Bytes that may stand between the place given for a table and `xref`.
 
 type
   PdfNoteKind* = enum
     ## The faults a reader works around instead of refusing the file. The text of each
-    ## says to a user what is wrong. At most one `nkRebuilt` note is given for a file.
+    ## says to a user what is wrong. At most one of the `nkRebuilt` notes and
+    ## `nkTableFound` is given for a file.
     nkFileEnd = "the file does not end with startxref, an offset and %%EOF"
     nkPrevLoop = "/Prev leads back to a cross-reference table already read"
     nkRepeatedEntry = "one cross-reference table gives the object two places"
@@ -42,6 +43,8 @@ type
       "the file's table of objects exceeds a limit, so it was rebuilt from the objects"
     nkRebuiltMisplaced =
       "the file's table gives a wrong place for an object, so it was rebuilt from the objects"
+    nkTableFound =
+      "no table where the file says: the last sound one counts, without later changes"
     nkDecodeParms = "/DecodeParms does not give each filter parameters that it can use"
     nkPredictorZero = "/Predictor 0 is no predictor and is read as none"
     nkFlateFrame =
@@ -174,7 +177,8 @@ type
       ## The newest trailer. For a table that is a stream, the dictionary of the stream.
     kind*: PdfTableKind ## The kind of the newest table.
     start*: int = -1
-      ## The file position that the last `startxref` leads to, or -1 when no table was read.
+      ## The file position of the newest table, as the last `startxref` or a search gives it,
+      ## or -1 when no table was read.
     notes*: seq[PdfNote]
     entries*: seq[XrefEntry] ## One per object number, ascending.
     superseded*: seq[int64] ## Offsets of objects in use that a newer entry replaced.
@@ -512,6 +516,42 @@ proc keepNewest(table: var XrefTable) =
         table.superseded.add entry.offset
   table.entries.setLen(kept)
 
+proc readChain*(table: var XrefTable, data: string, start: int, limits: PdfLimits) =
+  ## Reads the table at `start` and those its `/Prev` chain leads to. After an error
+  ## `table` holds the entries read until then.
+  table.start = start
+  var next = start
+  var visited: seq[int] = @[]
+  var hasNext = true
+  var addedCrypt = false
+  while hasNext:
+    # Two numbers for each table, as a classic one can come with a stream.
+    let place = next
+    let trailer = table.readSection(data, next, int32(2 * visited.len), limits)
+    if not addedCrypt and visited.len > 0 and table.trailer.isProtected and
+        not trailer.isProtected and place < visited[^1]:
+      table.notes.add PdfNote(what: nkCryptAdded)
+      addedCrypt = true
+    visited.add next
+    let prev = trailer.getOrDefault("Prev")
+    hasNext = prev.kind != pkNull
+    if hasNext:
+      if prev.kind != pkInt:
+        raise syntaxError(next, "/Prev is not an integer in the trailer of the table")
+      elif prev.intVal == 0:
+        # The header lies there, so this can only mean that no table is left.
+        table.notes.add PdfNote(what: nkPrevZero)
+        hasNext = false
+      else:
+        next = filePosition(data, table.base, prev.intVal)
+        if next in visited:
+          table.notes.add PdfNote(what: nkPrevLoop)
+          hasNext = false
+        elif visited.len > limits.maxPrevHops:
+          raise limitError("maxPrevHops")
+  table.tables.add visited
+  table.keepNewest()
+
 proc readXref*(data: string, limits = PdfLimits()): XrefTable =
   ## Finds the header and the last `startxref`, then reads the newest table and those its
   ## `/Prev` chain leads to, each where the file says it is and numbered as written.
@@ -528,38 +568,8 @@ proc readXref*(data: string, limits = PdfLimits()): XrefTable =
   ## update added the protection. The two tables of a linearized file are one writing, the
   ## named one behind the one that names it, so they are not noted, updated or not.
   result = XrefTable(base: findHeader(data))
-  var next = filePosition(data, result.base, result.readStart(data, limits))
-  result.start = next
-  var visited: seq[int] = @[]
-  var hasNext = true
-  var addedCrypt = false
-  while hasNext:
-    # Two numbers for each table, as a classic one can come with a stream.
-    let place = next
-    let trailer = result.readSection(data, next, int32(2 * visited.len), limits)
-    if not addedCrypt and visited.len > 0 and result.trailer.isProtected and
-        not trailer.isProtected and place < visited[^1]:
-      result.notes.add PdfNote(what: nkCryptAdded)
-      addedCrypt = true
-    visited.add next
-    let prev = trailer.getOrDefault("Prev")
-    hasNext = prev.kind != pkNull
-    if hasNext:
-      if prev.kind != pkInt:
-        raise syntaxError(next, "/Prev is not an integer in the trailer of the table")
-      elif prev.intVal == 0:
-        # The header lies there, so this can only mean that no table is left.
-        result.notes.add PdfNote(what: nkPrevZero)
-        hasNext = false
-      else:
-        next = filePosition(data, result.base, prev.intVal)
-        if next in visited:
-          result.notes.add PdfNote(what: nkPrevLoop)
-          hasNext = false
-        elif visited.len > limits.maxPrevHops:
-          raise limitError("maxPrevHops")
-  result.tables.add visited
-  result.keepNewest()
+  let start = filePosition(data, result.base, result.readStart(data, limits))
+  result.readChain(data, start, limits)
 
 func refs*(table: XrefTable): seq[PdfRef] =
   ## Lists the objects in use that a reference can name, ascending by number.

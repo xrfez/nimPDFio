@@ -57,12 +57,12 @@ proc `=dup`*(src: PdfReader): PdfReader {.error.}
 proc rebuildTable(
     r: var PdfReader, data: string, error: ref PdfError, why: PdfNoteKind
 ) =
-  ## Replaces the tables that `error` made unreadable. Raises `error` when the file has
-  ## no object at all.
+  ## Replaces the tables that `error` made unreadable, and notes `why`, or that a sound one
+  ## was found. Raises `error` when the file has no object at all.
   r.table = rebuildXref(data, r.limits)
   if r.table.entries.len == 0:
     raise error
-  r.table.notes.add PdfNote(what: why)
+  r.table.notes.add PdfNote(what: if r.table.start >= 0: nkTableFound else: why)
   r.scanned = true
   r.rebuilt = true
 
@@ -94,12 +94,16 @@ proc openPdf*(data: sink string, limits = PdfLimits(), password = ""): PdfReader
   ## and its trailer, and `notes` says so. The last object of a number counts, and an
   ## object that an update freed is there again. A protected file opens like any other
   ## when that trailer leads to its `/Encrypt` dictionary.
+  ## In a file with cross-reference streams or object streams the last sound table counts
+  ## instead, with `nkTableFound` in `notes`: one that can be read, whose `/Root` is in use
+  ## and most of whose entries lead to their objects. Changes behind it are not shown.
   ## Up to 1,024 bytes may precede the header. Offsets in the file count from the
   ## header, while the `offset` of a `PdfSyntaxError` counts from the start of `data`.
   ## Raises the first error, a `PdfSyntaxError` or `PdfLimitError`, when the scan finds
   ## no object, and `PdfLimitError` for an object number above `maxObjects`. Raises
   ## `PdfUnsupportedError` for a damaged file that has cross-reference streams or object
-  ## streams, or whose trailer does not lead to the `/Encrypt` that something else tells of.
+  ## streams but no sound table, or whose trailer does not lead to the `/Encrypt` that
+  ## something else tells of.
   ##
   ## For a protected file, raises `PdfPasswordError` when neither password fits,
   ## `PdfUnsupportedError` for a protection that is not known, whose `feature` names it, and

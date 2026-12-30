@@ -1840,7 +1840,8 @@ PdfFileEnd = object
              ## from here.
   tablePosition*: int ## Where the last `startxref` leads to, counted from the start of the file. So
                       ## `/Prev` of an update is `tablePosition - base`, but not when `rebuilt`: the table
-                      ## there is a wrong one. -1 when the tables could not be read at opening.
+                      ## there is a wrong one, or one that no `startxref` leads to and a search found. -1
+                      ## when no table could be read at opening.
   highestNum*: int32 ## The highest object number in the tables, free ones included. `/Size` can say
                      ## another, and has no part in it.
   firstFree*: int32 ## The free object that the entry of object 0 leads to. From there each leads to the
@@ -1848,7 +1849,7 @@ PdfFileEnd = object
   trailer*: PdfDict ## The newest trailer, with the entries that describe its table, such as `/XRefStm`
                     ## or `/W`.
   rebuilt*: bool ## The tables of the file are wrong or missing, and the reader made or corrected its
-                 ## own. An update then needs a whole new table.
+                 ## own, or had to search for them. An update then needs a whole new table.
   places*: seq[PdfObjectPlace] ## Every object that can be reached, ascending by number. Empty unless `rebuilt`.
 ```
 
@@ -2896,7 +2897,7 @@ A protected file opens with its user's or its owner's `password`, in UTF-8, and 
 
 An `/Encrypt` that leads to a value which is no dictionary, or to no object, is noted, and the file is read as unprotected. Before an object counts as free or absent there, the file is scanned as `load` does for a wrong entry. An object of another generation than the reference says is read, and noted when it is the dictionary that protects the file. An update that added `/Encrypt` is noted: a table without it stands before the table whose `/Prev` names it. The two tables of a linearized file are no such update, as the named one stands behind.
 
-If these cannot be read or exceed a limit, the whole file is scanned for its objects and its trailer, and `notes` says so. The last object of a number counts, and an object that an update freed is there again. A protected file opens like any other when that trailer leads to its `/Encrypt` dictionary. Up to 1,024 bytes may precede the header. Offsets in the file count from the header, while the `offset` of a `PdfSyntaxError` counts from the start of `data`. Raises the first error, a `PdfSyntaxError` or `PdfLimitError`, when the scan finds no object, and `PdfLimitError` for an object number above `maxObjects`. Raises `PdfUnsupportedError` for a damaged file that has cross-reference streams or object streams, or whose trailer does not lead to the `/Encrypt` that something else tells of.
+If these cannot be read or exceed a limit, the whole file is scanned for its objects and its trailer, and `notes` says so. The last object of a number counts, and an object that an update freed is there again. A protected file opens like any other when that trailer leads to its `/Encrypt` dictionary. In a file with cross-reference streams or object streams the last sound table counts instead, with `nkTableFound` in `notes`: one that can be read, whose `/Root` is in use and most of whose entries lead to their objects. Changes behind it are not shown. Up to 1,024 bytes may precede the header. Offsets in the file count from the header, while the `offset` of a `PdfSyntaxError` counts from the start of `data`. Raises the first error, a `PdfSyntaxError` or `PdfLimitError`, when the scan finds no object, and `PdfLimitError` for an object number above `maxObjects`. Raises `PdfUnsupportedError` for a damaged file that has cross-reference streams or object streams but no sound table, or whose trailer does not lead to the `/Encrypt` that something else tells of.
 
 For a protected file, raises `PdfPasswordError` when neither password fits, `PdfUnsupportedError` for a protection that is not known, whose `feature` names it, and for an `/Encrypt` that only an older trailer has, `PdfSyntaxError` for one that has lost its `<<`, is too damaged to try a password or leads to an object which cannot be read, and `PdfLimitError` for more than `maxFilters` crypt filters.
 
@@ -3836,7 +3837,7 @@ PdfNoteKind = enum
   nkEmptyObject = "the object has no value before endobj",
   nkNulInName = "a name holds #00, which the standard forbids",
   nkPrevZero = "/Prev 0 ends the chain of cross-reference tables", nkTableType = "the stream of a cross-reference table has a missing or wrong /Type",
-  nkTableIndex = "the /Index of a cross-reference stream ends in half a pair", nkTableRows = "a cross-reference stream holds more entries than its /Index or /Size says", nkTableRow = "a cross-reference stream has entries of unknown kinds, whose objects count as null", nkRebuiltUnreadable = "the file\'s table of objects cannot be read, so it was rebuilt from the objects", nkRebuiltTooLarge = "the file\'s table of objects exceeds a limit, so it was rebuilt from the objects", nkRebuiltMisplaced = "the file\'s table gives a wrong place for an object, so it was rebuilt from the objects", nkDecodeParms = "/DecodeParms does not give each filter parameters that it can use",
+  nkTableIndex = "the /Index of a cross-reference stream ends in half a pair", nkTableRows = "a cross-reference stream holds more entries than its /Index or /Size says", nkTableRow = "a cross-reference stream has entries of unknown kinds, whose objects count as null", nkRebuiltUnreadable = "the file\'s table of objects cannot be read, so it was rebuilt from the objects", nkRebuiltTooLarge = "the file\'s table of objects exceeds a limit, so it was rebuilt from the objects", nkRebuiltMisplaced = "the file\'s table gives a wrong place for an object, so it was rebuilt from the objects", nkTableFound = "no table where the file says: the last sound one counts, without later changes", nkDecodeParms = "/DecodeParms does not give each filter parameters that it can use",
   nkPredictorZero = "/Predictor 0 is no predictor and is read as none", nkFlateFrame = "the zlib header or checksum of the stream\'s data is missing or wrong",
   nkDataCut = "the stream\'s packed data is incomplete",
   nkDataDamaged = "the stream\'s packed data is damaged", nkCryptEntry = "an entry that says how the file is encrypted is missing or wrong",
@@ -3872,4 +3873,4 @@ PdfNoteKind = enum
   nkVersionWrong = "the header or the catalog\'s /Version gives no version", nkBookmarkList = "the list of bookmarks ends early at something that is no dictionary", nkBookmarkEntry = "the title, colour, style or open state of the bookmark is not wholly usable", nkBookmarkRepeated = "the list of bookmarks leads back to an object already used, and ends there", nkBookmarkDepth = "what stands below the bookmark is nested too deep and is left out", nkPageLabelList = "the list of page labels holds something that cannot be used", nkPageLabelRepeated = "the list of page labels holds an object or a page more than once", nkPageLabelEntry = "the prefix, style or start of a range of page labels is not wholly usable", nkPageLabelLong = "a page label is longer than allowed, so the page has its plain number", nkAnnotationList = "the page\'s list of annotations holds something that cannot be used"
 ```
 
-The faults a reader works around instead of refusing the file. The text of each says to a user what is wrong. At most one `nkRebuilt` note is given for a file.
+The faults a reader works around instead of refusing the file. The text of each says to a user what is wrong. At most one of the `nkRebuilt` notes and `nkTableFound` is given for a file.
