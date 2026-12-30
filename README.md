@@ -4,8 +4,9 @@ nimPDFio reads, writes and changes PDF files in pure Nim, with no C library to i
 
 - [Reports lay themselves out](docs/guide/write-a-report.md): text and tables flow over
   pages, table headings repeat and pages are numbered.
-- [Your TrueType font](docs/guide/write-text-in-a-font.md) is embedded with only the
-  letters used, and the text copies back out.
+- [Your TrueType font](docs/guide/write-text-in-a-font.md), or one that comes with the
+  package for Latin, Greek and Cyrillic *(new)*, is embedded with only the letters used, and
+  the text copies back out.
 - [Locked and damaged files open](docs/guide/reading.md): RC4 and AES up to 256 bits with
   the password; many broken tables are mended and listed in `notes`.
 - [Text](docs/guide/text.md) and [pictures](docs/guide/images.md) come out of a file, page
