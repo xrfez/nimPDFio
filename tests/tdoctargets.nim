@@ -38,6 +38,9 @@
 ## removed file named (Launch) (targets.nim:443): otherActions
 ## removed command named (targets.nim:439): otherActions
 ## removed address is a string (targets.nim:435): otherActions
+## removed address with javascript: (targets.nim:461): scriptAddresses
+## removed blanks in it skipped (targets.nim:439): scriptAddresses
+## removed letters in any case (targets.nim:440): scriptAddresses
 ## removed /Dest before /A (targets.nim:464): destBeforeAction
 ## removed /A is a dictionary (targets.nim:470): destBeforeAction
 ## removed page without a number (pages.nim:125): pageFoundByReference
@@ -390,6 +393,21 @@ block webAddresses:
   lead(Plain, web("http://a.test/caf\xC3\xA9 x"), "web http://a.test/caf\xC3\xA9 x")
   lead(fileWith("/URI<</Base(d/p)>>"), web("q"), "web q" & Unjoined)
   lead(fileWith("/URI<</Base 42>>"), web("q"), "web q" & Unjoined)
+
+block scriptAddresses:
+  leadEach(
+    Plain,
+    {
+      web("javascript:app.alert\\(1\\)"): "script",
+      web("JavaScript:x"): "script",
+      # Browsers take these for the same.
+      web(" \\njava\\tscript:x"): "script",
+      web("javascripts:x"): "web javascripts:x",
+      web("http://a.test/javascript:x"): "web http://a.test/javascript:x",
+    },
+  )
+  joins("http://base.test/", "javascript", "http://base.test/javascript")
+  lead(fileWith("/URI<</Base(javascript:)>>"), web("x"), "script")
 
 block addressesOfTheStandard:
   # The examples of RFC 3986, 5.4, and steps next to names that end in dots.

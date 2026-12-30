@@ -8,8 +8,8 @@
 ## and `layer` around what a viewer can show and hide.
 
 import std/[math, parseutils, strutils, tables]
-import ./[objects, stdfonts]
-import ./write/[fontface, image, layer]
+import ./[limits, objects, stdfonts]
+import ./write/[fontface, image, layer, links]
 
 type
   Opacity* = object ## Fill and stroke alpha values from transparent (0) to opaque (1).
@@ -20,8 +20,9 @@ type
     # Copies of a Content share it.
 
   Mark = object # What a Content held at some moment, to go back to.
-    length, stateCount, imageCount, layerCount, faceCount, glyphCount: int
+    length, stateCount, imageCount, layerCount, faceCount, glyphCount, linkCount: int
     fonts: set[StandardFont]
+    isMoved: bool
 
   ScopeKind = enum # The template that opened a block.
     skSaved = "saved"
@@ -46,7 +47,7 @@ type
 
   Content* = object
     ## A page's uncompressed operators and the fonts, opacity pairs, pictures and
-    ## layers they use.
+    ## layers they use, with the page's links.
     ## Assignment copies the drawing and any open blocks, but no font file.
     stream: string
     fonts: set[StandardFont]
@@ -55,6 +56,8 @@ type
     states: Numbered[Opacity]
     images: Numbered[ImageHandle]
     layers: Numbered[LayerHandle]
+    links: seq[Link]
+    isMoved: bool # Whether a `transform` is in force.
     open: seq[Scope] # The blocks not yet left, innermost last.
 
   PdfPath* = object
@@ -98,11 +101,11 @@ const
   ]
 
 func `==`*(a, b: Content): bool =
-  ## Compares operators, resources and open scopes independently of cache layout.
+  ## Compares operators, resources, links and open scopes independently of cache layout.
   a.stream == b.stream and a.open.len == b.open.len and a.fonts == b.fonts and
     a.faces.items == b.faces.items and a.glyphs.items == b.glyphs.items and
     a.states.items == b.states.items and a.images.items == b.images.items and
-    a.layers.items == b.layers.items
+    a.layers.items == b.layers.items and a.links == b.links
 
 func requireFinished(c: Content) =
   if c.open.len != 0:
@@ -158,6 +161,10 @@ func layers*(c: Content): lent seq[LayerHandle] {.inline.} =
   ## Borrows the distinct layers in order of first use, starting with L1.
   result = c.layers.items
 
+func links*(c: Content): lent seq[Link] {.inline.} =
+  ## Borrows the links in the order of the calls.
+  result = c.links
+
 proc numberOf[T](resources: var Numbered[T], item: T): int =
   result = resources.numbers.mgetOrPut(item, resources.items.len + 1)
   if result > resources.items.len:
@@ -188,7 +195,9 @@ func mark(c: Content): Mark =
     layerCount: c.layers.items.len,
     faceCount: c.faces.items.len,
     glyphCount: c.glyphs.items.len,
+    linkCount: c.links.len,
     fonts: c.fonts,
+    isMoved: c.isMoved,
   )
 
 proc rewind(c: var Content, before: Mark) =
@@ -200,6 +209,8 @@ proc rewind(c: var Content, before: Mark) =
   c.layers.shrink(before.layerCount)
   c.faces.shrink(before.faceCount)
   c.glyphs.shrink(before.glyphCount)
+  c.links.setLen(before.linkCount)
+  c.isMoved = before.isMoved
 
 proc enter(c: var Content, kind: ScopeKind): ScopeId =
   result = ScopeId()
@@ -224,10 +235,13 @@ proc leave(c: var Content, id: ScopeId, kind: ScopeKind, keep: bool) =
         " changed inside the block: it ended on another Content than it began on",
     )
   let scope = c.open.pop()
-  if keep:
-    c.stream.add(if kind == skSaved: "Q\n" else: "EMC\n")
-  else:
+  if not keep:
     c.rewind(scope.before)
+  elif kind == skSaved:
+    c.stream.add "Q\n"
+    c.isMoved = scope.before.isMoved
+  else:
+    c.stream.add "EMC\n" # A layer saves no state, so a transform in it stays in force.
 
 template leaving(c: var Content, entered: ScopeId, kind: ScopeKind, body: untyped) =
   # Runs the body of a block just entered, and leaves the block however that ends.
@@ -470,6 +484,31 @@ proc image*(c: var Content, handle: ImageHandle, x, y, w, h: float64) =
     c.stream.addInt(c.images.numberOf(handle))
     c.stream.add " Do Q\n"
 
+proc link*(
+    c: var Content, x, y, width, height: float64, target: LinkTarget, text = ""
+) =
+  ## Lets a click in a rectangle, given by its lower left corner, lead to `target`: a web
+  ## address (`toWeb`) or a page of the document (`toPage`). `text` tells what the link is
+  ## to those who cannot see it.
+  ##
+  ## Nothing is drawn, and no viewer is asked to show a box. A clip and a `layer` block do
+  ## not bear on a link: it works also while the layer is hidden. `addPage` refuses one that
+  ## lies wholly outside the page, and `finish` one to a page that never came.
+  ##
+  ## Raises `PdfUnsupportedError` while a `transform` or `rotate` is in force, and
+  ## `PdfValueError` for a coordinate that is not finite or beyond 1e12, a side below
+  ## 0.000001 points or lost beside such a corner, a target that is none, and a text that
+  ## is malformed UTF-8 or holds U+001B. On failure `c` stays unchanged.
+  if c.isMoved:
+    const Feature = "a link inside transform or rotate"
+    raise (ref PdfUnsupportedError)(
+      msg: "unsupported PDF feature: " & Feature, feature: Feature
+    )
+  checkPoint(x, y, "the link's corner")
+  checkNumber(width, "link width", 1e-6, 1e12)
+  checkNumber(height, "link height", 1e-6, 1e12)
+  c.links.add initLink(x, y, width, height, target, text)
+
 proc requirePath(p: PdfPath) =
   if p.data.len == 0:
     raise newException(PdfValueError, "start a PDF path with moveTo or rect")
@@ -561,6 +600,7 @@ proc transform*(c: var Content, a, b, u, v, tx, ty: float64) =
     c.stream.addNumber(tx, "transform tx")
     c.stream.addNumber(ty, "transform ty")
     c.stream.add "cm\n"
+  c.isMoved = true
 
 func direction(degrees: float64): tuple[cosine, sine: float64] =
   # Quarter turns come from a table, since the cosine of pi / 2 is not zero in floating point.

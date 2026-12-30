@@ -20,7 +20,7 @@ Fill and stroke alpha values from transparent (0) to opaque (1).
 Content = object
 ```
 
-A page's uncompressed operators and the fonts, opacity pairs, pictures and layers they use. Assignment copies the drawing and any open blocks, but no font file.
+A page's uncompressed operators and the fonts, opacity pairs, pictures and layers they use, with the page's links. Assignment copies the drawing and any open blocks, but no font file.
 
 ### `PdfPath`
 
@@ -71,7 +71,7 @@ Device colour with components from 0 to 1 inclusive. The default is black.
 func `==`(a, b: Content): bool
 ```
 
-Compares operators, resources and open scopes independently of cache layout.
+Compares operators, resources, links and open scopes independently of cache layout.
 
 Raises nothing.
 
@@ -210,6 +210,21 @@ proc image(c: var Content; handle: ImageHandle; x, y, w, h: float64)
 Draws a picture of the document, stretched to `w` by `h` points, with its lower left corner at (x, y). The fill opacity, clip and transform in force apply. Each dimension must be at least 0.000001 points. Invalid numbers raise `PdfValueError` without changing `c`. The handle is checked by `addPage`, which knows the document.
 
 Raises: PdfValueError.
+
+### `link`
+
+```text
+proc link(c: var Content; x, y, width, height: float64; target: LinkTarget;
+          text = "")
+```
+
+Lets a click in a rectangle, given by its lower left corner, lead to `target`: a web address (`toWeb`) or a page of the document (`toPage`). `text` tells what the link is to those who cannot see it.
+
+Nothing is drawn, and no viewer is asked to show a box. A clip and a `layer` block do not bear on a link: it works also while the layer is hidden. `addPage` refuses one that lies wholly outside the page, and `finish` one to a page that never came.
+
+Raises `PdfUnsupportedError` while a `transform` or `rotate` is in force, and `PdfValueError` for a coordinate that is not finite or beyond 1e12, a side below 0.000001 points or lost beside such a corner, a target that is none, and a text that is malformed UTF-8 or holds U+001B. On failure `c` stays unchanged.
+
+Raises: PdfUnsupportedError, PdfValueError.
 
 ### `moveTo`
 
@@ -1043,7 +1058,7 @@ TargetKind = enum
   tgWeb,                    ## A web address.
   tgNamed,                  ## A command to the viewer, such as `NextPage`.
   tgLaunch,                 ## A program to start, or a file to open with its program.
-  tgScript                   ## JavaScript, which is not read.
+  tgScript                   ## JavaScript, also as a `javascript:` address. It is not read.
 ```
 
 What kind of place a `Target` leads to.
@@ -1343,13 +1358,23 @@ Raises `PdfValueError` before anything is written for a parent of another docume
 
 Raises: PdfValueError.
 
+### `pageCount`
+
+```text
+func pageCount(d: PdfDocument): int
+```
+
+The number of pages added, which `toPage` takes for the page added next.
+
+Raises nothing.
+
 ### `addPage`
 
 ```text
 proc addPage(d: var PdfDocument; size: PageSize; content: sink string)
 ```
 
-Writes a page and its content immediately. `content` holds PDF content operators such as `0 0 m 72 72 l S`, not text to show, and is not checked. It is given unpacked: the document packs it at its compression level when that makes the file smaller. The page has no resources, so `content` can use only operators that need none; text, opacity, pictures and layers need a Content. The media box starts at (0, 0). Non-finite dimensions or dimensions outside 0.000001 to 1e12 points raise `PdfValueError`. Adding a page after `finish` is a programming error.
+Writes a page and its content immediately. `content` holds PDF content operators such as `0 0 m 72 72 l S`, not text to show, and is not checked. It is given unpacked: the document packs it at its compression level when that makes the file smaller. The page has no resources, so `content` can use only operators that need none; text, opacity, pictures, layers and links need a Content. The media box starts at (0, 0). Non-finite dimensions or dimensions outside 0.000001 to 1e12 points raise `PdfValueError`. Adding a page after `finish` is a programming error.
 
 Raises: PdfValueError.
 
@@ -1359,7 +1384,7 @@ Raises: PdfValueError.
 proc addPage(d: var PdfDocument; size: PageSize; content: sink Content)
 ```
 
-Writes a page immediately with exactly the fonts, opacity pairs, pictures and layers used by `content`. Each resource is shared across pages in this document. A picture or layer that is not in this document raises `PdfValueError`. Of a font file the document notes the letters shown, and `finish` writes them. The content is packed at the document's compression level if the file shrinks. Finish all `saved` and `layer` blocks before calling or `PdfValueError` is raised. The media box starts at (0, 0). Non-finite dimensions or dimensions outside 0.000001 to 1e12 points raise `PdfValueError`. Adding after `finish` is a programming error. A last use of `content` transfers its bytes to the writer.
+Writes a page immediately with exactly the fonts, opacity pairs, pictures and layers used by `content`. Each resource is shared across pages in this document. A picture or layer that is not in this document raises `PdfValueError`, and so does a link that lies wholly outside the page. The links are written with the page, and nothing of them is kept. Of a font file the document notes the letters shown, and `finish` writes them. The content is packed at the document's compression level if the file shrinks. Finish all `saved` and `layer` blocks before calling or `PdfValueError` is raised. The media box starts at (0, 0). Non-finite dimensions or dimensions outside 0.000001 to 1e12 points raise `PdfValueError`. Adding after `finish` is a programming error. A last use of `content` transfers its bytes to the writer.
 
 Raises: PdfValueError.
 
@@ -1379,7 +1404,7 @@ Raises nothing.
 proc finish(d: var PdfDocument)
 ```
 
-Writes the font files that pages use, each once with only the letters shown, then the list of layers, the remaining page tree, catalog, cross-reference table and trailer. Raises `PdfValueError` for an empty document or an object offset exceeding ten digits. An offset error is final and the document cannot be completed. Only `take` may follow a successful call.
+Writes the font files that pages use, each once with only the letters shown, then the list of layers, the remaining page tree, catalog, cross-reference table and trailer. Raises `PdfValueError` for an empty document, a link to a page that was not added, or an object offset exceeding ten digits. An offset error is final and the document cannot be completed. After the others it can: nothing is written, and pages can be added. Only `take` may follow a successful call.
 
 Raises: PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 
@@ -3272,6 +3297,40 @@ LayerHandle = object
 
 Stands for one layer of one document, from `addLayer`. A plain value to copy, compare and hand to other threads. The default value stands for no layer.
 
+## nimPDFio/write/links
+
+### `LinkTarget`
+
+```text
+LinkTarget = object
+```
+
+Where a link leads, from `toWeb` or `toPage`. The default value leads nowhere, and `Content.link` refuses it.
+
+### `toPage`
+
+```text
+func toPage(number: int; place = PagePlace()): LinkTarget
+```
+
+Leads to a page of the same document by its number from 0, in the order of adding. It may come later: `finish` raises when it never came. `place` says how the page opens. By default the viewer keeps its zoom.
+
+Raises `PdfValueError` for a negative number, and for a `place` with a number beyond 1e12 or not finite, a zoom that is not above 0, a number that its `view` does not name, or `pvFitR` without all four sides.
+
+Raises: PdfValueError.
+
+### `toWeb`
+
+```text
+func toWeb(address: string): LinkTarget
+```
+
+Leads to a web address, or to another one with a scheme, such as `mailto:` or `tel:`. Spaces and characters beyond ASCII are written as `%XX` for each byte. All else stays as given, also a `%XX` in it.
+
+Raises `PdfValueError` for an empty address, malformed UTF-8 (including overlong forms, surrogates and values above U+10FFFF), a control character, a missing scheme or `javascript:` in any case of letters.
+
+Raises: PdfValueError.
+
 ## nimPDFio/write/report
 
 ### `Report`
@@ -3365,7 +3424,7 @@ Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValu
 proc moveTo(r: var Report; y: float64)
 ```
 
-Sets the top of the next block in points after placing waiting headings. A position below the bottom edge makes the next block start on a fresh page. Raises `PdfValueError` for a coordinate outside ±1e12 points.
+Sets the top of the next block in points after placing waiting headings. A position below the bottom edge makes the next block start on a fresh page. Raises `PdfValueError` for a coordinate outside ±1e12 points and for a link wholly outside the open page.
 
 Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 
@@ -3375,7 +3434,7 @@ Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValu
 proc newPage(r: var Report)
 ```
 
-Places waiting headings, writes the current page if used, and resets y to the top margin. Raises `PdfValueError` if a drawing scope is still open.
+Places waiting headings, writes the current page if used, and resets y to the top margin. Raises `PdfValueError` if a drawing scope is still open or a link lies wholly outside the page. The link stays on the open page. Replace `r.content` with corrected content before trying again.
 
 Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 
@@ -3387,7 +3446,7 @@ proc need(r: var Report; height: float64)
 
 Makes sure that `height` points remain on the page. Call it before drawing by hand. Starts a page if fewer remain, and takes waiting headings along to it.
 
-Raises `PdfValueError` for a negative height, for one that does not fit a page together with the heading above it, and for an open scope at a page break. The report then stays as it was.
+Raises `PdfValueError` for a negative height, for one that does not fit a page together with the heading above it, and for an open scope or wholly off-page link at a page break. The report then stays as it was.
 
 Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 
@@ -3397,7 +3456,7 @@ Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValu
 proc space(r: var Report; height: float64)
 ```
 
-Advances y by `height` points. A space that does not fit ends the page, and the next one starts at its top. A space after a heading keeps the heading waiting, and moves with it to the page of what follows. Use `moveTo(r.y - h)` for room at the top of a page. After a space has ended the page, a second one is swallowed too, until something else comes. Raises `PdfValueError` like `need`.
+Advances y by `height` points. A space that does not fit ends the page, and the next one starts at its top. A space after a heading keeps the heading waiting, and moves with it to the page of what follows. Use `moveTo(r.y - h)` for room at the top of a page. After a space has ended the page, a second one is swallowed too, until something else comes. Raises `PdfValueError` like `need`, including for a wholly off-page link even when the space would fit.
 
 Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 
@@ -3407,7 +3466,7 @@ Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValu
 proc heading(r: var Report; text: sink string; level: range[1 .. 3] = 1)
 ```
 
-Queues a heading at one of three theme sizes. A following paragraph keeps its first two lines with the heading, or its only line if it has one. Consecutive headings stay together when there is room. A `space` between them and what follows counts as well. Before drawing by hand, `need` keeps the heading with the drawing. Empty text consumes no space. Text that cannot fit raises `PdfValueError`.
+Queues a heading at one of three theme sizes. A following paragraph keeps its first two lines with the heading, or its only line if it has one. Consecutive headings stay together when there is room. A `space` between them and what follows counts as well. Before drawing by hand, `need` keeps the heading with the drawing. Empty text consumes no space. Text that cannot fit raises `PdfValueError`, as does a link wholly outside the open page.
 
 Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 
@@ -3417,7 +3476,7 @@ Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValu
 proc paragraph(r: var Report; parts: varargs[ReportPart, toReportPart])
 ```
 
-Wraps strings, whole numbers, `bold`, `italic` and `textRun` parts together. Paragraphs of four or more lines keep at least two lines together on each page. Empty text consumes no space. A layout error gives the block number and leaves the report as it was before the call. A `from ... import` that names `paragraph` has to name `toReportPart` too.
+Wraps strings, whole numbers, `bold`, `italic` and `textRun` parts together. Paragraphs of four or more lines keep at least two lines together on each page. Empty text consumes no space. A layout error gives the block number and leaves the report as it was before the call. So does the error for a link wholly outside the open page. A `from ... import` that names `paragraph` has to name `toReportPart` too.
 
 Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 
@@ -3432,7 +3491,7 @@ Draws a picture as a block of its own, stretched to `width` by `height` points, 
 
 A picture that does not fit the rest of the page starts the next one. Of several waiting headings the last always goes with it, those before it when there is room. It is never cut or shrunk. Text does not run around it, the height is not worked out from the width, there is no caption, and no text for screen readers is written.
 
-Raises `PdfValueError` for a handle that is not of this report's document, a width or height outside 0.000001..1e12 points, a width beyond the margins, a height that does not fit a page together with the heading above it, an open table and an open scope at a page break. The report then stays as it was.
+Raises `PdfValueError` for a handle that is not of this report's document, a width or height outside 0.000001..1e12 points, a width beyond the margins, a height that does not fit a page together with the heading above it, an open table, a link wholly outside the open page and an open scope at a page break. The report then stays as it was.
 
 Raises: PdfError, PdfValueError.
 
@@ -3446,7 +3505,7 @@ Starts a table as wide as the text, or narrower when every column has a width in
 
 The titles of the columns are the head. It is drawn with the first row, so that a table without rows and without a total leaves no trace, and again on each page that the table reaches.
 
-Raises `PdfValueError` for no column, a width or share not above 0 and up to 1e12, widths that do not fit the page or leave nothing for the shares, a column without room for text, and a title with a word wider than its column. The report then stays as it was.
+Raises `PdfValueError` for no column, a width or share not above 0 and up to 1e12, widths that do not fit the page or leave nothing for the shares, a column without room for text, a title with a word wider than its column, and a link wholly outside the open page. The report then stays as it was.
 
 Raises: PdfError, PdfValueError.
 
@@ -3464,7 +3523,7 @@ The row is checked at once and drawn when the next one or `endTable` comes, so m
 
 A `from ... import` that names `row` has to name `toReportPart` too.
 
-Raises `PdfValueError` for a row without exactly one cell for each column, for a word wider than its column, for a row that is higher than a page with the head above it, and for an open scope at a page break. The message has the numbers of row and column, counted from 1. Every row given is counted, so a refused one keeps its number, and the table goes on with the next as if it had not been given.
+Raises `PdfValueError` for a row without exactly one cell for each column, for a word wider than its column, for a row that is higher than a page with the head above it, for a link wholly outside the open page, and for an open scope at a page break. The message has the numbers of row and column, counted from 1. Every row given is counted, so a refused one keeps its number, and the table goes on with the next as if it had not been given.
 
 Raises: PdfError, PdfValueError.
 
@@ -3490,7 +3549,7 @@ Cells given here are the total, one for each column, taken as `row` takes them: 
 
 A `from ... import` that names `endTable` has to name `toReportPart` too.
 
-Raises `PdfValueError` without an open table, and for an open scope at a page break. For a total it also raises what `row` raises for cells, and when the total, the last row and the head, together with a heading that still waits above the table, are higher than a page. The message names the total and the column. The table then stays open and as it was, so that another total can be given.
+Raises `PdfValueError` without an open table, for a link wholly outside the open page, and for an open scope at a page break. For a total it also raises what `row` raises for cells, and when the total, the last row and the head, together with a heading that still waits above the table, are higher than a page. The message names the total and the column. The table then stays open and as it was, so that another total can be given.
 
 Raises: PdfError, PdfValueError.
 
@@ -3520,7 +3579,7 @@ Raises nothing.
 proc finish(r: var Report)
 ```
 
-Places any final headings and writes the last page, the footers if they name the number of all pages, and the PDF trailer. Raises `PdfValueError` for an empty report, an open table or an open drawing scope. After success use `take` to collect the last bytes.
+Places any final headings and writes the last page, the footers if they name the number of all pages, and the PDF trailer. Raises `PdfValueError` for an empty report, an open table, an open drawing scope or a link to a page that never came. A link wholly outside the page also raises and stays on the open page. Replace `r.content` with corrected content before trying again. After success use `take` to collect the last bytes.
 
 Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 

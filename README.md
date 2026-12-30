@@ -12,7 +12,7 @@ nimPDFio reads, writes and changes PDF files in pure Nim, with no C library to i
 - [Text](docs/guide/text.md) and [pictures](docs/guide/images.md) come out of a file, page
   by page. *(new)*
 - [Map layers](docs/guide/list-the-layers.md) and a
-  [map's position](docs/guide/map-position.md) can be read, and layers written.
+  [map's position](docs/guide/map-position.md) can be read, and layers and links written.
 - [A page becomes a drawing list or pixels](docs/guide/draw-a-page.md). Gradients,
   hatches and images at an angle are not painted yet.
 

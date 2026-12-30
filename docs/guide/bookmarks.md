@@ -131,7 +131,7 @@ Lost sheet: nowhere (the file has no place of this name)
 | `tgWeb` | A web address, in `address`. |
 | `tgNamed` | A command to the viewer, such as `NextPage`. |
 | `tgLaunch` | A program or a file to open, in `program`. |
-| `tgScript` | JavaScript, which is not read. |
+| `tgScript` | JavaScript, also as a `javascript:` address. It is not read. |
 | `tgNone` | Nowhere. |
 
 Nothing is opened, started or run. File names and addresses are the file's own words, so

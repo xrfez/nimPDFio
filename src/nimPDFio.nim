@@ -9,7 +9,7 @@
 
 include nimPDFio/buildmode
 import nimPDFio/[objects, serialize, filewriter, document, stdfonts, content]
-import nimPDFio/write/[fontface, image, layer, report]
+import nimPDFio/write/[fontface, image, layer, links, report]
 import nimPDFio/paint/color
 import nimPDFio/images/pixels
 import
@@ -26,13 +26,14 @@ import nimPDFio/edit/pages as pagepicks
 
 export objects except mpairs
 export serialize
-export document except hasPicture, putForm, reserveForm
+export document except hasPicture, putForm, requireLinkedPages, reserveForm
 export filewriter except requireOpen
-export content except addFaceName, takeBytes, faceGlyphs, FaceGlyph
+export content except addFaceName, takeBytes, faceGlyphs, FaceGlyph, links
 export stdfonts except checkSize, encodedBytes
 export fontface except characterOf, glyphs, parsed, rankedGlyphs
 export image.ImageHandle
 export layer.LayerHandle
+export links.LinkTarget, links.toPage, links.toWeb
 export report
 export infojoin.InfoPlace, infojoin.Standard, infojoin.StandardClaim
 export color.Rgb

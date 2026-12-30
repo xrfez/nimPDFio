@@ -3,7 +3,7 @@
 import std/[algorithm, options, sequtils, strutils, tables, times, unicode]
 import ./[objects, filewriter, stdfonts, content, textstring]
 import ./images/[pixels, png]
-import ./write/[fontface, fontobjects, image, infowrite, layer]
+import ./write/[fontface, fontobjects, image, infowrite, layer, links]
 import ./fonts/[encodings, glyphnames]
 import nimDeflate/deflate
 from ./geometry import PageSize
@@ -37,6 +37,7 @@ type
     states: Table[Opacity, PdfRef]
     images: Table[ImageHandle, PdfRef]
     layers: DocumentLayers # Listed by `finish`.
+    pages: PageRefs
     levels: seq[PageNode]
     compressionLevel: int
 
@@ -491,8 +492,11 @@ proc putForm*(
 ) =
   ## Writes the drawing of a form, cut off at a page of `size`. `form` is one from
   ## `reserveForm` of this document that is not written yet: any other handle is a
-  ## programming error. Raises `PdfValueError` like `addPage` for the content.
+  ## programming error. Raises `PdfValueError` like `addPage` for the content, and for a
+  ## link in it, which only a page can hold.
   d.writer.requireOpen()
+  if drawing.links.len > 0:
+    raise newException(PdfValueError, "PDF link in a form: only a page can hold one")
   var content = drawing
   let bytes = content.takeBytes()
   var dict = PdfDict()
@@ -532,6 +536,10 @@ proc addLayer*(
   let group = d.writer.add(layerGroup(name))
   result = d.layers.add(layer, group)
 
+func pageCount*(d: PdfDocument): int {.inline.} =
+  ## The number of pages added, which `toPage` takes for the page added next.
+  d.pages.len
+
 proc writePage(
     d: var PdfDocument,
     size: PageSize,
@@ -543,14 +551,17 @@ proc writePage(
       raise newException(
         PdfValueError, "PDF page " & name & " outside 0.000001..1e12 points: " & $side
       )
+  drawn.links.checkOn(size)
   var page: PdfDict
   page["Type"] = toPdf(PdfName("Page"))
   page["MediaBox"] = toPdf(@[toPdf(0), toPdf(0), toPdf(size.width), toPdf(size.height)])
   page["Resources"] = toPdf(d.pageResources(drawn))
   let packed = packedStream(PdfDict(), content, d.compressionLevel, picture = false)
   page["Contents"] = toPdf(d.writer.add(packed))
-  let id = d.writer.reserve()
+  let id = d.pages.add(d.writer)
   page["Parent"] = toPdf(d.appendChild(0, id, 1))
+  if drawn.links.len > 0:
+    page["Annots"] = toPdf(d.pages.writeLinks(d.writer, drawn.links))
   d.writer.put(id, toPdf(page))
 
 proc addPage*(d: var PdfDocument, size: PageSize, content: sink string) =
@@ -559,7 +570,7 @@ proc addPage*(d: var PdfDocument, size: PageSize, content: sink string) =
   ## It is given unpacked: the document packs it at its compression level when
   ## that makes the file smaller.
   ## The page has no resources, so `content` can use only operators that need
-  ## none; text, opacity, pictures and layers need a Content.
+  ## none; text, opacity, pictures, layers and links need a Content.
   ## The media box starts at (0, 0). Non-finite dimensions or dimensions outside
   ## 0.000001 to 1e12 points raise `PdfValueError`. Adding a page after
   ## `finish` is a programming error.
@@ -569,7 +580,9 @@ proc addPage*(d: var PdfDocument, size: PageSize, content: sink string) =
 proc addPage*(d: var PdfDocument, size: PageSize, content: sink Content) =
   ## Writes a page immediately with exactly the fonts, opacity pairs, pictures and
   ## layers used by `content`. Each resource is shared across pages in this document.
-  ## A picture or layer that is not in this document raises `PdfValueError`.
+  ## A picture or layer that is not in this document raises `PdfValueError`, and so does a
+  ## link that lies wholly outside the page.
+  ## The links are written with the page, and nothing of them is kept.
   ## Of a font file the document notes the letters shown, and `finish` writes them.
   ## The content is packed at the document's compression level if the file shrinks.
   ## Finish all `saved` and `layer` blocks before calling or `PdfValueError` is raised.
@@ -612,15 +625,21 @@ proc writeFont(
     )
     w.put(use.id, compositeFont(name, descendant, w.add(map)))
 
+func requireLinkedPages*(d: PdfDocument) =
+  ## Raises `PdfValueError` when a link leads to a page that was not added.
+  d.pages.requireAll()
+
 proc finish*(d: var PdfDocument) =
   ## Writes the font files that pages use, each once with only the letters shown, then the
   ## list of layers, the remaining page tree, catalog, cross-reference table and trailer.
-  ## Raises `PdfValueError` for an empty document or an object offset exceeding
-  ## ten digits. An offset error is final and the document cannot be completed.
+  ## Raises `PdfValueError` for an empty document, a link to a page that was not added, or
+  ## an object offset exceeding ten digits. An offset error is final and the document cannot
+  ## be completed. After the others it can: nothing is written, and pages can be added.
   ## Only `take` may follow a successful call.
   d.writer.requireOpen()
   if d.levels.len == 0:
     raise newException(PdfValueError, "PDF document has no pages")
+  d.requireLinkedPages()
   for font, uses in d.faces:
     d.writer.writeFont(font, uses, d.compressionLevel)
   let catalog = d.writer.reserve()

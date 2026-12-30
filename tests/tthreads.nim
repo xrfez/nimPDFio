@@ -260,6 +260,8 @@ proc writesShapes(c: var Content) {.anyThread.} =
   c.line(0, 0, 9, 9, 1)
   c.polyline([(0.0, 0.0), (1.0, 1.0)])
   c.fillRect(1, 1, 2, 2, rgb(1, 0, 0))
+  c.link(1, 1, 5, 5, toWeb("https://a.example/"), "A")
+  c.link(1, 1, 5, 5, toPage(0))
 
 proc readsContent(c: Content) {.anyThread.} =
   discard c.bytes.len + c.faces.len + c.opacities.len + c.images.len + c.layers.len
@@ -291,6 +293,7 @@ proc writesDocument(drawn: Content, jpeg, png: string): string {.anyThread.} =
   discard doc.addPng(png)
   discard Pixels(width: 1, height: 1, channels: 1, pixels: "\0").toPng
   doc.addPage(inches(1, 2), content)
+  doAssert doc.pageCount == 1
   doc.setInfo(authors = @["Ann"], language = "de-CH", modified = now())
   doc.finish()
   result = dated.take() & doc.take()

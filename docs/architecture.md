@@ -35,6 +35,7 @@ or names a file that is gone.
 - `src/nimPDFio/geometry.nim` defines the points, matrices, paths and boxes of a page.
 - `src/nimPDFio/scripts.nim` tells which characters a font cannot write as text, by script.
 - `src/nimPDFio/textstring.nim` converts PDF text strings and calendar dates.
+- `src/nimPDFio/utf8.nim`: strict UTF-8 decoding for text and addresses.
 - `src/nimPDFio/doc/xmp.nim` reads the fields of an XMP packet from its bytes.
 - `src/nimPDFio/mapposition.nim` defines where a map on a page lies in the world.
 - `src/nimPDFio/places.nim` defines where a page is brought into a window, and the array a file keeps for it.
@@ -107,6 +108,7 @@ decoding comes from nimJPEGio, AES from nimcrypto, and MD5, SHA-1 and SHA-2 from
 - `src/nimPDFio/write/infowrite.nim`: the `/Info` dictionary and the XMP packet of a written file.
 - `src/nimPDFio/write/image.nim` describes pictures as PDF image objects and names them by handles.
 - `src/nimPDFio/write/layer.nim` describes layers as optional content groups, names them by handles and orders their list.
+- `src/nimPDFio/write/links.nim` describes links as annotations and keeps the objects of the pages they lead to.
 - `src/nimPDFio/content.nim` builds the drawing operators of a page.
 - `src/nimPDFio/write/substitutes.nim`: what the standard fonts print for characters that they lack.
 - `src/nimPDFio/write/textlayout.nim` wraps text in several fonts into lines and draws them.

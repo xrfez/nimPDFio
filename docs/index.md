@@ -18,6 +18,7 @@ For people and for coding agents. Start here, read the one page your task needs.
 | save the pictures of a file, tell where each stands and how sharp it is, or make a small picture of each page | [guide/images.md](guide/images.md) |
 | put pictures on a page | [guide/write-images.md](guide/write-images.md) |
 | say in a new file who made it, what it is about and its language | [guide/say-what-a-file-is.md](guide/say-what-a-file-is.md) |
+| put links on a page, to the web or to another page | [guide/write-links.md](guide/write-links.md) |
 | write layers that a viewer can switch | [guide/write-layers.md](guide/write-layers.md) |
 | draw a plot: lines, shapes, colours, clipping | [guide/write-shapes.md](guide/write-shapes.md) |
 | write text in a TrueType font | [guide/write-text-in-a-font.md](guide/write-text-in-a-font.md) |
