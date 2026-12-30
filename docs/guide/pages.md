@@ -30,11 +30,12 @@ for i in 0 ..< found.pageCount:
   echo "page ", i + 1, ": ", size.width, " x ", size.height, " points"
 ```
 
-`displaySize` returns a `PageSize` in points (1/72 inch) that you can pass to `addPage`.
-It takes the crop box clipped to the media box, applies the page's rotation, and
-multiplies both sides by `userUnit`. An unusable crop box falls back to the media box.
-Rotation follows the page's normalized quarter turn. An absent or nonpositive
-`/UserUnit` counts as 1.
+`displaySize` returns a `PageSize` in points (1/72 inch) that you can pass to `addPage`, which
+raises `PdfValueError` for a side outside 0.000001 to 1e12 points. The size is that of the
+crop box, as far as it lies in the media box, times `userUnit`. A page turned by 90 or 270
+degrees has its width and height exchanged. An unusable crop box falls back to the media box,
+and an absent or nonpositive `/UserUnit` counts as 1. A `/Rotate` that is no multiple of 90 is
+passed over: that of a node above counts, or else none.
 
 The walk loads the dictionary of every page, but no content. `page` looks up what that
 page needs and leaves its content streams in the file. `load` returns the data of one,

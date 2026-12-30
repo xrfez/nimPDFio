@@ -504,7 +504,8 @@ proc page*(r: var PdfReader, pages: PdfPages, i: int): PdfPage =
   result.contents = r.readContents(result.dict, num)
 
 func displaySizeInUnits*(page: PdfPage): PageSize =
-  ## The turned crop box in the page's own units. Rendering applies its scale to
+  ## The turned crop box in the page's own units, not in points: for the size of a page
+  ## use `displaySize`. Rendering applies its scale to
   ## these sides in the same order as it does to the coordinates.
   let crop = page.cropBox
   result = PageSize(width: crop.right - crop.left, height: crop.top - crop.bottom)
@@ -514,6 +515,7 @@ func displaySizeInUnits*(page: PdfPage): PageSize =
 func displaySize*(page: PdfPage): PageSize =
   ## Returns the width and height in points (1/72 inch) of the page as a viewer
   ## shows it, cut to the resolved crop box and adjusted for rotation and userUnit.
+  ## `addPage` raises `PdfValueError` for a side outside 0.000001 to 1e12 points.
   let size = page.displaySizeInUnits
   PageSize(width: size.width * page.userUnit, height: size.height * page.userUnit)
 

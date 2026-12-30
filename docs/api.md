@@ -987,7 +987,7 @@ Raises: PdfError, PdfLimitError, PdfUnsupportedError.
 func displaySize(page: PdfPage): PageSize
 ```
 
-Returns the width and height in points (1/72 inch) of the page as a viewer shows it, cut to the resolved crop box and adjusted for rotation and userUnit.
+Returns the width and height in points (1/72 inch) of the page as a viewer shows it, cut to the resolved crop box and adjusted for rotation and userUnit. `addPage` raises `PdfValueError` for a side outside 0.000001 to 1e12 points.
 
 Raises nothing.
 

@@ -185,7 +185,8 @@ for i in 0 ..< page.sources.len:
 ```
 
 `initPictureView` shows the page at `scale` pixels a point, with the width and height
-of its [display size](pages.md#the-pages) rounded up to whole pixels. The window on the screen is itself a tile of that picture and may
+of its [display size](pages.md#the-pages) rounded up to whole pixels. The window on the
+screen is itself a tile of that picture and may
 be smaller than the page. Call `load` once with the window, then paint its tiles from the
 same images: not the whole page, and not each tile. Above, `window` is that window and
 `west` and `east` are two tiles of it, in pixels of the whole picture. `some` is from
