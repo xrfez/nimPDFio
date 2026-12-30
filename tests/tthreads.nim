@@ -91,6 +91,7 @@ proc readsPages(r: var PdfReader) {.anyThread.} =
   let pages = r.readPages
   discard pages.pageCount + pages.find(PdfRef())
   discard r.page(pages, 0).toPixels(2)
+  discard r.page(pages, 0).displaySize
   discard r.bookmarks(pages)
   discard r.pageLabels(pages)
 
