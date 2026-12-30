@@ -1,4 +1,6 @@
-## Bundled Liberation TrueType fonts for writing PDFs.
+## Bundled Liberation TrueType fonts for writing PDFs. To draw text in a file that lacks
+## its font, see `nimPDFio/standins`. The family and style are constants: a value known only at
+## run time is a type mismatch, so a `case` calls the proc once for each choice.
 
 include ./buildmode
 

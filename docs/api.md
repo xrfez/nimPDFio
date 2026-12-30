@@ -3064,6 +3064,36 @@ PdfEncodingError = object of PdfValueError
 
 A font cannot write a character: a standard font has no code for it, a font file no sound glyph.
 
+### `isControl`
+
+```text
+func isControl(r: Rune): bool
+```
+
+Fonts give line ends and the like a blank glyph, which would hide them in the text. U+2028 and U+2029 are line ends as well.
+
+Raises nothing.
+
+### `rightToLeft`
+
+```text
+func rightToLeft(r: Rune): bool
+```
+
+Whether `r` is a letter of a script that runs from right to left, which `FontFace` refuses.
+
+Raises nothing.
+
+### `joining`
+
+```text
+func joining(r: Rune): bool
+```
+
+Whether `r` is a letter of a script whose letters join or change places: `FontFace` refuses it.
+
+Raises nothing.
+
 ### `firstUnencodable`
 
 ```text
@@ -3080,7 +3110,7 @@ Raises: PdfValueError.
 func textWidth(font: StandardFont; size: float64; s: string): float64
 ```
 
-Returns the advance in points for UTF-8 text at the given point size, without kerning, as `Content.text` draws it. Raises `PdfEncodingError` for an unsupported character. Try `liberationFace()` from `nimPDFio/liberation`, or use `newFontFace` with a font that covers it. Raises `PdfValueError` for invalid UTF-8 or a size outside 0.000001 to 1e12 points.
+Returns the advance in points for UTF-8 text at the given point size, without kerning, as `Content.text` draws it. Raises `PdfEncodingError` for an unsupported character. The message names a TrueType font to try only for a character one can write: not for a line end or a script `FontFace` refuses. Raises `PdfValueError` for invalid UTF-8 or a size outside 0.000001 to 1e12 points.
 
 Raises: PdfEncodingError, PdfValueError.
 

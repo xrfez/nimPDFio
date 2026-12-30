@@ -24,7 +24,9 @@ doAssert pdf.len > 0
 ```
 
 The families are `lfSans`, `lfSerif` and `lfMono`. The styles are `lsRegular`, `lsBold`,
-`lsItalic` and `lsBoldItalic`. `liberationFace()` gives regular Sans.
+`lsItalic` and `lsBoldItalic`. `liberationFace()` gives regular Sans. The family and style
+are constants, so a choice made at run time needs a `case` that calls `liberationFace` once
+for each choice.
 
 For reports, `liberationTheme(lfSerif)` supplies a theme with regular, bold and italic
 faces, including the table headings and page numbers. For a bold italic run, use
@@ -33,6 +35,8 @@ runs use it.
 
 The [SIL Open Font License 1.1](../../src/nimPDFio/standins/LICENSE) permits embedding
 Liberation fonts in PDFs and requires no notices or other action when you share those PDFs.
+A program that has these fonts in its binary passes on their notices and licence:
+`liberationLicense` of `nimPDFio/standins` holds them.
 
 ## Use a font file
 
