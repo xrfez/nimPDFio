@@ -123,6 +123,9 @@
 - `picture` paints stencil images (`/ImageMask true`) in the colour of its item, also those
   packed as fax or JBIG2 data, so that scans in black and white show. 0.3.0 left them out. See
   [the guide](docs/guide/draw-a-page.md#the-page-as-a-picture).
+- A page with a TrueType font whose tables count no glyph widths is drawn with the font's
+  own letters, which 0.3.0 left out. See
+  [fonts that the file lacks](docs/guide/draw-a-page.md#fonts-that-the-file-lacks).
 
 ## 0.3.0
 

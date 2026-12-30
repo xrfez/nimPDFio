@@ -166,7 +166,8 @@ func hasUnicodeTable(font: SfntFont): bool =
 func everyWidth(font: SfntFont): bool =
   ## Whether hmtx holds a width for every glyph hhea counts. The last bearing may be absent.
   let claimed = u16At(font.data, font.tableRange("hhea"), 34)
-  result = (font.presentPart("hmtx").table.len + 2) div 4 >= claimed
+  # With none counted, every letter of a text written here would stand on the one before.
+  result = claimed > 0 and (font.presentPart("hmtx").table.len + 2) div 4 >= claimed
 
 func setGlyph(face: var FaceData, r: Rune, glyph: int) =
   let page = int(r) div BlockSize
@@ -248,7 +249,8 @@ proc newFontFace*(data: sink string, index: Natural = 0): FontFace =
   ## Reading the same bytes twice gives two fonts, each with bytes of its own. Whether the
   ## font may be embedded is not judged: see `embedding`.
   ##
-  ## Raises `PdfSyntaxError` for a damaged file and when a glyph lacks a width. A left side
+  ## Raises `PdfSyntaxError` for a damaged file and when a glyph lacks a width, as all do
+  ## when hhea counts none. A left side
   ## bearing that hmtx does not hold does not refuse the font: the outline moves nothing.
   ## `PdfUnsupportedError` is raised for CFF outlines, a WOFF file and a font without a
   ## Unicode table, as symbol fonts are. A table of only letters this build does not write

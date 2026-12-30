@@ -3,7 +3,7 @@
 ##
 ## The hooks: without the count in `=copy` or `=dup`, copies fails, as a freed font answers;
 ## without `=wasMoved`, moves; without the release in `=destroy`, freedWithTheLastCopy.
-## The checks: missing widths in damagedFiles; glyphs over one another in overlaidGlyphs;
+## The checks: missing widths in damagedFiles; an hhea that counts none in noWidthsCounted; glyphs over one another in overlaidGlyphs;
 ## damaged glyphs, controls and each list of scripts in refusedCharacters; a font without a
 ## character in refusedFiles, and its two errors there and in damagedFiles; the end of loca in
 ## cutLoca; the default value in
@@ -328,6 +328,15 @@ block shortBearing:
   doAssert font.parsed.outline(3).advance == float32(0.8)
   doAssert font.parsed.outline(3).incomplete
   doAssert not font.parsed.outline(2).incomplete
+
+block noWidthsCounted:
+  # A sound hmtx, of which hhea counts nothing: every letter written would stand on the last.
+  var tables = tablesOf(4, abc)
+  for table in tables.mitems:
+    if table.tag == "hhea":
+      table.bytes[34 .. 35] = be16(0)
+  syntaxError("widths of all"):
+    discard newFontFace(fontFile(tables))
 
 block collections:
   let file = collection([tablesOf(4, abc), tablesOf(4, [(ord('A'), 3)])])

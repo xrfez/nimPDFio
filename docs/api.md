@@ -3158,7 +3158,7 @@ Reads a TrueType font file and keeps its bytes. `index` picks a font of a collec
 
 Every glyph is looked at here, so that the font itself cannot fail later. A character whose glyph is damaged counts as one that the font lacks: ask `firstUnencodable`. Reading the same bytes twice gives two fonts, each with bytes of its own. Whether the font may be embedded is not judged: see `embedding`.
 
-Raises `PdfSyntaxError` for a damaged file and when a glyph lacks a width. A left side bearing that hmtx does not hold does not refuse the font: the outline moves nothing. `PdfUnsupportedError` is raised for CFF outlines, a WOFF file and a font without a Unicode table, as symbol fonts are. A table of only letters this build does not write is kept; `textWidth` refuses them by the script's name.
+Raises `PdfSyntaxError` for a damaged file and when a glyph lacks a width, as all do when hhea counts none. A left side bearing that hmtx does not hold does not refuse the font: the outline moves nothing. `PdfUnsupportedError` is raised for CFF outlines, a WOFF file and a font without a Unicode table, as symbol fonts are. A table of only letters this build does not write is kept; `textWidth` refuses them by the script's name.
 
 Raises: PdfLimitError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 

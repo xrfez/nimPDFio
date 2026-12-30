@@ -176,6 +176,16 @@ block noAdvance:
   for width in [1.0, 1e-300, 500]:
     doAssert sans.outline("C", width) == some(own(4))
 
+block noWidthsCounted:
+  # Such a stand-in has no advance to narrow, so the letter keeps its shape.
+  var tables = sansTables()
+  for table in tables.mitems:
+    if table.tag == "hhea":
+      table.bytes[34 .. 35] = be16(0)
+  let face = initStandIn(fontFile(@[chars] & tables))
+  let shown = face.outline("A", 100).get
+  doAssert shown.advance == 0 and shown.path.points.len == own(1).path.points.len
+
 block damagedLetter:
   doAssert own(3).incomplete and own(3).path.verbs.len == 4
   doAssert sans.outline("B", 900) == some(own(3))

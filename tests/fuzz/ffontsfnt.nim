@@ -291,7 +291,7 @@ proc checkDamaged(font: SfntFont) {.raises: [].} =
   ## Of a damaged post or OS/2 table that lies inside the file, nothing may be kept.
   var last = -1
   for tag in font.damagedTables:
-    let at = ["hmtx", "name", "post", "OS/2", "cmap"].find(tag)
+    let at = ["hhea", "hmtx", "name", "post", "OS/2", "cmap"].find(tag)
     doAssert at > last, "table listed twice, or one that a font needs"
     last = at
   for tag in ["hmtx", "name", "post", "OS/2", "cmap"]:

@@ -347,7 +347,8 @@ func parseCmap*(data: string, table: Slice[int], glyphCount: int): Cmap =
   ## out of order, or lead to a glyph the font does not have, is kept. `Cmap.damaged` tells of
   ## both.
   ##
-  ## Raises `PdfSyntaxError` when the cmap table ends before its number of entries.
+  ## Raises `PdfSyntaxError` for a cmap table of 1 to 3 bytes, too short to say how many
+  ## entries it has. Of the entries it says it has, those that lie inside it are read.
   if table.len > 0:
     let count = u16At(data, table, 2)
     let present = min(count, (table.len - 4) div 8)

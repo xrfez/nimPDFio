@@ -493,9 +493,11 @@ proc readWord(r: var Reader, data: openArray[byte], word: string, last: Token): 
       if word == "begin" & $kind:
         result = r.readBlock(data, kind)
 
-proc readWMode(r: var Reader, data: openArray[byte]): bool =
+proc readWMode(r: var Reader, data: openArray[byte], last: var Token): bool =
   let value = r.expect(data, {tkNumber})
   if value.isSome:
+    # The number stands last now: the name before it is no parent for `usecmap`.
+    last = value.get
     let mode = number(data, value.get)
     if mode in 0 .. 1:
       r.mode = mode
@@ -510,7 +512,7 @@ proc readAll(r: var Reader, data: openArray[byte]) =
     let used =
       case t.kind
       of tkName:
-        chars(data, t) != "WMode" or r.readWMode(data)
+        chars(data, t) != "WMode" or r.readWMode(data, t)
       of tkWord:
         r.readWord(data, chars(data, t), last)
       of tkNumber, tkOpen, tkClose, tkDict: # the operands of a definition

@@ -10,7 +10,7 @@
 
 import std/[assertions, math, strutils]
 import nimPDFio/geometry
-import nimPDFio/fonts/[glyf, sfnt]
+import nimPDFio/fonts/[glyf, sfnt, ttsubset]
 import ./fuzz/ffontsfnt
 
 const NoLimit = 0xFFFF
@@ -366,6 +366,17 @@ proc fontOf(glyphs: openArray[string], hmtx: string, metrics: int): string =
     elif table.tag == "hmtx":
       table.bytes = hmtx
   fontFile(tables)
+
+block noWidthsCounted:
+  # As FreeType draws such a font: the left edge stands at 0, whatever hmtx holds, and the
+  # advance is 0. A subset, which counts one width of 0, draws the same.
+  let glyph =
+    boxed(simpleGlyph(@[on(100, 0), on(190, 0), on(100, 90)]), 100, 0, 190, 90)
+  for hmtx in [be16(300, 300), "", be16(600, 300, 600, 300)]:
+    let font = parseSfnt(fontOf([glyph, glyph], hmtx, 0), NoLimit)
+    for shown in [font.outline(1), parseSfnt(font.subset([1'u16]), NoLimit).outline(1)]:
+      doAssert drawn(shown.path) == Triangle, drawn(shown.path)
+      doAssert shown.advance == 0 and not shown.incomplete
 
 block leftEdgeAtTheBearing:
   # DejaVu Sans glyph 2600: header xMin -80, bearing -79. The left edge stands at -79.
