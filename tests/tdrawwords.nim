@@ -24,12 +24,16 @@
 ## longCode, limitOfText: the limit before each letter, U+FFFD too, and before each word
 ## everyStepAsks: each question to `stop`, that inside the sort too
 ##
+## Without asking stop in either the glyph span expansion or the word span conversion,
+## everyStepAsks sees fewer questions for a code that stands for many runes.
+## If an unmapped glyph has no span, unknownGlyph marks the whole word.
+##
 ## No test reaches the ceiling of 2 GB for `maxTextBytes`: it would take a text of that size.
 
 import std/[algorithm, assertions, math, random, strutils]
 import nimPDFio/[geometry, limits, reader]
 import nimPDFio/doc/[layers, pages]
-import nimPDFio/draw/[build, interpret, list, words]
+import nimPDFio/draw/[build, find, interpret, list, words]
 import ./fuzz/[fdrawpage, fdrawwords]
 
 func stream(data: string): string =
@@ -460,14 +464,22 @@ const
   Many = 2560 ## Ten times as many as there are steps between two questions.
   Ends = 2 ## `stop` is asked at the start and before the text is returned.
 
+block unknownGlyph:
+  # An unmapped glyph contributes one replacement rune and keeps its own pen.
+  let page = read("/M 10 Tf " & at(20, 50, "(EA)"))
+  let hits = page.findText("f")
+  doAssert hits.len == 1 and hits[0].quads.len == 1
+  hits[0].quads[0].near([(25.0, 47.5), (30.0, 47.5), (30.0, 57.5), (25.0, 57.5)])
+
 block everyStepAsks:
   let
     one = @[Point()]
     same = newSeq[Point](Many)
   doAssert scattered(one).asks == Ends
-  # The codes, and the letters that one of them stands for.
+  # The codes, and a code that stands for many runes: reading, recording their spans
+  # and writing them in word order each asks.
   doAssert scattered(one, infos = Many).asks == Ends + 10
-  doAssert scattered(one, text = "a".repeat(Many)).asks == Ends + 10
+  doAssert scattered(one, text = "a".repeat(Many)).asks == Ends + 30
   # The letters of a run, which all print the first one again. They are read, compared as
   # words, each with the first, and dropped.
   doAssert scattered(same).asks == Ends + 4 * 10 - 1

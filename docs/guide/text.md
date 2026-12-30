@@ -95,9 +95,12 @@ It prints `page 1, 42.22 to the right, 57.5 up`.
 
 - Places are counted from the lower left corner of most pages, in units of 1/72 inch
   unless the page has a `userUnit` of its own.
-- `quads` has one item for each line that the place touches. Its four corners go around the
-  whole words there: where they start below the letters, where they end below, end above and
-  start above. They turn with the text.
+- `quads` has one item for each line that the place touches. Its four corners follow the
+  matched glyphs at the height of their words, from start below to end below, end above and
+  start above. For example, `BH` in `BH-12` marks just `BH`. A hit in part of a ligature
+  marks the whole glyph. Each character of an `/ActualText` replacement shares the span
+  of the covered glyphs that continue from its first glyph on the same line. A
+  replacement over no glyphs has no place on the page.
 - Capitals and small letters count as the same, and `line` finds `lines` too.
   `FindRules(matchCase: true, wholeWords: true)` is stricter.
 - Dashes and quotes of a kind count as the same, so `BH-12` typed on a keyboard finds it set
@@ -109,7 +112,8 @@ It prints `page 1, 42.22 to the right, 57.5 up`.
 
 A page that cannot be read has no places, and `findText` does not say so. `failed` of
 `pageTexts` does. To look for several words, go through `pageTexts` once and call
-`page.findText` for each.
+`page.findText` for each. Each extracted page keeps two 32-bit coordinates per rune
+for search highlights, so it can be searched after the drawing list has been freed.
 
 To mark a place in a picture of the page, take each corner through `page.toPixels(scale)`, a matrix
 whose `apply` comes with `import nimPDFio/geometry`. See

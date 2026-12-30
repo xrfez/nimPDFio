@@ -87,10 +87,6 @@
   [annotations](docs/guide/annotations.md).
 - `maxTintEvaluations` of `PdfLimits` ends a page whose spot colours take too much work with
   a `PdfLimitError`. See [what it takes](docs/guide/draw-a-page.md#what-it-takes).
-- `pageTexts` gives the text of each page of a file, `text` that of one page, and
-  `findText` every place of a text, also where a line end parts it. All come with
-  `import nimPDFio`. `notes` of a page counts what could not be read. See
-  [the text of a page](docs/guide/text.md).
 - `pageText` gives the words and lines of a drawing list. A word printed twice in one
   place, as for a shadow, comes once. See
   [from a drawing list](docs/guide/text.md#from-a-drawing-list).
@@ -109,6 +105,11 @@
 - A file with cross-reference streams or object streams whose `startxref` is wrong or missing
   opens by its last sound table, with the note `nkTableFound`. 0.3.0 refused it. See
   [files with packed objects](docs/guide/reading.md#files-with-packed-objects).
+- `pageTexts` gives the text of each page of a file, `text` that of one page, and
+  `findText` every place of a text, also where a line end parts it. Searching for `BH` in
+  `BH-12` marks the letters `BH`. All come with
+  `import nimPDFio`. `notes` of a page counts what could not be read. See
+  [the text of a page](docs/guide/text.md).
 
 ### Examples
 

@@ -9,6 +9,7 @@ import std/[fenv, math, unicode]
 from std/strutils import Whitespace, continuesWith, toLowerAscii
 import ../geometry
 import ./words
+from ./pieces import nextRune
 
 type
   FindRules* = object ## What counts as the same text. The default finds the most.
@@ -22,9 +23,10 @@ type
     page*: int = -1
       ## That of the `PageText`: counted from 0, or -1 where it is not known.
     first*, len*: int32
-      ## Its bytes in `PageText.text`. A ligature that it touches is in it whole.
+      ## Its bytes in `PageText.text`. A matched Unicode ligature rune is included whole.
     quads*: seq[Quad]
-      ## One for each line it stands on, around the whole words that it touches there.
+      ## One for each line, from the first matched glyph to the last. A glyph that
+      ## supplies several characters is marked whole, as is an `/ActualText` replacement.
 
   Char = object
     rune: Rune ## Folded. A run of blanks is one `Blank`.
@@ -59,16 +61,6 @@ const
     ["ff", "fi", "fl", "ffi", "ffl", "\u017Ft", "st"]
 
 # Folding
-
-func nextRune(text: string, i: var int): Rune =
-  ## The character at `i`, which moves behind it. A byte that is no UTF-8 is U+FFFD.
-  let size = min(text.runeLenAt(i), text.len - i)
-  if size == 1 and text[i] < '\x80' or
-      size > 1 and validateUtf8(text.toOpenArray(i, i + size - 1)) < 0:
-    fastRuneAt(text, i, result)
-  else:
-    result = Unknown
-    inc i
 
 func isBlank(rune: Rune): bool {.inline.} =
   if rune.int < 0x80:
@@ -320,9 +312,10 @@ func around(a, b, line: Quad): Quad =
     above = max(a[3].measure(rise), b[3].measure(rise))
   [corner(start, below), corner(stop, below), corner(stop, above), corner(start, above)]
 
-func quadsOf(t: PageText, first, stop: int32, word: var int): seq[Quad] =
-  ## The quads of the words with bytes in `first ..< stop`. `word` moves on to the first
-  ## of them.
+func quadsOf(
+    t: PageText, first, stop: int32, word: var int, cursor: var tuple[byte, rune: int]
+): seq[Quad] =
+  ## One quad per line over `first ..< stop`. `word` moves on to the first word touched.
   while word < t.words.len and t.words[word].first + t.words[word].len <= first:
     inc word
   result = @[]
@@ -330,7 +323,7 @@ func quadsOf(t: PageText, first, stop: int32, word: var int): seq[Quad] =
     n = word
     line = -1'i32
   while n < t.words.len and t.words[n].first < stop:
-    let quad = t.words[n].quad
+    let quad = t.matchQuad(t.words[n], first, stop, cursor)
     if t.words[n].line == line:
       result[^1] = around(result[^1], quad, t.lines[line].quad)
     else:
@@ -358,6 +351,9 @@ func findText*(t: PageText, what: string, rules = FindRules()): seq[TextMatch] =
   ## quotes U+2018 to U+201B and the prime U+2032; `"` with the curly double quotes U+201C
   ## to U+201F and the double prime U+2033.
   ##
+  ## Each quad keeps the matched words' height. A page constructed from word boxes
+  ## alone gives the whole boxes.
+  ##
   ## Vertical writing is given one letter a line, so its words are found only with blanks
   ## between the letters.
   ##
@@ -370,6 +366,7 @@ func findText*(t: PageText, what: string, rules = FindRules()): seq[TextMatch] =
     var
       behind = 0'i32 ## Where the last match ends.
       word, misfit = 0
+      cursor: tuple[byte, rune: int]
     for place in page.places(needle):
       # Asked first, as comparing the gaps takes longer.
       if page.chars[page.keys[place].at].first >= behind:
@@ -386,6 +383,6 @@ func findText*(t: PageText, what: string, rules = FindRules()): seq[TextMatch] =
                 page: t.page,
                 first: first,
                 len: stop - first,
-                quads: t.quadsOf(first, stop, word),
+                quads: t.quadsOf(first, stop, word, cursor),
               )
               behind = stop

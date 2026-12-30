@@ -1402,8 +1402,9 @@ What counts as the same text. The default finds the most.
 ```text
 TextMatch = object
   page*: int = -1            ## That of the `PageText`: counted from 0, or -1 where it is not known.
-  first*, len*: int32        ## Its bytes in `PageText.text`. A ligature that it touches is in it whole.
-  quads*: seq[Quad]          ## One for each line it stands on, around the whole words that it touches there.
+  first*, len*: int32        ## Its bytes in `PageText.text`. A matched Unicode ligature rune is included whole.
+  quads*: seq[Quad] ## One for each line, from the first matched glyph to the last. A glyph that
+                    ## supplies several characters is marked whole, as is an `/ActualText` replacement.
 ```
 
 One place where the text stands.
@@ -1423,6 +1424,8 @@ Letter case does not count, by the pairs of `std/unicode`: `ς` finds `Σ`, but 
 A soft hyphen (U+00AD) never counts, and a word goes on behind one at a line end. A word parted there by `-` or a true hyphen (U+2010) is found with the hyphen and without: `exam-ple` and `example`.
 
 Unless `matchSigns`, dashes and quotes of a kind count as the same: `-` with the hyphens and dashes U+2010 to U+2014 and the minus U+2212; `'` with the curly single quotes U+2018 to U+201B and the prime U+2032; `"` with the curly double quotes U+201C to U+201F and the double prime U+2033.
+
+Each quad keeps the matched words' height. A page constructed from word boxes alone gives the whole boxes.
 
 Vertical writing is given one letter a line, so its words are found only with blanks between the letters.
 
@@ -1529,7 +1532,7 @@ PageText = object
   failed*: string            ## Why the page could not be read, empty when it could. Only `pageTexts` sets it.
 ```
 
-The text of one page. Nothing in it refers to the reader or the list.
+The text of one page. Nothing in it refers to the reader or the list. Extracted pages keep two 32-bit coordinates per rune for search highlights.
 
 ### `pageText`
 
