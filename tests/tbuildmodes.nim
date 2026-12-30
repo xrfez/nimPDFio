@@ -127,8 +127,12 @@ proc checkLockPaths() =
     let text = line.getStr
     if text.startsWith("--path:\"deps/"):
       locked.add text["--path:".len .. ^1].strip(chars = {'"'})
-  doAssert sorted(@InstalledPaths & @SignaturesPaths) == sorted(locked),
-    "compilerpaths' two lists are not the paths of atlas.lock: " & $locked
+  let listed = @InstalledPaths & @SignaturesPaths
+  doAssert sorted(listed) == sorted(locked),
+    "put each new path of atlas.lock in InstalledPaths (plain requires) or SignaturesPaths " &
+      "(the feature) of tests/compilerpaths.nim, and take out what the lock lacks. " &
+      "Only in the lock: " & $locked.filterIt(it notin listed) & "; only in the lists: " &
+      $listed.filterIt(it notin locked)
 
 proc checkFeaturePackage(scratch: string) =
   ## A feature's package is found only by a consumer that asks for the feature.
