@@ -507,7 +507,8 @@ Whichever way the fonts come:
   it is cut off too, and the font gives all letters. A Type 1 or CFF program that ends
   before the last of its glyphs counts as damaged, so the font gives all its letters. Of a
   CFF program that is cut off behind its glyphs, in the subroutines that they share, the
-  letters that can still be drawn are drawn, and the font gives the others. It never
+  letters that can still be drawn are drawn, and the font gives the others. A TrueType
+  program that counts no widths is read all the same: the page has its own widths. It never
   replaces the drawings of a Type 3 font, nor a letter that a sound program just does not
   have.
 - The letter is found by the text of the code. A code without a text, with one of several

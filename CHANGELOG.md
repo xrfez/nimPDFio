@@ -123,6 +123,9 @@
 - `picture` paints stencil images (`/ImageMask true`) in the colour of its item, also those
   packed as fax or JBIG2 data, so that scans in black and white show. 0.3.0 left them out. See
   [the guide](docs/guide/draw-a-page.md#the-page-as-a-picture).
+- A page with a TrueType font whose tables count no glyph widths is drawn with the font's
+  own letters, which 0.3.0 left out. See
+  [fonts that the file lacks](docs/guide/draw-a-page.md#fonts-that-the-file-lacks).
 
 ## 0.3.0
 
@@ -234,9 +237,6 @@
   A wrong generation number for that dictionary is accepted with a note. A
   damaged file whose trailer does not lead to the known dictionary is refused.
   See [damaged files](docs/guide/reading.md#damaged-files).
-- A TrueType font whose `hhea` table counts no glyph widths gives its letters: a page that
-  embeds one is drawn with them, where 0.3.0 had none. `newFontFace` still refuses to write
-  with it. See [text](docs/guide/draw-a-page.md#text).
 - When one operator fills and strokes a path with partial opacity or a blend
   mode, the stroke now hides the fill where they overlap.
 
