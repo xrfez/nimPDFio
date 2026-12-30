@@ -74,7 +74,8 @@ Drawn outside it, they would show without the roads.
 
 `c.layer(handle): ...` puts all that the block draws on the layer. Any page can use a
 handle, in as many blocks as it likes. In a block within another, a thing shows only while
-both layers do. What is drawn outside every block always shows.
+both layers do. What is drawn outside every block always shows. A [link](write-links.md) works
+also while its layer is hidden.
 
 The block marks what is drawn and saves no graphics state. `setFill`, `clip`, `transform`
 and the like need a `saved` block as always. In a `saved` block around the layer, a colour
