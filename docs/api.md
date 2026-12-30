@@ -3424,7 +3424,7 @@ Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValu
 proc moveTo(r: var Report; y: float64)
 ```
 
-Sets the top of the next block in points after placing waiting headings. A position below the bottom edge makes the next block start on a fresh page. Raises `PdfValueError` for a coordinate outside ±1e12 points.
+Sets the top of the next block in points after placing waiting headings. A position below the bottom edge makes the next block start on a fresh page. Raises `PdfValueError` for a coordinate outside ±1e12 points and for a link wholly outside the open page.
 
 Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 
@@ -3466,7 +3466,7 @@ Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValu
 proc heading(r: var Report; text: sink string; level: range[1 .. 3] = 1)
 ```
 
-Queues a heading at one of three theme sizes. A following paragraph keeps its first two lines with the heading, or its only line if it has one. Consecutive headings stay together when there is room. A `space` between them and what follows counts as well. Before drawing by hand, `need` keeps the heading with the drawing. Empty text consumes no space. Text that cannot fit raises `PdfValueError`.
+Queues a heading at one of three theme sizes. A following paragraph keeps its first two lines with the heading, or its only line if it has one. Consecutive headings stay together when there is room. A `space` between them and what follows counts as well. Before drawing by hand, `need` keeps the heading with the drawing. Empty text consumes no space. Text that cannot fit raises `PdfValueError`, as does a link wholly outside the open page.
 
 Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 
@@ -3476,7 +3476,7 @@ Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValu
 proc paragraph(r: var Report; parts: varargs[ReportPart, toReportPart])
 ```
 
-Wraps strings, whole numbers, `bold`, `italic` and `textRun` parts together. Paragraphs of four or more lines keep at least two lines together on each page. Empty text consumes no space. A layout error gives the block number and leaves the report as it was before the call. A `from ... import` that names `paragraph` has to name `toReportPart` too.
+Wraps strings, whole numbers, `bold`, `italic` and `textRun` parts together. Paragraphs of four or more lines keep at least two lines together on each page. Empty text consumes no space. A layout error gives the block number and leaves the report as it was before the call. So does the error for a link wholly outside the open page. A `from ... import` that names `paragraph` has to name `toReportPart` too.
 
 Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 
@@ -3491,7 +3491,7 @@ Draws a picture as a block of its own, stretched to `width` by `height` points, 
 
 A picture that does not fit the rest of the page starts the next one. Of several waiting headings the last always goes with it, those before it when there is room. It is never cut or shrunk. Text does not run around it, the height is not worked out from the width, there is no caption, and no text for screen readers is written.
 
-Raises `PdfValueError` for a handle that is not of this report's document, a width or height outside 0.000001..1e12 points, a width beyond the margins, a height that does not fit a page together with the heading above it, an open table and an open scope at a page break. The report then stays as it was.
+Raises `PdfValueError` for a handle that is not of this report's document, a width or height outside 0.000001..1e12 points, a width beyond the margins, a height that does not fit a page together with the heading above it, an open table, a link wholly outside the open page and an open scope at a page break. The report then stays as it was.
 
 Raises: PdfError, PdfValueError.
 
@@ -3505,7 +3505,7 @@ Starts a table as wide as the text, or narrower when every column has a width in
 
 The titles of the columns are the head. It is drawn with the first row, so that a table without rows and without a total leaves no trace, and again on each page that the table reaches.
 
-Raises `PdfValueError` for no column, a width or share not above 0 and up to 1e12, widths that do not fit the page or leave nothing for the shares, a column without room for text, and a title with a word wider than its column. The report then stays as it was.
+Raises `PdfValueError` for no column, a width or share not above 0 and up to 1e12, widths that do not fit the page or leave nothing for the shares, a column without room for text, a title with a word wider than its column, and a link wholly outside the open page. The report then stays as it was.
 
 Raises: PdfError, PdfValueError.
 
@@ -3523,7 +3523,7 @@ The row is checked at once and drawn when the next one or `endTable` comes, so m
 
 A `from ... import` that names `row` has to name `toReportPart` too.
 
-Raises `PdfValueError` for a row without exactly one cell for each column, for a word wider than its column, for a row that is higher than a page with the head above it, and for an open scope at a page break. The message has the numbers of row and column, counted from 1. Every row given is counted, so a refused one keeps its number, and the table goes on with the next as if it had not been given.
+Raises `PdfValueError` for a row without exactly one cell for each column, for a word wider than its column, for a row that is higher than a page with the head above it, for a link wholly outside the open page, and for an open scope at a page break. The message has the numbers of row and column, counted from 1. Every row given is counted, so a refused one keeps its number, and the table goes on with the next as if it had not been given.
 
 Raises: PdfError, PdfValueError.
 
@@ -3549,7 +3549,7 @@ Cells given here are the total, one for each column, taken as `row` takes them: 
 
 A `from ... import` that names `endTable` has to name `toReportPart` too.
 
-Raises `PdfValueError` without an open table, and for an open scope at a page break. For a total it also raises what `row` raises for cells, and when the total, the last row and the head, together with a heading that still waits above the table, are higher than a page. The message names the total and the column. The table then stays open and as it was, so that another total can be given.
+Raises `PdfValueError` without an open table, for a link wholly outside the open page, and for an open scope at a page break. For a total it also raises what `row` raises for cells, and when the total, the last row and the head, together with a heading that still waits above the table, are higher than a page. The message names the total and the column. The table then stays open and as it was, so that another total can be given.
 
 Raises: PdfError, PdfValueError.
 

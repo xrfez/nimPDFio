@@ -281,7 +281,7 @@ proc content*(r: var Report): var Content =
 proc moveTo*(r: var Report, y: float64) =
   ## Sets the top of the next block in points after placing waiting headings.
   ## A position below the bottom edge makes the next block start on a fresh page.
-  ## Raises `PdfValueError` for a coordinate outside ±1e12 points.
+  ## Raises `PdfValueError` for a coordinate outside ±1e12 points and for a link wholly outside the open page.
   r.requireOpen()
   if not (abs(y) <= FurthestPoint):
     raise newException(PdfValueError, "report y outside ±1e12 points: " & $y)
@@ -373,7 +373,8 @@ proc heading*(r: var Report, text: sink string, level: range[1 .. 3] = 1) =
   ## Consecutive headings stay together when there is room. A `space` between
   ## them and what follows counts as well. Before drawing by hand, `need` keeps
   ## the heading with the drawing.
-  ## Empty text consumes no space. Text that cannot fit raises `PdfValueError`.
+  ## Empty text consumes no space. Text that cannot fit raises `PdfValueError`, as does a
+  ## link wholly outside the open page.
   r.requireOpen()
   r.requirePageLinks()
   if text.len > 0:
@@ -485,7 +486,8 @@ proc paragraph*(r: var Report, parts: varargs[ReportPart, toReportPart]) =
   ## Wraps strings, whole numbers, `bold`, `italic` and `textRun` parts together.
   ## Paragraphs of four or more lines keep at least two lines together on each page.
   ## Empty text consumes no space. A layout error gives the block number and
-  ## leaves the report as it was before the call.
+  ## leaves the report as it was before the call. So does the error for a link wholly
+  ## outside the open page.
   ## A `from ... import` that names `paragraph` has to name `toReportPart` too.
   r.requireOpen()
   r.requirePageLinks()
@@ -533,8 +535,8 @@ proc picture*(
   ##
   ## Raises `PdfValueError` for a handle that is not of this report's document, a width
   ## or height outside 0.000001..1e12 points, a width beyond the margins, a height that
-  ## does not fit a page together with the heading above it, an open table and an open
-  ## scope at a page break. The report then stays as it was.
+  ## does not fit a page together with the heading above it, an open table, a link wholly
+  ## outside the open page and an open scope at a page break. The report then stays as it was.
   r.requireOpen()
   r.naming:
     if not r.doc.hasPicture(handle):
@@ -639,8 +641,8 @@ proc beginTable*(r: var Report, columns: openArray[TableColumn]) =
   ##
   ## Raises `PdfValueError` for no column, a width or share not above 0 and up to 1e12,
   ## widths that do not fit the page or leave nothing for the shares, a column without
-  ## room for text, and a title with a word wider than its column. The report then stays
-  ## as it was.
+  ## room for text, a title with a word wider than its column, and a link wholly outside
+  ## the open page. The report then stays as it was.
   r.requireOpen()
   r.requirePageLinks()
   let body = r.theme.resolve(toReportPart(""))
@@ -664,7 +666,8 @@ proc row*(r: var Report, cells: varargs[ReportPart, toReportPart]) =
   ##
   ## Raises `PdfValueError` for a row without exactly one cell for each column, for a word
   ## wider than its column, for a row that is higher than a page with the head above it,
-  ## and for an open scope at a page break. The message has the numbers of row and column,
+  ## for a link wholly outside the open page, and for an open scope at a page break. The
+  ## message has the numbers of row and column,
   ## counted from 1. Every row given is counted, so a refused one keeps its number, and
   ## the table goes on with the next as if it had not been given.
   r.requireTable()
@@ -713,7 +716,8 @@ proc endTable*(r: var Report, cells: varargs[ReportPart, toReportPart]) =
   ##
   ## A `from ... import` that names `endTable` has to name `toReportPart` too.
   ##
-  ## Raises `PdfValueError` without an open table, and for an open scope at a page break.
+  ## Raises `PdfValueError` without an open table, for a link wholly outside the open page,
+  ## and for an open scope at a page break.
   ## For a total it also raises what `row` raises for cells, and when the total, the last
   ## row and the head, together with a heading that still waits above the table, are
   ## higher than a page. The message names the total and the column.
