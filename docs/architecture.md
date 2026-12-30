@@ -35,6 +35,7 @@ or names a file that is gone.
 - `src/nimPDFio/geometry.nim` defines the points, matrices, paths and boxes of a page.
 - `src/nimPDFio/scripts.nim` tells which characters a font cannot write as text, by script.
 - `src/nimPDFio/textstring.nim` converts PDF text strings and calendar dates.
+- `src/nimPDFio/utf8.nim`: strict UTF-8 decoding for text and addresses.
 - `src/nimPDFio/doc/xmp.nim` reads the fields of an XMP packet from its bytes.
 - `src/nimPDFio/mapposition.nim` defines where a map on a page lies in the world.
 - `src/nimPDFio/places.nim` defines where a page is brought into a window, and the array a file keeps for it.

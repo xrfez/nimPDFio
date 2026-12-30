@@ -2,10 +2,10 @@
 
 import std/[options, tables]
 from std/strutils import align, parseEnum, strip, toHex
-from std/unicode import Rune, fastRuneAt, runeAt, size, validateUtf8
+from std/unicode import Rune, runeAt
 import ./objects
 import ./fonts/[encodings, glyphnames, std14]
-import ./scripts
+import ./[scripts, utf8]
 
 type
   StandardFont* = enum
@@ -160,17 +160,9 @@ proc cannotEncode(font: StandardFont, r: Rune) {.noinline, noreturn.} =
 
 template walkCodes(s: string, codeOf: untyped, body: untyped) =
   # One encoding for the whole string: `codeOf` is chosen by the caller.
-  let bad = validateUtf8(s)
-  if bad >= 0:
-    raise newException(PdfValueError, "invalid UTF-8 at byte " & $bad)
-  var i = 0
-  while i < s.len:
-    let start {.inject.} = i
-    var r {.inject.}: Rune
-    fastRuneAt(s, i, r)
-    # validateUtf8 checks byte structure but permits non-shortest forms and non-scalars.
-    if i - start != r.size or int(r) in 0xD800 .. 0xDFFF or int(r) > 0x10FFFF:
-      raise newException(PdfValueError, "invalid UTF-8 at byte " & $start)
+  for scalar in checkedRunes(s, ""):
+    let start {.inject.} = scalar.pos
+    let r {.inject.} = scalar.rune
     let code {.inject.} = codeOf(r)
     body
 

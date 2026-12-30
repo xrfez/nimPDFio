@@ -1,8 +1,7 @@
 ## Describes links as PDF annotations, and keeps the object of each page that one leads to.
 
 import std/[options, parseutils, sequtils, strutils, tables]
-from std/unicode import validateUtf8
-import ../[filewriter, objects, places, textstring]
+import ../[filewriter, objects, places, textstring, utf8]
 from ../geometry import PageSize
 
 type
@@ -53,14 +52,13 @@ func toWeb*(address: string): LinkTarget =
   ## Spaces and characters beyond ASCII are written as `%XX` for each byte. All else stays
   ## as given, also a `%XX` in it.
   ##
-  ## Raises `PdfValueError` for an address that is empty, malformed UTF-8, has a control
-  ## character or no scheme, and for `javascript:` in any case of letters.
+  ## Raises `PdfValueError` for an empty address, malformed UTF-8 (including overlong forms,
+  ## surrogates and values above U+10FFFF), a control character, a missing scheme or
+  ## `javascript:` in any case of letters.
   if address.len == 0:
     raise newException(PdfValueError, "PDF link address is empty")
-  let bad = address.validateUtf8
-  if bad >= 0:
-    raise
-      newException(PdfValueError, "PDF link address with invalid UTF-8 at byte " & $bad)
+  for _ in checkedRunes(address, "PDF link address with "):
+    discard
   result = LinkTarget(kind: lkWeb, address: address.inFile)
   let length = address.skipWhile(Letters + Digits + {'+', '-', '.'})
   if address[0] notin Letters or length == address.len or address[length] != ':':

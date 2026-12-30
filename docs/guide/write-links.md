@@ -92,6 +92,8 @@ page.
 
 `toWeb(address)` takes an address with its scheme: `https://example.org`, `mailto:ann@example.org`
 or `tel:+41440000000`. Whether it exists is not checked.
+The address must be valid UTF-8. Overlong forms, surrogates and values above U+10FFFF raise
+`PdfValueError`.
 
 The format wants ASCII, so a space and each byte of a character beyond ASCII are written as `%XX`:
 `https://example.org/a ü` becomes `https://example.org/a%20%C3%BC`. What is written as `%XX`

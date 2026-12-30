@@ -38,6 +38,8 @@
   [the page as a picture](docs/guide/draw-a-page.md#the-page-as-a-picture).
 - A `case` that names every `PdfNoteKind` needs the new `nkAnnotationList` and `nkTableFound`
   or an `else`, and one that names every `ImageFault` the new `ifUncertain`.
+- `target` tells a web address with `javascript:` as `tgScript`, where 0.3.0 gave `tgWeb`. See
+  [where a bookmark leads](docs/guide/bookmarks.md#where-a-bookmark-leads).
 
 ### Writing
 
@@ -58,6 +60,9 @@
 - The error for a character that a standard font lacks names the bundled fonts and TrueType
   files, when one of them could write it. See
   [common mistakes](docs/limits.md#common-mistakes).
+- `link` of a `Content` puts a link on a page, to a web address (`toWeb`) or to another page
+  (`toPage`), also one that comes later. `pageCount` of a document is the number of the page
+  added next. See [the guide](docs/guide/write-links.md).
 
 ### Reading
 

@@ -3327,7 +3327,7 @@ func toWeb(address: string): LinkTarget
 
 Leads to a web address, or to another one with a scheme, such as `mailto:` or `tel:`. Spaces and characters beyond ASCII are written as `%XX` for each byte. All else stays as given, also a `%XX` in it.
 
-Raises `PdfValueError` for an address that is empty, malformed UTF-8, has a control character or no scheme, and for `javascript:` in any case of letters.
+Raises `PdfValueError` for an empty address, malformed UTF-8 (including overlong forms, surrogates and values above U+10FFFF), a control character, a missing scheme or `javascript:` in any case of letters.
 
 Raises: PdfValueError.
 

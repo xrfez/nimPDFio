@@ -17,6 +17,8 @@
 ## report.nim: a page that has nothing but links, a refused page that is kept, and the check
 ## before the footers are written (reports); leaving the link check to addPage failed
 ## reportCalls, which checks refusal, unchanged state and a retry for each call.
+## Removing the UTF-8 byte structure or scalar/shortest-form check failed
+## malformedAddresses on the input that the removed check had refused.
 
 import std/[assertions, math, options, sequtils, strutils]
 import nimPDFio
@@ -353,6 +355,8 @@ block addresses:
   for (given, expected) in {
     "https://a.example/a b": "https://a.example/a%20b",
     "https://a.example/ü/Ω😀": "https://a.example/%C3%BC/%CE%A9%F0%9F%98%80",
+    "https://a.example/\xED\x9F\xBF\xEE\x80\x80\xF4\x8F\xBF\xBF":
+      "https://a.example/%ED%9F%BF%EE%80%80%F4%8F%BF%BF",
     "https://a.example/\u00A0": "https://a.example/%C2%A0",
     "https://a.example/a%20b%c3%BC%": "https://a.example/a%20b%c3%BC%",
     "https://a.example/(x)\\<y>": "https://a.example/(x)\\<y>",
@@ -379,6 +383,21 @@ block addresses:
       "PDF link address without a scheme: write https:// before it"
   for bad in ["javascript:alert(1)", "JavaScript:x"]:
     doAssert unmade(toWeb(bad)) == "PDF link address with javascript:"
+
+block malformedAddresses:
+  var accepted: seq[string]
+  for (name, bytes) in {
+    "invalid continuation": "\xC3A",
+    "surrogate": "\xED\xA0\x80",
+    "overlong form": "\xE0\x80\xAF",
+    "above U+10FFFF": "\xF4\x90\x80\x80",
+  }:
+    try:
+      discard toWeb("https://a" & bytes)
+      accepted.add name
+    except PdfValueError as error:
+      doAssert error.msg == "PDF link address with invalid UTF-8 at byte 9", error.msg
+  doAssert accepted.len == 0, "accepted malformed UTF-8: " & accepted.join(", ")
 
 block reports:
   var r = initReport(PageA4, footer = "Page $page of $pages")
