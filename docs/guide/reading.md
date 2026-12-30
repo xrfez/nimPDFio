@@ -125,8 +125,7 @@ to `openPdf`.
 Tables are read as written. The last `startxref` must lie in the last 2,048 bytes. It
 and each `/Prev` must lead to the keyword `xref` or to the object header of a stream
 with `/W`, with at most 16 bytes of white space or comments before it, and entries keep
-the numbers their table gives them. A table is never looked for in another place. A file
-whose tables cannot be read so is a damaged file.
+the numbers their table gives them. A file whose tables cannot be read so is a damaged file.
 
 ### Object streams
 
@@ -157,7 +156,8 @@ and memory in step with the size of the file. A sound file is never scanned. The
 two causes:
 
 - The tables cannot be read when the file is opened, or exceed a limit. All of them are
-  then left aside. Every object counts, also one that an update had freed.
+  then left aside, but for a file with [packed objects](#files-with-packed-objects). Every
+  object counts, also one that an update had freed.
 - An entry leads to no object, or to another one, when an object is loaded, or `/Encrypt`
   leads to an object that is free or absent. This has the file scanned once. Only wrong
   entries are corrected, and the trailer stays. An object that is free or absent in the
@@ -186,8 +186,8 @@ What the scan takes from the file:
 
 These errors belong to a file whose tables cannot be read: `PdfLimitError` for an object
 number above `maxObjects`, `PdfUnsupportedError` for cross-reference streams and object
-streams, because the scan does not look for the objects inside, and for encryption when the
-trailer does not tell how the file is protected, so that nothing encrypted is taken for clear:
+streams when the file has no sound table, and for encryption when the trailer does not tell
+how the file is protected, so that nothing encrypted is taken for clear:
 
 - The trailer has no `/Encrypt`, or one that leads to no dictionary, but another trailer
   names one, or a dictionary with `/Filter /Standard`, `/O` and `/U` stands in the file, or
@@ -214,6 +214,29 @@ Two kinds of protected files are not recognised, and give wrong text without an 
 - An update saved the file without its protection, and the trailer of that update is lost.
   The strings of the update, which are clear, are decrypted with the older trailer's key.
 
+### Files with packed objects
+
+The scan does not look into object streams. So a damaged file with object streams or
+cross-reference streams needs one of its own tables. This is enough when `startxref` is
+wrong or missing, or when the file is cut behind a table.
+
+The scan lists the tables of the file, streams and classic ones. The last sound one that no
+other table names by `/Prev` or `/XRefStm` is read with those it names, and its trailer is
+that of the file. `notes` then has `nkTableFound`. A table is sound when
+
+- it and every older one it names can be read,
+- its `/Root` leads to an object in use, and
+- more than half of its entries for objects outside object streams lead to their own object.
+
+What that table says counts, so an object that it calls free stays free. A wrong entry is not
+corrected: loading that object raises `PdfSyntaxError`. Changes behind the table are not shown.
+When the table of an update is lost, or so damaged that it does not name the one before it,
+the file opens as it was before that update.
+
+Without a sound table the file is refused as `cross-reference stream` or `object stream`. The
+search ends after 64 tables, or when those it read have more than `maxObjects` entries together.
+Each after the first may unpack to an eighth of `maxDecodedStreamBytes`.
+
 ### Faults that are worked around
 
 `notes` lists each of these once, with the object's number or 0 for the file. Notes
@@ -239,6 +262,7 @@ The six before these belong to protected files.
 | `nkNulInName` | Keeps a name spelled with `#00`, which the standard forbids, with its zero byte. The writer writes it as `#00` again. |
 | `nkRebuiltUnreadable`, `nkRebuiltTooLarge` | Finds the objects by a scan, because the tables cannot be read or exceed a limit. |
 | `nkRebuiltMisplaced` | Corrects the table by a scan, because an entry does not lead to its object. |
+| `nkTableFound` | Uses the last sound table of a file with packed objects, because the file does not say where its table is. What was changed after that table is missing. |
 | `nkPackedCount` | Uses all objects that the object stream lists, although `/N` gives another number of them or none. The number is that of the object stream. |
 | `nkPackedIndex` | Takes the first object of the number in the object stream, as the index in the file's table leads to another number. |
 | `nkPackedHeader` | Reads `5 0 obj` inside an object stream as the number 5, as a header has no place there. |
@@ -271,7 +295,7 @@ The end of a stream is found in this order:
 A `/Length` that is a chain of more than `maxReferenceHops` references counts as missing.
 
 Entries of 19 or 21 bytes instead of 20 are read without a note. A file gets at most one
-of the `nkRebuilt` notes. Objects that stand in it twice are not noted.
+of the `nkRebuilt` notes and `nkTableFound`. Objects that stand in it twice are not noted.
 
 The modules that read the catalog and the pages add notes of their own:
 [pages.md](pages.md). So does `documentInfo`, as

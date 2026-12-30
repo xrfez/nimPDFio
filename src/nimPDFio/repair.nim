@@ -1,7 +1,8 @@
-## Rebuilds the table of a damaged PDF file from the objects themselves.
+## Rebuilds the table of a damaged PDF file from the objects themselves, or finds a sound one.
 
-import std/[algorithm, options, sequtils, strutils, tables]
+import std/[algorithm, options, sequtils, sets, strutils, tables]
 import ./[limits, objects, parser, streamdata, xref]
+import ./read/soundtable
 
 const
   TableMark = "xref"
@@ -22,8 +23,9 @@ type
     isLock: bool ## It is an encryption dictionary.
     isCut: bool ## The file ends before the object does.
 
-  FoundTrailer = object
+  FoundTrailer = object ## The dictionary behind `trailer`, or that of a stream table.
     dict: Slice[int] ## Where the dictionary may stand.
+    table: TableMark
     root: PdfRef ## The number is 0 without a `/Root` that is a reference.
     isLocked: bool ## It names an `/Encrypt`.
     lock: PdfRef ## What its `/Encrypt` refers to. The number is 0 for any other value.
@@ -216,6 +218,20 @@ func takenFromNextHeader(data: string, pos: int): bool =
     let objAt = afterTrivia(data, gen.stop, data.len)
     result = keywordAt(data, HeaderEnd, objAt, data.len)
 
+proc addTrailer(s: var Scanner, dict: PdfDict, place: Slice[int], tableStart: int) =
+  ## Adds the trailer `dict`, which stands at `place` and belongs to the table at
+  ## `tableStart`.
+  var trailer = FoundTrailer(dict: place, table: initTableMark(tableStart, dict))
+  let root = dict.getOrDefault("Root")
+  if root.kind == pkRef:
+    trailer.root = root.refVal
+  let encrypt = dict.getOrDefault("Encrypt")
+  trailer.isLocked = encrypt.kind != pkNull
+  if encrypt.kind == pkRef:
+    trailer.lock = encrypt.refVal
+  s.hasLock = s.hasLock or encrypt.kind == pkDict
+  s.trailers.add trailer
+
 proc readBody(s: var Scanner, data: string, found: var FoundObject) =
   ## Reads an object after its header, which `pos` has passed.
   let start = afterTrivia(data, s.pos, data.len)
@@ -230,7 +246,9 @@ proc readBody(s: var Scanner, data: string, found: var FoundObject) =
       found.isLock = value.dictVal.isEncryptionDict
       s.hasLock = s.hasLock or found.isLock
       if data.continuesWith(StreamMark, next):
-        s.hasXrefStream = s.hasXrefStream or value.dictVal.hasType("XRef")
+        if value.dictVal.hasType("XRef"):
+          s.hasXrefStream = true
+          s.addTrailer(value.dictVal, start ..< s.pos, found.start)
         # The objects inside such a stream are not looked for.
         s.hasObjectStream = s.hasObjectStream or value.dictVal.hasType("ObjStm")
         if not s.skipStream(data, value.dictVal, next + StreamMark.len):
@@ -277,16 +295,12 @@ proc readTrailer(s: var Scanner, data: string) =
   if read.outcome != whole:
     s.stringsEnd = read.reached
   elif value.kind == pkDict:
-    var trailer = FoundTrailer(dict: start ..< s.pos)
-    let root = value.dictVal.getOrDefault("Root")
-    if root.kind == pkRef:
-      trailer.root = root.refVal
-    let encrypt = value.dictVal.getOrDefault("Encrypt")
-    trailer.isLocked = encrypt.kind != pkNull
-    if encrypt.kind == pkRef:
-      trailer.lock = encrypt.refVal
-    s.hasLock = s.hasLock or encrypt.kind == pkDict
-    s.trailers.add trailer
+    let tableStart =
+      if s.tables.len > 0:
+        s.tables[^1]
+      else:
+        -1
+    s.addTrailer(value.dictVal, start ..< s.pos, tableStart)
 
 proc skipString(s: var Scanner, data: string) =
   ## Moves past the string at `pos`, or past its `(` when it is not closed.
@@ -493,14 +507,27 @@ proc checkLock(s: Scanner, data: string, chosen: int, table: var XrefTable) =
     if s.hasLock or s.trailers.anyIt(it.lock.num > 0 and it.lock != named):
       refuse("encryption")
 
-proc rebuild(data: string, limits: PdfLimits, isLockKnown: bool): XrefTable =
-  ## `rebuildXref`, which refuses a file whose lock the scan does not find. With
-  ## `isLockKnown` it does not: a table that could be read says where /Encrypt and /ID are.
-  let base = max(0, headerPosition(data))
-  var s = scan(data, base, limits)
-  if s.missedLength(data):
+proc checkFoundLock(s: var Scanner, data: string, table: var XrefTable) =
+  ## `checkLock` for a table that `findTable` read. The older tables it names were compared
+  ## with it when they were read, so they are left out here.
+  let older = table.tables.toHashSet
+  s.trailers.keepItIf(it.table.start == table.start or it.table.start notin older)
+  var chosen = s.trailers.high
+  while s.trailers[chosen].table.start != table.start:
+    dec chosen
+  discard s.objects.keepLast(table.base)
+  s.checkLock(data, chosen, table)
+
+proc scanFile(data: string, base: int, limits: PdfLimits): Scanner =
+  result = scan(data, base, limits)
+  if result.missedLength(data):
     # A stream can hold what looks like its end. Its length, now known, says where to go.
-    s = scan(data, base, limits, move(s.numbers))
+    result = scan(data, base, limits, move(result.numbers))
+
+proc rebuild(s: var Scanner, data: string, base: int, isLockKnown: bool): XrefTable =
+  ## Makes a table from the objects that the scan found. Refuses a file with streams that
+  ## hold a table or objects, and one whose lock the scan does not find. With `isLockKnown`
+  ## it does not look for the lock: a table that could be read says where /Encrypt and /ID are.
   if s.hasXrefStream:
     refuse("cross-reference stream")
   if s.hasObjectStream:
@@ -531,14 +558,20 @@ proc rebuildXref*(data: string, limits = PdfLimits()): XrefTable =
   ## Takes time and memory in step with the size of `data`.
   ## A protected file is rebuilt when that trailer names an `/Encrypt` which leads to a
   ## dictionary. The scan needs no key.
-  ## Raises `PdfUnsupportedError` for a file with cross-reference or object streams, and
-  ## for a protected one when the trailer does not tell its lock: another trailer names an
-  ## `/Encrypt`, or a dictionary with `/Filter/Standard`, `/O` and `/U` stands in the
-  ## file, or the file ends inside one behind its `/Filter/Standard`, but the trailer has no
-  ## `/Encrypt`, or one that leads to no dictionary. Raises it also when the scan does not
-  ## find the object of the `/Encrypt`, or finds a damaged one that starts as no dictionary,
-  ## and when a trailer or an encryption dictionary behind that trailer tells of an update
-  ## that changed the lock.
+  ##
+  ## In a file with cross-reference or object streams no table is made, as the scan does not
+  ## open an object stream. The last sound table of the file is read instead, with those it
+  ## names and their free entries, and `start` tells where it stands. `findTable` says what
+  ## is sound. Its trailer has to tell the lock as below, but for the tables it names, which
+  ## count as in `readXref`. Without such a table raises `PdfUnsupportedError`.
+  ##
+  ## Raises `PdfUnsupportedError` for a protected file when the trailer does not tell its
+  ## lock: another trailer names an `/Encrypt`, or a dictionary with `/Filter/Standard`,
+  ## `/O` and `/U` stands in the file, or the file ends inside one behind its
+  ## `/Filter/Standard`, but the trailer has no `/Encrypt`, or one that leads to no
+  ## dictionary. Raises it also when the scan does not find the object of the `/Encrypt`,
+  ## or finds a damaged one that starts as no dictionary, and when a trailer or an
+  ## encryption dictionary behind that trailer tells of an update that changed the lock.
   ## Two kinds of protected files are not recognised. One without a trailer, whose
   ## encryption dictionary is lost, damaged, cut before the end of `/Filter/Standard` or
   ## made for certificates: its strings come back as stored. And one that an update saved
@@ -546,19 +579,30 @@ proc rebuildXref*(data: string, limits = PdfLimits()): XrefTable =
   ## which are clear, are decrypted into wrong text.
   ## Raises `PdfSyntaxError` when the object of the `/Encrypt` is a damaged dictionary, and
   ## `PdfLimitError` for an object number above `maxObjects`.
-  rebuild(data, limits, isLockKnown = false)
+  let base = max(0, headerPosition(data))
+  var s = scanFile(data, base, limits)
+  result = XrefTable()
+  if s.hasXrefStream or s.hasObjectStream:
+    result = findTable(data, base, s.trailers.mapIt(it.table), s.objects.len, limits)
+  if result.start >= 0:
+    s.checkFoundLock(data, result)
+  else:
+    result = s.rebuild(data, base, isLockKnown = false)
 
 proc correct*(table: var XrefTable, data: string, limits = PdfLimits()): bool =
   ## Corrects the entries of a table that was read from `data`, by a scan of the file.
   ## An entry in use that does not lead to its object gets the place of the last such
   ## object. An object that is free or absent comes to life if an entry of another number
   ## leads to it, as in a table that starts at a wrong number. All others stay.
-  ## Returns false when nothing was corrected, which includes every file that
-  ## `rebuildXref` refuses, except a protected one whose newest trailer names its /Encrypt.
+  ## Returns false when nothing was corrected, which includes every file with
+  ## cross-reference or object streams, and every other one that `rebuildXref` refuses,
+  ## except a protected one whose newest trailer names its /Encrypt.
   var found = XrefTable()
   try:
     let isLockKnown = table.trailer.getOrDefault("Encrypt").kind != pkNull
-    found = rebuild(data, limits, isLockKnown)
+    let base = max(0, headerPosition(data))
+    var s = scanFile(data, base, limits)
+    found = s.rebuild(data, base, isLockKnown)
   except PdfUnsupportedError, PdfLimitError:
     discard # The table that could be read is all there is.
   var corrected: seq[XrefEntry] = @[]

@@ -297,16 +297,23 @@ block objectStreams:
     var r = openPdf(pdf.text)
     r.fileEnd.asRead(pdf, ptStream, 4)
     doAssert r.load(Four) == toPdf("four")
-  block notRebuiltAtOpening:
-    # The scan looks for no object inside a stream, so such a file is refused.
+  block foundAtOpening:
+    # The table is not where the last startxref leads. Such a file was refused.
     var pdf = packedFile("/Type/XRef", "/Type/ObjStm")
+    let table = pdf.table
     pdf.table = 5
     pdf.finish()
-    try:
-      discard openPdf(pdf.text)
-      doAssert false, "opened"
-    except PdfUnsupportedError as error:
-      doAssert error.feature == "cross-reference stream", error.feature
+    let r = openPdf(pdf.text)
+    let found = r.fileEnd
+    doAssert found.rebuilt and found.kind == ptStream
+    doAssert found.tablePosition == table
+    doAssert found.places ==
+      @[
+        PdfObjectPlace(id: One, offset: pdf.offsets[1]),
+        PdfObjectPlace(id: Two, offset: pdf.offsets[2]),
+        PdfObjectPlace(id: PdfRef(num: 3), offset: pdf.offsets[3]),
+        PdfObjectPlace(id: Four, holder: 3),
+      ]
   block notCorrected:
     let pdf = packedFile("/Type/XRef", "/Type/ObjStm", wrong = true)
     var r = openPdf(pdf.text)
