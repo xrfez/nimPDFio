@@ -18,8 +18,6 @@
   `annotations = auNone` for the list of before. A `case` that names every `DrawFeature`
   needs the new `dfAnnotation` or an `else`. See
   [Annotations](docs/guide/draw-a-page.md#annotations).
-- A `case` that names every `PdfNoteKind` needs the new `nkAnnotationList` and `nkTableFound`
-  or an `else`, and one that names every `ImageFault` the new `ifUncertain`.
 - `drawList` and `picture` paint paths and text in CMYK as printing inks look: `0 1 1 0 k`
   is 237, 28, 36 where 0.3.0 gave 255, 0, 0, and black ink alone is 35, 31, 32, no longer
   0, 0, 0. A program that compares `rgb` of a `Paint` with fixed values has to follow. See
@@ -38,6 +36,8 @@
   small picture: a black line a quarter of a pixel wide has an alpha of 128 where 0.3.0 gave
   64. Set `thinLines` of the `PictureView` to `tlArea` for the picture of before. See
   [the page as a picture](docs/guide/draw-a-page.md#the-page-as-a-picture).
+- A `case` that names every `PdfNoteKind` needs the new `nkAnnotationList` and `nkTableFound`
+  or an `else`, and one that names every `ImageFault` the new `ifUncertain`.
 
 ### Writing
 
@@ -61,9 +61,6 @@
 
 ### Reading
 
-- A file with cross-reference streams or object streams whose `startxref` is wrong or missing
-  opens by its last sound table, with the note `nkTableFound`. 0.3.0 refused it. See
-  [files with packed objects](docs/guide/reading.md#files-with-packed-objects).
 - `displaySize` gives the cropped, rotated page dimensions in points. See
   [the pages guide](docs/guide/pages.md#the-pages).
 - `readImage` reads a stencil (`/ImageMask true`) packed as fax or JBIG2 data, which 0.3.0
@@ -109,6 +106,9 @@
   [pixels to work on](docs/guide/images.md#pixels-to-work-on).
 - `thumbnail`, of `nimPDFio/picture/thumbnail`, paints a small picture of a page. See
   [a small picture of each page](docs/guide/images.md#a-small-picture-of-each-page).
+- A file with cross-reference streams or object streams whose `startxref` is wrong or missing
+  opens by its last sound table, with the note `nkTableFound`. 0.3.0 refused it. See
+  [files with packed objects](docs/guide/reading.md#files-with-packed-objects).
 
 ### Examples
 

@@ -108,6 +108,12 @@ proc lostTableSeed(): string =
   result.add "2 0 obj\n<</Title<" & known.title.toHex & ">>>\nendobj\n"
   result.add "xref\n0 0\n" & trailer & "startxref\n99999\n%%EOF\n"
 
+proc searchedTableSeed(): string =
+  ## The update of `streamTableSeed` behind a startxref that leads past the end, so that the
+  ## scan has to choose between its table and the older one.
+  let known = streamTableSeed()
+  result = known[0 ..< known.rfind("startxref\n")] & "startxref\n99999\n%%EOF\n"
+
 proc pageSeed(): string =
   var d = initPdfDocument("Title")
   d.addPage(PageSize(width: 10, height: 20), "0 0 m")
@@ -115,8 +121,9 @@ proc pageSeed(): string =
   result = d.take()
 
 proc openSeeds*(): seq[string] =
-  ## Small files made by the writer, two with tables that are streams, one with an object
-  ## stream, one with a damaged table, and two that are protected, one with a lost table.
+  ## Small files made by the writer, three with tables that are streams, one of them not
+  ## where the file says, one with an object stream, one with a damaged table, and two that
+  ## are protected, one with a lost table.
   @[
     objectsSeed(),
     updatedSeed(),
@@ -127,6 +134,7 @@ proc openSeeds*(): seq[string] =
     brokenTableSeed(),
     protectedSeed(),
     lostTableSeed(),
+    searchedTableSeed(),
   ]
 
 proc tryOpen(data: string, options: PdfLimits): Option[PdfReader] {.raises: [].} =
