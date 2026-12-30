@@ -29,6 +29,9 @@ const
   Wide = 500.0
   Invisible = ["\u2060", "\uFEFF"]
   LatinFonts = {StandardFont.low .. StandardFont.high} - {sfSymbol, sfZapfDingbats}
+  EncodingAdvice =
+    ". Try liberationFace() from nimPDFio/liberation or use newFontFace " &
+    "with a TrueType font that covers it."
 
 func plain(text: string): TextRun =
   textRun(text, Plain, Size)
@@ -167,7 +170,7 @@ block refusedAccents:
     ("e\u0304", "U+0304"),
     ("\u30AB\u3099", "U+30AB"),
   ]:
-    refused("Helvetica cannot encode " & sign):
+    refused("Helvetica cannot encode " & sign & EncodingAdvice):
       discard wrappedTexts(text, Wide)
 
 block accentInTheNextRun:
@@ -191,16 +194,16 @@ block accentInTheNextRun:
     @["4é-", "b"]
   refused("word \"ae\u0301\"" & needs("aé", 5)):
     discard wrapped([plain("ae"), plain("\u0301")], 5)
-  refused("Helvetica cannot encode U+0301"):
+  refused("Helvetica cannot encode U+0301" & EncodingAdvice):
     discard wrapped([plain("e"), plain("\u0301\u0301")], Wide)
-  refused("Helvetica cannot encode U+0301"):
+  refused("Helvetica cannot encode U+0301" & EncodingAdvice):
     discard wrapped([plain("e\u0301"), plain("\u0301")], Wide)
-  refused("Helvetica cannot encode U+0301"):
+  refused("Helvetica cannot encode U+0301" & EncodingAdvice):
     discard wrapped([plain("e"), plain("\u0301"), plain("\u0301")], Wide)
-  refused("Helvetica-Bold cannot encode U+0301"):
+  refused("Helvetica-Bold cannot encode U+0301" & EncodingAdvice):
     discard wrapped([plain("e"), bold("\u0301")], Wide)
   let face = layoutFace()
-  refused("Helvetica cannot encode U+0301"):
+  refused("Helvetica cannot encode U+0301" & EncodingAdvice):
     discard wrapped([textRun("a", face, Size), plain("\u0301")], Wide)
   doAssert wrapped([plain("a"), textRun("\u0301", face, Size)], Wide).texts ==
     @["a|\u0301"]
@@ -218,11 +221,11 @@ block otherFonts:
     doAssertRaises PdfEncodingError:
       discard wrapped([textRun("a" & sign, bare, Size)], Wide)
     for font in [sfSymbol, sfZapfDingbats]:
-      refused($font & " cannot encode U+" & code):
+      refused($font & " cannot encode U+" & code & EncodingAdvice):
         discard wrapped([textRun(sign, font, Size)], Wide)
     # What is drawn by hand is not looked at.
     var c: Content
-    refused("Helvetica cannot encode U+" & code):
+    refused("Helvetica cannot encode U+" & code & EncodingAdvice):
       c.text(0, 0, Plain, Size, sign)
 
 block textAsGiven:
@@ -344,7 +347,7 @@ block everyPlaceOfAReport:
     doAssert report(Given, Given & numbers) == report(Shown, Shown & numbers), numbers
   # The name of a number ends at a sign that shows nothing.
   doAssert report("a", "$page\u2060s") == report("a", "1s")
-  refused("report footer: Helvetica cannot encode U+0301"):
+  refused("report footer: Helvetica cannot encode U+0301" & EncodingAdvice):
     discard report("a", "x\u0301")
   # Bytes that are no UTF-8 do not become a letter: the second is U+0301, a byte too long.
   for bytes in ["\xFF", "e\xE0\x8C\x81"]:

@@ -43,6 +43,8 @@
 
 - Embed bundled Liberation Sans, Serif or Mono in PDFs using `liberationFace` or
   `liberationTheme`. See [the guide](docs/guide/write-text-in-a-font.md#use-a-bundled-font).
+- A standard font that cannot encode a character now points to bundled fonts or a TrueType
+  font file. See [writing limits](docs/limits.md#write-a-file).
 - In text that wraps, as in a report, U+202F and U+2007 were refused by 0.3.0 in the
   standard fonts other than Symbol and ZapfDingbats, and print now as U+00A0 does. See
   [the guide](docs/guide/write-a-report.md).

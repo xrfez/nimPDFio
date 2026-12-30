@@ -3080,7 +3080,7 @@ Raises: PdfValueError.
 func textWidth(font: StandardFont; size: float64; s: string): float64
 ```
 
-Returns the advance in points for UTF-8 text at the given point size, without kerning, as `Content.text` draws it. Raises `PdfEncodingError` for an unsupported character and `PdfValueError` for invalid UTF-8 or a size outside 0.000001 to 1e12 points.
+Returns the advance in points for UTF-8 text at the given point size, without kerning, as `Content.text` draws it. Raises `PdfEncodingError` for an unsupported character. Try `liberationFace()` from `nimPDFio/liberation`, or use `newFontFace` with a font that covers it. Raises `PdfValueError` for invalid UTF-8 or a size outside 0.000001 to 1e12 points.
 
 Raises: PdfEncodingError, PdfValueError.
 

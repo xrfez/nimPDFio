@@ -172,3 +172,16 @@ block wideRun:
   for _ in 1 .. count:
     wide.add 'W'
   doAssert sfHelvetica.textWidth(1000, wide) == 944.0 * count
+
+block encodingAdvice:
+  # Without the advice, the error names the character but gives no way to write it.
+  var c: Content
+  try:
+    c.text(72, 700, sfHelvetica, 12, "≤")
+    doAssert false, "Helvetica accepted U+2264"
+  except PdfEncodingError as error:
+    doAssert error.rune == Rune(0x2264)
+    doAssert error.msg ==
+      "Helvetica cannot encode U+2264. Try liberationFace() from " &
+      "nimPDFio/liberation or use newFontFace with a TrueType font that covers it.",
+      error.msg
