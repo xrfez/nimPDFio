@@ -36,6 +36,7 @@ or names a file that is gone.
 - `src/nimPDFio/textstring.nim` converts PDF text strings and calendar dates.
 - `src/nimPDFio/doc/xmp.nim` reads the fields of an XMP packet from its bytes.
 - `src/nimPDFio/mapposition.nim` defines where a map on a page lies in the world.
+- `src/nimPDFio/places.nim` defines where a page is brought into a window, and the array a file keeps for it.
 - `src/nimPDFio/layerid.nim` defines the number that stands for a layer.
 - `src/nimPDFio/fonts/codes.nim` defines what a font answers about a code: text, glyph and metrics.
 - `src/nimPDFio/fonts/encodings.nim` maps the bytes of a simple font to glyph names.

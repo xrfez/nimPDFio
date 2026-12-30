@@ -2,6 +2,7 @@
 
 import std/[options, sequtils, sets]
 import ../objects
+import ../places
 import ../doc/[bookmarks, catalog, nametree, pages, targets]
 from ../reader import PdfFound
 from ../xref import refuse
@@ -66,28 +67,6 @@ func positionsOf(pages: PdfPages, picks: openArray[int]): seq[int] =
       result[page] = i
   for page in 0 ..< result.len:
     result[page] = result[pages.firstPlace(page)]
-
-func toArray(place: PagePlace): seq[PdfObject] =
-  ## The array of a place, with a null for the page.
-  func inFile(number: Option[float64]): PdfObject =
-    if number.isSome:
-      toPdf(number.get)
-    else:
-      toPdf()
-
-  let numbers =
-    case place.view
-    of pvXyz:
-      @[place.left, place.top, place.zoom]
-    of pvFit, pvFitB:
-      @[]
-    of pvFitH, pvFitBH:
-      @[place.top]
-    of pvFitV, pvFitBV:
-      @[place.left]
-    of pvFitR:
-      @[place.left, place.bottom, place.right, place.top]
-  result = @[toPdf(), toPdf(PdfName($place.view))] & numbers.map(inFile)
 
 func aim(entry: var Entry, target: Target, pick: Pick) =
   ## Takes over where a bookmark leads once the pages are picked.
