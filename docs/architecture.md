@@ -33,6 +33,7 @@ or names a file that is gone.
 - `src/nimPDFio/fileend.nim` defines what an update must know of the file it stands behind.
 - `src/nimPDFio/decimal.nim` reads decimal numbers whose exponent may have any number of digits.
 - `src/nimPDFio/geometry.nim` defines the points, matrices, paths and boxes of a page.
+- `src/nimPDFio/scripts.nim` tells which characters a font cannot write as text, by script.
 - `src/nimPDFio/textstring.nim` converts PDF text strings and calendar dates.
 - `src/nimPDFio/doc/xmp.nim` reads the fields of an XMP packet from its bytes.
 - `src/nimPDFio/mapposition.nim` defines where a map on a page lies in the world.

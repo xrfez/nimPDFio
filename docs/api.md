@@ -3064,36 +3064,6 @@ PdfEncodingError = object of PdfValueError
 
 A font cannot write a character: a standard font has no code for it, a font file no sound glyph.
 
-### `isControl`
-
-```text
-func isControl(r: Rune): bool
-```
-
-Fonts give line ends and the like a blank glyph, which would hide them in the text. U+2028 and U+2029 are line ends as well.
-
-Raises nothing.
-
-### `rightToLeft`
-
-```text
-func rightToLeft(r: Rune): bool
-```
-
-Whether `r` is a letter of a script that runs from right to left, which `FontFace` refuses.
-
-Raises nothing.
-
-### `joining`
-
-```text
-func joining(r: Rune): bool
-```
-
-Whether `r` is a letter of a script whose letters join or change places: `FontFace` refuses it.
-
-Raises nothing.
-
 ### `firstUnencodable`
 
 ```text

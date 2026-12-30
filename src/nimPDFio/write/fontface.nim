@@ -5,7 +5,7 @@
 
 import std/[algorithm, atomics, options, sequtils, strutils]
 from std/unicode import Rune, `==`, fastRuneAt, size, validateUtf8
-import ../[limits, objects, stdfonts]
+import ../[limits, objects, scripts, stdfonts]
 import ../fonts/[glyf, sfnt, sfntcmap, ttsubset]
 
 const
@@ -177,7 +177,7 @@ proc readFace(data: sink string, index: int): FaceData =
   for (r, glyph) in font.characters:
     if not sound[glyph]:
       hasDamage = true
-    elif not (r.isControl or r.rightToLeft or r.joining):
+    elif not (r.isControl or r.isRightToLeft or r.isJoining):
       writable = true
       result.setGlyph(r, glyph)
   # A Unicode table is kept whatever it lists. Letters this build does not write are refused
@@ -299,9 +299,9 @@ func refuse(face: ptr FaceData, r: Rune) {.noinline, noreturn.} =
   let hex = toHex(int(r)).strip(leading = true, trailing = false, chars = {'0'})
   let character = "U+" & hex.align(4, '0')
   var feature = ""
-  if r.rightToLeft:
+  if r.isRightToLeft:
     feature = "text from right to left"
-  elif r.joining:
+  elif r.isJoining:
     feature = "text whose letters join or change places"
   if feature.len > 0:
     raise (ref PdfUnsupportedError)(

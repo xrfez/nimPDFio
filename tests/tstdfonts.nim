@@ -3,6 +3,7 @@
 ## Without the other twelve fonts it did not compile. Dropping the three Greek
 ## letters of Symbol, measuring a proportional font by Courier's advance, or
 ## taking a symbolic font's characters for WinAnsi ones broke the last blocks.
+## Exporting the script questions from `nimPDFio` (the `scriptsStayOut` block) broke that block.
 
 import std/[assertions, os, parseutils, strutils, unicode]
 import nimPDFio
@@ -12,6 +13,12 @@ const
   Courier = {sfCourier, sfCourierBold, sfCourierOblique, sfCourierBoldOblique}
   Symbolic = {sfSymbol, sfZapfDingbats}
   Afm = currentSourcePath().parentDir / "data" / "fonts" / "afm"
+
+block scriptsStayOut:
+  # The script questions stand in scripts.nim and are not part of what `import nimPDFio` gives.
+  doAssert not compiles(isControl(Rune(0x0A)))
+  doAssert not compiles(isRightToLeft(Rune(0x05D0)))
+  doAssert not compiles(isJoining(Rune(0x0915)))
 
 block winAnsi:
   # ISO 32000-1, Annex D.2. Use the canonical bullet at 0x95.
