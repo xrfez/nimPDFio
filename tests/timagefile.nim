@@ -18,9 +18,10 @@
 ##   bytes, and the word on `/SMask` and on `/Mask`
 ## levels: the level of packing
 ## limitsOfOneImage: one `ImageCount` kept from call to call
+## packedStencils: it failed while fax and JBIG2 stencils were refused
 ## memoryOfALargeOne: with a second copy of the pixels made, the memory passed its bound
 
-import std/[assertions, options, os, sequtils, strutils]
+import std/[assertions, options, os, osproc, sequtils, strutils, tempfiles]
 import nimDeflate/deflate
 import nimPDFio
 import nimPDFio/images/[ccitt, png]
@@ -28,8 +29,8 @@ import ./faxencoder
 from ./fuzz/fdocpages import fileOf
 from ./fuzz/freadimage import streamObject
 from ./timagejbig2text import Layout, encodeText, paint, textHeader
-from ./timagejbig2generic import info
-from ./timagejbig2symbols import dictionary, segment, word
+from ./timagejbig2generic import info, region
+from ./timagejbig2symbols import dictionary, segment, usual, word
 
 const
   Jpegs = currentSourcePath().parentDir / "data" / "jpeg"
@@ -354,8 +355,151 @@ block stencils:
   doAssert cut.alpha == p.alpha[0 ..< 9] & "\0".repeat(9) and cut.faults == {ifSamples}
   doAssert fileOf(size(9, 2) & Mask, "\x55\x00\xAA\x80").kind == ikPng
   p.checkIntoNewFile
-  refused PdfUnsupportedError, "CCITTFaxDecode":
-    pixelsOf(size(9, 2) & Mask & "/Filter/CCITTFaxDecode", "\x00")
+  refused PdfSyntaxError, "no whole row":
+    pixelsOf(size(9, 2) & Mask & "/Filter/CCITTFaxDecode", "")
+
+proc viewed(
+    entries, data: string, more: openArray[string], width, height: int
+): seq[string] =
+  ## Which pixels of the image each viewer that is here paints black, over a white page.
+  ## Four points to a pixel, so that the middle of each is no matter of rounding.
+  const Zoom = 4
+  let
+    (across, down) = (width * Zoom, height * Zoom)
+    content = "q " & $across & " 0 0 " & $down & " 0 0 cm /X Do Q"
+    file = fileOf(
+      @[
+        "<</Type/Catalog/Pages 2 0 R>>",
+        "<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 " & $across & " " & $down & "]>>",
+        "<</Type/Page/Parent 2 0 R/Contents 4 0 R/Resources<</XObject<</X 5 0 R>>>>>>",
+        streamObject("", content),
+        streamObject(Named & entries, data),
+      ] & @more
+    )
+    folder = createTempDir("stencil", "")
+    input = folder / "page.pdf"
+    output = folder / "page.pgm"
+  defer:
+    removeDir(folder)
+  writeFile(input, file)
+  result = @[]
+  for (name, args) in [
+    (
+      "mutool",
+      @["draw", "-q", "-r", "72", "-A", "0", "-c", "gray", "-o", output, input],
+    ),
+    (
+      "pdftoppm",
+      @[
+        "-r",
+        "72",
+        "-gray",
+        "-aa",
+        "no",
+        "-aaVector",
+        "no",
+        "-singlefile",
+        input,
+        folder / "page",
+      ],
+    ),
+  ]:
+    let tool = findExe(name)
+    if tool.len == 0:
+      echo "Skipping the stencils in ", name
+    else:
+      discard execProcess(tool, args = args, options = {poStdErrToStdOut})
+      let
+        image = readFile(output)
+        header = "P5\n" & $across & " " & $down & "\n255\n"
+      doAssert image.startsWith(header), name & ": " & image[0 ..< min(20, image.len)]
+      var painted = newString(width * height)
+      for y in 0 ..< height:
+        for x in 0 ..< width:
+          let at = (y * Zoom + Zoom div 2) * across + x * Zoom + Zoom div 2
+          painted[y * width + x] = if image[header.len + at] < '\x80': '\xFF' else: '\0'
+      result.add painted
+      removeFile(output)
+
+block packedStencils:
+  const
+    Width = 61
+    Height = 40
+    G4 = "/K -1/Columns 61"
+    Upright = Layout(corner: 1)
+    Line = [(0, 1, 2), (1, 7, 2), (2, 17, 2)]
+  var rows: seq[string] = @[]
+  for y in 0 ..< Height:
+    var row = '0'.repeat(Width)
+    for x in 0 ..< Width:
+      if (x * x + 3 * y * y) mod 97 < 40 or (x + 2 * y) mod 23 < 5:
+        row[x] = '1'
+    rows.add row
+  proc fax(k: int): string =
+    rows.encode(CcittParams(k: k, columns: Width)).toBytes.text
+
+  func faxed(parms: string, more = ""): string =
+    size(Width, Height) & "/ImageMask true" & more &
+      "/Filter/CCITTFaxDecode/DecodeParms<<" & parms & ">>"
+
+  let
+    g4 = fax(-1)
+    inked = rows.join.mapIt(if it == '1': '\xFF' else: '\0').join
+    blank = inked.mapIt(char(255 - int(it))).join
+    letters = streamObject("", dictionary(1, word))
+    text =
+      info(60, 20) &
+      segment(
+        6,
+        2,
+        Upright.textHeader(60, 20, Line.len) & Upright.encodeText(word, Line),
+        @[1],
+      )
+    black = Upright.paint(word, Line, 60, 20)
+    scan = size(60, 20) & "/ImageMask true/Filter/JBIG2Decode"
+    shared = scan & "/DecodeParms<</JBIG2Globals 6 0 R>>"
+    generic = info(60, 20) & segment(38, 2, black.region(usual(0)))
+  var scanned = ""
+  for row in black:
+    for pixel in row:
+      scanned.add(if pixel == 1: '\xFF' else: '\0')
+
+  proc check(
+      entries, data: string,
+      cover: string,
+      more: openArray[string] = [],
+      width = Width,
+      height = Height,
+  ) =
+    let p = pixelsOf(entries, data, more)
+    doAssert (p.width, p.height, p.channels, p.faults) == (width, height, 1, {}),
+      entries
+    doAssert p.pixels == '\0'.repeat(width * height) and p.alpha == cover, entries
+    doAssert fileOf(entries, data, more).kind == ikPng
+    for painted in viewed(entries, data, more, width, height):
+      doAssert painted == cover, entries
+
+  check(faxed(G4), g4, inked)
+  check(faxed(G4 & "/BlackIs1 true"), g4, blank)
+  check(faxed(G4, "/Decode[1 0]"), g4, blank)
+  check(faxed(G4 & "/BlackIs1 true", "/Decode[1 0]"), g4, inked)
+  check(faxed("/Columns 61"), fax(0), inked)
+  check(faxed("/K 4/Columns 61"), fax(4), inked)
+  check(shared, text, scanned, [letters], 60, 20)
+  check(scan, generic, scanned, width = 60, height = 20)
+
+  # Where the data ends nothing is painted. MuPDF paints there, so only the rows that
+  # there are stand against the viewers.
+  let
+    half = g4[0 ..< g4.len div 2]
+    cut = pixelsOf(faxed(G4), half)
+    there = cut.alpha.rfind('\xFF') div Width * Width
+  doAssert cut.faults == {ifSamples} and there in 10 * Width .. 30 * Width
+  doAssert cut.alpha[0 ..< there] == inked[0 ..< there]
+  doAssert cut.alpha[there + Width .. ^1] == '\0'.repeat(inked.len - there - Width)
+  doAssert fileOf(faxed(G4), half).kind == ikPng
+  for painted in viewed(faxed(G4), half, [], Width, Height):
+    doAssert painted[0 ..< there] == inked[0 ..< there]
 
 block softMasks:
   const Masked = "/SMask 6 0 R"

@@ -228,15 +228,16 @@ block missing:
     doAssert got == count, content & page & " lacks " & $got
 
   const Hatched = "/Hatch cs 1 0 0/P scn /Hatch CS 1 0 0/P SCN "
-  # Images: refused at each place, a stencil, one in the content, one at a slant.
+  # Images: refused at each place, a stencil, which is painted, one in the content, one at a slant.
   lacks "20 0 0 20 0 0 cm /Refused Do 2 0 0 2 2 2 cm /Refused Do", 2
-  lacks "20 0 0 20 0 0 cm /Stencil Do", 1
+  lacks "20 0 0 20 0 0 cm /Stencil Do", 0
   lacks "BI/W 1/H 1/BPC 8/CS/G ID x EI", 1
   # Outside of what the page shows.
   lacks "1 0 0 1 500 500 cm /Refused Do", 0
   # Patterns and shadings.
   lacks Hatched & "0 0 9 9 re f", 1
   lacks Hatched & "0 0 9 9 re S", 1
+  lacks Hatched & "20 0 0 20 0 0 cm /Stencil Do", 1
   lacks "/S sh", 1
   # A text that the notes and `skipped` both count.
   lacks "BT/F 9 Tf(abc)Tj ET", 3

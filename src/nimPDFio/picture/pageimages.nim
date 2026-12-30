@@ -5,6 +5,7 @@ import ../draw/[list, readimage]
 from ../objects import PdfError
 from ../doc/pages import PdfPage, toPixels
 from ./curves import Vec, linear
+from ./imagerows import mainPlane
 from ./stroke import ThinLines
 
 export planes, ThinLines
@@ -152,12 +153,14 @@ func pageUnder*(view: PictureView, list: DrawList, shown: openArray[bool]): Box 
     ]
   )
 
-func hasColours*(list: DrawList, item: DrawItem): bool =
-  ## Whether an image item names an image of the list that is no stencil. `picture` paints no
-  ## other yet, so `load` need not read it.
+func isPaintable*(list: DrawList, item: DrawItem): bool =
+  ## Whether an image item names an image of the list, and for a stencil the one colour to
+  ## paint it with. `picture` paints none with a pattern yet, so `load` need not read it.
   result = item.data in 0 ..< list.images.len.int32
-  if result:
-    result = not list.sources[list.images[item.data].image].isStencil
+  if result and list.sources[list.images[item.data].image].isStencil:
+    result = item.paint in 0 ..< list.paints.len.int32
+    if result:
+      result = list.paints[item.paint].kind == pkColour
 
 func sidesOf(place, toPixels: Matrix): PictureSides =
   ## How many pixels long the sides of an image are.
@@ -176,7 +179,7 @@ func needsFiner(plane: Plane, view: ImageView, held: int): bool =
   plane.channels > 0 and plane.depth(view) < held
 
 func needsFiner(image: ReducedImage, view, ceiling: ImageView): bool =
-  result = image.colour.depth(view) < image.colour.depth(ceiling)
+  result = image.mainPlane.depth(view) < image.mainPlane.depth(ceiling)
   if image.alpha.channels > 0:
     result = result or image.alpha.depth(view) < image.alpha.depth(ceiling)
 
@@ -193,7 +196,7 @@ func predictedBytes(plane: Plane, view: ImageView, rows: int): uint64 =
     result = predictedBytes(plane.fullWidth, rows, plane.channels, plane.depth(view))
 
 func predictedBytes(loaded: Loaded, view: ImageView): uint64 =
-  if loaded.image.colour.channels > 0:
+  if loaded.image.mainPlane.channels > 0:
     let asked =
       if loaded.refusal.len > 0 and loaded.image.needsFiner(view, loaded.finest):
         loaded.finest
@@ -203,8 +206,8 @@ func predictedBytes(loaded: Loaded, view: ImageView): uint64 =
       result = loaded.image.heldBytes.uint64
     else:
       let maskRows =
-        if loaded.image.alpha.fullWidth == loaded.image.colour.fullWidth and
-            loaded.image.alpha.fullHeight == loaded.image.colour.fullHeight:
+        if loaded.image.alpha.fullWidth == loaded.image.mainPlane.fullWidth and
+            loaded.image.alpha.fullHeight == loaded.image.mainPlane.fullHeight:
           loaded.image.rows
         else:
           # Not fullHeight: it counts rows the stream never had, and a later load would
@@ -218,7 +221,8 @@ func estimatedBytes(source: DrawImage, view: ImageView): uint64 =
   # A new source has its dictionary size. The read may reveal another size or a mask.
   let (width, height) = (source.width.int, source.height.int)
   let times = view.sides.halvingsFor(width, height) + view.extra
-  predictedBytes(max(0, width), max(0, height), 3, min(times, MaxHalvings))
+  let channels = if source.isStencil: 1 else: 3
+  predictedBytes(max(0, width), max(0, height), channels, min(times, MaxHalvings))
 
 func fits(
     images: PageImages,
@@ -233,7 +237,7 @@ func fits(
     let view = ImageView(sides: sides, extra: extra)
     var bytes = 0'u64
     images.sources.withValue(index.int, loaded):
-      if loaded.image.colour.channels > 0:
+      if loaded.image.mainPlane.channels > 0:
         bytes = loaded.predictedBytes(view)
     do:
       if estimate:
@@ -272,7 +276,11 @@ proc forgetStrangers(images: var PageImages, list: DrawList) =
     images.sources.del(index)
 
 proc halve(image: var ReducedImage, view: ImageView) =
-  if view.extra == 0:
+  if image.colour.channels == 0:
+    let alpha = image.alpha.depth(view)
+    while image.alpha.halvings < alpha:
+      image.alpha.halve(image.rows)
+  elif view.extra == 0:
     image.halve(view.sides)
   else:
     let colour = image.colour.depth(view)
@@ -302,12 +310,12 @@ proc read(
   let
     before = loaded.image.heldBytes
     # A speculative estimate must not discard detail from a copy already held.
-    extra = if loaded.image.colour.channels > 0: confirmed else: estimated
+    extra = if loaded.image.mainPlane.channels > 0: confirmed else: estimated
     asked = ImageView(sides: sides, extra: extra)
   let view =
-    if loaded.refusal.len > 0 and loaded.image.colour.channels > 0 and
+    if loaded.refusal.len > 0 and loaded.image.mainPlane.channels > 0 and
         loaded.image.needsFiner(asked, loaded.finest): loaded.finest else: asked
-  if loaded.refusal.len == 0 or loaded.image.colour.channels > 0:
+  if loaded.refusal.len == 0 or loaded.image.mainPlane.channels > 0:
     if not loaded.isRead or not loaded.sizeMatches or loaded.sizedFor != view:
       if not loaded.isRead or
           loaded.image.colour.needsFiner(view, loaded.image.colour.halvings) or
@@ -402,7 +410,7 @@ proc needed(
       if link.kind == ckMask and link.data in 0 ..< list.masks.len.int32:
         if not seen.containsOrIncl(link.data):
           pending.add(list.masks[link.data].content)
-    if item.kind == dkImage and list.hasColours(item):
+    if item.kind == dkImage and list.isPaintable(item):
       let
         place = list.images[item.data]
         sides = place.m.sidesOf(view.toPixels)
@@ -456,8 +464,9 @@ proc load*(
   ## take half as much again. Rereading an evicted image uses the same `maxImageBytes` page
   ## count as any read. Bytes already counted for that image do not add to it again.
   ##
-  ## A refusal is remembered at the source index, and `refusal` gives the reason. Stencils
-  ## are skipped. Sources that differ at their index in another list are dropped, so a
+  ## A refusal is remembered at the source index, and `refusal` gives the reason. A stencil
+  ## holds one channel, and none is read for a place that a pattern fills. Sources that
+  ## differ at their index in another list are dropped, so a
   ## rebuilt list of the same page still finds its images.
   ##
   ## An empty view reads nothing. Raises `ValueError` for a view without an inverse or

@@ -70,8 +70,8 @@ proc thumbnail*(
   ## own.
   ##
   ## `missing` of the result is 0 when nothing was left out. It counts:
-  ## - images that cannot be read, stencils, inline images, and images at a slant,
-  ## - areas, lines and texts with a pattern, and shadings,
+  ## - images that cannot be read, inline images, and images at a slant,
+  ## - areas, lines, texts and stencils with a pattern, and shadings,
   ## - letters without a shape, as of a font that neither the file nor `fonts` holds, and
   ##   texts that should clip what follows,
   ## - content that cannot be unpacked,

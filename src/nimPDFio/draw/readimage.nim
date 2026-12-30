@@ -337,8 +337,9 @@ proc readImage*(
   ## half as much again. JPEG data has its own size, which counts, and without a fitting
   ## `/ColorSpace` its own colours, too. Fax and JBIG2 data has one bit a pixel, whatever
   ## `/BitsPerComponent` says, `ifBits`, and without a `/ColorSpace` of one component it is
-  ## gray. It has a width of its own, `/Columns` or that of the JBIG2 page: a wider row is cut
-  ## to the image's width, and a narrower one is stretched to it, both `ifSize`. The height is
+  ## gray. A stencil needs neither, and neither is looked at. The data has a width of its
+  ## own, `/Columns` or that of the JBIG2 page: a wider row is cut to the image's width, and
+  ## a narrower one is stretched to it, both `ifSize`. The height is
   ## that of the image; a JBIG2 page of another height has `ifSize` too. An entry of
   ## `/DecodeParms` that is of a wrong kind counts as missing, with the note `nkDecodeParms`.
   ##
@@ -364,10 +365,10 @@ proc readImage*(
   ## space that a reference leads to, as `readSpace` says.
   ##
   ## Raises a `PdfError` for an image that is to be left out; others can still be read. That is
-  ## `PdfUnsupportedError` for JPEG 2000 data and for a stencil of fax or JBIG2 data, whose
-  ## `feature` is the name of the filter, for the kinds of JPEG and JBIG2 data that `jpegDecode`
-  ## and `jbig2Decode` cannot decode, whose `feature` names the kind, and like
-  ## `decodedForImage` and `readSpace` for other filters and colour spaces.
+  ## `PdfUnsupportedError` for JPEG 2000 data, whose `feature` is the name of the filter, for
+  ## the kinds of JPEG and JBIG2 data that `jpegDecode` and `jbig2Decode` cannot decode, whose
+  ## `feature` names the kind, and like `decodedForImage` and `readSpace` for other filters and
+  ## colour spaces.
   ## `PdfSyntaxError` when no whole row can be read, and without a size or a colour space.
   ## `PdfLimitError` for the image whose data or colour space takes `count` past
   ## `maxImageBytes`, and from then on for each image not read before, which is then not

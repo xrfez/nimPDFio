@@ -12,8 +12,8 @@ nimPDFio reads, writes and changes PDF files in pure Nim, with no C library to i
   by page. *(new)*
 - [Map layers](docs/guide/list-the-layers.md) and a
   [map's position](docs/guide/map-position.md) can be read, and layers written.
-- [A page becomes a drawing list or pixels](docs/guide/draw-a-page.md). Stencil masks and
-  images at an angle are not painted yet.
+- [A page becomes a drawing list or pixels](docs/guide/draw-a-page.md). Gradients,
+  hatches and images at an angle are not painted yet.
 
 Coding agents: start at [docs/index.md](docs/index.md), one page for each task. The
 [API reference](docs/api.md) lists every call and what it raises.
