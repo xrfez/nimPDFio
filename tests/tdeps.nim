@@ -32,7 +32,9 @@
 ## missing); without `if fresh` in sync, or with a fetch where `add` reuses a folder (the
 ## user's commit left, their file overwritten); without either .gitmodules test (a git call
 ## more, which fails outside a repository); without the `-`, the `+` or the exit code in
-## submoduleProblems (check passes, or does not name the link).
+## submoduleProblems (check passes, or does not name the link); without
+## `--no-recurse-submodules` on the checkout of a clone that was there, with
+## `submodule.recurse` on (the submodule moved).
 ## Removing the upper bound of an xrfez dependency makes the next-minor check fail.
 
 import std/[json, os, osproc, sequtils, strscans, strutils]
@@ -176,6 +178,32 @@ proc testExistingFolder(tool: Tool, p: Package, root: string) =
   git(vendor, "update-index", "--add", "--cacheinfo", "160000," & p.code & ",lost")
   tool.checkNames(root, "lost")
 
+proc testMovedCloneKeepsSubmodule(tool: Tool, p: Package, root: string) =
+  ## With `submodule.recurse` on, moving a clone that was there leaves its submodule.
+  ## Seen to fail without `--no-recurse-submodules` on that checkout: the submodule moved
+  ## to the commit the new parent records.
+  lockAt(root, p.vendor, p.first)
+  var (o, c) = tool("sync", root)
+  doAssert c == 0 and readFile(root / "deps/vendor/csrc/code.c") == "one, nested", o
+  git(root / "deps/vendor", "config", "submodule.recurse", "true")
+  lockAt(root, p.vendor, p.second)
+  (o, c) = tool("sync", root)
+  doAssert c == 0 and "moved vendor" in o, o
+  doAssert readFile(root / "deps/vendor/csrc/code.c") == "one, nested",
+    "sync moved the submodule:\n" & o
+
+  let added = root & "-add"
+  lockAt(added, p.vendor, p.first)
+  (o, c) = tool("sync", added)
+  doAssert c == 0, o
+  git(added / "deps/vendor", "config", "submodule.recurse", "true")
+  writeFile(added / "atlas.lock", "{}")
+  (o, c) = tool("add " & quoteShell(p.vendor) & " --ref:" & p.second, added)
+  doAssert c == 0 and "reuse deps/vendor" in o, o
+  doAssert git(added / "deps/vendor", "rev-parse", "HEAD") == p.second, o
+  doAssert readFile(added / "deps/vendor/csrc/code.c") == "one, nested",
+    "add --ref moved the submodule:\n" & o
+
 proc testNoSubmodules(tool: Tool, p: Package, root: string) =
   ## A package without submodules costs no git call more.
   lockAt(root, p.inner, git(p.inner, "rev-parse", "HEAD"))
@@ -296,7 +324,7 @@ proc main() =
       # nim.cfg gone: the lock's copy comes back, the project's own lines with it.
       # So it does for one that holds nothing.
       let lockText = readFile(root / "atlas.lock")
-      # Ours: more shapes of an emptied file (N57), and what `check` says of each.
+      # Ours: more shapes of an emptied file, and what `check` says of each.
       for text in [
         "gone", "", " \n\n", "\n\n", " \n\t\n", "\r\n\r\n", "\r\r", "\xEF\xBB\xBF"
       ]:
@@ -512,7 +540,7 @@ proc main() =
       "add counted b/foo as the package itself:\n" & o
 
     # A real add, with nim.cfg there and gone: the project's own lines stay in both files.
-    # Ours: an emptied nim.cfg too (N57).
+    # Ours: an emptied nim.cfg too.
     for state in ["there", "gone", "emptied"]:
       discard check("", @[])
       let root = fx / ("p" & $n)
@@ -822,6 +850,7 @@ proc main() =
     let package = makePackage(fx.replace('\\', '/') & "/sub")
     testNewClones(onProject, package, fx / "new")
     testExistingFolder(onProject, package, fx / "existing")
+    testMovedCloneKeepsSubmodule(onProject, package, fx / "recurse")
     testNoSubmodules(onProject, package, fx.replace('\\', '/') & "/plain")
     testFailedFetch(onProject, package, fx / "failed")
   finally:

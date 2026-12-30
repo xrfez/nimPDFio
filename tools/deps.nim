@@ -31,7 +31,9 @@
 ##
 ## Submodules (deps/bearssl has them) are fetched only in a clone that this run of `sync`
 ## or `add` has just made. In a folder that was there before, where your own work may be,
-## both leave them as they are; `check` names each one that is missing or at another commit.
+## both leave them as they are; `check` names each one that git says is missing or at
+## another commit. A submodule moved and staged, or a clone without .gitmodules, is told
+## by `depsStatus` as `[dirty]`.
 ##
 ## Paths written to `nim.cfg` and the lock always use `/`, on every OS: Nim
 ## reads `\` in a quoted `nim.cfg` string as an escape and stops parsing.
@@ -622,8 +624,8 @@ proc fetchSubmodules(dir: string, run: proc(args: varargs[string])) =
     run("-C", dir, "submodule", "update", "--init", "--recursive")
 
 proc submoduleProblems(dir: string): seq[string] =
-  ## The submodules git marks as missing (-) or at another commit (+), a line each; git's
-  ## own message when it cannot tell. Changes nothing.
+  ## What `git submodule status` marks missing (-) or at another commit (+), a line each;
+  ## git's own message when it cannot tell. Changes nothing.
   if fileExists(dir / ".gitmodules"):
     let (output, code) = git("-C", dir, "submodule", "status", "--recursive")
     if code != 0:
@@ -634,7 +636,8 @@ proc submoduleProblems(dir: string): seq[string] =
 proc sync(c: Ctx) =
   ## Puts every unmounted entry at its locked commit. Never discards local changes.
   ## Fetches submodules only in a clone it has just made; those of a checkout that was
-  ## there stay as they are, even when its commit moves (`check` names what is off).
+  ## there stay as they are, even when its commit moves (`check` names each one that git
+  ## says is missing or at another commit).
   if symlinkExists(c.root / "deps"):
     fail "deps/ is a symbolic link: its checkouts are another tree's, and sync would move them. " &
       "Make it a folder of its own first"
@@ -667,7 +670,10 @@ proc sync(c: Ctx) =
         fail dir &
           " has local changes and is not at the locked commit; commit or move them first"
       needHeld(abs, dir)
-      discard gitOrFail("-C", abs, "checkout", "-q", "--detach", commit)
+      # submodule.recurse would move a user's submodules with the parent.
+      discard gitOrFail(
+        "-C", abs, "checkout", "-q", "--detach", "--no-recurse-submodules", commit
+      )
       echo "moved ", key, " ", head[0 ..< 10], " -> ", commit[0 ..< 10]
     if fresh:
       fetchSubmodules(abs) do(args: varargs[string]):
@@ -739,8 +745,9 @@ proc check(c: Ctx): bool =
     # Ours, submodules: a missing one breaks the build long after `sync` said nothing.
     for problem in submoduleProblems(c.root / dir):
       echo dir,
-        ": submodule missing or not at the package's commit: ", problem, " (fix: move ",
-        dir, " aside and run `nim depsSync`, or run your own `git submodule update`)"
+        ": submodule git says is missing or at another commit: ", problem,
+        " (fix: move ", dir,
+        " aside and run `nim depsSync`, or run your own `git submodule update`)"
       result = false
   if not c.nimbleCopyCurrent:
     echo "the lock's nimbleFile.content is stale (fix: deps regen)"
@@ -897,7 +904,10 @@ proc add(c: var Ctx, url, gitRef, dirArg, pathArg: string, dry: bool) =
       moveDir(tmp, abs)
   elif gitRef.len > 0:
     needHeld(abs, dir)
-    discard gitOrFail("-C", abs, "checkout", "-q", "--detach", gitRef)
+    # submodule.recurse would move a user's submodules with the parent.
+    discard gitOrFail(
+      "-C", abs, "checkout", "-q", "--detach", "--no-recurse-submodules", gitRef
+    )
   let commit = gitOrFail("-C", at, "rev-parse", "HEAD")
   let tag = git("-C", at, "describe", "--tags", "--exact-match").output
   # Module root: --path, else the nimble srcDir, else src/ if it has modules, else the root.
