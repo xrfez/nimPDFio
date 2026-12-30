@@ -15,7 +15,8 @@
 ## document.nim: a link in a form (forms), the check of links before anything is written
 ## (outsideThePage), and of pages before `finish` writes (pagesThatNeverCame)
 ## report.nim: a page that has nothing but links, a refused page that is kept, and the check
-## before the footers are written (reports)
+## before the footers are written (reports); leaving the link check to addPage failed
+## reportCalls, which checks refusal, unchanged state and a retry for each call.
 
 import std/[assertions, math, options, sequtils, strutils]
 import nimPDFio
@@ -396,3 +397,123 @@ block reports:
   r.paragraph("The page that was missing")
   r.finish()
   doAssert r.take().told == @["0 1.0 1.0 6.0 6.0 page 1", "1 2.0 2.0 7.0 7.0 page 2"]
+
+type ReportCall = enum
+  rcParagraph
+  rcHeading
+  rcSpace
+  rcPicture
+  rcBeginTable
+  rcRow
+  rcRows
+  rcEndTable
+  rcTotal
+  rcNewPage
+  rcFinish
+  rcNeed
+  rcContent
+  rcMoveTo
+
+proc call(r: var Report, action: ReportCall, picture: ImageHandle) =
+  case action
+  of rcParagraph:
+    r.paragraph("word ".repeat(3000))
+  of rcHeading:
+    r.heading("Another heading")
+  of rcSpace:
+    r.space(20)
+  of rcPicture:
+    r.picture(picture, 10, 20)
+  of rcBeginTable:
+    r.beginTable([column("Head")])
+  of rcRow:
+    r.row("Second")
+  of rcRows:
+    r.row(["Second"])
+  of rcEndTable:
+    r.endTable()
+  of rcTotal:
+    r.endTable(["Total"])
+  of rcNewPage:
+    r.newPage()
+  of rcFinish:
+    r.finish()
+  of rcNeed:
+    r.need(635)
+  of rcContent:
+    discard r.content
+  of rcMoveTo:
+    r.moveTo(r.bottom + 60)
+
+proc reportCall(
+    r: var Report, page: var Content, action: ReportCall, bad: bool
+): string =
+  # The mutable page view is obtained before a table opens or a heading waits.
+  page.text(1, 1, sfHelvetica, 9, "Before")
+  let picture = r.document.addImage(1, 1, 1, "\xFF")
+  case action
+  of rcParagraph, rcNewPage, rcFinish:
+    r.heading("Waiting")
+  of rcHeading:
+    r.heading("Waiting")
+    r.space(650)
+  of rcBeginTable:
+    r.moveTo(r.bottom + 4)
+  of rcRow, rcRows, rcEndTable, rcTotal:
+    r.beginTable([column("Head")])
+    r.row("First")
+  of rcNeed, rcContent, rcMoveTo:
+    r.heading("First heading")
+    r.heading("Waiting")
+    if action != rcNeed:
+      r.space(650)
+  of rcSpace, rcPicture:
+    discard
+
+  result = r.take()
+  if bad:
+    let mended = page
+    page.link(700, 1, 5, 5, toPage(0))
+    let before = page
+    let y = r.y
+    var message = ""
+    try:
+      r.call(action, picture)
+    except PdfValueError as error:
+      message = error.msg
+    const Outside = "PDF link wholly outside its page: link 1 of the page"
+    let prefix =
+      case action
+      of rcPicture, rcEndTable: "report block 1 (page 1): "
+      of rcRow, rcRows: "report block 1 (page 1): table row 2: "
+      of rcTotal: "report block 1 (page 1): table total: "
+      else: ""
+    if message != prefix & Outside:
+      return $action & ": " & (if message.len == 0: "link accepted" else: message)
+    if page != before or r.y != y or r.take().len != 0:
+      return $action & ": moved or drew before refusing the link"
+    page = mended
+
+  r.call(action, picture)
+  if action in {rcBeginTable, rcRow, rcRows}:
+    r.endTable("Total")
+  if action != rcFinish:
+    r.paragraph("After")
+    r.finish()
+  result.add r.take()
+
+block reportCalls:
+  var failures: seq[string]
+  for action in ReportCall:
+    var clean = initReport(PageA4)
+    var repaired = initReport(PageA4)
+    let expected = reportCall(clean, clean.content, action, bad = false)
+    let actual = reportCall(repaired, repaired.content, action, bad = true)
+    if actual != expected:
+      failures.add(
+        if actual.startsWith("%PDF"):
+          $action & ": retry changed the PDF"
+        else:
+          actual
+      )
+  doAssert failures.len == 0, failures.join("\n")

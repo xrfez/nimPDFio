@@ -2,10 +2,13 @@
 ## the bytes as they become available. The report keeps one open page and lays
 ## out the current paragraph or table row before drawing it. Pictures are blocks of
 ## their own, given by the handle of `document`.
+## A link wholly outside the page raises `PdfValueError` before the report draws
+## another block or writes the page. Correct the open `Content` and try the call again.
 
 import std/options
 import ../[content, document, objects]
 import ./[image, reportfooter, reporttable, reporttheme, textlayout]
+from ./links import checkOn
 
 export
   reporttable.ColumnWidth, reporttable.TableColumn, reporttable.TableStyle,
@@ -206,6 +209,10 @@ proc requireOpen(r: Report) =
         " is a table that is still open: close it with endTable first",
     )
 
+proc requirePageLinks(r: Report) =
+  # A page break may draw headings or other fragments before addPage sees the links.
+  r.page.links.checkOn(r.size)
+
 proc closePage(r: var Report) =
   # Borrow the stream before moving the page so an open scope can still be closed.
   if r.page.bytes.len > 0 or r.page.links.len > 0:
@@ -259,6 +266,7 @@ proc startByHand(r: var Report) =
     if place.newPage:
       # Refuses an open scope before anything is drawn into it.
       discard r.page.bytes
+      r.requirePageLinks()
     r.place(place)
   r.brokeInSpace = false
 
@@ -282,9 +290,12 @@ proc moveTo*(r: var Report, y: float64) =
 
 proc newPage*(r: var Report) =
   ## Places waiting headings, writes the current page if used, and resets y to
-  ## the top margin. Raises `PdfValueError` if a drawing scope is still open.
+  ## the top margin. Raises `PdfValueError` if a drawing scope is still open or a link
+  ## lies wholly outside the page. The link stays on the open page. Replace `r.content`
+  ## with corrected content before trying again.
   r.requireOpen()
   discard r.page.bytes
+  r.requirePageLinks()
   r.leaveHeadings(r.pending.len)
 
 proc requireHeight(r: Report, height: float64) =
@@ -305,13 +316,14 @@ proc need*(r: var Report, height: float64) =
   ## hand. Starts a page if fewer remain, and takes waiting headings along to it.
   ##
   ## Raises `PdfValueError` for a negative height, for one that does not fit a page
-  ## together with the heading above it, and for an open scope at a page break. The
-  ## report then stays as it was.
+  ## together with the heading above it, and for an open scope or wholly off-page link
+  ## at a page break. The report then stays as it was.
   r.requireOpen()
   r.requireHeight(height)
   let place = r.placement(height)
   if place.newPage:
     discard r.page.bytes
+    r.requirePageLinks()
   r.place(place)
 
 proc space*(r: var Report, height: float64) =
@@ -320,8 +332,10 @@ proc space*(r: var Report, height: float64) =
   ## moves with it to the page of what follows. Use `moveTo(r.y - h)` for room at the
   ## top of a page. After a space has ended the page, a second one is swallowed too,
   ## until something else comes.
-  ## Raises `PdfValueError` like `need`.
+  ## Raises `PdfValueError` like `need`, including for a wholly off-page link even when
+  ## the space would fit.
   r.requireOpen()
+  r.requirePageLinks()
   if height != 0:
     r.requireHeight(height)
     if r.pending.len > 0:
@@ -361,6 +375,7 @@ proc heading*(r: var Report, text: sink string, level: range[1 .. 3] = 1) =
   ## the heading with the drawing.
   ## Empty text consumes no space. Text that cannot fit raises `PdfValueError`.
   r.requireOpen()
+  r.requirePageLinks()
   if text.len > 0:
     let role = BlockRole(kind: bkHeading, level: level, number: r.blocks + 1)
     let run = TextRun(
@@ -473,6 +488,7 @@ proc paragraph*(r: var Report, parts: varargs[ReportPart, toReportPart]) =
   ## leaves the report as it was before the call.
   ## A `from ... import` that names `paragraph` has to name `toReportPart` too.
   r.requireOpen()
+  r.requirePageLinks()
   var runs: seq[TextRun]
   for part in parts:
     let run = r.theme.resolve(part)
@@ -527,6 +543,7 @@ proc picture*(
     let place = r.placement(height)
     if place.newPage:
       discard r.page.bytes
+    r.requirePageLinks()
     r.place(place)
     let x =
       case align
@@ -625,6 +642,7 @@ proc beginTable*(r: var Report, columns: openArray[TableColumn]) =
   ## room for text, and a title with a word wider than its column. The report then stays
   ## as it was.
   r.requireOpen()
+  r.requirePageLinks()
   let body = r.theme.resolve(toReportPart(""))
   r.naming:
     r.table =
@@ -657,6 +675,7 @@ proc row*(r: var Report, cells: varargs[ReportPart, toReportPart]) =
   r.naming:
     let row = r.table.get.wrapped(runs)
     try:
+      r.requirePageLinks()
       r.requireRowFits(row)
       # Checked before the held row is drawn, so that a refused one leaves it held.
       if r.startsPage(row):
@@ -702,10 +721,12 @@ proc endTable*(r: var Report, cells: varargs[ReportPart, toReportPart]) =
   r.requireTable()
   r.naming:
     if cells.len == 0:
+      r.requirePageLinks()
       r.drawHeld()
     else:
       let total = r.totalRow(cells)
       try:
+        r.requirePageLinks()
         r.requireTotalFits(total)
         r.drawHeld(some(total))
       except PdfError as error:
@@ -734,9 +755,9 @@ proc finish*(r: var Report) =
   ## Places any final headings and writes the last page, the footers if they name the
   ## number of all pages, and the PDF trailer.
   ## Raises `PdfValueError` for an empty report, an open table, an open drawing scope or a
-  ## link to a page that never came.
+  ## link to a page that never came. A link wholly outside the page also raises and stays
+  ## on the open page. Replace `r.content` with corrected content before trying again.
   ## After success use `take` to collect the last bytes.
-  r.requireOpen()
   r.newPage()
   r.doc.requireLinkedPages() # The number of all pages can be written once only.
   r.footer.writeTotal(r.doc, r.pagesWritten)

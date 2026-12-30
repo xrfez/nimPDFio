@@ -3434,7 +3434,7 @@ Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValu
 proc newPage(r: var Report)
 ```
 
-Places waiting headings, writes the current page if used, and resets y to the top margin. Raises `PdfValueError` if a drawing scope is still open.
+Places waiting headings, writes the current page if used, and resets y to the top margin. Raises `PdfValueError` if a drawing scope is still open or a link lies wholly outside the page. The link stays on the open page. Replace `r.content` with corrected content before trying again.
 
 Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 
@@ -3446,7 +3446,7 @@ proc need(r: var Report; height: float64)
 
 Makes sure that `height` points remain on the page. Call it before drawing by hand. Starts a page if fewer remain, and takes waiting headings along to it.
 
-Raises `PdfValueError` for a negative height, for one that does not fit a page together with the heading above it, and for an open scope at a page break. The report then stays as it was.
+Raises `PdfValueError` for a negative height, for one that does not fit a page together with the heading above it, and for an open scope or wholly off-page link at a page break. The report then stays as it was.
 
 Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 
@@ -3456,7 +3456,7 @@ Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValu
 proc space(r: var Report; height: float64)
 ```
 
-Advances y by `height` points. A space that does not fit ends the page, and the next one starts at its top. A space after a heading keeps the heading waiting, and moves with it to the page of what follows. Use `moveTo(r.y - h)` for room at the top of a page. After a space has ended the page, a second one is swallowed too, until something else comes. Raises `PdfValueError` like `need`.
+Advances y by `height` points. A space that does not fit ends the page, and the next one starts at its top. A space after a heading keeps the heading waiting, and moves with it to the page of what follows. Use `moveTo(r.y - h)` for room at the top of a page. After a space has ended the page, a second one is swallowed too, until something else comes. Raises `PdfValueError` like `need`, including for a wholly off-page link even when the space would fit.
 
 Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 
@@ -3579,7 +3579,7 @@ Raises nothing.
 proc finish(r: var Report)
 ```
 
-Places any final headings and writes the last page, the footers if they name the number of all pages, and the PDF trailer. Raises `PdfValueError` for an empty report, an open table, an open drawing scope or a link to a page that never came. After success use `take` to collect the last bytes.
+Places any final headings and writes the last page, the footers if they name the number of all pages, and the PDF trailer. Raises `PdfValueError` for an empty report, an open table, an open drawing scope or a link to a page that never came. A link wholly outside the page also raises and stays on the open page. Replace `r.content` with corrected content before trying again. After success use `take` to collect the last bytes.
 
 Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 

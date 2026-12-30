@@ -131,8 +131,12 @@ These raise `PdfValueError` at the call, and the `Content` stays as it was:
 A link inside `rotate` or `transform` raises `PdfUnsupportedError`. Note it before or behind the
 `saved` block, in the coordinates of the page.
 
-`addPage` raises `PdfValueError` for a link that lies wholly outside the page. `finish` raises it
-for a link to a page that never came, and names the page with the link and the number. Add what
-is missing and call `finish` again.
+`addPage` raises `PdfValueError` for a link that lies wholly outside the page. A report refuses
+the same link before drawing or moving its next block or opening a table, including when
+`newPage` or `finish` writes the open page. The link stays on the open page. Replace `r.content`
+with a corrected `Content`, including any drawing you want to keep, then try the call again.
+
+`finish` also raises `PdfValueError` for a link to a page that never came, and names the page
+with the link and the number. Add what is missing and call `finish` again.
 
 [The links of a file](annotations.md) tells more of reading them back.
