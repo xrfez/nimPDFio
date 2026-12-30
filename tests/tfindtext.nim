@@ -3,6 +3,11 @@
 ## The places of a text in a page. The corners expected here are worked out by hand from
 ## the content: Courier's letters and its blank are 0.6 em wide.
 ##
+## With whole-word quads restored, the partial-letter rows in letterQuads fail.
+## The full-word, vertical and glyphless replacement cases check existing behavior.
+## Without the last-part bound, onAPage indexes past the last part. Without the
+## available-edges check, wordQuadsOnly fails.
+##
 ## Each check of draw/find.nim was taken out alone, and the block named here failed:
 ##
 ## onAPage: the end of a match before the next begins; the words that are looked at
@@ -27,7 +32,7 @@
 
 import std/[assertions, math, random, sequtils, strutils, times]
 from std/unicode import Rune, runes, `$`, `==`
-import nimPDFio/[geometry, reader]
+import nimPDFio/[geometry, pagetext, reader]
 import nimPDFio/doc/[layers, pages]
 import nimPDFio/draw/[build, find, interpret, list, words]
 import ./fuzz/[fdrawpage, ffindtext]
@@ -40,19 +45,31 @@ const
   Resources = """<</Font<<
 /C<</Subtype/Type1/BaseFont/Courier/Encoding/WinAnsiEncoding>>
 /U<</Subtype/TrueType/BaseFont/My/FirstChar 65/Widths[500 500 500 500 500]/ToUnicode 8 0 R>>
+/V<</Subtype/Type0/BaseFont/Down/Encoding/Identity-V/ToUnicode 9 0 R
+/DescendantFonts[<</Subtype/CIDFontType2/DW 500>>]>>
 >>>>"""
     ## `/U` has A `ﬁ`, B U+00AD, C `f`, D `i` and E `n`.
 
-proc read(content: string): PageText =
-  ## The text of the page that `content` draws. `/C 10 Tf` is set at its start.
-  var r = openPdf(
+  VerticalMap =
+    "1 begincodespacerange <0000> <FFFF> endcodespacerange " &
+    "2 beginbfchar <0001> <FB01> <0002> <006E> endbfchar"
+
+func stream(data: string): string =
+  "<</Length " & $data.len & ">>stream\n" & data & "\nendstream"
+
+proc source(content: string): PdfReader =
+  ## The page that `content` draws. `/C 10 Tf` is set at its start.
+  openPdf(
     pageFile(
       ["BT /C 10 Tf " & content & " ET"],
       Resources,
-      ["<</Length " & $UnicodeMap.len & ">>stream\n" & UnicodeMap & "\nendstream"],
+      [stream(UnicodeMap), stream(VerticalMap)],
       "",
     )
   )
+
+proc read(content: string): PageText =
+  var r = source(content)
   let l = r.drawList(r.page(r.readPages, 0), r.layers).list
   l.pageText(l.shown([]))
 
@@ -99,20 +116,140 @@ block ligatureOnAPage:
 # Quads. A letter of Courier is 6 points wide here and stands from 2.5 below its baseline
 # to 7.5 above.
 
+func level(x, right, y: float): array[4, (float, float)] =
+  [(x, y - 2.5), (right, y - 2.5), (right, y + 7.5), (x, y + 7.5)]
+
+block letterQuads:
+  var failed: seq[string]
+  proc check(
+      name: string, hits: seq[TextMatch], expected: openArray[array[4, (float, float)]]
+  ) =
+    try:
+      doAssert hits.len == 1 and hits[0].quads.len == expected.len
+      for i, corners in expected:
+        hits[0].quads[i].near(corners)
+    except AssertionDefect as error:
+      failed.add name & ": " & error.msg
+
+  let page = read(at(20, 50, "BH-12"))
+  check("start", page.findText("BH"), [level(20, 32, 50)])
+  check("middle", page.findText("H-1"), [level(26, 44, 50)])
+  check("end", page.findText("12"), [level(38, 50, 50)])
+  check("one letter", page.findText("H"), [level(26, 32, 50)])
+  check("whole word", page.findText("BH-12"), [level(20, 50, 50)])
+  check(
+    "two words and the gap",
+    read(at(20, 50, "ab cd")).findText("b c"),
+    [level(26, 44, 50)],
+  )
+  check(
+    "line-end hyphen",
+    read(at(20, 80, "exam-") & at(20, 68, "ple")).findText("ampl"),
+    [level(32, 50, 80), level(20, 32, 68)],
+  )
+  check(
+    "half a ligature",
+    read("/U 10 Tf " & at(20, 50, "EA")).findText("f"),
+    [level(25, 30, 50)],
+  )
+
+  let actual =
+    read(at(20, 50, "a") & "/Span <</ActualText (long)>> BDC (bc) Tj EMC (d) Tj")
+  check("part of ActualText over two glyphs", actual.findText("o"), [level(26, 38, 50)])
+  let one = read(at(20, 50, "a") & "/Span <</ActualText (x)>> BDC (bc) Tj EMC (d) Tj")
+  check("one replacement for two glyphs", one.findText("x"), [level(26, 38, 50)])
+  let noGlyphs = read("/Span <</ActualText (x)>> BDC EMC " & at(20, 50, "ab"))
+  doAssert noGlyphs.findText("x").len == 0
+  check("next to glyphless ActualText", noGlyphs.findText("b"), [level(26, 32, 50)])
+
+  check(
+    "90 degrees",
+    read("0 1 -1 0 50 20 Tm (abc) Tj").findText("b"),
+    [[(52.5, 26.0), (52.5, 32.0), (42.5, 32.0), (42.5, 26.0)]],
+  )
+  const cosine = 0.866025403784
+  func turn(x, y: float): (float, float) =
+    (20 + cosine * x - 0.5 * y, 40 + 0.5 * x + cosine * y)
+  check(
+    "30 degrees",
+    read("0.8660254 0.5 -0.5 0.8660254 20 40 Tm (abc) Tj").findText("b"),
+    [[turn(6, -2.5), turn(12, -2.5), turn(12, 7.5), turn(6, 7.5)]],
+  )
+  check(
+    "mirrored",
+    read("-1 0 0 1 50 20 Tm (abc) Tj").findText("b"),
+    [[(44.0, 17.5), (38.0, 17.5), (38.0, 27.5), (44.0, 27.5)]],
+  )
+  check(
+    "character spacing",
+    read("1 Tc " & at(20, 50, "abc")).findText("b"),
+    [level(27, 33, 50)],
+  )
+  check(
+    "kerned",
+    read("1 0 0 1 20 50 Tm [(a) 100 (b) 50 (c)] TJ").findText("b"),
+    [level(25, 31, 50)],
+  )
+  check(
+    "squeezed", read("50 Tz " & at(20, 50, "abc")).findText("b"), [level(23, 26, 50)]
+  )
+  check(
+    "second print",
+    read(at(20, 50, "abc") & "1 0 0 1 20.5 49 Tm (abc) Tj").findText("b"),
+    [level(26, 32, 50)],
+  )
+  check(
+    "out of order",
+    read(at(32, 50, "c") & at(20, 50, "a") & at(26, 50, "b")).findText("b"),
+    [level(26, 32, 50)],
+  )
+  check(
+    "unpainted", read("3 Tr " & at(20, 50, "abc")).findText("b"), [level(26, 32, 50)]
+  )
+  check(
+    "vertical",
+    read("/V 10 Tf 1 0 0 1 60 80 Tm <00010002> Tj").findText("i n"),
+    [level(57.5, 62.5, 71.2), level(57.5, 62.5, 61.2)],
+  )
+  check(
+    "zero width", read("0 Tz " & at(20, 50, "ab")).findText("b"), [level(20, 20, 50)]
+  )
+
+  var r = source(at(20, 50, "BH-12"))
+  check("file search", r.findText("BH"), [level(20, 32, 50)])
+  check(
+    "reader page", r.text(r.page(r.readPages, 0)).findText("12"), [level(38, 50, 50)]
+  )
+  for extracted in r.pageTexts:
+    check("reader iterator", extracted.findText("H"), [level(26, 32, 50)])
+
+  doAssert failed.len == 0, failed.join("\n")
+
+block wordQuadsOnly:
+  # A PageText built from public word boxes still has useful hit geometry.
+  let quad: Quad = [
+    Point(x: 20, y: 47.5),
+    Point(x: 32, y: 47.5),
+    Point(x: 32, y: 57.5),
+    Point(x: 20, y: 57.5),
+  ]
+  let page = PageText(text: "ab", words: @[Word(len: 2, quad: quad)])
+  doAssert page.findText("b")[0].quads == @[quad]
+
 block overThreeLines:
   let
     page = read(at(20, 80, "x one two") & at(20, 68, "three") & at(20, 56, "four five"))
     matches = page.findText("ne two three fou")
   doAssert matches.len == 1 and matches[0].quads.len == 3
-  matches[0].quads[0].near [(32.0, 77.5), (74.0, 77.5), (74.0, 87.5), (32.0, 87.5)]
+  matches[0].quads[0].near [(38.0, 77.5), (74.0, 77.5), (74.0, 87.5), (38.0, 87.5)]
   matches[0].quads[1].near [(20.0, 65.5), (50.0, 65.5), (50.0, 75.5), (20.0, 75.5)]
-  matches[0].quads[2].near [(20.0, 53.5), (44.0, 53.5), (44.0, 63.5), (20.0, 63.5)]
+  matches[0].quads[2].near [(20.0, 53.5), (38.0, 53.5), (38.0, 63.5), (20.0, 63.5)]
 
 block turned:
   # Up the page: the letters stand to the left of the baseline at x = 50.
   let up = read("0 1 -1 0 50 20 Tm (ab cd ef) Tj").findText("b c")
   doAssert up.len == 1 and up[0].quads.len == 1
-  up[0].quads[0].near [(52.5, 20.0), (52.5, 50.0), (42.5, 50.0), (42.5, 20.0)]
+  up[0].quads[0].near [(52.5, 26.0), (52.5, 44.0), (42.5, 44.0), (42.5, 26.0)]
   # Along (0.8, 0.6), from (10, 20), with the last word twice as large: 30 points long
   # and from 5 below the baseline to 15 above, where the first has 2.5 and 7.5.
   let slanted =

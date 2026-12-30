@@ -57,7 +57,8 @@ export targets except isCounted, readTarget, startPage, textBytes
 export
   annotwalk.AnnotationFault, annotwalk.AnnotationFlag, annotwalk.AnnotationKind,
   annotwalk.AppearanceState
-export find, words
+export find
+export words except matchQuad
 export edit except
   Stored, addNote, catalog, change, changes, endUndo, findRoot, limits, lookUp,
   pageList, peek, readUnchanged, startUndo
