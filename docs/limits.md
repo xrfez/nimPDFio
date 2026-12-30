@@ -51,9 +51,9 @@ Texts in objects are bytes as the file stores them, often not UTF-8:
 ### Write a file
 
 The messages about texts and fonts come with a `PdfUnsupportedError`, and so does a JPEG of a
-kind that is not supported. Other faults of pictures come with a `PdfValueError`. What a
-report says of text, columns and pictures that do not fit stands
-in [its guide](guide/write-a-report.md#when-something-does-not-fit).
+kind that is not supported and a link inside `transform` or `rotate`. Other faults of pictures
+and links come with a `PdfValueError`. What a report says of text, columns and pictures that do
+not fit stands in [its guide](guide/write-a-report.md#when-something-does-not-fit).
 
 | The message names | You gave | What helps |
 |---|---|---|
@@ -62,6 +62,9 @@ in [its guide](guide/write-a-report.md#when-something-does-not-fit).
 | `an OpenType font with CFF outlines` | An `.otf` font with CFF outlines | A TrueType file (`.ttf`) of the font. |
 | `wOFF` | A WOFF font | Unpack it to a `.ttf` file with another program. |
 | `JPEG: arithmetic coding is not supported` | A JPEG with arithmetic coding | Save it again without arithmetic coding. |
+| `a link inside transform or rotate` | A link in a `saved` block behind `transform` or `rotate` | Note it outside that block, in the coordinates of the page. |
+| `PDF link address without a scheme: write https:// before it` | An address such as `example.org` | Write `https://example.org`. |
+| `PDF link on page 1 leads to page 9, but the document has 3 pages (counted from 0)` | A link to a page that was not added before `finish` | Add the page and call `finish` again, or correct the number. |
 | `PDF image channels neither 1 (grey) nor 3 (RGB): 4` | Pixels in CMYK, or with the alpha among the colours | Convert them to RGB. Alpha is a parameter of its own. |
 
 ## The errors

@@ -38,7 +38,7 @@ type
     tgWeb ## A web address.
     tgNamed ## A command to the viewer, such as `NextPage`.
     tgLaunch ## A program to start, or a file to open with its program.
-    tgScript ## JavaScript, which is not read.
+    tgScript ## JavaScript, also as a `javascript:` address. It is not read.
 
   Target* = object ## Where a link or a bookmark leads. Construct with `target`.
     faults*: set[TargetFault]
@@ -430,6 +430,20 @@ proc fileTarget[Source](names: var PdfNames, r: var Source, action: PdfDict): Ta
   else:
     result.faults.incl tfPlaceWrong
 
+func isScript(address: string): bool =
+  ## Whether an address holds JavaScript for a program that opens it.
+  const Scheme = "javascript:"
+  var matched = 0
+  for c in address:
+    # Browsers skip blanks before a scheme, and line ends and tabs within it.
+    if c > ' ':
+      if c.toLowerAscii != Scheme[matched]:
+        break
+      inc matched
+      if matched == Scheme.len:
+        return true
+  result = false
+
 proc webTarget[Source](
     names: var PdfNames, r: var Source, address: sink string
 ): Target =
@@ -444,6 +458,8 @@ proc webTarget[Source](
       # Each address holds the whole base.
       names.seen.count(r, names.base.len)
       result.address = base.joined(reference)
+  if result.address.isScript:
+    result = Target(kind: tgScript)
 
 proc programName[Source](names: var PdfNames, r: var Source, action: PdfDict): string =
   ## The file that a launch action starts, for any system or else for one of them.

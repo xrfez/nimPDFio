@@ -208,11 +208,11 @@ proc requireOpen(r: Report) =
 
 proc closePage(r: var Report) =
   # Borrow the stream before moving the page so an open scope can still be closed.
-  if r.page.bytes.len > 0:
-    # Only pages with handles can be refused by resource lookup. The report keeps such a
-    # page, without the footer, until it is written.
+  if r.page.bytes.len > 0 or r.page.links.len > 0:
+    # Only pages with handles or links can be refused by the document. The report keeps such
+    # a page, without the footer, until it is written.
     var page =
-      if r.page.images.len > 0 or r.page.layers.len > 0:
+      if r.page.images.len > 0 or r.page.layers.len > 0 or r.page.links.len > 0:
         r.page
       else:
         move(r.page)
@@ -733,10 +733,12 @@ proc take*(r: var Report): string {.inline.} =
 proc finish*(r: var Report) =
   ## Places any final headings and writes the last page, the footers if they name the
   ## number of all pages, and the PDF trailer.
-  ## Raises `PdfValueError` for an empty report, an open table or an open drawing scope.
+  ## Raises `PdfValueError` for an empty report, an open table, an open drawing scope or a
+  ## link to a page that never came.
   ## After success use `take` to collect the last bytes.
   r.requireOpen()
   r.newPage()
+  r.doc.requireLinkedPages() # The number of all pages can be written once only.
   r.footer.writeTotal(r.doc, r.pagesWritten)
   r.doc.finish()
   r.open = false

@@ -20,7 +20,7 @@ Fill and stroke alpha values from transparent (0) to opaque (1).
 Content = object
 ```
 
-A page's uncompressed operators and the fonts, opacity pairs, pictures and layers they use. Assignment copies the drawing and any open blocks, but no font file.
+A page's uncompressed operators and the fonts, opacity pairs, pictures and layers they use, with the page's links. Assignment copies the drawing and any open blocks, but no font file.
 
 ### `PdfPath`
 
@@ -71,7 +71,7 @@ Device colour with components from 0 to 1 inclusive. The default is black.
 func `==`(a, b: Content): bool
 ```
 
-Compares operators, resources and open scopes independently of cache layout.
+Compares operators, resources, links and open scopes independently of cache layout.
 
 Raises nothing.
 
@@ -210,6 +210,21 @@ proc image(c: var Content; handle: ImageHandle; x, y, w, h: float64)
 Draws a picture of the document, stretched to `w` by `h` points, with its lower left corner at (x, y). The fill opacity, clip and transform in force apply. Each dimension must be at least 0.000001 points. Invalid numbers raise `PdfValueError` without changing `c`. The handle is checked by `addPage`, which knows the document.
 
 Raises: PdfValueError.
+
+### `link`
+
+```text
+proc link(c: var Content; x, y, width, height: float64; target: LinkTarget;
+          text = "")
+```
+
+Lets a click in a rectangle, given by its lower left corner, lead to `target`: a web address (`toWeb`) or a page of the document (`toPage`). `text` tells what the link is to those who cannot see it.
+
+Nothing is drawn, and no viewer is asked to show a box. A clip and a `layer` block do not bear on a link: it works also while the layer is hidden. `addPage` refuses one that lies wholly outside the page, and `finish` one to a page that never came.
+
+Raises `PdfUnsupportedError` while a `transform` or `rotate` is in force, and `PdfValueError` for a coordinate that is not finite or beyond 1e12, a side below 0.000001 points or lost beside such a corner, a target that is none, and a text that is malformed UTF-8 or holds U+001B. On failure `c` stays unchanged.
+
+Raises: PdfUnsupportedError, PdfValueError.
 
 ### `moveTo`
 
@@ -1043,7 +1058,7 @@ TargetKind = enum
   tgWeb,                    ## A web address.
   tgNamed,                  ## A command to the viewer, such as `NextPage`.
   tgLaunch,                 ## A program to start, or a file to open with its program.
-  tgScript                   ## JavaScript, which is not read.
+  tgScript                   ## JavaScript, also as a `javascript:` address. It is not read.
 ```
 
 What kind of place a `Target` leads to.
@@ -1343,13 +1358,23 @@ Raises `PdfValueError` before anything is written for a parent of another docume
 
 Raises: PdfValueError.
 
+### `pageCount`
+
+```text
+func pageCount(d: PdfDocument): int
+```
+
+The number of pages added, which `toPage` takes for the page added next.
+
+Raises nothing.
+
 ### `addPage`
 
 ```text
 proc addPage(d: var PdfDocument; size: PageSize; content: sink string)
 ```
 
-Writes a page and its content immediately. `content` holds PDF content operators such as `0 0 m 72 72 l S`, not text to show, and is not checked. It is given unpacked: the document packs it at its compression level when that makes the file smaller. The page has no resources, so `content` can use only operators that need none; text, opacity, pictures and layers need a Content. The media box starts at (0, 0). Non-finite dimensions or dimensions outside 0.000001 to 1e12 points raise `PdfValueError`. Adding a page after `finish` is a programming error.
+Writes a page and its content immediately. `content` holds PDF content operators such as `0 0 m 72 72 l S`, not text to show, and is not checked. It is given unpacked: the document packs it at its compression level when that makes the file smaller. The page has no resources, so `content` can use only operators that need none; text, opacity, pictures, layers and links need a Content. The media box starts at (0, 0). Non-finite dimensions or dimensions outside 0.000001 to 1e12 points raise `PdfValueError`. Adding a page after `finish` is a programming error.
 
 Raises: PdfValueError.
 
@@ -1359,7 +1384,7 @@ Raises: PdfValueError.
 proc addPage(d: var PdfDocument; size: PageSize; content: sink Content)
 ```
 
-Writes a page immediately with exactly the fonts, opacity pairs, pictures and layers used by `content`. Each resource is shared across pages in this document. A picture or layer that is not in this document raises `PdfValueError`. Of a font file the document notes the letters shown, and `finish` writes them. The content is packed at the document's compression level if the file shrinks. Finish all `saved` and `layer` blocks before calling or `PdfValueError` is raised. The media box starts at (0, 0). Non-finite dimensions or dimensions outside 0.000001 to 1e12 points raise `PdfValueError`. Adding after `finish` is a programming error. A last use of `content` transfers its bytes to the writer.
+Writes a page immediately with exactly the fonts, opacity pairs, pictures and layers used by `content`. Each resource is shared across pages in this document. A picture or layer that is not in this document raises `PdfValueError`, and so does a link that lies wholly outside the page. The links are written with the page, and nothing of them is kept. Of a font file the document notes the letters shown, and `finish` writes them. The content is packed at the document's compression level if the file shrinks. Finish all `saved` and `layer` blocks before calling or `PdfValueError` is raised. The media box starts at (0, 0). Non-finite dimensions or dimensions outside 0.000001 to 1e12 points raise `PdfValueError`. Adding after `finish` is a programming error. A last use of `content` transfers its bytes to the writer.
 
 Raises: PdfValueError.
 
@@ -1379,7 +1404,7 @@ Raises nothing.
 proc finish(d: var PdfDocument)
 ```
 
-Writes the font files that pages use, each once with only the letters shown, then the list of layers, the remaining page tree, catalog, cross-reference table and trailer. Raises `PdfValueError` for an empty document or an object offset exceeding ten digits. An offset error is final and the document cannot be completed. Only `take` may follow a successful call.
+Writes the font files that pages use, each once with only the letters shown, then the list of layers, the remaining page tree, catalog, cross-reference table and trailer. Raises `PdfValueError` for an empty document, a link to a page that was not added, or an object offset exceeding ten digits. An offset error is final and the document cannot be completed. After the others it can: nothing is written, and pages can be added. Only `take` may follow a successful call.
 
 Raises: PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 
@@ -3272,6 +3297,40 @@ LayerHandle = object
 
 Stands for one layer of one document, from `addLayer`. A plain value to copy, compare and hand to other threads. The default value stands for no layer.
 
+## nimPDFio/write/links
+
+### `LinkTarget`
+
+```text
+LinkTarget = object
+```
+
+Where a link leads, from `toWeb` or `toPage`. The default value leads nowhere, and `Content.link` refuses it.
+
+### `toPage`
+
+```text
+func toPage(number: int; place = PagePlace()): LinkTarget
+```
+
+Leads to a page of the same document by its number from 0, in the order of adding. It may come later: `finish` raises when it never came. `place` says how the page opens. By default the viewer keeps its zoom.
+
+Raises `PdfValueError` for a negative number, and for a `place` with a number beyond 1e12 or not finite, a zoom that is not above 0, a number that its `view` does not name, or `pvFitR` without all four sides.
+
+Raises: PdfValueError.
+
+### `toWeb`
+
+```text
+func toWeb(address: string): LinkTarget
+```
+
+Leads to a web address, or to another one with a scheme, such as `mailto:` or `tel:`. Spaces and characters beyond ASCII are written as `%XX` for each byte. All else stays as given, also a `%XX` in it.
+
+Raises `PdfValueError` for an address that is empty, malformed UTF-8, has a control character or no scheme, and for `javascript:` in any case of letters.
+
+Raises: PdfValueError.
+
 ## nimPDFio/write/report
 
 ### `Report`
@@ -3520,7 +3579,7 @@ Raises nothing.
 proc finish(r: var Report)
 ```
 
-Places any final headings and writes the last page, the footers if they name the number of all pages, and the PDF trailer. Raises `PdfValueError` for an empty report, an open table or an open drawing scope. After success use `take` to collect the last bytes.
+Places any final headings and writes the last page, the footers if they name the number of all pages, and the PDF trailer. Raises `PdfValueError` for an empty report, an open table, an open drawing scope or a link to a page that never came. After success use `take` to collect the last bytes.
 
 Raises: PdfEncodingError, PdfError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 

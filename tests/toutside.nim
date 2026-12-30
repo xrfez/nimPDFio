@@ -38,6 +38,7 @@
 ## differed from that with the whole font when the accent of an accented letter was left out,
 ## when a subroutine that is called became empty, and with every offset one too large.
 ## The links: mutool gave other boxes when their corners were not put in order.
+## Links that this library writes: pdfinfo tore an address with a blank that was not `%20`.
 ## A named place: mutool 1.27 prints `#nameddest=first` where 1.21 prints `#page=1`.
 ## Raw pages have no resources. qpdf and the blue ticket check that page.
 ## Six certificates, beside what openssl says of them: each fact that is compared failed when
@@ -1002,8 +1003,30 @@ proc linkFile(): string =
     "<</Root 1 0 R/Size 6>>",
   )
 
-proc checkLinks(dir: string, programs: Table[string, string]) =
-  ## Holds the boxes and targets of links against what other programs say of them.
+proc writtenLinks(): string =
+  ## Two pages with ten links each that `link` writes, to the web and to either page.
+  var doc = initPdfDocument()
+  for page in 0 .. 1:
+    var c: Content
+    for i in 0 ..< 10:
+      let target =
+        if i mod 2 == 0:
+          toWeb("https://a.example/a b/ü/" & $i)
+        else:
+          toPage(i div 2 mod 2)
+      c.link(float64(10 + i), float64(10 * i), 50, 8, target, "Number " & $i)
+    doc.addPage(PageSize(width: 300, height: 300), c)
+  doc.finish()
+  doc.take()
+
+proc checkLinks(
+    dir: string,
+    programs: Table[string, string],
+    data: string,
+    named: openArray[(string, int)] = [],
+) =
+  ## Holds the boxes and targets of links, and the `named` places with their pages, against
+  ## what other programs say of them.
   const Script = """
     var file = new PDFDocument(scriptArgs[0]);
     for (var i = 0; i < file.countPages(); ++i) {
@@ -1015,9 +1038,11 @@ proc checkLinks(dir: string, programs: Table[string, string]) =
     function box(link) { return link.getBounds ? link.getBounds() : link.bounds; }
     function uri(link) { return link.getURI ? link.getURI() : link.uri; }"""
   let pdf = dir / "links.pdf"
-  writeFile(pdf, linkFile())
+  writeFile(pdf, data)
+  if programs["qpdf"].len > 0:
+    run(programs["qpdf"], "--check", pdf)
   var
-    r = openPdf(linkFile())
+    r = openPdf(data)
     names = PdfNames()
     addresses, ours: seq[string]
   let pages = r.readPages
@@ -1049,7 +1074,7 @@ proc checkLinks(dir: string, programs: Table[string, string]) =
         theirs.add words[0] & " " & words[2]
     doAssert theirs == addresses, shown
     let places = execProcess(programs["pdfinfo"], args = ["-dests", pdf], options = {})
-    for (name, page) in {"first": 0, "second": 1}:
+    for (name, page) in named:
       let target = r.target(pages, names, initPdfDict(@{"Dest": toPdf(name)}))
       doAssert target.page == some(page)
       doAssert places.splitLines.anyIt(
@@ -1259,7 +1284,8 @@ proc checkDocuments() =
     checkTrust(programs["openssl"], dir)
   checkNamedSigns(dir, programs)
   checkLayers(dir, programs)
-  checkLinks(dir, programs)
+  checkLinks(dir, programs, linkFile(), {"first": 0, "second": 1})
+  checkLinks(dir, programs, writtenLinks())
   checkFonts(dir, programs)
   if programs["qpdf"].len > 0:
     checkVersions(programs["qpdf"], dir)
