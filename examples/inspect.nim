@@ -35,16 +35,11 @@ try:
   echo "Modified: ", %info.modified.text
   echo "Pages: ", pages.pageCount
   for i in 0 ..< pages.pageCount:
-    let page = reader.page(pages, i)
-    # CropBox is the displayed area. UserUnit scales its coordinates to points.
-    var
-      width = (page.cropBox.right - page.cropBox.left) * page.userUnit / mm(1)
-      height = (page.cropBox.top - page.cropBox.bottom) * page.userUnit / mm(1)
-    if page.rotation in [90, 270]:
-      swap(width, height)
     let
-      wide = formatFloat(width, ffDecimal, 2)
-      high = formatFloat(height, ffDecimal, 2)
+      page = reader.page(pages, i)
+      size = page.displaySize
+      wide = formatFloat(size.width / mm(1), ffDecimal, 2)
+      high = formatFloat(size.height / mm(1), ffDecimal, 2)
     echo "Page ",
       i + 1, ": ", wide, " x ", high, " mm (rotation ", page.rotation, " degrees)"
     for position in reader.mapPositions(page):

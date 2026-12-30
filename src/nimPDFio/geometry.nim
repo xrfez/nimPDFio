@@ -6,6 +6,13 @@ import std/[fenv, options]
 from ./objects import PdfValueError
 
 type
+  PageSize* = object
+    ## Page dimensions in points (1/72 inch). A page of any side above 0 is written,
+    ## within the 0.000001 to 1e12 points that `addPage` takes. The format's older
+    ## rule and Acrobat stop at 200 inches (14,400 points, 5,080 mm) a side; other
+    ## viewers show larger pages.
+    width*, height*: float64
+
   Point* = object ## A point in page coordinates.
     x*, y*: float32
 

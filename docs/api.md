@@ -981,6 +981,16 @@ Returns page `i`, counted from 0. `pages` must come from the same reader. Resour
 
 Raises: PdfError, PdfLimitError, PdfUnsupportedError.
 
+### `displaySize`
+
+```text
+func displaySize(page: PdfPage): PageSize
+```
+
+Returns the width and height in points (1/72 inch) of the page as a viewer shows it, cut to the resolved crop box and adjusted for rotation and userUnit. `addPage` raises `PdfValueError` for a side outside 0.000001 to 1e12 points.
+
+Raises nothing.
+
 ### `toPixels`
 
 ```text
@@ -1113,15 +1123,6 @@ Tells where a bookmark or a link leads, from its dictionary. `/Dest` counts befo
 Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError.
 
 ## nimPDFio/document
-
-### `PageSize`
-
-```text
-PageSize = object
-  width*, height*: float64
-```
-
-Page dimensions in points (1/72 inch). A page of any side above 0 is written, within the 0.000001 to 1e12 points that `addPage` takes. The format's older rule and Acrobat stop at 200 inches (14,400 points, 5,080 mm) a side; other viewers show larger pages.
 
 ### `PdfDocument`
 
@@ -2023,6 +2024,15 @@ Treats faults and raises like `decodedForImage`, and raises `PdfUnsupportedError
 Raises: PdfError, PdfLimitError, PdfSyntaxError, PdfUnsupportedError, PdfValueError.
 
 ## nimPDFio/geometry
+
+### `PageSize`
+
+```text
+PageSize = object
+  width*, height*: float64
+```
+
+Page dimensions in points (1/72 inch). A page of any side above 0 is written, within the 0.000001 to 1e12 points that `addPage` takes. The format's older rule and Acrobat stop at 200 inches (14,400 points, 5,080 mm) a side; other viewers show larger pages.
 
 ### `Point`
 

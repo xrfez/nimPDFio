@@ -50,9 +50,9 @@ export pagelabels except
   lsUpperLetters, lsUpperRoman
 export info except toDocumentDate
 export pages except
-  EntryState, InheritedKeys, PageLeaf, PageNode, TreeKind, entryState, esAbsent,
-  esUsable, esWrong, faultOf, leaves, listPages, nodes, pageDict, tkNeither, tkNode,
-  tkPage, treeKind
+  EntryState, InheritedKeys, PageLeaf, PageNode, TreeKind, displaySizeInUnits,
+  entryState, esAbsent, esUsable, esWrong, faultOf, leaves, listPages, nodes, pageDict,
+  tkNeither, tkNode, tkPage, treeKind
 export targets except isCounted, readTarget, startPage, textBytes
 export
   annotwalk.AnnotationFault, annotwalk.AnnotationFlag, annotwalk.AnnotationKind,

@@ -503,6 +503,22 @@ proc page*(r: var PdfReader, pages: PdfPages, i: int): PdfPage =
     result.resources = move(resources.get.dict)
   result.contents = r.readContents(result.dict, num)
 
+func displaySizeInUnits*(page: PdfPage): PageSize =
+  ## The turned crop box in the page's own units, not in points: for the size of a page
+  ## use `displaySize`. Rendering applies its scale to
+  ## these sides in the same order as it does to the coordinates.
+  let crop = page.cropBox
+  result = PageSize(width: crop.right - crop.left, height: crop.top - crop.bottom)
+  if page.rotation in [90, 270]:
+    swap(result.width, result.height)
+
+func displaySize*(page: PdfPage): PageSize =
+  ## Returns the width and height in points (1/72 inch) of the page as a viewer
+  ## shows it, cut to the resolved crop box and adjusted for rotation and userUnit.
+  ## `addPage` raises `PdfValueError` for a side outside 0.000001 to 1e12 points.
+  let size = page.displaySizeInUnits
+  PageSize(width: size.width * page.userUnit, height: size.height * page.userUnit)
+
 func toPixels*(page: PdfPage, scale = 1.0): Matrix =
   ## Returns the matrix from the page's own coordinates, those of `cropBox` and of
   ## annotations, to pixels, `scale` pixels a point. The origin is the top left corner of

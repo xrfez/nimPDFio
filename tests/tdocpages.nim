@@ -32,6 +32,8 @@
 ## the notes -2 and -3.
 ##
 ## removed scale check (pages.nim:454): viewScaleRefused failed, no ValueError
+## Every displaySizes row failed with displaySize returning a default PageSize.
+## Without exchanging the sides for quarter turns, displaySizes got 70 by 160 for 90.
 ## With the 270 case given `crop.bottom` for `crop.top`, viewMatrices failed.
 ##
 ## Seen to fail, for how work grows, with a copy of the open node at each kid: largeObjectListedOften.
@@ -665,6 +667,39 @@ block userUnit:
       1
   # It is not inherited.
   doAssert onePage(Media, above = "/UserUnit 2").userUnit == 1
+
+block displaySizes:
+  const Crop = "/CropBox[10 20 80 180]"
+  var mismatches: seq[string] = @[]
+  for (label, entries, notes, width, height) in [
+    ("0", Crop & "/Rotate 0", @[], 70.0, 160.0),
+    ("90", Crop & "/Rotate 90", @[], 160.0, 70.0),
+    ("180", Crop & "/Rotate 180", @[], 70.0, 160.0),
+    ("270", Crop & "/Rotate 270", @[], 160.0, 70.0),
+    ("45", Crop & "/Rotate 45", @[note(nkRotateWrong, 3)], 70.0, 160.0),
+    ("-90", Crop & "/Rotate -90", @[], 160.0, 70.0),
+    ("450", Crop & "/Rotate 450", @[], 160.0, 70.0),
+    ("partly outside", "/CropBox[-10 50 90 900]", @[], 90.0, 150.0),
+    ("empty", "/CropBox[10 20 10 180]", @[note(nkBoxWrong, 3)], 100.0, 200.0),
+    ("outside", "/CropBox[100 0 300 200]", @[note(nkBoxWrong, 3)], 100.0, 200.0),
+    ("reversed corners", "/CropBox[80 180 10 20]", @[], 70.0, 160.0),
+    ("UserUnit 2", Crop & "/UserUnit 2", @[], 140.0, 320.0),
+    ("UserUnit 0", Crop & "/UserUnit 0", @[note(nkUserUnitWrong, 3)], 70.0, 160.0),
+    ("UserUnit -2", Crop & "/UserUnit -2", @[note(nkUserUnitWrong, 3)], 70.0, 160.0),
+    ("UserUnit absent", Crop, @[], 70.0, 160.0),
+    ("crop, turn and unit", Crop & "/Rotate 90/UserUnit 2", @[], 320.0, 140.0),
+  ]:
+    let size = onePage(Media & entries, notes).displaySize
+    if size != PageSize(width: width, height: height):
+      mismatches.add label & " got " & $size
+  doAssert mismatches.len == 0, mismatches.join(", ")
+
+block writeDisplaySize:
+  let size = onePage(Media & "/CropBox[10 20 80 180]/Rotate 90/UserUnit 2").displaySize
+  var made = initPdfDocument("Same size")
+  made.addPage(size, "")
+  made.finish()
+  doAssert made.take().allPages[0].displaySize == PageSize(width: 320, height: 140)
 
 block inheritedKeys:
   let above = "/MediaBox[0 0 50 60]/CropBox[1 2 30 40]/Rotate 90/Resources<</A 1>>"

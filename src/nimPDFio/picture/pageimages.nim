@@ -3,7 +3,7 @@ import std/[algorithm, math, options, sets, tables]
 import ../[geometry, limits, reader]
 import ../draw/[list, readimage]
 from ../objects import PdfError
-from ../doc/pages import PdfPage, toPixels
+from ../doc/pages import PdfPage, displaySizeInUnits, toPixels
 from ./curves import Vec, linear
 from ./imagerows import mainPlane
 from ./stroke import ThinLines
@@ -78,10 +78,10 @@ func initPictureView*(
   ## `int32.high` pixels.
   let
     m = page.toPixels(scale)
-    across = page.cropBox.right - page.cropBox.left
-    up = page.cropBox.top - page.cropBox.bottom
-    width = abs(m[0] * across + m[2] * up)
-    height = abs(m[1] * across + m[3] * up)
+    size = page.displaySizeInUnits
+    k = scale * page.userUnit
+    width = abs(k * size.width)
+    height = abs(k * size.height)
   if not (width <= int32.high.float64 and height <= int32.high.float64):
     raise newException(ValueError, "picture dimensions exceed the pixel or byte limit")
   # The products are rounded, and that must not add a column or a row.
